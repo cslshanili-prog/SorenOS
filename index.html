@@ -122,6 +122,9 @@
       }
     </script>
     <style>
+      /* 按鈕預設是 inline-block，iOS Safari／WebKit 會拿按鈕裡「最後一行字」對齊基線——line-clamp 藏起來的那幾行也算，
+         整列就照全文的高度撐開（預覽只畫兩行、底下一大片空白）。含 line-clamp 的按鈕改成頂端對齊就不跟著藏起來的字走。 */
+      button:has([class*="line-clamp-"]) { vertical-align: top; }
       :root {
         --primary-hue: 245; 
         --primary-sat: 25%;
