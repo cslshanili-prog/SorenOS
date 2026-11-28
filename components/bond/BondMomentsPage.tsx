@@ -13,7 +13,7 @@ import { useSpaceTimeline } from './useSpaceTimeline';
 import { essayItems, type TimelineItem } from '../../utils/bond/timeline';
 import { eventMonthKey, formatEventDate, formatMonthKey } from '../../utils/bond/eventDate';
 import { fragmentTagsFor, tagTone } from '../../utils/bond/fragment';
-import { ANGLE_LABEL } from '../../utils/bond/fragmentSources';
+import { ANGLE_LABEL, flowSlotTime } from '../../utils/bond/fragmentSources';
 import { backfillState, onBackfillChange, startBackfill, stopBackfill, type BackfillState } from './fragmentRun';
 
 /** 日期那一欄的短寫法 */
@@ -52,6 +52,9 @@ export function quoteSpeaker(space: ResolvedSpace, who: string | undefined): str
     // 群裡別人、私下聊天的第三人存的是名字
     return who;
 }
+
+/** 片段的時間：'21:10' 照用；舊資料裡獨白的 'morning' 這種字換成「早上」 */
+export const fragmentTimeLabel = (t: string | undefined): string => (t ? flowSlotTime(t).label : '');
 
 /** 片段從哪個角度來的小字：私聊不寫；見面寫「見面」；其他寫群名、「跟小雨私聊」、「TA 的一天」… */
 export function fragmentWhere(f: NonNullable<BondEntry['fragment']>, space: ResolvedSpace): string {
@@ -271,7 +274,7 @@ const TimelineCard: React.FC<{ item: TimelineItem; space: ResolvedSpace; onOpen:
         return (
             <button type="button" onClick={onOpen} className={`block w-full text-left px-4 py-3.5 ${f.from === 'inner' ? 'bond-block bg-[var(--bond-block-mist)]' : 'bond-panel'} ${item.hidden ? 'opacity-50' : ''}`}>
                 <div className="flex items-center gap-2">
-                    <span className="min-w-0 truncate text-[11.5px] tabular-nums text-[var(--bond-muted)]">{f.time || ''}{fragmentWhere(f, space) ? ` · ${fragmentWhere(f, space)}` : ''}</span>
+                    <span className="min-w-0 truncate text-[11.5px] tabular-nums text-[var(--bond-muted)]">{fragmentTimeLabel(f.time)}{fragmentWhere(f, space) ? ` · ${fragmentWhere(f, space)}` : ''}</span>
                     <span className="ml-auto shrink-0 inline-flex items-center gap-1.5">{fav}{extra}<span className="bond-tag whitespace-nowrap" data-tone={tagTone(f.tag)}>{f.tag}</span></span>
                 </div>
                 <p className="bond-serif mt-2 text-[14.5px] leading-[1.75] text-[var(--bond-ink)] line-clamp-4">{item.text}</p>

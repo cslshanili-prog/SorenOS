@@ -111,6 +111,8 @@ function entryLines(input: BondPromptInput): string[] {
     const moments = promptMoments(input.entries);
     if (moments.length) {
         lines.push(`你們收存的片刻（實際發生過的事，${input.otherName}也記得）：`);
+        // 舊的片段心裡話常只寫「她／他」：說清楚指誰，免得跟群裡、私聊裡的別人混在一起
+        if (moments.some(m => m.fragment)) lines.push(`  （片段裡沒寫名字的「她」「他」，指的是${input.otherName}）`);
         for (const m of moments) {
             if (m.fragment) {
                 // 拾光片段：時刻、tag、寫的人當下的心裡話、引的那句原話

@@ -47,6 +47,9 @@ export const ANGLE_LABEL: Record<BondFragmentFrom, string> = {
 };
 
 const MAX_LINE = 200;
+/** 比對重複用：去掉空白和標點 */
+export const normText = (s: string): string => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '');
+
 const clip = (s: string, n = MAX_LINE) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
 
 /** 認人的名字：兩個字以上才比對（一個字的暱稱太容易誤中）；全都是一個字就照用 */
@@ -122,13 +125,37 @@ export function lifeMaterials(args: {
         if (!text || (args.onlyIf && !args.onlyIf(text, slot))) continue;
         out.push({ angle: 'life', at: args.atOf(slot.startTime), time: slot.startTime, context: args.context, text, quotable: false });
     }
+    // 意識流的 key 可能是 '21:00'，也可能是 'morning'、'night' 這種字；取最晚的那段（它是截至那時的完整獨白）
     const flow = s.flowNarrative || {};
-    const lastKey = Object.keys(flow).sort().pop();
-    if (lastKey && flow[lastKey]?.trim()) {
-        const text = clip(flow[lastKey], 500);
-        if (!args.onlyIf || args.onlyIf(text)) out.push({ angle: 'life', at: args.atOf(lastKey), time: lastKey, context: `${args.context}・獨白`, text, quotable: false });
+    const last = Object.keys(flow)
+        .filter(k => flow[k]?.trim())
+        .map(k => ({ k, ...flowSlotTime(k) }))
+        .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+        .pop();
+    if (last) {
+        const text = clip(flow[last.k], 500);
+        if (!args.onlyIf || args.onlyIf(text)) out.push({ angle: 'life', at: args.atOf(last.hhmm), time: last.label, context: `${args.context}・獨白`, text, quotable: false });
     }
     return out;
+}
+
+const FLOW_WORDS: Array<[RegExp, string, string]> = [
+    [/^(dawn|early[_\s-]?morning|清晨|凌晨)$/i, '06:00', '清晨'],
+    [/^(morning|早上|上午)$/i, '09:00', '早上'],
+    [/^(noon|midday|中午)$/i, '12:00', '中午'],
+    [/^(afternoon|下午)$/i, '15:00', '下午'],
+    [/^(evening|dusk|傍晚)$/i, '18:30', '傍晚'],
+    [/^(night|晚上)$/i, '21:00', '晚上'],
+    [/^(late[_\s-]?night|midnight|深夜)$/i, '23:30', '深夜'],
+];
+
+/** 意識流 key → 排序用的時間、顯示的字（'21:00' 照用；'morning' 顯示「早上」；認不得的排最前、顯示原字） */
+export function flowSlotTime(key: string): { hhmm: string; label: string; sortKey: string } {
+    const k = key.trim();
+    const m = /^(\d{1,2}):(\d{2})$/.exec(k);
+    if (m) { const hhmm = `${m[1].padStart(2, '0')}:${m[2]}`; return { hhmm, label: hhmm, sortKey: hhmm }; }
+    for (const [re, hhmm, label] of FLOW_WORDS) if (re.test(k)) return { hhmm, label, sortKey: hhmm };
+    return { hhmm: '12:00', label: k.slice(0, 6), sortKey: '00:00' };
 }
 
 // ─── 朋友圈 ─────────────────────────────────────────
@@ -139,6 +166,17 @@ export function lifeMaterials(args: {
  * - 作者是對方、TA 那天在底下留言的
  * isSelf／isOther：判斷 actor 是不是 TA、是不是對方（身份卡要照卡分）
  */
+/** 內容一樣（去掉空白標點後）的貼文只留最早那篇：自動發文、舊資料搬家有時會重複 */
+export function dedupePosts(posts: MomentPost[]): MomentPost[] {
+    const seen = new Map<string, MomentPost>();
+    for (const p of [...posts].sort((a, b) => a.createdAt - b.createdAt)) {
+        const key = `${p.author.kind}:${p.author.id || p.author.name}:${normText(p.content || '')}`;
+        if (!normText(p.content || '') || !seen.has(key)) seen.set(key || p.id, p);
+    }
+    const keep = new Set([...seen.values()].map(p => p.id));
+    return posts.filter(p => keep.has(p.id));
+}
+
 export function momentMaterials(args: {
     posts: MomentPost[];
     dayKey: string;

@@ -10,7 +10,7 @@ import { BondHeader, SectionLabel } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useSpaceTimeline } from './useSpaceTimeline';
 import type { TimelineItem } from '../../utils/bond/timeline';
-import { fragmentWhere, itemKindLabel, quoteSpeaker } from './BondMomentsPage';
+import { fragmentTimeLabel, fragmentWhere, itemKindLabel, quoteSpeaker } from './BondMomentsPage';
 import { fragmentTagsFor, tagTone } from '../../utils/bond/fragment';
 import { BondPhotoStrip } from './BondPhotoPicker';
 import { formatEventDate } from '../../utils/bond/eventDate';
@@ -257,7 +257,7 @@ const FragmentArticle: React.FC<{ space: ResolvedSpace; entry: BondEntry; onSetT
     return (
         <article className="px-5 pt-6 pb-6">
             <div className="flex items-center gap-2">
-                <span className="min-w-0 text-[12px] tabular-nums text-[var(--bond-muted)]">{formatEventDate(entry.eventDate)}{f.time ? ` ${f.time}` : ''}{fragmentWhere(f, space) ? ` · ${fragmentWhere(f, space)}` : ''}</span>
+                <span className="min-w-0 text-[12px] tabular-nums text-[var(--bond-muted)]">{formatEventDate(entry.eventDate)}{f.time ? ` ${fragmentTimeLabel(f.time)}` : ''}{fragmentWhere(f, space) ? ` · ${fragmentWhere(f, space)}` : ''}</span>
                 <button type="button" className="ml-auto shrink-0 whitespace-nowrap bond-tag" data-tone={tagTone(f.tag)} onClick={() => setEditing(v => !v)} aria-label="改 tag">{f.tag}</button>
             </div>
             {editing && (

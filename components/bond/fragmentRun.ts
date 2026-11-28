@@ -14,7 +14,7 @@ import { bondFinalLock } from '../../utils/bond/prompt';
 import { requestEssay } from '../../utils/bond/essay';
 import { messagePlainText } from '../../utils/bond/collect';
 import {
-    buildFragmentPrompt, dayWorthWriting, fragmentsOfDay, fragmentTagsFor, fragmentTranscript, groupByDay, newFragmentEntry,
+    buildFragmentPrompt, dayWorthWriting, fragmentsOfDay, fragmentTagsFor, fragmentTranscript, groupByDay, isFragment, isPlaceholderQuote, nearDuplicate, newFragmentEntry,
     parseFragmentPick, pendingDays, splitParts,
 } from '../../utils/bond/fragment';
 import { formatEventDate } from '../../utils/bond/eventDate';
@@ -26,7 +26,7 @@ import { bondIdForChar, pairBondId } from '../../utils/bond/model';
 import { lineFor, lineKey, lineView, withLineFields } from '../../utils/chatLine';
 import { pairLineId, pairSpeakerOf } from '../../utils/pairLine';
 import {
-    dialogueMaterials, innerMaterials, lifeMaterials, materialsBlock, mentionNames, mentionsAny, momentMaterials, numberMaterials,
+    dedupePosts, dialogueMaterials, innerMaterials, lifeMaterials, materialsBlock, mentionNames, mentionsAny, momentMaterials, numberMaterials,
     type FragmentMaterial,
 } from '../../utils/bond/fragmentSources';
 import { memberVisibleGroupMessages, userMessageKey } from '../../utils/groupChat/presence';
@@ -74,6 +74,13 @@ function clockOf(space: ResolvedSpace, kind: 'chat' | 'date' | 'pair', story?: P
 }
 
 const said = (m: Message) => m.type !== 'system' && !!messagePlainText(m).trim();
+
+/** 一個來源的比對鍵：同一則訊息（私聊、見面、群聊、角色私聊都是訊息 id）、同一篇朋友圈 */
+function sourceKey(src: BondSource): string {
+    if (src.type === 'message' || src.type === 'date' || src.type === 'group') return src.messageIds[0] ? `m:${src.messageIds[0]}` : '';
+    if (src.type === 'moment') return `p:${src.postId}`;
+    return '';
+}
 
 type Mat = Omit<FragmentMaterial, 'ref'>;
 
@@ -161,7 +168,8 @@ async function collectMaterials(space: ResolvedSpace, clock: { dayOf: (ts: numbe
     const isB = isPair
         ? (x: MomentPost['author']) => x.kind === 'character' && x.id === b!.id
         : (x: MomentPost['author']) => x.kind === 'user' && (x.personaKey && key ? x.personaKey === key : isPrimary);
-    const relevant = posts.filter(p => isA(p.author) || isB(p.author));
+    // 同一個人發了內容一樣的貼文（自動發文、舊資料搬家會重複）只留最早那篇
+    const relevant = dedupePosts(posts.filter(p => isA(p.author) || isB(p.author)));
     const days = new Set<string>();
     for (const p of relevant) { days.add(clock.dayOf(p.createdAt)); for (const c of p.comments || []) days.add(clock.dayOf(c.at)); }
     for (const day of days) {
@@ -279,6 +287,11 @@ export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUni
         const old = fragmentsOfDay(bondEntriesOf(space.id), day.dayKey);
         if (old.length) await deleteBondEntries(old.map(e => e.id));
     }
+    // 別的日子已經寫過的：心裡話不要一樣、同一則訊息／同一篇貼文不要再引一次（2026-11-28 Liora：「內容重複率挺高」）
+    const others = bondEntriesOf(space.id).filter(e => isFragment(e) && !(e.eventDate.precision === 'day' && e.eventDate.date === day.dayKey));
+    const usedSources = new Set(others.flatMap(e => e.sources.map(sourceKey)).filter(Boolean));
+    const recentNotes = [...others].sort((a, b) => (b.fragment?.at ?? 0) - (a.fragment?.at ?? 0)).slice(0, 12).map(e => e.text);
+    const seenNotes = others.map(e => e.text);
     // 其他角度：群聊、私下提起、朋友圈、心聲（列日子時讀好的）＋ TA 的一天（現在讀）
     const life = await lifeOf(space, day.dayKey).catch(() => [] as Mat[]);
     const materials = numberMaterials([...(day.materials || []), ...life]);
@@ -307,7 +320,7 @@ export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUni
         const prompt = buildFragmentPrompt({
             selfName, otherName, pair: isPair, dayLabel, from: round.part?.from || 'chat', tags, route: space.bond.route, max,
             transcript: round.part ? fragmentTranscript(round.chunk, nameOf, round.part.timeOf) : '',
-            already: written.map(e => e.text),
+            already: [...recentNotes, ...written.map(e => e.text)],
             ...(round.withMaterials ? { materials: block } : {}),
         });
         const raw = isPair
@@ -317,6 +330,13 @@ export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUni
         const now = Date.now();
         const cards: BondEntry[] = [];
         for (const p of picks) {
+            // 跟已經寫過的心裡話幾乎一樣、或引的是別天已經引過的那則／那篇，就不留
+            if ([...seenNotes, ...written.map(e => e.text), ...cards.map(e => e.text)].some(n => nearDuplicate(n, p.note))) continue;
+            const srcKey = p.material?.source ? sourceKey(p.material.source) : p.msg ? `m:${p.msg.id}` : '';
+            if (srcKey && usedSources.has(srcKey)) continue;
+            if (srcKey) usedSources.add(srcKey);
+            // 引到的只是 [圖片]、[語音] 這種佔位就不當原話
+            if (isPlaceholderQuote(p.quote)) p.quote = '';
             if (p.material) {
                 const mat = p.material;
                 const fallback = mat.ownerId || (mat.speakerId && [space.char.id, space.other?.id].includes(mat.speakerId) ? mat.speakerId : space.char.id);
@@ -338,7 +358,7 @@ export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUni
                 : { type: 'message', lineId: part.lineId, messageIds: [msg.id], snippet, at: msg.timestamp };
             cards.push(newFragmentEntry({
                 bondId: space.id, dayKey: day.dayKey, tag: p.tag, note: p.note,
-                quote: { who: speaker, text: p.quote, messageId: msg.id },
+                ...(p.quote ? { quote: { who: speaker, text: p.quote, messageId: msg.id } } : {}),
                 voice: voiceFor(p.who, speaker === 'user' ? space.char.id : speaker), time: part.timeOf(msg.timestamp), at: msg.timestamp, from: part.from, source, now,
             }));
         }
