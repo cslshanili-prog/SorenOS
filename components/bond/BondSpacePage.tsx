@@ -1,10 +1,10 @@
 /**
  * 一段關係的首頁「我們」（plans/bond-batch1.md 3.3，2026-11-27 照 Liora 的 wireframe 改成色塊分區，plans/bond-look.md）：
- * 主視覺色塊（兩人、路線階段、天數、此刻的一句、等級與下一個里程碑）→ 等你接住（淡粉）→ 紀念日、最近拾光、此刻的我們、
- * 親近與信任（白卡）→ 近期約定一行一個；角色 × 角色多一塊「他們怎麼看對方」和私聊整理時自動留日記的開關。
+ * 主視覺色塊（兩人、路線階段、天數、此刻的一句、等級與下一個里程碑）→「我們現在／他們現在」可收起的卡（BondNowCard：
+ * 數值、概覽、兩人各寫的、怎麼看對方、事實、自動日記開關）→ 角色之間的故事區 → 等你接住（淡粉）→ 紀念日、最近拾光 → 近期約定一行一個。
  */
 import React, { useMemo, useState } from 'react';
-import { CalendarBlank, CaretRight, EnvelopeSimple, Gift, Hourglass, LinkSimple, PencilSimple, Sparkle, type Icon } from '@phosphor-icons/react';
+import { CalendarBlank, CaretRight, EnvelopeSimple, Gift, Hourglass, LinkSimple, Sparkle, type Icon } from '@phosphor-icons/react';
 import type { APIConfig, BondSyncProposal, CalendarEvent, CharacterProfile } from '../../types';
 import { BondAvatar, BondHeader } from './bondUi';
 import { patchGift, plansDueSoon } from '../../utils/bond/gift';
@@ -27,7 +27,7 @@ import { useBondLedger } from './useBondLedger';
 import { useBondEntries } from './useSpaceTimeline';
 import { levelInfo } from '../../utils/bond/level';
 import { nextCardToUnlock } from '../../utils/bond/eventCards';
-import { FeelingBars } from './BondFeelingPage';
+import { BondNowCard } from './BondNowCard';
 import { SyncProposalCard } from './BondEventCardPages';
 import { donePeriod, ledgerKeyOf, promiseStartDay, totalPoints } from '../../utils/bond/ledger';
 import { countsOnDay, dayKeyOf, periodKeyOf, periodWord } from '../../utils/bond/period';
@@ -146,17 +146,7 @@ export const BondSpacePage: React.FC<{
         }
     };
 
-    const toggleAutoDiary = async () => setBond(await updateBond(space.id, b => ({ ...b, pairAutoDiary: b.pairAutoDiary === false })));
-
     const charText = bond.ourNow?.char?.text;
-    const otherText = isPair ? bond.ourNow?.other?.text : bond.ourNow?.user?.text;
-
-    const meters = !isPair ? (space.view?.affinities || []).filter(m => typeof m.value === 'number' || m.content) : [];
-    const pairViews = isPair ? [
-        { from: space.char, to: space.other!, desc: space.char.relationships?.find(r => r.targetId === space.other!.id)?.description },
-        { from: space.other!, to: space.char, desc: space.other!.relationships?.find(r => r.targetId === space.char.id)?.description },
-    ] : [];
-    const contactAffinity = (from: CharacterProfile, toId: string) => from.phoneState?.contacts?.find(c => c.linkedCharId === toId)?.affinity;
 
     const level = levelInfo(points);
     const nextCard = !isPair ? nextCardToUnlock(pactEntries, bond.route, level.level, bond.stage || '') : null;
@@ -209,6 +199,11 @@ export const BondSpacePage: React.FC<{
                             </button>
                         )}
                     </section>
+
+                    {/* 他們現在／我們現在：數值、概覽、兩人各寫的、怎麼看對方、事實（可以收起） */}
+                    <BondNowCard space={space} bond={bond} onBond={setBond} apiConfig={apiConfig} entries={pactEntries} timelineItems={timelineItems}
+                        counter={counter} onWrite={who => void writeOurNow(who)} writing={busy} onEditMine={isPair ? undefined : onEditMine}
+                        onOpenFeeling={isPair ? undefined : onOpenFeeling} addToast={addToast} />
 
                     {storySlot}
 
@@ -274,93 +269,6 @@ export const BondSpacePage: React.FC<{
                                     <span className="shrink-0">回到那一天 ›</span>
                                 </div>
                             </button>
-                        </section>
-                    )}
-
-                    {/* 此刻的我們 */}
-                    <section className="bond-panel px-5 py-4">
-                        <PanelLabel>{isPair ? '此刻的他們' : '此刻的我們'}</PanelLabel>
-                        <div className="mt-3 space-y-4">
-                            <div>
-                                <div className="text-[11.5px] text-[var(--bond-muted)] mb-1">{space.char.name} 寫的</div>
-                                {charText
-                                    ? <p className="bond-serif text-[14.5px] leading-[1.9] whitespace-pre-wrap">{charText}</p>
-                                    : <p className="text-[12.5px] text-[var(--bond-muted)]">還沒寫。</p>}
-                                <button type="button" className="mt-2 bond-btn !py-1.5 !text-[12px]" disabled={!!busy} onClick={() => writeOurNow('char')}>
-                                    <Sparkle size={13} />{busy === 'char' ? '寫著…' : charText ? '讓 TA 重寫' : '讓 TA 寫'}
-                                </button>
-                            </div>
-                            <div className="border-t bond-hair pt-4">
-                                <div className="text-[11.5px] text-[var(--bond-muted)] mb-1">{isPair ? `${space.other!.name} 寫的` : '我眼中的我們'}</div>
-                                {otherText
-                                    ? <p className="bond-serif text-[14.5px] leading-[1.9] whitespace-pre-wrap">{otherText}</p>
-                                    : <p className="text-[12.5px] text-[var(--bond-muted)]">{isPair ? '還沒寫。' : '寫一段你眼中的你們，TA 看得到。'}</p>}
-                                {isPair ? (
-                                    <button type="button" className="mt-2 bond-btn !py-1.5 !text-[12px]" disabled={!!busy} onClick={() => writeOurNow('other')}>
-                                        <Sparkle size={13} />{busy === 'other' ? '寫著…' : otherText ? '讓 TA 重寫' : '讓 TA 寫'}
-                                    </button>
-                                ) : (
-                                    <button type="button" className="mt-2 bond-btn !py-1.5 !text-[12px]" onClick={onEditMine}>
-                                        <PencilSimple size={13} />{otherText ? '改一改' : '寫一段'}
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    </section>
-
-                    {/* 親近與信任 */}
-                    {!isPair && onOpenFeeling && (
-                        <section className="bond-panel px-5 py-4">
-                            <button type="button" onClick={onOpenFeeling} className="w-full text-left">
-                                <PanelLabel>親近與信任</PanelLabel>
-                                <div className="mt-3">
-                                    {bond.feeling ? (
-                                        <>
-                                            <FeelingBars feeling={bond.feeling} route={bond.route} />
-                                            {bond.feeling.openHurts.some(h => !h.repairedAt) && (
-                                                <div className="mt-2 text-[11.5px] text-[var(--bond-accent)]">還有沒修好的事：{bond.feeling.openHurts.filter(h => !h.repairedAt).map(h => h.what).join('；')}</div>
-                                            )}
-                                        </>
-                                    ) : (
-                                        <span className="text-[12.5px] text-[var(--bond-muted)] underline underline-offset-4 decoration-[var(--bond-line)]">{space.rightName}對你的親近和信任——還沒開始記</span>
-                                    )}
-                                </div>
-                            </button>
-                        </section>
-                    )}
-
-                    {/* 近來：量表、好感；角色 × 角色雙方怎麼看對方 */}
-                    {(meters.length > 0 || isPair) && (
-                        <section className="bond-panel px-5 py-4">
-                            <PanelLabel>{isPair ? '他們怎麼看對方' : '近來'}</PanelLabel>
-                            {!isPair && (
-                                <div className="mt-1 divide-y bond-hair">
-                                    {meters.map(m => (
-                                        <div key={m.id} className="py-2.5 flex items-baseline justify-between gap-3">
-                                            <div className="text-[13px]">{m.title}</div>
-                                            <div className="text-[12px] text-[var(--bond-ink-2)] text-right">{typeof m.value === 'number' ? m.value : ''}{m.statusNote ? ` · ${m.statusNote}` : ''}{!m.statusNote && m.content ? m.content.slice(0, 40) : ''}</div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                            {isPair && (
-                                <div className="mt-3 space-y-3">
-                                    {pairViews.map(v => (
-                                        <div key={v.from.id} className="text-[13px] leading-relaxed">
-                                            <span className="bond-serif">{v.from.name}</span>
-                                            <span className="text-[var(--bond-muted)]"> 眼中的 {v.to.name}：</span>
-                                            {v.desc || <span className="text-[var(--bond-muted)]">沒寫</span>}
-                                            {typeof contactAffinity(v.from, v.to.id) === 'number' && (
-                                                <span className="ml-1.5 text-[11px] text-[var(--bond-muted)]">（好感 {contactAffinity(v.from, v.to.id)}）</span>
-                                            )}
-                                        </div>
-                                    ))}
-                                    <label className="flex items-center justify-between gap-3 pt-3 border-t bond-hair">
-                                        <span className="text-[12.5px] text-[var(--bond-ink-2)]">他們私下聊了一大段、或存下一章故事時，各自留一篇日記</span>
-                                        <input type="checkbox" className="h-4 w-4 accent-[var(--bond-accent)]" checked={bond.pairAutoDiary !== false} onChange={toggleAutoDiary} />
-                                    </label>
-                                </div>
-                            )}
                         </section>
                     )}
 

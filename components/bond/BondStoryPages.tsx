@@ -8,10 +8,10 @@ import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
 import { BondAvatar, BondHeader, SectionLabel } from './bondUi';
 import { useSpaceTimeline } from './useSpaceTimeline';
-import { runOverview, runStory, summarizeStory } from './storyRun';
+import { runStory, summarizeStory } from './storyRun';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import {
-    chapterLabel, chapterNeighbors, newStoryEntry, nextChapterNo, normalizeWords, overviewStale, storyChapters, STORY_SCENES,
+    chapterLabel, chapterNeighbors, newStoryEntry, nextChapterNo, normalizeWords, storyChapters, STORY_SCENES,
 } from '../../utils/bond/story';
 import { bondEntryById } from '../../utils/bond/entryRegistry';
 import { deleteBondEntries, saveBondEntry } from '../../utils/bond/entries';
@@ -50,32 +50,11 @@ export const PairStoryHome: React.FC<{
     onBackstory?: () => void;
     addToast: Toast;
 }> = ({ space, characters, apiConfig, onOpen, onWrite, onList, onBackstory, addToast }) => {
-    const { items, entries } = useSpaceTimeline(space, characters);
+    const { entries } = useSpaceTimeline(space, characters);
     const empty = useMemo(() => looksEmpty(entries), [entries]);
     const ran = (space.bond.backstoryRuns || []).length > 0;
     const chapters = useMemo(() => storyChapters(entries), [entries]);
     const latest = chapters.at(-1);
-    const overview = space.bond.pairOverview;
-    const stale = overviewStale(overview, entries);
-    const [busy, setBusy] = useState(false);
-    const [text, setText] = useState(overview?.text || '');
-    useEffect(() => { setText(space.bond.pairOverview?.text || ''); }, [space.bond.pairOverview?.text]);
-
-    const refresh = async () => {
-        setBusy(true);
-        try {
-            const out = await runOverview(space, apiConfig, items, entries);
-            const chapter = latest?.story?.chapter || 0;
-            await updateBond(space.id, b => ({ ...b, pairOverview: { text: out, at: Date.now(), chapter }, updatedAt: Date.now() }));
-            setText(out);
-            trackEvent('更新关系概览', {});
-        } catch (e: any) {
-            addToast(e?.message || '這次沒寫出來', 'error');
-        } finally {
-            setBusy(false);
-        }
-    };
-
     return (
         <>
             {onBackstory && empty && !ran && (
@@ -107,23 +86,6 @@ export const PairStoryHome: React.FC<{
                     </button>
                 )}
             </section>
-            {(chapters.length > 0 || text) && (
-                <section>
-                    <SectionLabel right={
-                        <button type="button" disabled={busy} onClick={refresh} className="text-[11.5px] text-[var(--bond-accent)] inline-flex items-center gap-1 disabled:opacity-40">
-                            <ArrowsClockwise size={12} />{busy ? '寫著…' : text ? '更新' : '寫一段'}
-                        </button>
-                    }>故 事 走 到 哪 了</SectionLabel>
-                    {text ? (
-                        <>
-                            <p className="bond-serif text-[13.5px] leading-[1.85] text-[var(--bond-ink-2)] whitespace-pre-wrap">{text}</p>
-                            {stale && <div className="mt-1.5 text-[11px] text-[var(--bond-accent)]">有新章節，可以更新。</div>}
-                        </>
-                    ) : (
-                        <p className="text-[12.5px] text-[var(--bond-muted)]">按「寫一段」，用讀者的口吻寫一段他們的故事走到哪了。</p>
-                    )}
-                </section>
-            )}
             {onBackstory && (!empty || ran) && (
                 <button type="button" onClick={onBackstory} className="w-full flex items-center justify-between rounded-xl border bond-hair px-4 py-3 text-left">
                     <span className="inline-flex items-center gap-2 text-[13px] text-[var(--bond-ink-2)]"><Sparkle size={15} className="text-[var(--bond-accent)]" />補齊他們的過往</span>
