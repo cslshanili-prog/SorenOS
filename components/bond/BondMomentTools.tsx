@@ -9,7 +9,7 @@ import { BondHeader } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { useBackfill, itemHeadline } from './BondMomentsPage';
-import { clearAiFragments, listFragmentDays, startBackfill, stopBackfill, writeFragmentDay, type FragmentDayUnit } from './fragmentRun';
+import { clearAiFragments, estimateFragmentCalls, listFragmentDays, startBackfill, stopBackfill, writeFragmentDay, type FragmentDayUnit } from './fragmentRun';
 import { clearableFragments, fragmentsOfDay, isFragment, tagTone } from '../../utils/bond/fragment';
 import { bondOrBlank } from '../../utils/bond/store';
 import { formatEventDate } from '../../utils/bond/eventDate';
@@ -68,7 +68,9 @@ export const BondMomentToolsPage: React.FC<{
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [space.id]);
 
-    const pending = useMemo(() => (days || []).filter(d => !done[d.dayKey]).length, [days, done]);
+    const pendingDays = useMemo(() => (days || []).filter(d => !done[d.dayKey]), [days, done]);
+    const pending = pendingDays.length;
+    const calls = useMemo(() => estimateFragmentCalls(pendingDays), [pendingDays]);
     const aiCount = clearableFragments(entries).length;
     const [confirmClear, setConfirmClear] = useState(false);
 
@@ -85,7 +87,7 @@ export const BondMomentToolsPage: React.FC<{
                     <p className="mt-2 text-[13px] leading-relaxed text-[var(--bond-ink-2)]">
                         {days === null ? '正在看你們聊過哪些日子…'
                             : !days.length ? (isPair ? '他們還沒怎麼私下聊過。' : '你們還沒怎麼聊過。')
-                                : pending ? `有 ${days.length} 天有對話，還有 ${pending} 天沒寫。從最早那天開始一天一天寫，寫過的不重寫。`
+                                : pending ? `有 ${days.length} 天有對話，還有 ${pending} 天沒寫。從最早那天開始寫，好幾天打成一包一起寫，大約 ${calls} 次請求；寫過的不重寫。`
                                     : `${days.length} 天都寫好了。之後每天會自己寫。`}
                     </p>
                     {job?.running ? (

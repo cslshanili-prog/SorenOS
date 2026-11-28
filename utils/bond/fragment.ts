@@ -85,11 +85,78 @@ export function fragmentTranscript(
     nameOf: (m: Pick<Message, 'role' | 'charId' | 'metadata'>) => string,
     timeOf: (ts: number) => string,
     maxCharsPerLine = 240,
+    /** 編號從幾開始（一次寫好幾天時接續編號） */
+    start = 1,
 ): string {
     return msgs.map((m, i) => {
         const t = messagePlainText(m).replace(/\s+/g, ' ').trim();
-        return `#${i + 1} [${timeOf(m.timestamp)}] ${nameOf(m)}：${t.length > maxCharsPerLine ? `${t.slice(0, maxCharsPerLine)}…` : t}`;
+        return `#${i + start} [${timeOf(m.timestamp)}] ${nameOf(m)}：${t.length > maxCharsPerLine ? `${t.slice(0, maxCharsPerLine)}…` : t}`;
     }).join('\n');
+}
+
+// ─── 一次寫好幾天（2026-11-28 Liora：一鍵補全一天一次 API，角色的上下文每次都重送） ─────────────
+
+/** 一次請求最多帶幾天、對話＋素材最多多少字（角色本身的上下文另算，常常就十萬 token 上下） */
+export const FRAGMENT_BATCH_MAX_DAYS = 10;
+export const FRAGMENT_BATCH_CHAR_BUDGET = 24_000;
+
+/**
+ * 把要寫的日子（舊到新）照順序打包：一包不超過 maxDays 天、字數不超過 budget；
+ * 單獨一天就超過的（solo）自己一包，照一天一段一段寫。
+ */
+export function planFragmentBatches<T extends { chars: number; solo?: boolean }>(days: T[], budget = FRAGMENT_BATCH_CHAR_BUDGET, maxDays = FRAGMENT_BATCH_MAX_DAYS): T[][] {
+    const out: T[][] = [];
+    let cur: T[] = [];
+    let size = 0;
+    const flush = () => { if (cur.length) out.push(cur); cur = []; size = 0; };
+    for (const d of days) {
+        if (d.solo || d.chars > budget) { flush(); out.push([d]); continue; }
+        if (cur.length >= maxDays || size + d.chars > budget) flush();
+        cur.push(d);
+        size += d.chars;
+    }
+    flush();
+    return out;
+}
+
+/** 一次寫好幾天的提示詞：每天一節（日期、對話、素材、這天最多幾則），規則跟一天的一樣 */
+export function buildFragmentBatchPrompt(args: {
+    selfName: string;
+    otherName: string;
+    pair?: boolean;
+    tags: string[];
+    route?: BondRoute;
+    days: Array<{ label: string; transcript: string; materials?: string; max: number }>;
+    already?: string[];
+}): string {
+    const routeHint = ROUTE_HINT[args.route || 'none'];
+    const who = args.pair ? `${args.selfName}和${args.otherName}` : `你和${args.otherName}`;
+    const already = args.already?.length ? `\n已經記下的（不要重複同一件事，也不要寫一樣的心裡話）：\n${args.already.map(a => `- ${a}`).join('\n')}\n` : '';
+    const sections = args.days.map(d => [
+        `=== ${d.label}（這天最多挑 ${d.max} 則）===`,
+        d.transcript.trim() ? d.transcript.trim() : `（這天${args.pair ? '他們' : '你們'}沒有私聊）`,
+        d.materials?.trim() ? d.materials.trim() : '',
+    ].filter(Boolean).join('\n')).join('\n\n');
+    const whoLine = args.pair ? `\n- who：寫心裡話的人，「${args.selfName}」或「${args.otherName}」，選那一刻比較有感觸的那位` : '';
+    const nameRule = args.pair
+        ? '- 提到對方時寫名字，不要只寫「她」「他」'
+        : `- 提到${args.otherName}時寫名字（或你平常怎麼叫${args.otherName}），不要只寫「她」「他」，也不要用「用戶」；以後回頭看才知道說的是誰`;
+    return `下面是${who}這幾天的紀錄${args.pair ? '（用戶不在場）' : ''}，一天一節。對話的編號（#n）、素材的編號（例如 D2-G1）整段都不重複。
+
+${sections}
+${already}
+請一天一天挑出值得記下的時刻，每天不超過那天標的數量（平淡的一天挑 1 個就好；真的什麼都沒有就不挑）。
+每個時刻：
+- n：對話那一則的編號；從素材挑的不寫 n，改寫 ref（素材編號）
+- quote：照抄那一則裡的一句話，不超過 40 字，一個字都不要改；一天、朋友圈、心聲沒有原話，quote 留空
+- tag：從這些裡選一個：${args.tags.join('、')}${whoLine}
+- note：${args.pair ? 'who' : '你'}當下的心裡話，第一人稱，一兩句，不超過 60 字；說感受和在意的點，不要重述對話，也不要把素材原文抄一遍
+${nameRule}
+- 素材只挑跟${args.pair ? '他們兩個的關係' : args.otherName}有關的，或${args.pair ? '其中一位' : '你'}會想說給${args.pair ? '對方' : args.otherName}聽的；純粹自己過日子的不要挑
+- 角度要混：那天有別的素材時，對話引文不要超過一半
+- 每一則的心裡話都要不一樣，不同天也不要寫一樣的話
+${routeHint ? `\n${routeHint}` : ''}
+只輸出 JSON：{"pick":[{"n":3,"quote":"…","tag":"日常",${args.pair ? `"who":"${args.selfName}",` : ''}"note":"…"},{"ref":"D2-L1","quote":"","tag":"日常",${args.pair ? `"who":"${args.otherName}",` : ''}"note":"…"}]}`;
 }
 
 const ROUTE_HINT: Record<BondRoute | 'none', string> = {
