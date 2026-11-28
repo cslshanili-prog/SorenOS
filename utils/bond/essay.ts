@@ -285,6 +285,11 @@ export async function requestEssay(input: {
     apiConfig: APIConfig;
     prompt: string;
     signal?: AbortSignal;
+    /** 預設 2000；拾光一次寫好幾天時給大一點 */
+    maxTokens?: number;
+    /** API 調用記錄上的用途，預設「角色隨筆」 */
+    purpose?: string;
+    timeoutMs?: number;
 }): Promise<string> {
     const { writer, user, pairOther, bond, apiConfig, prompt } = input;
     const api = resolveCharacterChatApi(writer, apiConfig);
@@ -304,9 +309,9 @@ export async function requestEssay(input: {
                 { role: 'user', content: lock ? `${prompt}\n\n${lock}` : prompt },
             ],
             temperature: 0.85,
-            max_tokens: 2000,
+            max_tokens: input.maxTokens ?? 2000,
         }),
         ...(input.signal ? { signal: input.signal } : {}),
-    }, 1, 120_000, { appName: '羈絆', charId: writer.id, charName: writer.name, purpose: '角色隨筆' });
+    }, 1, input.timeoutMs ?? 120_000, { appName: '羈絆', charId: writer.id, charName: writer.name, purpose: input.purpose || '角色隨筆' });
     return extractContent(data);
 }

@@ -14,7 +14,7 @@ import { bondFinalLock } from '../../utils/bond/prompt';
 import { requestEssay } from '../../utils/bond/essay';
 import { messagePlainText } from '../../utils/bond/collect';
 import {
-    buildFragmentPrompt, dayWorthWriting, fragmentsOfDay, fragmentTagsFor, fragmentTranscript, groupByDay, isFragment, isPlaceholderQuote, nearDuplicate, newFragmentEntry,
+    buildFragmentBatchPrompt, buildFragmentPrompt, dayWorthWriting, FRAGMENT_PART_LIMIT, planFragmentBatches, type FragmentPick, fragmentsOfDay, fragmentTagsFor, fragmentTranscript, groupByDay, isFragment, isPlaceholderQuote, nearDuplicate, newFragmentEntry,
     parseFragmentPick, pendingDays, splitParts,
 } from '../../utils/bond/fragment';
 import { formatEventDate } from '../../utils/bond/eventDate';
@@ -244,7 +244,7 @@ async function lifeOf(space: ResolvedSpace, dayKey: string): Promise<Mat[]> {
 /** 一段最多挑幾則：聊得越多可以多挑一點 */
 const maxFor = (n: number) => Math.max(1, Math.min(4, Math.ceil(n / 25)));
 
-async function askPair(space: ResolvedSpace, prompt: string, apiConfig: APIConfig, signal?: AbortSignal): Promise<string> {
+async function askPair(space: ResolvedSpace, prompt: string, apiConfig: APIConfig, signal?: AbortSignal, maxTokens = 1500): Promise<string> {
     const a = space.char; const b = space.other!;
     const api = resolveCharacterChatApi(a, apiConfig);
     if (!api.baseUrl || !api.apiKey) throw new Error('還沒設定 API');
@@ -257,10 +257,10 @@ async function askPair(space: ResolvedSpace, prompt: string, apiConfig: APIConfi
             model: api.model,
             messages: [{ role: 'system', content: system }, { role: 'user', content: lock ? `${prompt}\n\n${lock}` : prompt }],
             temperature: 0.8,
-            max_tokens: 1500,
+            max_tokens: maxTokens,
         }),
         ...(signal ? { signal } : {}),
-    }, 1, 120_000, { appName: '羈絆', charId: a.id, charName: a.name, purpose: '拾光片段' });
+    }, 1, maxTokens > 3000 ? 240_000 : 120_000, { appName: '羈絆', charId: a.id, charName: a.name, purpose: '拾光片段' });
     return extractContent(data);
 }
 
@@ -272,31 +272,98 @@ export interface WriteDayOptions {
     how: '某一天' | '补全' | '自动';
 }
 
-/** 寫一天的片段，回傳新寫的卡。對話照段寫；其他角度的素材跟第一段一起給（沒有對話就單獨寫一次） */
-export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUnit, opts: WriteDayOptions): Promise<BondEntry[]> {
+/** 寫的人、名字、防重複的狀態：一天、好幾天一起寫都用這套 */
+function writeContext(space: ResolvedSpace, dayKeys: string[]) {
     const isPair = space.kind === 'pair';
     const tags = fragmentTagsFor(space.bond.route);
-    const dayLabel = formatEventDate({ precision: 'day', date: day.dayKey });
     const selfName = isPair ? space.char.name : space.rightName;
     const otherName = isPair ? space.other!.name : space.leftName;
     const nameOf = (m: Pick<Message, 'role' | 'charId' | 'metadata'>): string => {
         if (isPair) { const id = pairSpeakerOf(m); return id === space.other?.id ? space.other!.name : id === space.char.id ? space.char.name : '某人'; }
         return m.role === 'user' ? space.leftName : m.role === 'assistant' ? space.rightName : '旁白';
     };
+    const voiceFor = (who: string | undefined, fallback: string): string => {
+        if (!isPair) return space.char.id;
+        if (who === space.other!.name) return space.other!.id;
+        if (who === space.char.name) return space.char.id;
+        return fallback;
+    };
+    // 別的日子已經寫過的：心裡話不要一樣、同一則訊息／同一篇貼文不要再引一次（2026-11-28 Liora：「內容重複率挺高」）
+    const keys = new Set(dayKeys);
+    const others = bondEntriesOf(space.id).filter(e => isFragment(e) && !(e.eventDate.precision === 'day' && keys.has(e.eventDate.date)));
+    const usedSources = new Set(others.flatMap(e => e.sources.map(sourceKey)).filter(Boolean));
+    const recentNotes = [...others].sort((a, b) => (b.fragment?.at ?? 0) - (a.fragment?.at ?? 0)).slice(0, 12).map(e => e.text);
+    const seenNotes = others.map(e => e.text);
+    const written: BondEntry[] = [];
+
+    /** AI 挑的一則 → 卡；重複、引過的回 null */
+    const toCard = (p: FragmentPick<Message>, dayKey: string, part: FragmentPart | undefined, pending: BondEntry[], now: number): BondEntry | null => {
+        if ([...seenNotes, ...written.map(e => e.text), ...pending.map(e => e.text)].some(n => nearDuplicate(n, p.note))) return null;
+        const srcKey = p.material?.source ? sourceKey(p.material.source) : p.msg ? `m:${p.msg.id}` : '';
+        if (srcKey && usedSources.has(srcKey)) return null;
+        if (srcKey) usedSources.add(srcKey);
+        // 引到的只是 [圖片]、[語音] 這種佔位就不當原話
+        const quote = isPlaceholderQuote(p.quote) ? '' : p.quote;
+        if (p.material) {
+            const mat = p.material;
+            const fallback = mat.ownerId || (mat.speakerId && [space.char.id, space.other?.id].includes(mat.speakerId) ? mat.speakerId : space.char.id);
+            return newFragmentEntry({
+                bondId: space.id, dayKey, tag: p.tag, note: p.note,
+                ...(mat.quotable && quote ? { quote: { who: mat.speakerId || mat.speaker || '', text: quote, ...(mat.source && 'messageIds' in mat.source ? { messageId: mat.source.messageIds[0] } : {}) } } : {}),
+                voice: voiceFor(p.who, fallback), time: mat.time, at: mat.at, from: mat.angle,
+                ...(mat.context ? { context: mat.context } : {}),
+                ...(mat.source ? { source: mat.source } : {}), now,
+            });
+        }
+        if (!p.msg || !part) return null;
+        const msg = p.msg;
+        const speaker = isPair ? (pairSpeakerOf(msg) || space.char.id) : msg.role === 'user' ? 'user' : space.char.id;
+        const snippet = messagePlainText(msg).slice(0, 300);
+        const source: BondSource = part.from === 'date' && part.storyId
+            ? { type: 'date', storyId: part.storyId, charId: space.char.id, messageIds: [msg.id], snippet, at: msg.timestamp }
+            : { type: 'message', lineId: part.lineId, messageIds: [msg.id], snippet, at: msg.timestamp };
+        return newFragmentEntry({
+            bondId: space.id, dayKey, tag: p.tag, note: p.note,
+            ...(quote ? { quote: { who: speaker, text: quote, messageId: msg.id } } : {}),
+            voice: voiceFor(p.who, speaker === 'user' ? space.char.id : speaker), time: part.timeOf(msg.timestamp), at: msg.timestamp, from: part.from, source, now,
+        });
+    };
+    return { isPair, tags, selfName, otherName, nameOf, recentNotes, written, toCard };
+}
+
+/** 叫 AI：身份卡 × 角色是角色本人（完整核心上下文）；角色之間是兩人的設定 */
+async function askFragments(space: ResolvedSpace, prompt: string, opts: { apiConfig: APIConfig; signal?: AbortSignal; maxTokens: number }): Promise<string> {
+    return space.kind === 'pair'
+        ? askPair(space, prompt, opts.apiConfig, opts.signal, opts.maxTokens)
+        : requestEssay({
+            writer: space.view!, user: space.user, bond: space.bond, apiConfig: opts.apiConfig, prompt, signal: opts.signal,
+            maxTokens: opts.maxTokens, purpose: '拾光片段', timeoutMs: opts.maxTokens > 3000 ? 240_000 : 120_000,
+        });
+}
+
+const markDaysDone = (spaceId: string, dayKeys: string[]) => updateBond(spaceId, b => {
+    const done = { ...(b.fragmentDays || {}) };
+    for (const k of dayKeys) done[k] = Date.now();
+    return { ...b, fragmentDays: done };
+});
+
+/** 其他角度的素材（列日子時讀好的＋ TA 的一天）編號；extraMax 是這天從素材最多再挑幾則 */
+async function dayMaterials(space: ResolvedSpace, day: FragmentDayUnit, prefix = ''): Promise<{ materials: FragmentMaterial[]; extraMax: number }> {
+    const life = await lifeOf(space, day.dayKey).catch(() => [] as Mat[]);
+    const materials = numberMaterials([...(day.materials || []), ...life]).map(m => (prefix ? { ...m, ref: `${prefix}${m.ref}` } : m));
+    return { materials, extraMax: materials.length ? Math.max(1, Math.min(3, Math.ceil(materials.length / 4))) : 0 };
+}
+
+/** 寫一天的片段，回傳新寫的卡。對話照段寫；其他角度的素材跟第一段一起給（沒有對話就單獨寫一次） */
+export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUnit, opts: WriteDayOptions): Promise<BondEntry[]> {
     if (opts.replace) {
         const old = fragmentsOfDay(bondEntriesOf(space.id), day.dayKey);
         if (old.length) await deleteBondEntries(old.map(e => e.id));
     }
-    // 別的日子已經寫過的：心裡話不要一樣、同一則訊息／同一篇貼文不要再引一次（2026-11-28 Liora：「內容重複率挺高」）
-    const others = bondEntriesOf(space.id).filter(e => isFragment(e) && !(e.eventDate.precision === 'day' && e.eventDate.date === day.dayKey));
-    const usedSources = new Set(others.flatMap(e => e.sources.map(sourceKey)).filter(Boolean));
-    const recentNotes = [...others].sort((a, b) => (b.fragment?.at ?? 0) - (a.fragment?.at ?? 0)).slice(0, 12).map(e => e.text);
-    const seenNotes = others.map(e => e.text);
-    // 其他角度：群聊、私下提起、朋友圈、心聲（列日子時讀好的）＋ TA 的一天（現在讀）
-    const life = await lifeOf(space, day.dayKey).catch(() => [] as Mat[]);
-    const materials = numberMaterials([...(day.materials || []), ...life]);
-    const block = materialsBlock(materials, selfName, otherName, isPair);
-    const extraMax = materials.length ? Math.min(3, Math.ceil(materials.length / 4)) : 0;
+    const ctx = writeContext(space, [day.dayKey]);
+    const dayLabel = formatEventDate({ precision: 'day', date: day.dayKey });
+    const { materials, extraMax } = await dayMaterials(space, day);
+    const block = materialsBlock(materials, ctx.selfName, ctx.otherName, ctx.isPair);
 
     type Round = { part?: FragmentPart; chunk: Message[]; withMaterials: boolean };
     const rounds: Round[] = [];
@@ -305,68 +372,113 @@ export async function writeFragmentDay(space: ResolvedSpace, day: FragmentDayUni
         if (rounds.length) rounds[0].withMaterials = true;
         else rounds.push({ chunk: [], withMaterials: true });
     }
-
-    const voiceFor = (who: string | undefined, fallback: string): string => {
-        if (!isPair) return space.char.id;
-        if (who === space.other!.name) return space.other!.id;
-        if (who === space.char.name) return space.char.id;
-        return fallback;
-    };
-    const written: BondEntry[] = [];
     for (const round of rounds) {
         if (opts.signal?.aborted) throw new DOMException('stopped', 'AbortError');
         const mats = round.withMaterials ? materials : [];
-        const max = (round.chunk.length ? maxFor(round.chunk.length) : 0) + (round.withMaterials ? Math.max(1, extraMax) : 0);
+        const max = (round.chunk.length ? maxFor(round.chunk.length) : 0) + (round.withMaterials ? extraMax : 0);
         const prompt = buildFragmentPrompt({
-            selfName, otherName, pair: isPair, dayLabel, from: round.part?.from || 'chat', tags, route: space.bond.route, max,
-            transcript: round.part ? fragmentTranscript(round.chunk, nameOf, round.part.timeOf) : '',
-            already: [...recentNotes, ...written.map(e => e.text)],
+            selfName: ctx.selfName, otherName: ctx.otherName, pair: ctx.isPair, dayLabel, from: round.part?.from || 'chat', tags: ctx.tags, route: space.bond.route, max,
+            transcript: round.part ? fragmentTranscript(round.chunk, ctx.nameOf, round.part.timeOf) : '',
+            already: [...ctx.recentNotes, ...ctx.written.map(e => e.text)],
             ...(round.withMaterials ? { materials: block } : {}),
         });
-        const raw = isPair
-            ? await askPair(space, prompt, opts.apiConfig, opts.signal)
-            : await requestEssay({ writer: space.view!, user: space.user, bond: space.bond, apiConfig: opts.apiConfig, prompt, signal: opts.signal });
-        const picks = parseFragmentPick(raw, round.chunk, tags, max, mats);
+        const raw = await askFragments(space, prompt, { ...opts, maxTokens: 2000 });
+        const picks = parseFragmentPick(raw, round.chunk, ctx.tags, max, mats);
         const now = Date.now();
         const cards: BondEntry[] = [];
-        for (const p of picks) {
-            // 跟已經寫過的心裡話幾乎一樣、或引的是別天已經引過的那則／那篇，就不留
-            if ([...seenNotes, ...written.map(e => e.text), ...cards.map(e => e.text)].some(n => nearDuplicate(n, p.note))) continue;
-            const srcKey = p.material?.source ? sourceKey(p.material.source) : p.msg ? `m:${p.msg.id}` : '';
-            if (srcKey && usedSources.has(srcKey)) continue;
-            if (srcKey) usedSources.add(srcKey);
-            // 引到的只是 [圖片]、[語音] 這種佔位就不當原話
-            if (isPlaceholderQuote(p.quote)) p.quote = '';
-            if (p.material) {
-                const mat = p.material;
-                const fallback = mat.ownerId || (mat.speakerId && [space.char.id, space.other?.id].includes(mat.speakerId) ? mat.speakerId : space.char.id);
-                cards.push(newFragmentEntry({
-                    bondId: space.id, dayKey: day.dayKey, tag: p.tag, note: p.note,
-                    ...(mat.quotable && p.quote ? { quote: { who: mat.speakerId || mat.speaker || '', text: p.quote, ...(mat.source && 'messageIds' in mat.source ? { messageId: mat.source.messageIds[0] } : {}) } } : {}),
-                    voice: voiceFor(p.who, fallback), time: mat.time, at: mat.at, from: mat.angle,
-                    ...(mat.context ? { context: mat.context } : {}),
-                    ...(mat.source ? { source: mat.source } : {}), now,
-                }));
-                continue;
-            }
-            const msg = p.msg!;
-            const part = round.part!;
-            const speaker = isPair ? (pairSpeakerOf(msg) || space.char.id) : msg.role === 'user' ? 'user' : space.char.id;
-            const snippet = messagePlainText(msg).slice(0, 300);
-            const source: BondSource = part.from === 'date' && part.storyId
-                ? { type: 'date', storyId: part.storyId, charId: space.char.id, messageIds: [msg.id], snippet, at: msg.timestamp }
-                : { type: 'message', lineId: part.lineId, messageIds: [msg.id], snippet, at: msg.timestamp };
-            cards.push(newFragmentEntry({
-                bondId: space.id, dayKey: day.dayKey, tag: p.tag, note: p.note,
-                ...(p.quote ? { quote: { who: speaker, text: p.quote, messageId: msg.id } } : {}),
-                voice: voiceFor(p.who, speaker === 'user' ? space.char.id : speaker), time: part.timeOf(msg.timestamp), at: msg.timestamp, from: part.from, source, now,
-            }));
-        }
-        if (cards.length) written.push(...(await saveBondEntries(cards)));
+        for (const p of picks) { const c = ctx.toCard(p, day.dayKey, round.part, cards, now); if (c) cards.push(c); }
+        if (cards.length) ctx.written.push(...(await saveBondEntries(cards)));
     }
-    await updateBond(space.id, b => ({ ...b, fragmentDays: { ...(b.fragmentDays || {}), [day.dayKey]: Date.now() } }));
-    trackEvent('拾光片段', { 方式: opts.how, 类型: isPair ? '角色之间' : '我和角色', 结果: written.length ? '有' : '无' });
-    return written;
+    await markDaysDone(space.id, [day.dayKey]);
+    trackEvent('拾光片段', { 方式: opts.how, 类型: ctx.isPair ? '角色之间' : '我和角色', 结果: ctx.written.length ? '有' : '无' });
+    return ctx.written;
+}
+
+/** 一天大概多少字（打包用）；一天就超過一段的上限就自己寫 */
+const dayChars = (d: FragmentDayUnit) => d.parts.reduce((s, p) => s + p.messages.reduce((t, m) => t + Math.min(240, messagePlainText(m).length) + 16, 0), 0)
+    + (d.materials || []).reduce((s, m) => s + m.text.length + 24, 0) + 600;
+const daySolo = (d: FragmentDayUnit) => d.parts.reduce((s, p) => s + p.messages.length, 0) > FRAGMENT_PART_LIMIT;
+
+/** 補全這些天大概要叫幾次 API（給工具頁顯示；很長的一天可能多一兩次） */
+export function estimateFragmentCalls(days: FragmentDayUnit[]): number {
+    return planFragmentBatches(days.map(d => ({ chars: dayChars(d), solo: daySolo(d) }))).length;
+}
+
+/**
+ * 好幾天一次寫（一鍵補全、每日總結後自動、角色之間自動）：角色的上下文只送一次，
+ * 一包最多 10 天、對話加素材大約 2.4 萬字以內；一天就很長的照舊自己寫。
+ * onBatch：每寫完一包報一次（那包的天數、寫出幾則）。
+ */
+export async function writeFragmentDays(space: ResolvedSpace, days: FragmentDayUnit[], opts: WriteDayOptions & { onBatch?: (doneDays: string[], written: number) => void }): Promise<BondEntry[]> {
+    const all: BondEntry[] = [];
+    const batches = planFragmentBatches(days.map(d => ({ day: d, chars: dayChars(d), solo: daySolo(d) })));
+    for (const batch of batches) {
+        if (opts.signal?.aborted) throw new DOMException('stopped', 'AbortError');
+        const cur = { ...space, bond: bondOrBlank(space.id) };
+        const cards = batch.length === 1
+            ? await writeFragmentDay(cur, batch[0].day, opts)
+            : await writeFragmentBatch(cur, batch.map(b => b.day), opts);
+        all.push(...cards);
+        opts.onBatch?.(batch.map(b => b.day.dayKey), cards.length);
+    }
+    return all;
+}
+
+async function writeFragmentBatch(space: ResolvedSpace, days: FragmentDayUnit[], opts: WriteDayOptions): Promise<BondEntry[]> {
+    const ctx = writeContext(space, days.map(d => d.dayKey));
+    // 對話整包接續編號；每則記住是哪天、哪一段
+    const msgs: Message[] = [];
+    const where = new Map<number, { dayKey: string; part: FragmentPart }>();
+    const matDay = new Map<string, string>();
+    const allMats: FragmentMaterial[] = [];
+    const maxOf = new Map<string, number>();
+    const sections: Array<{ label: string; transcript: string; materials?: string; max: number }> = [];
+    for (let i = 0; i < days.length; i++) {
+        const day = days[i];
+        const lines: string[] = [];
+        let dayMsgs = 0;
+        for (const part of day.parts) {
+            if (day.parts.length > 1) lines.push(part.from === 'date' ? '（見面）' : '（私聊）');
+            lines.push(fragmentTranscript(part.messages, ctx.nameOf, part.timeOf, 240, msgs.length + 1));
+            for (const m of part.messages) { msgs.push(m); where.set(msgs.length - 1, { dayKey: day.dayKey, part }); }
+            dayMsgs += part.messages.length;
+        }
+        const { materials, extraMax } = await dayMaterials(space, day, `D${i + 1}-`);
+        for (const m of materials) { matDay.set(m.ref, day.dayKey); allMats.push(m); }
+        const max = (dayMsgs ? maxFor(dayMsgs) : 0) + extraMax;
+        maxOf.set(day.dayKey, max);
+        sections.push({
+            label: formatEventDate({ precision: 'day', date: day.dayKey }),
+            transcript: lines.join('\n'),
+            materials: materialsBlock(materials, ctx.selfName, ctx.otherName, ctx.isPair),
+            max,
+        });
+    }
+    const total = [...maxOf.values()].reduce((a, b) => a + b, 0);
+    const prompt = buildFragmentBatchPrompt({
+        selfName: ctx.selfName, otherName: ctx.otherName, pair: ctx.isPair, tags: ctx.tags, route: space.bond.route,
+        days: sections, already: ctx.recentNotes,
+    });
+    // 每則大約 120～200 token，再留餘裕
+    const raw = await askFragments(space, prompt, { ...opts, maxTokens: Math.min(16_000, 1200 + total * 260) });
+    const picks = parseFragmentPick(raw, msgs, ctx.tags, total, allMats);
+    const now = Date.now();
+    const cards: BondEntry[] = [];
+    const count = new Map<string, number>();
+    for (const p of picks) {
+        const loc = p.msg ? where.get(msgs.indexOf(p.msg)) : undefined;
+        const dayKey = p.material ? matDay.get(p.material.ref) : loc?.dayKey;
+        if (!dayKey) continue;
+        if ((count.get(dayKey) || 0) >= (maxOf.get(dayKey) || 0)) continue;
+        const c = ctx.toCard(p, dayKey, loc?.part, cards, now);
+        if (!c) continue;
+        cards.push(c);
+        count.set(dayKey, (count.get(dayKey) || 0) + 1);
+    }
+    if (cards.length) ctx.written.push(...(await saveBondEntries(cards)));
+    await markDaysDone(space.id, days.map(d => d.dayKey));
+    for (const d of days) trackEvent('拾光片段', { 方式: opts.how, 类型: ctx.isPair ? '角色之间' : '我和角色', 结果: count.get(d.dayKey) ? '有' : '无' });
+    return ctx.written;
 }
 
 // ─── 一鍵補全（模組層級的工作） ─────────────────────────────────────────
@@ -409,17 +521,18 @@ export async function startBackfill(space: ResolvedSpace, apiConfig: APIConfig):
         state.total = todo.length;
         emit();
         const byKey = new Map(days.map(d => [d.dayKey, d]));
-        for (const key of todo) {
-            if (ctrl.signal.aborted) { state.stopped = true; break; }
-            state.current = key;
-            emit();
-            // 每天重新解析空間：路線、階段在補的途中可能被改
-            const cur = { ...space, bond: bondOrBlank(space.id) };
-            const cards = await writeFragmentDay(cur, byKey.get(key)!, { apiConfig, signal: ctrl.signal, how: '补全' });
-            state.done += 1;
-            state.written += cards.length;
-            emit();
-        }
+        state.current = todo[0];
+        emit();
+        // 好幾天打成一包、角色的上下文一包只送一次（writeFragmentDays）；每寫完一包更新進度
+        await writeFragmentDays(space, todo.map(k => byKey.get(k)!), {
+            apiConfig, signal: ctrl.signal, how: '补全',
+            onBatch: (doneDays, n) => {
+                state.done += doneDays.length;
+                state.written += n;
+                state.current = todo[state.done];
+                emit();
+            },
+        });
     } catch (e: any) {
         if (e?.name === 'AbortError' && ctrl.signal.aborted) state.stopped = true;
         else state.error = e?.message || '寫到一半出錯了';
@@ -474,9 +587,7 @@ export async function autoFragmentsAfterSummary(input: {
         // 總結那天，加上那天之前幾天還沒寫的（總結有時晚一兩天才跑）
         const memDay = String(memory.date || '').slice(0, 10);
         const recent = days.filter(d => !done[d.dayKey] && d.dayKey <= (memDay || '9999')).slice(-3);
-        let n = 0;
-        for (const d of recent) n += (await writeFragmentDay({ ...space, bond: bondOrBlank(id) }, d, { apiConfig, how: '自动' })).length;
-        return n;
+        return (await writeFragmentDays(space, recent, { apiConfig, how: '自动' })).length;
     } finally {
         autoRunning.delete(id);
     }
@@ -502,9 +613,7 @@ export async function autoFragmentsForPair(input: { a: CharacterProfile; b: Char
     try {
         const days = await listFragmentDays(space);
         const recent = days.filter(d => !done[d.dayKey] && d.dayKey < space.todayKey).slice(-3);
-        let n = 0;
-        for (const d of recent) n += (await writeFragmentDay({ ...space, bond: bondOrBlank(id) }, d, { apiConfig, how: '自动' })).length;
-        return n;
+        return (await writeFragmentDays(space, recent, { apiConfig, how: '自动' })).length;
     } finally {
         autoRunning.delete(id);
     }

@@ -130,3 +130,24 @@ describe('拾光：防重複、稱呼', () => {
         expect(p).toContain('不要寫一樣的心裡話');
     });
 });
+
+import { buildFragmentBatchPrompt, planFragmentBatches } from './fragment';
+
+describe('拾光：好幾天一起寫', () => {
+    it('照順序打包：不超過天數、不超過字數；太長的一天自己一包', () => {
+        const d = (chars: number, solo = false) => ({ chars, solo });
+        const out = planFragmentBatches([d(100), d(100), d(100), d(5000, true), d(100), d(900), d(100)], 1000, 3);
+        expect(out.map(b => b.length)).toEqual([3, 1, 2, 1]);
+        expect(planFragmentBatches(Array.from({ length: 25 }, () => d(10)), 10_000, 10).map(b => b.length)).toEqual([10, 10, 5]);
+    });
+    it('提示詞一天一節、寫上限、沒私聊的天照樣列', () => {
+        const p = buildFragmentBatchPrompt({
+            selfName: 'Sully', otherName: 'Liora', tags: ['日常'],
+            days: [{ label: '11 月 1 日', transcript: '#1 [10:00] Liora：早', max: 2 }, { label: '11 月 2 日', transcript: '', materials: 'D2-G1 [09:00] x', max: 1 }],
+        });
+        expect(p).toContain('=== 11 月 1 日（這天最多挑 2 則）===');
+        expect(p).toContain('（這天你們沒有私聊）');
+        expect(p).toContain('D2-G1');
+        expect(p).toContain('提到Liora時寫名字');
+    });
+});
