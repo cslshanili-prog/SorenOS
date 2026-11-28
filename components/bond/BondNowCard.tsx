@@ -198,7 +198,7 @@ export const BondNowCard: React.FC<{
                             <span className={`text-[11.5px] text-[var(--bond-muted)] ${isPair ? 'tracking-[0.2em]' : ''}`}>{isPair ? '故事走到哪了' : `${space.char.name} 寫的`}</span>
                             {isPair ? (
                                 <button type="button" disabled={refreshing} onClick={() => void refreshOverview()} className="inline-flex items-center gap-1 text-[11.5px] text-[var(--bond-accent)] disabled:opacity-40">
-                                    <ArrowsClockwise size={12} />{refreshing ? '寫著…' : overview ? '更新' : '寫一段'}
+                                    <ArrowsClockwise size={12} className={refreshing ? 'animate-spin' : ''} />{refreshing ? '寫著…' : overview ? '更新' : '寫一段'}
                                 </button>
                             ) : writeBtn('char', !!charText)}
                         </div>

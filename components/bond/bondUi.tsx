@@ -97,7 +97,7 @@ export const BOND_CSS = `
 .bond-dot[data-tone="blush"] { background: #e7c7cf; }
 [data-bond-theme="dark"] .bond-dot[data-tone="cherry"] { background: #f5e9ed; }
 [data-bond-theme="dark"] .bond-dot[data-tone="cranberry"] { background: #d47282; }
-/* iOS Safari 換頁回來重排時，line-clamp 有時照全文留高度（只畫兩行、底下一大片空白）：鎖住最高幾行 */
+/* line-clamp 的元素本身也鎖住最高幾行（外層按鈕被撐高的真正原因是基線對齊，修在 index.html 的 button:has(line-clamp)） */
 .bond-root .line-clamp-1 { max-height: 1lh; }
 .bond-root .line-clamp-2 { max-height: 2lh; }
 .bond-root .line-clamp-3 { max-height: 3lh; }

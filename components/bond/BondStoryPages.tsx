@@ -58,7 +58,7 @@ export const PairStoryHome: React.FC<{
     return (
         <>
             {onBackstory && empty && !ran && (
-                <button type="button" onClick={onBackstory} className="w-full rounded-xl bg-[var(--bond-block-blush)] border border-[var(--bond-rose)] px-4 py-4 text-left">
+                <button type="button" onClick={onBackstory} className="w-full rounded-xl bg-[var(--bond-block-blush)] border border-[var(--bond-accent)] px-4 py-4 text-left">
                     <div className="flex items-center gap-2 bond-serif text-[15px]"><Sparkle size={16} className="text-[var(--bond-accent)]" />讓 AI 補齊他們的過往</div>
                     <div className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--bond-ink-2)]">{space.leftName} 和 {space.rightName} 的空間還空著。照兩人的人設整理出天數、紀念日、里程碑、禮物、共同的物品、信和默契；先給你看，勾了才收。</div>
                 </button>
@@ -87,7 +87,7 @@ export const PairStoryHome: React.FC<{
                 )}
             </section>
             {onBackstory && (!empty || ran) && (
-                <button type="button" onClick={onBackstory} className="w-full flex items-center justify-between rounded-xl border bond-hair px-4 py-3 text-left">
+                <button type="button" onClick={onBackstory} className="w-full flex items-center justify-between rounded-xl border border-[var(--bond-accent)] px-4 py-3 text-left">
                     <span className="inline-flex items-center gap-2 text-[13px] text-[var(--bond-ink-2)]"><Sparkle size={15} className="text-[var(--bond-accent)]" />補齊他們的過往</span>
                     <span className="text-[11px] text-[var(--bond-muted)]">{ran ? `收下過 ${(space.bond.backstoryRuns || []).length} 次` : '照人設補天數、紀念日、禮物…'}</span>
                 </button>
