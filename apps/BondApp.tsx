@@ -59,6 +59,7 @@ import { bondRefFromDiary, bondRefFromEssay, bondRefFromGift, bondRefFromLetter,
 import { characterLaunch } from '../utils/characterLaunch';
 import { DB } from '../utils/db';
 import { BondStoryRetractPage, BondStoryWritebackPage } from '../components/bond/BondStoryWritebackPage';
+import { BondBackstoryPage } from '../components/bond/BondBackstoryPage';
 import {
     PairDiaryPage, PairGiftPage, PairHeartPage, PairLetterPage, PairLetterWritePage, PairPactEditPage, PairPactPage, PairQuestionNewPage, PairQuestionPage, PairTreasurePage,
 } from '../components/bond/BondPairPages';
@@ -113,6 +114,7 @@ type Page =
     | { page: 'story-list'; id: string }
     | { page: 'story-edit'; id: string; entryId: string }
     | { page: 'story-writeback'; id: string; entryId: string }
+    | { page: 'backstory'; id: string }
     // 角色之間的心意、約定、珍藏（plans/bond-batch6.md 第 3 節）
     | { page: 'pair-diary'; id: string; entryId: string }
     | { page: 'pair-question'; id: string; entryId: string }
@@ -337,7 +339,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
         || page.page === 'habit' || page.page === 'habit-edit' || page.page === 'milestone-edit'
         || page.page === 'ledger' || page.page === 'achievements' || page.page === 'review' || page.page === 'feeling' || page.page === 'card' || page.page === 'card-new'
         || page.page === 'gift' || page.page === 'gift-edit' || page.page === 'letter' || page.page === 'letter-write' || page.page === 'special' || page.page === 'capsule' || page.page === 'capsule-seal'
-        || page.page === 'story' || page.page === 'story-write' || page.page === 'story-list' || page.page === 'story-edit' || page.page === 'story-writeback' || page.page === 'story-retract'
+        || page.page === 'story' || page.page === 'story-write' || page.page === 'story-list' || page.page === 'story-edit' || page.page === 'story-writeback' || page.page === 'story-retract' || page.page === 'backstory'
         || page.page === 'pair-diary' || page.page === 'pair-question' || page.page === 'pair-question-new' || page.page === 'pair-pact-edit'
         || page.page === 'pair-gift' || page.page === 'pair-letter' || page.page === 'pair-letter-write') {
         const s = space(page.id);
@@ -676,13 +678,18 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                             <PairStoryHome space={s} characters={chars} apiConfig={apiConfig}
                                 onOpen={entryId => setPage({ page: 'story', id: s.id, entryId })}
                                 onWrite={() => setPage({ page: 'story-write', id: s.id })}
-                                onList={() => setPage({ page: 'story-list', id: s.id })} addToast={addToast} />
+                                onList={() => setPage({ page: 'story-list', id: s.id })}
+                                onBackstory={() => setPage({ page: 'backstory', id: s.id })} addToast={addToast} />
                         ) : undefined}
                         addToast={addToast} />
                 )}
                 {page.page === 'story-write' && s.kind === 'pair' && (
                     <BondStoryComposePage space={s} characters={chars} apiConfig={apiConfig} onBack={toSpace}
                         onSaved={entryId => setPage({ page: 'story-writeback', id: s.id, entryId })} addToast={addToast} />
+                )}
+                {page.page === 'backstory' && s.kind === 'pair' && (
+                    <BondBackstoryPage space={s} characters={chars} apiConfig={apiConfig} onBack={toSpace}
+                        onChanged={() => { loadCalendarEvents().then(setEvents).catch(() => undefined); }} addToast={addToast} />
                 )}
                 {page.page === 'story-writeback' && s.kind === 'pair' && (
                     <BondStoryWritebackPage space={s} characters={chars} entryId={page.entryId} apiConfig={apiConfig} updateCharacter={updateCharacter}
@@ -714,7 +721,8 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                         sub={page.treasure === 'letter' ? 'letter' : 'gift'} onSub={t => (t === 'letter' ? toLetters() : toGifts())}
                         onOpenGift={entryId => setPage({ page: 'pair-gift', id: s.id, entryId })}
                         onOpenLetter={entryId => setPage({ page: 'pair-letter', id: s.id, entryId })}
-                        onWriteLetter={from => setPage({ page: 'pair-letter-write', id: s.id, from })} />
+                        onWriteLetter={from => setPage({ page: 'pair-letter-write', id: s.id, from })}
+                        onAddGift={() => setPage({ page: 'pair-gift', id: s.id, entryId: '' })} />
                 )}
                 {s.kind === 'pair' && page.page === 'pair-gift' && <PairGiftPage space={s} entryId={page.entryId} onBack={toGifts} addToast={addToast} />}
                 {s.kind === 'pair' && page.page === 'pair-letter-write' && (

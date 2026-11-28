@@ -213,6 +213,10 @@ function pairEntryLines(input: BondPromptInput, pair: NonNullable<BondPromptInpu
     if (gifts.length || letters.length) {
         lines.push(`你們之間的禮物與信：`);
         for (const g of gifts) {
+            if (g.gift!.shared) {
+                lines.push(`  - 你們共同的：${clip(oneLine(g.title || g.text), 40)}${g.title && oneLine(g.text) ? `（${clip(oneLine(g.text), 60)}）` : ''}`);
+                continue;
+            }
             const fromSelf = (g.gift!.dir === 'out') === pair.isA;
             lines.push(`  - ${fromSelf ? `你送${otherName}` : `${otherName}送你`}：${clip(oneLine(g.title || g.text), 40)}${g.gift!.occasion ? `（${oneLine(g.gift!.occasion)}）` : ''}`);
         }

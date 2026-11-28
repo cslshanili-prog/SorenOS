@@ -55,6 +55,8 @@ export const BOND_CSS = `
   color-scheme: dark;
 }
 .bond-serif { font-family: 'Noto Serif TC', 'Songti TC', 'Shippori Mincho', 'PMingLiU', serif; }
+/* 首字放大（「他們現在」的概覽） */
+.bond-dropcap::first-letter { float: left; font-size: 2.6em; line-height: 1; margin: 0.06em 0.12em 0 0; color: var(--bond-accent); font-family: 'Noto Serif TC', 'Songti TC', 'Shippori Mincho', 'PMingLiU', serif; font-weight: 600; }
 .bond-hair { border-color: var(--bond-line); }
 .bond-note { font-size: 10.5px; letter-spacing: 0.18em; color: var(--bond-muted); }
 .bond-eyebrow { font-size: 11px; letter-spacing: 0.3em; color: var(--bond-ink-2); }

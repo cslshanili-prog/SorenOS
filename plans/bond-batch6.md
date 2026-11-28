@@ -191,3 +191,5 @@ pairStoryPrefs?: { words?: [number, number]; style?: string; pov?: string };
 2. **6b 回寫**：抽取清單（片刻、里程碑、願望約定默契、禮物、信、日記、記憶）、你勾了才寫、衍生登記、話題盒＋記憶宮殿、承認卡（故事來源）。
 3. **6c 各區分頁與小按鈕**：角色之間的心意（日記、問答）、約定、珍藏；小按鈕（日記、問答、寫信回信、願望、補里程碑）；私聊滿 100 則自動日記。
 4. **6d 收尾**：刪改一章的撤回與重新整理、提示詞（他們私聊、各自跟你聊）、埋點、Sore 知識、AGENTS／bond.md／todo、驗證（tsc／vitest／Playwright）、PR 到 dev。
+
+> 2026-11-28 補：首頁的「故事走到哪了」搬進可收起的「他們現在」卡（`components/bond/BondNowCard.tsx`）；另外加了「讓 AI 補齊他們的過往」（[`bond-backstory.md`](./bond-backstory.md)），禮物可以自己記一件，也多了「共同的物品」（`gift.shared`）。

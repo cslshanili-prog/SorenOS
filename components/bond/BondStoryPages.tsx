@@ -8,16 +8,17 @@ import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
 import { BondAvatar, BondHeader, SectionLabel } from './bondUi';
 import { useSpaceTimeline } from './useSpaceTimeline';
-import { runOverview, runStory, summarizeStory } from './storyRun';
+import { runStory, summarizeStory } from './storyRun';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import {
-    chapterLabel, chapterNeighbors, newStoryEntry, nextChapterNo, normalizeWords, overviewStale, storyChapters, STORY_SCENES,
+    chapterLabel, chapterNeighbors, newStoryEntry, nextChapterNo, normalizeWords, storyChapters, STORY_SCENES,
 } from '../../utils/bond/story';
 import { bondEntryById } from '../../utils/bond/entryRegistry';
 import { deleteBondEntries, saveBondEntry } from '../../utils/bond/entries';
 import { updateBond } from '../../utils/bond/store';
 import { formatEventDate } from '../../utils/bond/eventDate';
 import { trackEvent } from '../../utils/analytics';
+import { looksEmpty } from '../../utils/bond/backstory';
 
 type Toast = (m: string, t?: 'success' | 'error' | 'info') => void;
 
@@ -45,34 +46,23 @@ export const PairStoryHome: React.FC<{
     onOpen: (entryId: string) => void;
     onWrite: () => void;
     onList: () => void;
+    /** 讓 AI 補齊他們的過往（plans/bond-backstory.md） */
+    onBackstory?: () => void;
     addToast: Toast;
-}> = ({ space, characters, apiConfig, onOpen, onWrite, onList, addToast }) => {
-    const { items, entries } = useSpaceTimeline(space, characters);
+}> = ({ space, characters, apiConfig, onOpen, onWrite, onList, onBackstory, addToast }) => {
+    const { entries } = useSpaceTimeline(space, characters);
+    const empty = useMemo(() => looksEmpty(entries), [entries]);
+    const ran = (space.bond.backstoryRuns || []).length > 0;
     const chapters = useMemo(() => storyChapters(entries), [entries]);
     const latest = chapters.at(-1);
-    const overview = space.bond.pairOverview;
-    const stale = overviewStale(overview, entries);
-    const [busy, setBusy] = useState(false);
-    const [text, setText] = useState(overview?.text || '');
-    useEffect(() => { setText(space.bond.pairOverview?.text || ''); }, [space.bond.pairOverview?.text]);
-
-    const refresh = async () => {
-        setBusy(true);
-        try {
-            const out = await runOverview(space, apiConfig, items, entries);
-            const chapter = latest?.story?.chapter || 0;
-            await updateBond(space.id, b => ({ ...b, pairOverview: { text: out, at: Date.now(), chapter }, updatedAt: Date.now() }));
-            setText(out);
-            trackEvent('更新关系概览', {});
-        } catch (e: any) {
-            addToast(e?.message || '這次沒寫出來', 'error');
-        } finally {
-            setBusy(false);
-        }
-    };
-
     return (
         <>
+            {onBackstory && empty && !ran && (
+                <button type="button" onClick={onBackstory} className="w-full rounded-xl bg-[var(--bond-block-blush)] border border-[var(--bond-rose)] px-4 py-4 text-left">
+                    <div className="flex items-center gap-2 bond-serif text-[15px]"><Sparkle size={16} className="text-[var(--bond-accent)]" />讓 AI 補齊他們的過往</div>
+                    <div className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--bond-ink-2)]">{space.leftName} 和 {space.rightName} 的空間還空著。照兩人的人設整理出天數、紀念日、里程碑、禮物、共同的物品、信和默契；先給你看，勾了才收。</div>
+                </button>
+            )}
             <section>
                 <SectionLabel right={chapters.length > 0 ? <button type="button" className="text-[11.5px] text-[var(--bond-accent)]" onClick={onList}>全部章節（{chapters.length}）</button> : undefined}>
                     他 們 的 故 事
@@ -96,22 +86,11 @@ export const PairStoryHome: React.FC<{
                     </button>
                 )}
             </section>
-            {(chapters.length > 0 || text) && (
-                <section>
-                    <SectionLabel right={
-                        <button type="button" disabled={busy} onClick={refresh} className="text-[11.5px] text-[var(--bond-accent)] inline-flex items-center gap-1 disabled:opacity-40">
-                            <ArrowsClockwise size={12} />{busy ? '寫著…' : text ? '更新' : '寫一段'}
-                        </button>
-                    }>故 事 走 到 哪 了</SectionLabel>
-                    {text ? (
-                        <>
-                            <p className="bond-serif text-[13.5px] leading-[1.85] text-[var(--bond-ink-2)] whitespace-pre-wrap">{text}</p>
-                            {stale && <div className="mt-1.5 text-[11px] text-[var(--bond-accent)]">有新章節，可以更新。</div>}
-                        </>
-                    ) : (
-                        <p className="text-[12.5px] text-[var(--bond-muted)]">按「寫一段」，用讀者的口吻寫一段他們的故事走到哪了。</p>
-                    )}
-                </section>
+            {onBackstory && (!empty || ran) && (
+                <button type="button" onClick={onBackstory} className="w-full flex items-center justify-between rounded-xl border bond-hair px-4 py-3 text-left">
+                    <span className="inline-flex items-center gap-2 text-[13px] text-[var(--bond-ink-2)]"><Sparkle size={15} className="text-[var(--bond-accent)]" />補齊他們的過往</span>
+                    <span className="text-[11px] text-[var(--bond-muted)]">{ran ? `收下過 ${(space.bond.backstoryRuns || []).length} 次` : '照人設補天數、紀念日、禮物…'}</span>
+                </button>
             )}
         </>
     );

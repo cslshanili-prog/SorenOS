@@ -4,7 +4,7 @@
  * 沒有等級積點、親近信任、心靈角落、留給以後；信沒有慢寄（寄出就到）。小按鈕跑在 pairRun.ts。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowsClockwise, Envelope as EnvelopeIcon, Feather, Gift, NotePencil, Plus, Sparkle } from '@phosphor-icons/react';
+import { ArrowsClockwise, Envelope as EnvelopeIcon, Feather, Gift, Key, NotePencil, Plus, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
 import { BondHeader, SectionLabel } from './bondUi';
@@ -17,7 +17,8 @@ import { bondEntryById } from '../../utils/bond/entryRegistry';
 import { deleteBondEntries, saveBondEntry } from '../../utils/bond/entries';
 import { formatEventDate } from '../../utils/bond/eventDate';
 import { HABIT_STATE_LABEL, PROMISE_STATE_LABEL, milestoneLabel, repeatLabel } from '../../utils/bond/pact';
-import { giftWrapFor } from '../../utils/bond/gift';
+import { giftWrapFor, newGift } from '../../utils/bond/gift';
+import { backstoryEventDate } from '../../utils/bond/backstory';
 import { letterRoot, waxFor } from '../../utils/bond/letter';
 import { lastRound, startNewRound } from '../../utils/bond/question';
 import { pairAnswerOf } from '../../utils/bond/pairPrompt';
@@ -473,9 +474,13 @@ export const PairTreasurePage: React.FC<{
     onOpenGift: (id: string) => void;
     onOpenLetter: (id: string) => void;
     onWriteLetter: (from: StorySide) => void;
-}> = ({ space, header, tabBar, sub, onSub, onOpenGift, onOpenLetter, onWriteLetter }) => {
+    /** 自己記一件（送的禮物或共同的物品） */
+    onAddGift: () => void;
+}> = ({ space, header, tabBar, sub, onSub, onOpenGift, onOpenLetter, onWriteLetter, onAddGift }) => {
     const entries = useBondEntries(space.id);
-    const gifts = entries.filter(e => e.kind === 'gift' && e.gift && e.status === 'published').sort((x, y) => y.writtenAt - x.writtenAt);
+    const allGifts = entries.filter(e => e.kind === 'gift' && e.gift && e.status === 'published').sort((x, y) => y.writtenAt - x.writtenAt);
+    const gifts = allGifts.filter(e => !e.gift!.shared);
+    const shared = allGifts.filter(e => e.gift!.shared);
     const letters = entries.filter(e => e.kind === 'letter' && e.letter && e.status === 'published').sort((x, y) => (y.letter!.sentAt || y.writtenAt) - (x.letter!.sentAt || x.writtenAt));
     const giver = (e: BondEntry) => (e.gift!.dir === 'out' ? space.char : space.other!);
     const receiver = (e: BondEntry) => (e.gift!.dir === 'out' ? space.other! : space.char);
@@ -490,8 +495,13 @@ export const PairTreasurePage: React.FC<{
                 </div>
                 {sub === 'gift' ? (
                     <div className="px-5 py-4">
-                        <p className="text-[11px] leading-relaxed text-[var(--bond-muted)]">他們之間送過的東西（從故事裡記下來的）。</p>
-                        {gifts.length === 0 ? <div className="mt-10 text-center text-[13px] text-[var(--bond-muted)]">還沒有禮物。</div> : (
+                        <div className="flex items-start justify-between gap-3">
+                            <p className="text-[11px] leading-relaxed text-[var(--bond-muted)]">他們之間送過的東西，和兩人共同的物品（故事裡記下來的、補齊過往的、你自己記的）。</p>
+                            <button type="button" className="bond-btn shrink-0 !py-1 !text-[12px]" onClick={onAddGift}><Plus size={13} />記一件</button>
+                        </div>
+                        {allGifts.length === 0 && <div className="mt-10 text-center text-[13px] text-[var(--bond-muted)]">還沒有禮物。</div>}
+                        {gifts.length > 0 && <div className="mt-5"><SectionLabel>互 送 的</SectionLabel></div>}
+                        {gifts.length === 0 ? null : (
                             <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-5">
                                 {gifts.map(e => {
                                     const look = giftWrapFor(e.id);
@@ -503,6 +513,23 @@ export const PairTreasurePage: React.FC<{
                                         </button>
                                     );
                                 })}
+                            </div>
+                        )}
+                        {shared.length > 0 && (
+                            <div className="mt-7">
+                                <SectionLabel>共 同 的 物 品</SectionLabel>
+                                <div className="bond-panel px-4 divide-y bond-hair">
+                                    {shared.map(e => (
+                                        <button key={e.id} type="button" className="w-full text-left py-3.5 flex items-center gap-3" onClick={() => onOpenGift(e.id)}>
+                                            <Key size={19} className="shrink-0 text-[var(--bond-accent)]" />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block bond-serif text-[13.5px] line-clamp-1">{e.title || e.text}</span>
+                                                {e.title && e.text && <span className="block mt-0.5 text-[11.5px] text-[var(--bond-ink-2)] line-clamp-1">{e.text}</span>}
+                                            </span>
+                                            <span className="shrink-0 text-[10.5px] text-[var(--bond-muted)]">{formatEventDate(e.eventDate)}</span>
+                                        </button>
+                                    ))}
+                                </div>
                             </div>
                         )}
                     </div>
@@ -539,40 +566,75 @@ export const PairTreasurePage: React.FC<{
     );
 };
 
-/** 一件禮物：改名稱、場合、一句話；刪 */
+/** 一件禮物（或共同的物品）：改名稱、場合、日期、一句話；刪。entryId 空著＝自己記一件 */
 export const PairGiftPage: React.FC<{ space: ResolvedSpace; entryId: string; onBack: () => void; addToast: Toast }> = ({ space, entryId, onBack, addToast }) => {
-    const entry = bondEntryById(entryId);
-    const [title, setTitle] = useState(entry?.title || '');
-    const [occasion, setOccasion] = useState(entry?.gift?.occasion || '');
-    const [text, setText] = useState(entry?.text || '');
+    const existing = entryId ? bondEntryById(entryId) : undefined;
+    const [who, setWho] = useState<'a' | 'b' | 'shared'>(existing?.gift?.shared ? 'shared' : existing?.gift?.dir === 'in' ? 'b' : 'a');
+    const [title, setTitle] = useState(existing?.title || '');
+    const [occasion, setOccasion] = useState(existing?.gift?.occasion || '');
+    const [date, setDate] = useState(existing && (existing.eventDate.precision === 'day' || existing.eventDate.precision === 'month') ? existing.eventDate.date : '');
+    const [text, setText] = useState(existing?.text || '');
     const [open, setOpen] = useState(false);
     useEffect(() => { const t = window.setTimeout(() => setOpen(true), 350); return () => window.clearTimeout(t); }, []);
-    if (!entry?.gift || !space.other) return <Gone title="禮物" onBack={onBack} />;
-    const look = giftWrapFor(entry.id);
-    const giver = entry.gift.dir === 'out' ? space.char : space.other;
-    const receiver = entry.gift.dir === 'out' ? space.other : space.char;
+    if ((entryId && !existing?.gift) || !space.other) return <Gone title="禮物" onBack={onBack} />;
+    const look = giftWrapFor(existing?.id || 'new');
+    const isShared = who === 'shared';
+    const giver = who === 'a' ? space.char : space.other;
+    const receiver = who === 'a' ? space.other : space.char;
+    const dateOk = !date.trim() || /^\d{4}-\d{2}(-\d{2})?$/.test(date.trim());
     const save = async () => {
-        const next = withEditedText({ ...entry, title: title.trim() || undefined, gift: { ...entry.gift!, occasion: occasion.trim() || undefined } }, text);
-        await saveBondEntry({ ...next, updatedAt: Date.now() });
-        addToast('改好了', 'success');
+        const now = Date.now();
+        const eventDate = backstoryEventDate(date.trim());
+        const base = existing || newGift({ bondId: space.id, dir: 'out', state: 'given', text: '', now });
+        const gift = { ...base.gift!, dir: (who === 'b' ? 'in' : 'out') as 'in' | 'out', occasion: occasion.trim() || undefined };
+        if (isShared) gift.shared = true; else delete gift.shared;
+        if (eventDate.precision === 'day') gift.givenAt = new Date(`${eventDate.date}T12:00:00`).getTime();
+        const next = existing
+            ? withEditedText({ ...base, title: title.trim() || undefined, eventDate, gift }, text)
+            : { ...base, title: title.trim() || undefined, text: text.trim(), eventDate, gift };
+        await saveBondEntry({ ...next, updatedAt: now });
+        addToast(existing ? '改好了' : '記下了', 'success');
         onBack();
     };
+    const pick = (v: 'a' | 'b' | 'shared', label: string) => (
+        <button type="button" className="bond-chip" aria-pressed={who === v} onClick={() => setWho(v)}>{label}</button>
+    );
     return (
         <div className="absolute inset-0 flex flex-col bond-root">
-            <BondHeader title="禮物" onBack={onBack} />
+            <BondHeader title={isShared ? '共同的物品' : '禮物'} onBack={onBack} />
             <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-5 space-y-5">
                 <div className="flex flex-col items-center">
-                    <GiftBox wrap={look.wrap} ribbon={look.ribbon} size={170} open={open}>
-                        <span className="bond-serif text-[14px] px-2 text-center">{entry.title || entry.text}</span>
-                    </GiftBox>
-                    <div className="mt-2 text-[12px] text-[var(--bond-muted)]">{giver.name} 送給 {receiver.name}{entry.sources.some(s => s.type === 'story') ? '・故事裡' : ''}</div>
+                    {isShared ? (
+                        <div className="h-[120px] w-[120px] rounded-full bg-[var(--bond-block-blush)] grid place-items-center text-[var(--bond-accent)]"><Key size={46} weight="light" /></div>
+                    ) : (
+                        <GiftBox wrap={look.wrap} ribbon={look.ribbon} size={170} open={open}>
+                            <span className="bond-serif text-[14px] px-2 text-center">{title || text}</span>
+                        </GiftBox>
+                    )}
+                    <div className="mt-2 text-[12px] text-[var(--bond-muted)]">
+                        {isShared ? `${space.char.name} 和 ${space.other.name} 共同的` : `${giver.name} 送給 ${receiver.name}`}
+                        {existing?.sources.some(s => s.type === 'story') ? '・故事裡' : existing?.sources.some(s => s.type === 'backstory') ? '・補齊過往' : ''}
+                    </div>
                 </div>
-                <section><SectionLabel>是 什 麼</SectionLabel><input className="bond-input bond-serif" value={title} maxLength={40} onChange={e => setTitle(e.target.value)} /></section>
-                <section><SectionLabel>場 合</SectionLabel><input className="bond-input" value={occasion} maxLength={40} placeholder="可以空著" onChange={e => setOccasion(e.target.value)} /></section>
-                <section><SectionLabel>那 時 候</SectionLabel><textarea className="bond-input bond-serif min-h-[90px] leading-relaxed" value={text} onChange={e => setText(e.target.value)} /></section>
-                <DeleteRow label="刪掉這件禮物" warn="刪掉？他們之後就不記得。" onDelete={async () => { await deleteBondEntries([entry.id]); onBack(); }} />
+                <section>
+                    <SectionLabel>是 誰 的</SectionLabel>
+                    <div className="flex flex-wrap gap-2">
+                        {pick('a', `${space.char.name} 送 ${space.other.name}`)}
+                        {pick('b', `${space.other.name} 送 ${space.char.name}`)}
+                        {pick('shared', '共同的物品')}
+                    </div>
+                </section>
+                <section><SectionLabel>是 什 麼</SectionLabel><input className="bond-input bond-serif" value={title} maxLength={40} placeholder={isShared ? '例如：一起養的貓、那把備用鑰匙' : '例如：一條圍巾'} onChange={e => setTitle(e.target.value)} /></section>
+                {!isShared && <section><SectionLabel>場 合</SectionLabel><input className="bond-input" value={occasion} maxLength={40} placeholder="可以空著" onChange={e => setOccasion(e.target.value)} /></section>}
+                <section>
+                    <SectionLabel>什 麼 時 候</SectionLabel>
+                    <input className="bond-input tabular-nums" value={date} placeholder="YYYY-MM-DD 或 YYYY-MM（可以空著）" onChange={e => setDate(e.target.value)} />
+                    {!dateOk && <div className="mt-1 text-[11px] text-[var(--bond-accent)]">日期寫成 2019-04-12 或 2019-04</div>}
+                </section>
+                <section><SectionLabel>{isShared ? '關 於 它' : '那 時 候'}</SectionLabel><textarea className="bond-input bond-serif min-h-[90px] leading-relaxed" value={text} onChange={e => setText(e.target.value)} /></section>
+                {existing && <DeleteRow label={isShared ? '刪掉這件物品' : '刪掉這件禮物'} warn="刪掉？他們之後就不記得。" onDelete={async () => { await deleteBondEntries([existing.id]); onBack(); }} />}
             </div>
-            <Footer><button type="button" className="bond-btn bond-btn-primary w-full" disabled={!title.trim() && !text.trim()} onClick={() => void save()}>存</button></Footer>
+            <Footer><button type="button" className="bond-btn bond-btn-primary w-full" disabled={(!title.trim() && !text.trim()) || !dateOk} onClick={() => void save()}>存</button></Footer>
         </div>
     );
 };
