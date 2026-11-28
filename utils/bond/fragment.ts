@@ -133,7 +133,7 @@ export function buildFragmentPrompt(args: {
     materials?: string;
 }): string {
     const where = args.from === 'date' ? '見面' : args.pair ? '私下聊天' : '聊天';
-    const already = args.already?.length ? `\n這天已經記下的（不要重複同一件事）：\n${args.already.map(a => `- ${a}`).join('\n')}\n` : '';
+    const already = args.already?.length ? `\n已經記下的（不要重複同一件事，也不要寫一樣的心裡話）：\n${args.already.map(a => `- ${a}`).join('\n')}\n` : '';
     const routeHint = ROUTE_HINT[args.route || 'none'];
     const hasDialogue = !!args.transcript.trim();
     const mats = args.materials?.trim() ? `\n${args.materials.trim()}\n` : '';
@@ -153,7 +153,8 @@ ${nLine('')}
 ${quoteLine}
 - tag：從這些裡選一個：${args.tags.join('、')}
 - who：寫心裡話的人，「${args.selfName}」或「${args.otherName}」，選那一刻比較有感觸的那位
-- note：who 當下的心裡話，第一人稱，一兩句，不超過 60 字；說感受，不要重述對話${angles}
+- note：who 當下的心裡話，第一人稱，一兩句，不超過 60 字；說感受，不要重述對話，也不要把素材原文抄一遍
+- 提到對方時寫名字，不要只寫「她」「他」；每一則的心裡話要不一樣，不要跟已經記下的重複${angles}
 ${routeHint ? `\n${routeHint}` : ''}
 只輸出 JSON：{"pick":[{${hasDialogue ? '"n":3' : '"ref":"G1"'},"quote":"…","tag":"日常","who":"${args.selfName}","note":"…"}${mats && hasDialogue ? ',{"ref":"L1","quote":"","tag":"日常","who":"' + args.otherName + '","note":"…"}' : ''}]}`;
     }
@@ -166,7 +167,9 @@ ${routeHint ? `\n${routeHint}` : ''}
 ${nLine(`（${args.otherName}說的、你說的都可以）`)}
 ${quoteLine}
 - tag：從這些裡選一個：${args.tags.join('、')}
-- note：你當下的心裡話，第一人稱，一兩句，不超過 60 字；說你的感受和在意的點，不要重述對話，也不要用「用戶」稱呼${args.otherName}${angles}
+- note：你當下的心裡話，第一人稱，一兩句，不超過 60 字；說你的感受和在意的點，不要重述對話，也不要把素材原文抄一遍
+- 提到${args.otherName}時寫名字（或你平常怎麼叫${args.otherName}），不要只寫「她」「他」，也不要用「用戶」；以後回頭看才知道說的是誰
+- 每一則的心裡話要不一樣，不要跟已經記下的重複${angles}
 ${routeHint ? `\n${routeHint}` : ''}
 只輸出 JSON：{"pick":[{${hasDialogue ? '"n":3' : '"ref":"G1"'},"quote":"…","tag":"日常","note":"…"}${mats && hasDialogue ? ',{"ref":"L1","quote":"","tag":"日常","note":"…"}' : ''}]}`;
 }
@@ -197,6 +200,24 @@ export function cleanNote(raw: unknown): string {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 160);
+}
+
+/** 只是個佔位（[圖片]、[語音]、[貼圖]…）不算原話 */
+export const isPlaceholderQuote = (q: string): boolean => !q.trim() || /^[\[［【(（][^\]］】)）]{1,8}[\]］】)）]$/.test(q.trim());
+
+const norm = (s: string) => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '');
+const bigrams = (s: string) => { const out = new Set<string>(); for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2)); return out; };
+
+/** 兩段心裡話幾乎一樣（一字不差、一段包住另一段、或字組重疊八成以上） */
+export function nearDuplicate(a: string, b: string): boolean {
+    const x = norm(a); const y = norm(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    if (Math.min(x.length, y.length) >= 12 && (x.includes(y) || y.includes(x))) return true;
+    const bx = bigrams(x); const by = bigrams(y);
+    if (bx.size < 4 || by.size < 4) return false;
+    let hit = 0; for (const g of bx) if (by.has(g)) hit++;
+    return (2 * hit) / (bx.size + by.size) >= 0.8;
 }
 
 /** 原話一定要真的在那則訊息裡；對不上就取那則的開頭 */

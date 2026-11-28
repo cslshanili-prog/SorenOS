@@ -98,3 +98,35 @@ describe('拾光多角度：提示詞、解析、卡', () => {
         expect(e.fragment!.quote).toBeUndefined();
     });
 });
+
+import { isPlaceholderQuote, nearDuplicate } from './fragment';
+import { dedupePosts, flowSlotTime } from './fragmentSources';
+
+describe('拾光：防重複、稱呼', () => {
+    it('心裡話幾乎一樣就算重複；不一樣的不算', () => {
+        const a = '她總算肯發張吃飯的照片了，雖然頭髮亂成一團，但至少人活著、熱湯也喝了。這就夠了。';
+        expect(nearDuplicate(a, a)).toBe(true);
+        expect(nearDuplicate(a, `${a.slice(0, -5)}就好了。`)).toBe(true);
+        expect(nearDuplicate(a, '暗房裡洗那隻虎斑貓的底片，好消息第一個想講給她聽。')).toBe(false);
+    });
+    it('[圖片]、[語音] 不算原話', () => {
+        expect(isPlaceholderQuote('[圖片]')).toBe(true);
+        expect(isPlaceholderQuote('［語音］')).toBe(true);
+        expect(isPlaceholderQuote('今天其實有點想你')).toBe(false);
+    });
+    it('同一個人發了一樣內容的貼文只留最早那篇', () => {
+        const post = (id: string, content: string, createdAt: number, who = 'c1') => ({ id, author: { kind: 'character', id: who, name: 'x' }, content, images: [], likes: [], comments: [], createdAt }) as any;
+        const kept = dedupePosts([post('b', '終於清完積壓的日誌！', 20), post('a', '終於清完積壓的日誌', 10), post('c', '終於清完積壓的日誌', 30, 'c2'), post('d', '萬聖節', 40)]);
+        expect(kept.map(p => p.id).sort()).toEqual(['a', 'c', 'd']);
+    });
+    it('意識流的 key 是字也能排、能顯示', () => {
+        expect(flowSlotTime('morning')).toMatchObject({ hhmm: '09:00', label: '早上' });
+        expect(flowSlotTime('8:05')).toMatchObject({ hhmm: '08:05', label: '08:05' });
+        expect(flowSlotTime('night').sortKey > flowSlotTime('morning').sortKey).toBe(true);
+    });
+    it('提示詞要求提到對方寫名字、心裡話不要重複', () => {
+        const p = buildFragmentPrompt({ selfName: 'Sully', otherName: 'Liora', dayLabel: 'd', from: 'chat', transcript: '#1 x', tags: ['日常'], max: 2, already: ['舊的'] });
+        expect(p).toContain('提到Liora時寫名字');
+        expect(p).toContain('不要寫一樣的心裡話');
+    });
+});
