@@ -6281,6 +6281,22 @@ export interface BondOurNow {
     other?: { text: string; at: number };
 }
 
+/** 「讓 AI 補齊他們的過往」收下過的一次（plans/bond-backstory.md）；撤回用 */
+export interface BondBackstoryRun {
+    id: string;
+    at: number;
+    /** 寫進行事曆的紀念日 id */
+    calendarIds: string[];
+    /** 收下前的天數設定（撤回時還原；收下後你又改過就不動） */
+    prevDays?: BondDays;
+    /** 收下時寫的天數設定 */
+    setDays?: BondDays;
+    prevOverview?: BondRecord['pairOverview'];
+    setOverviewAt?: number;
+    /** 收下了幾項（給清單、埋點） */
+    count: number;
+}
+
 export interface BondRecord {
     /** 身份卡 × 角色：charId::personaKey（utils/bond/model.ts 的 bondIdForChar）；角色 × 角色：pairLineId(a, b) */
     id: string;
@@ -6319,6 +6335,8 @@ export interface BondRecord {
     pairAutoDiary?: boolean;
     /** 角色之間：讀者視角的概覽（plans/bond-batch6.md 第 1 節）；chapter 是寫的時候讀到第幾章 */
     pairOverview?: { text: string; at: number; chapter: number };
+    /** 「讓 AI 補齊他們的過往」收下過的（新的在後面） */
+    backstoryRuns?: BondBackstoryRun[];
     /** 角色之間：寫故事頁上次填的（篇幅、文風、視角） */
     pairStoryPrefs?: { words?: [number, number]; style?: string; pov?: string };
     /**
@@ -6557,7 +6575,9 @@ export type BondSource =
     /** 拾光片段從群聊來的（plans/bond-moments-v2.md「多角度」）；點了開那個群 */
     | { type: 'group'; groupId: string; messageIds: number[]; snippet: string; at: number }
     /** 拾光片段從朋友圈來的 */
-    | { type: 'moment'; postId: string; snippet: string; at: number };
+    | { type: 'moment'; postId: string; snippet: string; at: number }
+    /** 角色之間「讓 AI 補齊他們的過往」那一次寫的（plans/bond-backstory.md）；撤回時照 runId 找 */
+    | { type: 'backstory'; runId: string };
 
 /** 一張卡建在什麼上面（隨筆 → 片刻／記憶；後記 → 原隨筆）；撤回時用來找誰依賴誰 */
 export type BondLink =
@@ -6732,6 +6752,8 @@ export interface BondLetter {
 export interface BondGift {
     /** 'out'＝你送 TA、'in'＝TA 送你；角色之間：'out'＝bond.charId 那位送另一位、'in'＝另一位送他 */
     dir: 'out' | 'in';
+    /** 共同的物品（兩人一起有的東西，不算誰送誰；例如房子的鑰匙、合照）。有它時 dir 不看 */
+    shared?: boolean;
     /** 打算送 → 已買 → 已送；TA 送的一出現就是 given。連了訂單的照訂單配送進度算，這格只是快照 */
     state: 'planned' | 'bought' | 'given';
     items?: Array<{ name: string; qty?: number; emoji?: string; shop?: string; price?: number }>;
