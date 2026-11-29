@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildFragmentPrompt, clearableFragments, dayWorthWriting, fragmentsOfDay, fragmentTagsFor, groupByDay, newFragmentEntry,
-    parseFragmentPick, pendingDays, settleQuote, splitParts, tagTone,
+    FRAGMENT_TAGS, parseFragmentPick, pendingDays, settleQuote, splitParts, tagTone,
 } from './fragment';
 import { bondPromptBlock, promptMoments } from './prompt';
 
@@ -48,7 +48,12 @@ describe('拾光片段：提示詞與解析', () => {
     });
     it('tag 顏色', () => {
         expect(tagTone('里程碑')).toBe('cherry');
-        expect(tagTone('心動')).toBe('cranberry');
+        expect(tagTone('心動')).toBe('peach');
+        // 同一條路線裡的 tag 不撞色
+        for (const route of ['romance', 'friendship', 'family', 'none'] as const) {
+            const tones = FRAGMENT_TAGS[route].map(tagTone);
+            expect(new Set(tones).size).toBe(tones.length);
+        }
         expect(tagTone('爭執')).toBe('mauve');
         expect(tagTone('日常')).toBe('blush');
     });

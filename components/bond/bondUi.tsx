@@ -85,22 +85,67 @@ export const BOND_CSS = `
 }
 .bond-chip[aria-pressed="true"] { border-color: var(--bond-accent); color: var(--bond-accent); background: var(--bond-accent-soft); }
 .bond-tabbar { background: var(--bond-bar); border-top: 1px solid var(--bond-line); }
-/* 拾光片段的 tag（plans/bond-moments-v2.md）：大事深、甜的偏紅、難受的灰紫、日常淡 */
+/* 拾光片段的 tag（plans/bond-moments-v2.md；2026-11-29 Liora：每個 tag 一個色相，同一條路線裡不撞色）：
+   里程碑黑櫻桃、爭執灰紫、日常淡粉；心動桃粉、曖昧淡紫、約會玫瑰紅、驚喜金、禮物杏、和好天藍、約定鼠尾草綠、低潮灰藍…，對照在 utils/bond/fragment.ts 的 tagTone */
 .bond-tag { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 9px; font-size: 11px; letter-spacing: .08em; line-height: 1.6; }
 .bond-tag[data-tone="cherry"] { background: #3a0e1e; color: #f5e9ed; }
 .bond-tag[data-tone="cranberry"] { background: #8e2d3b; color: #fdf3f5; }
 .bond-tag[data-tone="mauve"] { background: #ead9dc; color: #6e4a51; }
 .bond-tag[data-tone="blush"] { background: #f5e9ed; color: #8e2d3b; border: 1px solid #ecd3da; }
+.bond-tag[data-tone="peach"] { background: #fbd3dc; color: #9b2448; }
+.bond-tag[data-tone="lilac"] { background: #e6dcf3; color: #5d3d86; }
+.bond-tag[data-tone="rose"] { background: #c9344f; color: #fff3f5; }
+.bond-tag[data-tone="gold"] { background: #f7e2a6; color: #7a5608; }
+.bond-tag[data-tone="apricot"] { background: #f8d4bc; color: #8c4519; }
+.bond-tag[data-tone="sage"] { background: #d4e6dc; color: #2f5f4b; }
+.bond-tag[data-tone="sky"] { background: #d5e5f3; color: #2b5679; }
+.bond-tag[data-tone="slate"] { background: #dfe2ea; color: #4b5469; }
+.bond-tag[data-tone="coral"] { background: #f9b7a6; color: #6e1f12; }
+.bond-tag[data-tone="olive"] { background: #e3e7c6; color: #545d1d; }
+.bond-tag[data-tone="teal"] { background: #cdeceb; color: #1f6461; }
 [data-bond-theme="dark"] .bond-tag[data-tone="cherry"] { background: #e7c7cf; color: #3a0e1e; }
 [data-bond-theme="dark"] .bond-tag[data-tone="cranberry"] { background: #b8505f; color: #fff4f6; }
 [data-bond-theme="dark"] .bond-tag[data-tone="mauve"] { background: #4a2d34; color: #e2c4ca; }
 [data-bond-theme="dark"] .bond-tag[data-tone="blush"] { background: #3a2229; color: #e7c7cf; border-color: #4f2f37; }
+[data-bond-theme="dark"] .bond-tag[data-tone="peach"] { background: #5a2232; color: #ffc9d6; }
+[data-bond-theme="dark"] .bond-tag[data-tone="lilac"] { background: #3c2d55; color: #dccdf2; }
+[data-bond-theme="dark"] .bond-tag[data-tone="rose"] { background: #c9445d; color: #fff3f5; }
+[data-bond-theme="dark"] .bond-tag[data-tone="gold"] { background: #4d3c12; color: #f4dc95; }
+[data-bond-theme="dark"] .bond-tag[data-tone="apricot"] { background: #533018; color: #f6cfae; }
+[data-bond-theme="dark"] .bond-tag[data-tone="sage"] { background: #24402f; color: #c8e3d2; }
+[data-bond-theme="dark"] .bond-tag[data-tone="sky"] { background: #213a52; color: #cfe2f3; }
+[data-bond-theme="dark"] .bond-tag[data-tone="slate"] { background: #2e3340; color: #d3d8e4; }
+[data-bond-theme="dark"] .bond-tag[data-tone="coral"] { background: #5a2a20; color: #ffc2b3; }
+[data-bond-theme="dark"] .bond-tag[data-tone="olive"] { background: #3a3f1c; color: #e0e5bd; }
+[data-bond-theme="dark"] .bond-tag[data-tone="teal"] { background: #183f3e; color: #bfe7e5; }
 .bond-dot[data-tone="cherry"] { background: #3a0e1e; }
 .bond-dot[data-tone="cranberry"] { background: #8e2d3b; }
 .bond-dot[data-tone="mauve"] { background: #a07a80; }
 .bond-dot[data-tone="blush"] { background: #e7c7cf; }
+.bond-dot[data-tone="peach"] { background: #ef8aa3; }
+.bond-dot[data-tone="lilac"] { background: #a184cc; }
+.bond-dot[data-tone="rose"] { background: #c9344f; }
+.bond-dot[data-tone="gold"] { background: #dcae38; }
+.bond-dot[data-tone="apricot"] { background: #e2955c; }
+.bond-dot[data-tone="sage"] { background: #6fa88a; }
+.bond-dot[data-tone="sky"] { background: #6d9ccc; }
+.bond-dot[data-tone="slate"] { background: #8a93a8; }
+.bond-dot[data-tone="coral"] { background: #e8765f; }
+.bond-dot[data-tone="olive"] { background: #9aa646; }
+.bond-dot[data-tone="teal"] { background: #4fa9a5; }
 [data-bond-theme="dark"] .bond-dot[data-tone="cherry"] { background: #f5e9ed; }
 [data-bond-theme="dark"] .bond-dot[data-tone="cranberry"] { background: #d47282; }
+[data-bond-theme="dark"] .bond-dot[data-tone="peach"] { background: #f39ab0; }
+[data-bond-theme="dark"] .bond-dot[data-tone="lilac"] { background: #b9a1e0; }
+[data-bond-theme="dark"] .bond-dot[data-tone="rose"] { background: #e0667c; }
+[data-bond-theme="dark"] .bond-dot[data-tone="gold"] { background: #e6c25a; }
+[data-bond-theme="dark"] .bond-dot[data-tone="apricot"] { background: #eaa874; }
+[data-bond-theme="dark"] .bond-dot[data-tone="sage"] { background: #86bea0; }
+[data-bond-theme="dark"] .bond-dot[data-tone="sky"] { background: #88b2dd; }
+[data-bond-theme="dark"] .bond-dot[data-tone="slate"] { background: #a3abbe; }
+[data-bond-theme="dark"] .bond-dot[data-tone="coral"] { background: #f08d78; }
+[data-bond-theme="dark"] .bond-dot[data-tone="olive"] { background: #b0bb5e; }
+[data-bond-theme="dark"] .bond-dot[data-tone="teal"] { background: #6cc0bc; }
 /* line-clamp 的元素本身也鎖住最高幾行（外層按鈕被撐高的真正原因是基線對齊，修在 index.html 的 button:has(line-clamp)） */
 .bond-root .line-clamp-1 { max-height: 1lh; }
 .bond-root .line-clamp-2 { max-height: 2lh; }
