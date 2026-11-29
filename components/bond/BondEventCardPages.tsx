@@ -24,7 +24,7 @@ import { acceptSync, applyCardResult, createCustomCard, judgeCard, rejectSync, s
 type Toast = (m: string, t?: 'success' | 'error' | 'info') => void;
 
 const VENUE_LABEL = { chat: '私聊', date: '見面' } as const;
-const STATE_LABEL = { locked: '還沒解鎖', unlocked: '可以開始', playing: '進行中', done: '發生過了', setAside: '先放著' } as const;
+const STATE_LABEL = { locked: '還沒解鎖', unlocked: '可以開始', playing: '進行中', done: '一起走過了', setAside: '先放著' } as const;
 const RESULT_LABEL = { yes: '成了', notYet: '還沒', other: '換了個方向' } as const;
 
 /** 里程碑頁裡的事件卡清單：解鎖的、演出中、放著的、鎖著的（看得到名字和解鎖等級）、演過的 */
@@ -226,7 +226,7 @@ export const BondEventCardPage: React.FC<{
                                 </section>
                             )}
                             <section>
-                                <SectionLabel>在 哪 裡 發 生</SectionLabel>
+                                <SectionLabel>在 哪 裡 赴 約</SectionLabel>
                                 <div className="flex gap-2">
                                     {(['chat', 'date'] as const).map(v => <button key={v} type="button" className="bond-chip" aria-pressed={venue === v} onClick={() => setVenue(v)}>{VENUE_LABEL[v]}</button>)}
                                 </div>
@@ -274,7 +274,7 @@ export const BondEventCardPage: React.FC<{
 
                     {ec?.history?.length ? (
                         <section>
-                            <SectionLabel>發 生 過 的</SectionLabel>
+                            <SectionLabel>一 起 走 過 的</SectionLabel>
                             <div className="bond-panel px-4 divide-y bond-hair">
                                 {[...ec.history].reverse().map((h, i) => (
                                     <div key={i} className="py-2.5 text-[12.5px]">
@@ -308,7 +308,7 @@ export const BondCustomCardPage: React.FC<{ space: ResolvedSpace; onBack: () => 
                     <textarea className="bond-input bond-serif min-h-[90px]" value={theme} placeholder="天還沒亮就出門，在山上等太陽出來" onChange={e => setTheme(e.target.value)} />
                 </section>
                 <section>
-                    <SectionLabel>在 哪 裡 發 生</SectionLabel>
+                    <SectionLabel>在 哪 裡 赴 約</SectionLabel>
                     <div className="flex gap-2">{(['chat', 'date'] as const).map(v => <button key={v} type="button" className="bond-chip" aria-pressed={venue === v} onClick={() => setVenue(v)}>{VENUE_LABEL[v]}</button>)}</div>
                 </section>
                 <p className="text-[11px] text-[var(--bond-muted)]">自訂的卡成了只記里程碑；要改階段去路線頁。</p>
