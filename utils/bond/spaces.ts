@@ -112,19 +112,24 @@ export function nextAnniversary(events: CalendarEvent[], who: { charIds: string[
     return upcomingAnniversaries(events, who, todayKey, 1)[0] || null;
 }
 
+type AnniversaryWho = { charIds: string[]; personaKey?: string };
+
+/** 這個紀念日是不是這段關係的：角色都在（擁有者或參與者）、身份卡對得上或沒指定卡 */
+export function anniversaryBelongs(e: CalendarEvent, who: AnniversaryWho): boolean {
+    if (e.kind !== 'anniversary') return false;
+    const people = [e.owner, ...(e.participants || [])];
+    const hasChar = (id: string) => people.some(p => p.kind !== 'persona' && p.id === id);
+    if (!who.charIds.every(hasChar)) return false;
+    if (!who.personaKey) return true;
+    const personas = people.filter(p => p.kind === 'persona');
+    return !personas.length || personas.some(p => p.id === who.personaKey);
+}
+
 /** 接下來的幾個紀念日（打算送禮選日子用，plans/bond-batch5.md 2.3）；近的在前 */
-export function upcomingAnniversaries(events: CalendarEvent[], who: { charIds: string[]; personaKey?: string }, todayKey: string, limit = 5): NextAnniversary[] {
-    const people = (e: CalendarEvent) => [e.owner, ...(e.participants || [])];
-    const hasChar = (e: CalendarEvent, id: string) => people(e).some(p => p.kind !== 'persona' && p.id === id);
-    const personaOk = (e: CalendarEvent) => {
-        if (!who.personaKey) return true;
-        const personas = people(e).filter(p => p.kind === 'persona');
-        return !personas.length || personas.some(p => p.id === who.personaKey);
-    };
+export function upcomingAnniversaries(events: CalendarEvent[], who: AnniversaryWho, todayKey: string, limit = 5): NextAnniversary[] {
     const out: NextAnniversary[] = [];
     for (const e of events) {
-        if (e.kind !== 'anniversary') continue;
-        if (!who.charIds.every(id => hasChar(e, id)) || !personaOk(e)) continue;
+        if (!anniversaryBelongs(e, who)) continue;
         const anchor = e.start.slice(0, 10);
         const date = nextOccurrenceDate({ date: anchor, repeatAnnually: e.repeat === 'yearly' }, todayKey);
         if (date < todayKey) continue;
@@ -133,4 +138,33 @@ export function upcomingAnniversaries(events: CalendarEvent[], who: { charIds: s
     }
     // 同一天先到先列（跟原本 nextAnniversary 取第一個最早的一樣）
     return out.map((x, i) => ({ x, i })).sort((a, b) => (a.x.date < b.x.date ? -1 : a.x.date > b.x.date ? 1 : a.i - b.i)).map(v => v.x).slice(0, limit);
+}
+
+/** 紀念日小卡（首頁「下一個紀念日」點進去那頁，2026-11-29 Liora） */
+export interface AnniversaryCard {
+    event: CalendarEvent;
+    /** 第一次那天 */
+    anchor: string;
+    /** 下一次（每年的照今年／明年；不重複的就是那天） */
+    next: string;
+    /** 離下一次還有幾天；已經過了、不再重複的是 null */
+    daysLeft: number | null;
+    /** 至今第幾天（那天算第 1 天，跟天數頁同一套）；還沒到是 null */
+    since: number | null;
+}
+
+/** 這段關係所有的紀念日：接下來的照日子近到遠，過了又不重複的放最後（新的在前） */
+export function spaceAnniversaries(events: CalendarEvent[], who: AnniversaryWho, todayKey: string): AnniversaryCard[] {
+    const cards = events.filter(e => anniversaryBelongs(e, who)).map((event, i) => {
+        const anchor = event.start.slice(0, 10);
+        const next = nextOccurrenceDate({ date: anchor, repeatAnnually: event.repeat === 'yearly' }, todayKey);
+        const daysLeft = next >= todayKey ? (acquaintanceDays(todayKey, next) ?? 1) - 1 : null;
+        return { card: { event, anchor, next, daysLeft, since: acquaintanceDays(anchor, todayKey) } as AnniversaryCard, i };
+    });
+    return cards.sort((a, b) => {
+        const aUp = a.card.daysLeft !== null, bUp = b.card.daysLeft !== null;
+        if (aUp !== bUp) return aUp ? -1 : 1;
+        if (aUp) return a.card.next < b.card.next ? -1 : a.card.next > b.card.next ? 1 : a.i - b.i;
+        return a.card.anchor > b.card.anchor ? -1 : a.card.anchor < b.card.anchor ? 1 : a.i - b.i;
+    }).map(x => x.card);
 }
