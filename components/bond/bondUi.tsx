@@ -3,7 +3,7 @@
  * 灰粉／低彩度酒紅點綴；淺色、深色兩套變數，深色掛在外層的 data-bond-theme="dark"。只套在 .bond-root 底下。
  */
 import React from 'react';
-import { BookmarkSimple, CaretLeft, ClockCounterClockwise, Gift, Layout, LinkSimple, NotePencil, type Icon } from '@phosphor-icons/react';
+import { BookmarkSimple, CaretLeft, ClockCounterClockwise, Gift, Layout, LinkSimple, NotePencil, Sparkle, type Icon } from '@phosphor-icons/react';
 import TokenImg from '../os/TokenImg';
 import { GIFTBOX_CSS } from './treasure/GiftBox';
 import { ENVELOPE_CSS } from './treasure/Envelope';
@@ -55,6 +55,10 @@ export const BOND_CSS = `
   color-scheme: dark;
 }
 .bond-serif { font-family: 'Noto Serif TC', 'Songti TC', 'Shippori Mincho', 'PMingLiU', serif; }
+/* AI 在寫／找／想的時候：一閃一閃的星光（Twinkle、BondThinking） */
+@keyframes bond-twinkle { 0%, 100% { transform: scale(0.78) rotate(0deg); opacity: 0.5; } 50% { transform: scale(1.12) rotate(20deg); opacity: 1; } }
+.bond-twinkle { display: inline-flex; animation: bond-twinkle 1.3s ease-in-out infinite; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { .bond-twinkle { animation-duration: 3.2s; } }
 /* 首字放大（「他們現在」的概覽） */
 .bond-dropcap::first-letter { float: left; font-size: 2.6em; line-height: 1; margin: 0.06em 0.12em 0 0; color: var(--bond-accent); font-family: 'Noto Serif TC', 'Songti TC', 'Shippori Mincho', 'PMingLiU', serif; font-weight: 600; }
 .bond-hair { border-color: var(--bond-line); }
@@ -207,4 +211,24 @@ export const BondTabs: React.FC<{ value: BondTab; onChange: (t: BondTab) => void
             })}
         </div>
     </nav>
+);
+
+/** AI 在寫／找／想的時候的小星光（會一閃一閃），放在按鈕裡取代原本的圖示 */
+export const Twinkle: React.FC<{ size?: number; className?: string }> = ({ size = 14, className = '' }) => (
+    <span className={`bond-twinkle${className ? ` ${className}` : ''}`} aria-hidden><Sparkle size={size} weight="fill" /></span>
+);
+
+/** 按鈕上的圖示：busy 時換成會動的星光 */
+export const BusyIcon: React.FC<{ busy: boolean; icon: Icon; size?: number; className?: string }> = ({ busy, icon: Ico, size = 14, className }) =>
+    busy ? <Twinkle size={size} /> : <Ico size={size} className={className} />;
+
+/** 整頁等 AI 的時候：置中的星光＋一句話（可以再一行小字） */
+export const BondThinking: React.FC<{ text: React.ReactNode; sub?: React.ReactNode; className?: string }> = ({ text, sub, className = '' }) => (
+    <div role="status" aria-live="polite" className={`flex flex-col items-center gap-3 text-center ${className}`}>
+        <span className="text-[var(--bond-accent)]"><Twinkle size={30} /></span>
+        <div className="text-[13px] leading-relaxed text-[var(--bond-muted)]">
+            {text}
+            {sub && <div className="mt-1 text-[11.5px]">{sub}</div>}
+        </div>
+    </div>
 );

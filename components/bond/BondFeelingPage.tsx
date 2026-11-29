@@ -6,7 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, PencilSimple, Plus, Sparkle, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondFeeling, BondFeelingEvent } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { DB } from '../../utils/db';
 import { CAUSE_LABEL, NEGATIVE_CATEGORIES, POSITIVE_CATEGORIES, tierName, type FeelingSize } from '../../utils/bond/feeling';
@@ -86,7 +86,7 @@ export const BondFeelingPage: React.FC<{ space: ResolvedSpace; apiConfig: APICon
                         <SectionLabel>{feeling ? '改 起 點' : '從 哪 裡 開 始'}</SectionLabel>
                         {!startDraft ? (
                             <div className="flex flex-wrap gap-2">
-                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={estimate}><Sparkle size={14} />{busy ? '讀你們的總結中…' : `讓 ${name} 估一個起點`}</button>
+                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={estimate}><BusyIcon busy={busy} icon={Sparkle} size={14} />{busy ? '讀你們的總結中…' : `讓 ${name} 估一個起點`}</button>
                                 <button type="button" className="bond-btn" onClick={() => setStartDraft({ closeness: 30, trust: 30 })}>自己填</button>
                             </div>
                         ) : (

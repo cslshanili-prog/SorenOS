@@ -7,7 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, Twinkle, BondThinking } from './bondUi';
 import { useBondEntries, useSpaceTimeline } from './useSpaceTimeline';
 import { clearForRewrite, retractStory } from './storyRetract';
 import { storyDerivatives } from '../../utils/bond/derivation';
@@ -140,9 +140,7 @@ export const BondStoryWritebackPage: React.FC<{
                     〈{chapterLabel(story)}〉裡真的發生的事。勾起來的才會寫進他們的空間，每一項都能改字；不想要的取消勾就好。
                 </p>
                 {busy === 'prep' && (
-                    <div className="mt-12 text-center text-[13px] leading-relaxed text-[var(--bond-muted)]">
-                        整理這一章裡發生的事…<br /><span className="text-[11.5px]">{a.name}和{b.name}也在各自寫日記</span>
-                    </div>
+                    <BondThinking className="mt-12" text="整理這一章裡發生的事…" sub={<>{a.name}和{b.name}也在各自寫日記</>} />
                 )}
                 {error && (
                     <div className="mt-10 text-center">
@@ -325,7 +323,7 @@ export const BondStoryRetractPage: React.FC<{
                     <>
                         <button type="button" className="bond-btn flex-1" disabled={busy} onClick={onBack}>先不要</button>
                         <button type="button" className="bond-btn bond-btn-primary flex-1" disabled={busy} onClick={() => void run('rewrite')}>
-                            {busy ? '處理中…' : '刪掉勾的，重新整理'}
+                            {busy && <Twinkle size={14} />}{busy ? '處理中…' : '刪掉勾的，重新整理'}
                         </button>
                     </>
                 )}

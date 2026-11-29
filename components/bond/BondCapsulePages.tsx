@@ -5,7 +5,7 @@
 import React, { useMemo, useState } from 'react';
 import { ChatCircleText, Images, LockSimple, Feather } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CalendarEvent } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { Envelope, type EnvelopeStage } from './treasure/Envelope';
@@ -363,7 +363,7 @@ export const BondCapsuleComposePage: React.FC<{
             <Footer>
                 <button type="button" className="bond-btn flex-1" onClick={() => (confirm ? setConfirm(false) : onBack())}>{confirm ? '再想想' : '取消'}</button>
                 <button type="button" className="bond-btn bond-btn-primary flex-1" disabled={busy || !text.trim() || !when}
-                    onClick={() => (confirm ? seal() : setConfirm(true))}><LockSimple size={14} />{busy ? (together ? `${space.rightName}也在寫…` : '封存中…') : confirm ? '封起來' : '封存'}</button>
+                    onClick={() => (confirm ? seal() : setConfirm(true))}><BusyIcon busy={busy && together} icon={LockSimple} size={14} />{busy ? (together ? `${space.rightName}也在寫…` : '封存中…') : confirm ? '封起來' : '封存'}</button>
             </Footer>
             {picking && <BondPhotoPicker initial={photos} onBack={() => setPicking(false)} onDone={ids => { setPhotos(ids); setPicking(false); }} />}
         </div>

@@ -5,7 +5,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarBlank, CheckSquare, PencilSimple, Sparkle, Stop, Trash, MagicWand } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry } from '../../types';
-import { BondHeader } from './bondUi';
+import { BondHeader, Twinkle, BondThinking } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { useBackfill, itemHeadline } from './BondMomentsPage';
@@ -93,7 +93,7 @@ export const BondMomentToolsPage: React.FC<{
                     {job?.running ? (
                         <>
                             <div className="mt-3 flex items-center justify-between text-[12.5px] text-[var(--bond-ink-2)]">
-                                <span className="min-w-0 truncate">{job.total ? `正在寫 ${job.current ? formatEventDate({ precision: 'day', date: job.current }) : ''}（${job.done}/${job.total}）` : '準備中…'}</span>
+                                <span className="min-w-0 truncate inline-flex items-center gap-1.5"><span className="text-[var(--bond-accent)]"><Twinkle size={13} /></span>{job.total ? `正在寫 ${job.current ? formatEventDate({ precision: 'day', date: job.current }) : ''}（${job.done}/${job.total}）` : '準備中…'}</span>
                                 <button type="button" className="shrink-0 inline-flex items-center gap-1 text-[var(--bond-accent)]" onClick={() => stopBackfill(space.id)}><Stop size={13} weight="fill" />停</button>
                             </div>
                             <div className="mt-2 h-[6px] rounded-full bg-[var(--bond-track)] overflow-hidden">
@@ -171,7 +171,7 @@ const DayPicker: React.FC<{
         <div className="absolute inset-0 flex flex-col bond-root">
             <BondHeader title="生成某一天" onBack={onBack} />
             <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-10">
-                {days === null ? <p className="py-12 text-center text-[12.5px] text-[var(--bond-muted)]">正在看你們聊過哪些日子…</p>
+                {days === null ? <BondThinking className="py-12" text="正在看你們聊過哪些日子…" />
                     : !list.length ? <p className="py-12 text-center text-[12.5px] text-[var(--bond-muted)]">還沒有可以寫的日子。</p> : (
                         <div className="bond-panel px-4 divide-y bond-hair">
                             {list.map(d => {
@@ -184,7 +184,7 @@ const DayPicker: React.FC<{
                                             <div className="mt-0.5 text-[11.5px] text-[var(--bond-muted)]">{kinds} · {d.count} 則{done[d.dayKey] ? ` · 已寫 ${n} 則` : ' · 還沒寫'}</div>
                                         </div>
                                         <button type="button" className={`bond-btn !py-1.5 !text-[12px] ${done[d.dayKey] ? '' : 'bond-btn-primary'}`} disabled={!!busy} onClick={() => void write(d)}>
-                                            {busy === d.dayKey ? '寫著…' : done[d.dayKey] ? '重寫' : '寫'}
+                                            {busy === d.dayKey && <Twinkle size={12} />}{busy === d.dayKey ? '寫著…' : done[d.dayKey] ? '重寫' : '寫'}
                                         </button>
                                     </div>
                                 );

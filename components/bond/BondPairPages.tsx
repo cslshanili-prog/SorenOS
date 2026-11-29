@@ -7,7 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowsClockwise, Envelope as EnvelopeIcon, Feather, Gift, Key, NotePencil, Plus, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, Twinkle } from './bondUi';
 import { useBondEntries } from './useSpaceTimeline';
 import { askPairQuestion, pairLetter, pairWish, suggestPairQuestions, writePairDiary } from './pairRun';
 import { GiftBox } from './treasure/GiftBox';
@@ -69,7 +69,7 @@ const sideOfId = (space: ResolvedSpace, id: string): StorySide => (id === space.
 /** 小按鈕：轉著等 AI */
 const SmallBtn: React.FC<{ busy: boolean; onClick: () => void; children: React.ReactNode }> = ({ busy, onClick, children }) => (
     <button type="button" className="bond-btn text-[12.5px]" disabled={busy} onClick={onClick}>
-        {busy ? <ArrowsClockwise size={13} className="animate-spin" /> : <Sparkle size={13} />}{children}
+        {busy ? <Twinkle size={13} /> : <Sparkle size={13} />}{children}
     </button>
 );
 
@@ -282,7 +282,7 @@ export const PairQuestionNewPage: React.FC<{
             </div>
             <Footer>
                 <button type="button" className="bond-btn bond-btn-primary w-full" disabled={!prompt.trim() || !!busy} onClick={() => void ask()}>
-                    {busy === 'ask' ? '他們在各自作答…' : '讓他們答'}
+                    {busy === 'ask' && <Twinkle size={14} />}{busy === 'ask' ? '他們在各自作答…' : '讓他們答'}
                 </button>
             </Footer>
         </div>

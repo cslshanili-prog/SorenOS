@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUUpLeft, ChatCircleText, Images, ShoppingBag, Sparkle, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondSource, CalendarEvent, GalleryImage } from '../../types';
 import { upcomingAnniversaries } from '../../utils/bond/spaces';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, Twinkle } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { GiftBox } from './treasure/GiftBox';
 import { BondPhotoPicker, BondPhotoStrip, BOND_PHOTO_LIMIT } from './BondPhotoPicker';
@@ -234,7 +234,7 @@ export const BondGiftPage: React.FC<{
                             <textarea className="bond-input min-h-[80px] text-[13px]" value={genPrompt} onChange={e => setGenPrompt(e.target.value)} />
                             <div className="flex gap-2 justify-end">
                                 <button type="button" className="bond-btn" onClick={() => setGenOpen(false)}>先不要</button>
-                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy === 'gen'} onClick={generate}>{busy === 'gen' ? '生成中…' : '生成'}</button>
+                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy === 'gen'} onClick={generate}>{busy === 'gen' && <Twinkle size={14} />}{busy === 'gen' ? '生成中…' : '生成'}</button>
                             </div>
                         </div>
                     )}

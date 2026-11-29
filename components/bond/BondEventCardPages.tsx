@@ -8,7 +8,7 @@ import { giftSceneText, giftsForScene } from '../../utils/bond/gift';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChatCircleText, Check, Coffee, Flag, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondSyncProposal, CharacterProfile } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries, useSpaceTimeline } from './useSpaceTimeline';
 import { useBondLedger } from './useBondLedger';
@@ -247,7 +247,7 @@ export const BondEventCardPage: React.FC<{
                             <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">在{VENUE_LABEL[ec!.venue || 'chat']}演完了，讓 AI 讀從開演到現在的那段，整理一句結果；你決定算不算。</p>
                             {!judge ? (
                                 <div className="mt-3 flex flex-wrap gap-2">
-                                    <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={runJudge}><Sparkle size={14} />{busy ? '讀那段中…' : '演完了，整理一下'}</button>
+                                    <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={runJudge}><BusyIcon busy={busy} icon={Sparkle} size={14} />{busy ? '讀那段中…' : '演完了，整理一下'}</button>
                                     <button type="button" className="bond-btn" onClick={() => setJudge({ result: 'yes', summary: '', messageIds: [] })}>自己選結果</button>
                                     {ec!.venue === 'chat' ? <button type="button" className="bond-btn" onClick={onGoChat}>回私聊</button> : <button type="button" className="bond-btn" onClick={() => onGoDate('')}>回見面</button>}
                                 </div>

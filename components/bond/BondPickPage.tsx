@@ -6,7 +6,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile, Message } from '../../types';
-import { BondHeader } from './bondUi';
+import { BondHeader, BondThinking } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { loadCollectLine, storyDateKeyMaker } from './BondCollectPage';
 import {
@@ -190,7 +190,7 @@ export const BondPickPage: React.FC<{
                 <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">
                     {isPair ? `從 ${space.leftName} 和 ${space.rightName} 最近私下聊的` : `從你和 ${space.rightName} 最近的私聊`}裡挑，上次挑過的不會再挑。勾起來的才會收存{isPair ? '' : '；約定和默契存了是提議中，要對方說好；禮物後續會記在圖鑑那件上'}。
                 </p>
-                {busy === 'pick' && <div className="mt-10 text-center text-[13px] text-[var(--bond-muted)]">翻著最近的聊天…</div>}
+                {busy === 'pick' && <BondThinking className="mt-10" text="翻著最近的聊天…" />}
                 {error && (
                     <div className="mt-8 text-center">
                         <div className="text-[13px] text-[var(--bond-ink-2)]">{error}</div>

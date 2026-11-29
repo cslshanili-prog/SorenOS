@@ -11,7 +11,7 @@ import {
 } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondRecord, CharacterCustomMeter, CharacterProfile, GroupProfile } from '../../types';
 import type { ResolvedSpace } from './space';
-import { BondAvatar } from './bondUi';
+import { BondAvatar, BusyIcon } from './bondUi';
 import { DB } from '../../utils/db';
 import { tierName } from '../../utils/bond/feeling';
 import { overviewStale, storyChapters } from '../../utils/bond/story';
@@ -164,7 +164,7 @@ export const BondNowCard: React.FC<{
 
     const writeBtn = (who: 'char' | 'other', has: boolean) => (
         <button type="button" className="mt-1.5 inline-flex items-center gap-1 text-[11.5px] text-[var(--bond-accent)] disabled:opacity-40" disabled={!!writing} onClick={() => onWrite(who)}>
-            <Sparkle size={12} />{writing === who ? '寫著…' : has ? '讓 TA 重寫' : '讓 TA 寫'}
+            <BusyIcon busy={writing === who} icon={Sparkle} size={12} />{writing === who ? '寫著…' : has ? '讓 TA 重寫' : '讓 TA 寫'}
         </button>
     );
 

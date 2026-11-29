@@ -5,7 +5,7 @@
 import React, { useState } from 'react';
 import { ArrowsClockwise, ChatCircleText, Lock, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondQuestionRound, BondQuestionTopic } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon, Twinkle } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { charAnswer, suggestQuestions } from './heartRun';
@@ -140,7 +140,7 @@ export const BondQuestionPage: React.FC<{
                     {charTurn && !myTurn && (
                         <section className="rounded-xl border bond-hair bg-[var(--bond-card)] px-4 py-4">
                             <div className="text-[13px] leading-relaxed text-[var(--bond-ink-2)]">
-                                你的答案封存好了。{name}答完才一起揭曉{busy === 'char' ? '，正在想……' : '。'}
+                                你的答案封存好了。{name}答完才一起揭曉{busy === 'char' ? <>，正在想<span className="ml-1 align-middle text-[var(--bond-accent)]"><Twinkle size={13} /></span></> : '。'}
                             </div>
                             {busy !== 'char' && (
                                 <button type="button" className="bond-btn mt-3" onClick={() => askChar()}><Sparkle size={14} />請 {name} 現在回答</button>
@@ -246,7 +246,7 @@ export const BondQuestionComposePage: React.FC<{
             <BondHeader title="出一題" onBack={onBack} />
             <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-5 space-y-6">
                 <section>
-                    <SectionLabel right={<button type="button" className="text-[11.5px] text-[var(--bond-accent)] flex items-center gap-1" disabled={busy === 'suggest'} onClick={suggest}><Sparkle size={12} />{busy === 'suggest' ? '想題目中…' : suggestions ? '換幾題' : '看推薦'}</button>}>題 目</SectionLabel>
+                    <SectionLabel right={<button type="button" className="text-[11.5px] text-[var(--bond-accent)] flex items-center gap-1" disabled={busy === 'suggest'} onClick={suggest}><BusyIcon busy={busy === 'suggest'} icon={Sparkle} size={12} />{busy === 'suggest' ? '想題目中…' : suggestions ? '換幾題' : '看推薦'}</button>}>題 目</SectionLabel>
                     <textarea className="bond-input bond-serif min-h-[80px] leading-relaxed" value={prompt} maxLength={200}
                         placeholder={`例如：如果明天放假一天，你最想跟我去哪？`} onChange={e => { setPrompt(e.target.value); setOrigin('user'); }} />
                     {suggestions && (
