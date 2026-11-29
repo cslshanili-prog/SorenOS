@@ -10,6 +10,8 @@ import type { SystemLog } from '../types';
  * - 網址參數裡的 key / token 存之前遮掉。
  * - read：紅膠囊只看還沒讀過的；「標為已讀」不刪記錄。上一次打開 App 留下的一律當已讀，
  *   不會一開機就跳紅膠囊——要回頭看到設置裡的「錯誤記錄」翻。
+ * - 進來就帶 read: true 的是「只記下、不跳紅膠囊」：請求進行中 App 被切到背景、iOS 掐斷連線的失敗
+ *   （utils/pageBackground.ts＋networkFailureDiagnosis 的 isBackgroundInterruption，2026-11-29）。
  */
 
 export const SYSTEM_LOG_STORAGE_KEY = 'soren-system-logs-v1';
@@ -32,6 +34,8 @@ const sameError = (a: SystemLog, b: SystemLog) => a.type === b.type && a.source 
 
 /** 新日誌放最前面；跟最近一筆一樣且在合併窗口內就併進去（換成新 id，後續按 id 補寫詳情才找得到）。 */
 export function appendSystemLog(prev: SystemLog[], incoming: SystemLog, now: number = incoming.timestamp): SystemLog[] {
+    /** 進來就帶 read: true＝只記下、不跳紅膠囊 */
+    const quiet = incoming.read === true;
     const log: SystemLog = { ...incoming, message: clip(redact(incoming.message), MESSAGE_MAX) || '', detail: clip(redact(incoming.detail), DETAIL_MAX) };
     const fresh = prev.filter(l => now - l.timestamp <= SYSTEM_LOG_TTL_MS);
     const dupIndex = fresh.findIndex(l => sameError(l, log) && log.timestamp - l.timestamp <= SYSTEM_LOG_MERGE_WINDOW_MS);
@@ -41,11 +45,12 @@ export function appendSystemLog(prev: SystemLog[], incoming: SystemLog, now: num
             ...log,
             count: (old.count || 1) + 1,
             firstAt: old.firstAt ?? old.timestamp,
-            read: false,
+            // 安靜的記錄（incoming.read＝true，例如切背景被掐斷）不把已讀的叫回紅膠囊
+            read: quiet ? (old.read ?? false) : false,
         };
         return [merged, ...fresh.filter((_, i) => i !== dupIndex)].slice(0, SYSTEM_LOG_MAX);
     }
-    return [{ ...log, read: false }, ...fresh].slice(0, SYSTEM_LOG_MAX);
+    return [{ ...log, read: quiet }, ...fresh].slice(0, SYSTEM_LOG_MAX);
 }
 
 export function loadSystemLogs(now: number = Date.now(), storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): SystemLog[] {

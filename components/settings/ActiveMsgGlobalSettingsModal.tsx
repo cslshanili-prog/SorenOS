@@ -187,6 +187,9 @@ interface ActiveMsgGlobalSettingsModalProps {
   onOpenVapid?: () => void;
   /** 打開「雲端數據」清點頁（跟 onOpenVapid 一樣，由設置頁負責渲染那個面板）。 */
   onOpenCloudData?: () => void;
+  /** 打開「現在排著的任務」全螢幕頁（設置頁渲染）；pendingTaskCount 是卡片上顯示的條數 */
+  onOpenPendingTasks?: () => void;
+  pendingTaskCount?: number;
 }
 
 const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> = ({
@@ -196,6 +199,8 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   realtimeConfig,
   onOpenVapid,
   onOpenCloudData,
+  onOpenPendingTasks,
+  pendingTaskCount,
 }) => {
   const [config, setConfig] = useState<ActiveMsg2GlobalConfig | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1712,6 +1717,24 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
           <p>如果你不接受把私密提示詞、API Key 放進自己部署的服務，就不要開 2.0。</p>
         </div>
 
+        {onOpenPendingTasks ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="font-semibold text-slate-700">現在排著的任務</div>
+              <span className="text-xs text-slate-400">{pendingTaskCount ? `${pendingTaskCount} 條` : '沒有'}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              每個角色排著、還沒發的主動消息（包括角色在聊天裡自己排的），可以直接取消。
+              有任務的角色，聊完、切出 App 時會把聊天同步給 Worker。
+            </p>
+            <button
+              onClick={onOpenPendingTasks}
+              className="w-full py-2.5 bg-slate-100 text-slate-700 font-bold rounded-2xl active:scale-95 transition-transform"
+            >
+              看排著的任務
+            </button>
+          </div>
+        ) : null}
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <button
             type="button"
