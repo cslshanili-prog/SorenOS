@@ -84,6 +84,13 @@ interface ActiveMsg2SettingsModalProps {
   addToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
+/** 單獨 API 收起時那行的網域（https://api.example.com/v1 → api.example.com） */
+const apiHostLabel = (url: string): string => {
+  const raw = url.trim();
+  if (!raw) return '';
+  try { return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).host; } catch { return raw; }
+};
+
 const MODE_OPTIONS = [
   { id: 'fixed', label: '固定', desc: '到點直接發你寫好的內容' },
   { id: 'auto', label: '自動', desc: '用當前角色設定和聊天快照自己生成' },
@@ -142,6 +149,9 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
   const [secUrl, setSecUrl] = useState(saved?.secondaryApi?.baseUrl ?? '');
   const [secKey, setSecKey] = useState(saved?.secondaryApi?.apiKey ?? '');
   const [secModel, setSecModel] = useState(saved?.secondaryApi?.model ?? '');
+  // 單獨 API 那塊：存過就先收成一行摘要，點「修改」才展開；預設清單也收著（2026-11-29）
+  const [apiOpen, setApiOpen] = useState(false);
+  const [presetListOpen, setPresetListOpen] = useState(false);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [showModelModal, setShowModelModal] = useState(false);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
@@ -189,6 +199,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
     setSecUrl(config?.secondaryApi?.baseUrl ?? '');
     setSecKey(config?.secondaryApi?.apiKey ?? '');
     setSecModel(config?.secondaryApi?.model ?? '');
+    setApiOpen(false);
+    setPresetListOpen(false);
     setTestConnectionResult(null);
 
     const editing = editingTaskUuid ? list.find((t) => t.taskUuid === editingTaskUuid) : undefined;
@@ -308,6 +320,33 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
     lastSyncedAt: prev?.lastSyncedAt,
     ...extra,
   });
+
+  /** 單獨 API 跟存著的不一樣（開關或三個欄位）→ 顯示「存下」 */
+  const apiDirty = (() => {
+    const on = useSecondaryApi && !!secUrl.trim();
+    const wasOn = !!(saved?.useSecondaryApi && saved.secondaryApi?.baseUrl);
+    if (on !== wasOn) return on || (!useSecondaryApi && wasOn);
+    if (!on) return false;
+    const api = saved?.secondaryApi;
+    return secUrl.trim() !== (api?.baseUrl ?? '') || secKey.trim() !== (api?.apiKey ?? '') || secModel.trim() !== (api?.model ?? '');
+  })();
+
+  /**
+   * 只存單獨 API，不用新建任務（2026-11-29 Liora 回報：以前只有按「新建任務／保存修改」才會存）。
+   * 任務清單、開關、主動頻率原樣帶著最新的；落盤走 onSave → updateCharacter，那裡會打髒雲端，
+   * 雲端憑據行跟著換（見 utils/amsgLlmCredentials.ts）。
+   */
+  const handleSaveApi = () => {
+    const on = useSecondaryApi && !!secUrl.trim();
+    onSave((prev) => ({
+      ...(prev ?? { enabled: true, tasks: [] }),
+      useSecondaryApi: on,
+      secondaryApi: on ? { baseUrl: secUrl.trim(), apiKey: secKey.trim(), model: secModel.trim() } : undefined,
+    }));
+    setApiOpen(false);
+    setPresetListOpen(false);
+    addToast(on ? '單獨 API 存好了' : '已改回不用單獨 API', 'success');
+  };
 
   const loadPreset = (preset: ApiPreset) => {
     setSecUrl(preset.config.baseUrl);
@@ -958,36 +997,61 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
             )}
 
             <div className="pt-1 border-t border-slate-100">
-              <div className="flex items-center justify-between mb-2">
-                <div>
+              <div className="flex items-start gap-3 mb-2">
+                <div className="min-w-0 flex-1">
                   <div className="font-bold text-slate-700">使用單獨 API</div>
                   <div className="text-xs text-slate-400 mt-1">不開啟則依次退回：系統設置 → 副 API 中心的「主動消息單獨 API」→ 角色自己的對話模型 → 主 API。雲端到點用的是上雲那一刻的那家，掛了不會自己換。</div>
                 </div>
                 <button
-                  onClick={() => setUseSecondaryApi(!useSecondaryApi)}
-                  className={`w-12 h-7 rounded-full transition-colors relative ${useSecondaryApi ? 'bg-fuchsia-500' : 'bg-slate-200'}`}
+                  type="button"
+                  role="switch"
+                  aria-checked={useSecondaryApi}
+                  aria-label="使用單獨 API"
+                  onClick={() => { const next = !useSecondaryApi; setUseSecondaryApi(next); if (next && !secUrl.trim()) setApiOpen(true); }}
+                  className={`mt-0.5 w-12 h-7 shrink-0 rounded-full transition-colors relative ${useSecondaryApi ? 'bg-fuchsia-500' : 'bg-slate-200'}`}
                 >
-                  <span className={`absolute top-0.5 left-0.5 w-6 h-6 bg-white rounded-full shadow transition-all duration-200 ${useSecondaryApi ? 'translate-x-5' : 'translate-x-0'}`} />
+                  <span className={`absolute top-0.5 left-0.5 w-6 h-6 bg-white rounded-full shadow transition-transform duration-200 ${useSecondaryApi ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
               </div>
 
-              {useSecondaryApi ? (
+              {useSecondaryApi && !apiOpen ? (
+                <button type="button" onClick={() => setApiOpen(true)}
+                  className="w-full flex items-center gap-3 bg-slate-50 rounded-2xl px-4 py-3 text-left active:scale-[0.99] transition-transform">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-slate-700 truncate">{secModel.trim() || '還沒選模型'}</div>
+                    <div className="text-[11px] text-slate-400 truncate">{apiHostLabel(secUrl) || '還沒填 API URL'}</div>
+                  </div>
+                  <span className="shrink-0 text-xs font-bold text-fuchsia-500">修改 ›</span>
+                </button>
+              ) : null}
+
+              {useSecondaryApi && apiOpen ? (
                 <div className="space-y-2 bg-slate-50 rounded-2xl p-3">
                   {apiPresets.length > 0 && (
                     <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 block">我的預設</label>
-                      <div className="flex gap-2 flex-wrap">
-                        {apiPresets.map((preset) => (
-                          <button
-                            key={preset.id}
-                            onClick={() => loadPreset(preset)}
-                            className="flex items-center bg-white border border-slate-200 rounded-lg px-3 py-1 shadow-sm text-xs font-medium text-slate-600 hover:text-fuchsia-500 hover:border-fuchsia-200 active:scale-95 transition-all"
-                          >
-                            {preset.name}
-                            <span className="ml-1.5 text-slate-300">{preset.config.model}</span>
-                          </button>
-                        ))}
-                      </div>
+                      <button type="button" onClick={() => setPresetListOpen(v => !v)}
+                        className="w-full flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-widest py-1">
+                        <span>從我的預設選（{apiPresets.length}）</span>
+                        <span className="text-slate-400 normal-case tracking-normal text-xs">{presetListOpen ? '收起 ▴' : '展開 ▾'}</span>
+                      </button>
+                      {presetListOpen && (
+                        <div className="mt-1 max-h-48 overflow-y-auto no-scrollbar space-y-1">
+                          {apiPresets.map((preset) => {
+                            const active = preset.config.baseUrl === secUrl && preset.config.model === secModel;
+                            return (
+                              <button
+                                type="button"
+                                key={preset.id}
+                                onClick={() => { loadPreset(preset); setPresetListOpen(false); }}
+                                className={`w-full flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${active ? 'bg-fuchsia-50 border-fuchsia-200 text-fuchsia-600' : 'bg-white border-slate-200 text-slate-600'}`}
+                              >
+                                <span className="font-medium shrink-0">{preset.name}</span>
+                                <span className="min-w-0 truncate text-slate-400">{preset.config.model}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                   <input value={secUrl} onChange={(event) => { setSecUrl(event.target.value); setTestConnectionResult(null); }} placeholder="API URL" className="w-full px-3 py-2 bg-white rounded-xl text-sm border border-slate-200" />
@@ -995,7 +1059,7 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                   <div>
                     <div className="flex justify-between items-center mb-1">
                       <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Model</span>
-                      <button onClick={fetchModels} disabled={isLoadingModels} className="text-[10px] text-fuchsia-500 font-bold">
+                      <button type="button" onClick={fetchModels} disabled={isLoadingModels} className="text-[10px] text-fuchsia-500 font-bold">
                         {isLoadingModels ? '拉取中...' : '刷新模型列表'}
                       </button>
                     </div>
@@ -1004,16 +1068,35 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                   </div>
                   <div className="flex items-center gap-2 pt-1">
                     <button
+                      type="button"
                       onClick={handleTestConnection}
                       disabled={testingConnection || !secUrl.trim()}
                       className="flex-1 py-2 bg-white text-slate-600 text-xs font-bold rounded-xl border border-slate-200 disabled:opacity-50 active:scale-95 transition-transform"
                     >
                       {testingConnection ? '測試中...' : '🧪 測試連接'}
                     </button>
+                    {secUrl.trim() && (
+                      <button type="button" onClick={() => setApiOpen(false)}
+                        className="py-2 px-4 bg-white text-slate-500 text-xs font-bold rounded-xl border border-slate-200 active:scale-95 transition-transform">
+                        收起
+                      </button>
+                    )}
                   </div>
                   {testConnectionResult && <p className={`text-[10px] leading-relaxed break-all ${testConnectionResult.startsWith('✅') ? 'text-emerald-600' : 'text-rose-500'}`}>{testConnectionResult}</p>}
                 </div>
               ) : null}
+
+              {apiDirty && (
+                <div className="mt-2 flex items-center gap-2 rounded-2xl bg-fuchsia-50 px-3 py-2">
+                  <span className="min-w-0 flex-1 text-[11px] leading-snug text-fuchsia-700">
+                    {useSecondaryApi ? 'API 改了還沒存' : '關掉單獨 API 還沒存'}（不用新建任務，按右邊存下就好）
+                  </span>
+                  <button type="button" onClick={handleSaveApi} disabled={useSecondaryApi && !secUrl.trim()}
+                    className="shrink-0 rounded-xl bg-fuchsia-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50 active:scale-95 transition-transform">
+                    存下
+                  </button>
+                </div>
+              )}
             </div>
 
             {showModelModal && (() => {

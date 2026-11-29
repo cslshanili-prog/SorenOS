@@ -56,7 +56,8 @@ import { safeFetchJson } from '../utils/safeApi';
 import { captureApiRequestOnce, getApiCallAmbientContext, mergeApiCallMeta, recordApiCall, setApiCallAmbientContext, updateApiRequestCaptureUsage } from '../utils/apiCallLog';
 import { isGlobalStreamEnabled, upgradeChatBodyToStream, assembleUpgradedResponse } from '../utils/streamUpgrade';
 import { rewriteStaleWorkerUrl } from '../utils/proxyWorker';
-import { buildFetchFailureDetail, classifyFetchFailure, describeReachabilityProbe, parseTargetUrl, probeOriginReachability, shouldProbeReachability, summarizeFetchRequestBody } from '../utils/networkFailureDiagnosis';
+import { BACKGROUND_INTERRUPTION_NOTE, buildFetchFailureDetail, classifyFetchFailure, isBackgroundInterruption, describeReachabilityProbe, parseTargetUrl, probeOriginReachability, shouldProbeReachability, summarizeFetchRequestBody } from '../utils/networkFailureDiagnosis';
+import { isPageHiddenNow, lastPageHiddenAt, trackPageBackground } from '../utils/pageBackground';
 import { INSTALLED_APPS, HIDDEN_APP_NAMES } from '../constants';
 import { isAnalyticsRequestUrl, trackEvent, shouldReportSnapshot, trackDataScaleOnce, trackCurrentAppearanceOnce, trackCurrentCharSettingsOnce, trackCurrentFeaturesOnce, trackCurrentSARFeaturesOnce } from '../utils/analytics';
 import { loadChatInputPreferences, saveChatInputPreferences } from '../utils/chatInputPreferences';
@@ -1627,17 +1628,21 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       requestPurpose: requestMeta?.purpose,
                       recentSuccessfulSameRequest: recentSuccess,
                   }, { startedAt: fetchStartedAtPerf });
+                  // 請求還在飛時 App 被切到背景、iOS 把連線掐了（回來才以 Load failed 失敗）：
+                  // 只記一筆、不跳紅膠囊，也不做連通性複檢（見 utils/pageBackground.ts）。
+                  const backgrounded = isBackgroundInterruption({ error: err, startedAt: fetchStartedAt, lastHiddenAt: lastPageHiddenAt(), hiddenNow: isPageHiddenNow() });
                   setSystemLogs(prev => appendSystemLog(prev, {
                       id: logId,
                       timestamp: Date.now(),
                       type: 'network',
                       source: 'Network',
-                      message: err.message || 'Fetch Failed',
-                      detail: baseDetail,
+                      message: backgrounded ? `切到背景時中斷：${err.message || 'Fetch Failed'}` : (err.message || 'Fetch Failed'),
+                      detail: backgrounded ? `${BACKGROUND_INTERRUPTION_NOTE}\n${baseDetail}` : baseDetail,
+                      ...(backgrounded ? { read: true } : {}),
                   }));
 
                   // 複檢走 originalFetch，否則它自己失敗會再寫一條日誌滾雪球。
-                  if (shouldProbeReachability(classifyFetchFailure({ url: urlStr, error: err }))) {
+                  if (!backgrounded && shouldProbeReachability(classifyFetchFailure({ url: urlStr, error: err }))) {
                       void (async () => {
                           const verdict = await probeOriginReachability(urlStr, originalFetch);
                           const line = describeReachabilityProbe(verdict, parseTargetUrl(urlStr).host, method);
@@ -1652,6 +1657,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
 
+      trackPageBackground();
       try {
           window.fetch = patchedFetch;
       } catch (e) {

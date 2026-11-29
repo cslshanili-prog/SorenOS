@@ -22,6 +22,7 @@ import {
     resetReachabilityProbeCooldown,
     shouldProbeReachability,
     summarizeFetchRequestBody,
+    isBackgroundInterruption,
 } from './networkFailureDiagnosis';
 
 const failedToFetch = () => new TypeError('Failed to fetch');
@@ -489,5 +490,23 @@ describe('parseTargetUrl / 自查清單', () => {
     it('自查清單第一步就是「換節點 / 關梯子直連」', () => {
         expect(NETWORK_SELF_CHECK_STEPS.length).toBeGreaterThanOrEqual(4);
         expect(NETWORK_SELF_CHECK_STEPS[0]).toContain('梯子');
+    });
+});
+
+describe('切到背景被掐斷（isBackgroundInterruption）', () => {
+    const loadFailed = new TypeError('Load failed');
+    it('請求發出後切過背景、斷線形態 → 算', () => {
+        expect(isBackgroundInterruption({ error: loadFailed, startedAt: 1000, lastHiddenAt: 1500 })).toBe(true);
+        const abort = Object.assign(new Error('Fetch is aborted'), { name: 'AbortError' });
+        expect(isBackgroundInterruption({ error: abort, startedAt: 1000, lastHiddenAt: 1200 })).toBe(true);
+        expect(isBackgroundInterruption({ error: loadFailed, startedAt: 1000, lastHiddenAt: 0, hiddenNow: true })).toBe(true);
+    });
+    it('沒切過背景、或切背景在發請求之前 → 不算', () => {
+        expect(isBackgroundInterruption({ error: loadFailed, startedAt: 1000, lastHiddenAt: 0 })).toBe(false);
+        expect(isBackgroundInterruption({ error: loadFailed, startedAt: 1000, lastHiddenAt: 900 })).toBe(false);
+    });
+    it('超時不算（切不切背景都會失敗）', () => {
+        const timeout = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
+        expect(isBackgroundInterruption({ error: timeout, startedAt: 1000, lastHiddenAt: 1500 })).toBe(false);
     });
 });

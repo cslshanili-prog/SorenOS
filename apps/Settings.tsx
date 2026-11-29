@@ -37,6 +37,8 @@ import { loadPushConfig, savePushConfig, registerScheduleOnWorker, startHeartbea
 import { ProactiveChat } from '../utils/proactiveChat';
 import { PushVapidSettingsModal } from '../components/settings/PushVapidSettingsModal';
 import AmsgCloudDataModal from '../components/settings/AmsgCloudDataModal';
+import AmsgPendingTasksPage, { usePendingTaskGroups } from '../components/settings/AmsgPendingTasksPage';
+import { countPendingTasks } from '../utils/amsgPendingOverview';
 import PushSubscriptionPanel from '../components/settings/PushSubscriptionPanel';
 import ActiveMsgGlobalSettingsModal from '../components/settings/ActiveMsgGlobalSettingsModal';
 import { syncAmsgLlmCredentials, syncAmsgToolConfig, syncAmsgToolConfigAndPrompts } from '../utils/amsgStateSync';
@@ -761,6 +763,8 @@ const Settings: React.FC = () => {
   const [ppZombieStreak, setPpZombieStreak] = useState(0);
   const [showAmsg2Modal, setShowAmsg2Modal] = useState(false);
   const [showAmsgCloudData, setShowAmsgCloudData] = useState(false);
+  const [showAmsgPendingTasks, setShowAmsgPendingTasks] = useState(false);
+  const amsgPendingCount = countPendingTasks(usePendingTaskGroups(characters));
   const [showVapidModal, setShowVapidModal] = useState(false);
   const [vapidReadyTick, setVapidReadyTick] = useState(0); // 關閉 VAPID 彈窗後刷新頂層徽標
 
@@ -4775,7 +4779,12 @@ const Settings: React.FC = () => {
         realtimeConfig={realtimeConfig}
         onOpenVapid={() => { setShowAmsg2Modal(false); setShowVapidModal(true); }}
         onOpenCloudData={() => { setShowAmsg2Modal(false); setShowAmsgCloudData(true); }}
+        onOpenPendingTasks={() => { setShowAmsg2Modal(false); setShowAmsgPendingTasks(true); }}
+        pendingTaskCount={amsgPendingCount}
       />
+      {showAmsgPendingTasks && (
+        <AmsgPendingTasksPage onClose={() => { setShowAmsgPendingTasks(false); setShowAmsg2Modal(true); }} addToast={addToast} />
+      )}
       <AmsgCloudDataModal
         isOpen={showAmsgCloudData}
         onClose={() => setShowAmsgCloudData(false)}

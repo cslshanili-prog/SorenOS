@@ -149,6 +149,31 @@ export const classifyFetchFailure = (ctx: FetchFailureContext): FetchFailureKind
     return 'unknown';
 };
 
+/**
+ * 這次失敗是不是「請求還在飛時 App 被切到背景、系統掐斷了連線」（見 utils/pageBackground.ts）。
+ * 只認斷線形態（Load failed／Failed to fetch 這類 TypeError、AbortError），而且要請求發出後頁面
+ * 真的被藏起來過；超時、混合內容、離線、網址錯都不算——那些切不切背景都會失敗。
+ */
+export const isBackgroundInterruption = (ctx: {
+    error: unknown;
+    /** 請求發出的時間（Date.now()） */
+    startedAt: number;
+    /** 最近一次切到背景的時間（Date.now()，沒有過＝0） */
+    lastHiddenAt: number;
+    /** 失敗那一刻頁面還在背景 */
+    hiddenNow?: boolean;
+}): boolean => {
+    const wentHidden = ctx.hiddenNow === true || (ctx.lastHiddenAt > 0 && ctx.lastHiddenAt >= ctx.startedAt);
+    if (!wentHidden) return false;
+    const { name, message } = readError(ctx.error);
+    if (name === 'TimeoutError' || /timed?\s?out|timeout/i.test(message)) return false;
+    if (name === 'AbortError' || /aborted|abort/i.test(message)) return true;
+    return name === 'TypeError' || looksLikeNetworkError(message);
+};
+
+/** 切背景被掐斷的那筆記錄最前面那句 */
+export const BACKGROUND_INTERRUPTION_NOTE = '這個請求進行中時 App 被切到背景（iOS 會凍住背景頁面、掐斷連線），不是網路或伺服器壞了，所以沒有跳紅色提示。會自己重試的（例如主動消息的雲端同步）回來後會補傳；如果是你在等的生成，回到那一頁再按一次就好。';
+
 /** 每種分類給一句「現在能確定什麼」+ 一行「可能是什麼」。 */
 const VERDICTS: Record<FetchFailureKind, { verdict: string; causes: string }> = {
     aborted: {

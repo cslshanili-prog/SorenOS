@@ -91,3 +91,21 @@ describe('遮掉網址裡的 Key', () => {
         expect(l.detail).not.toContain('sk-abc');
     });
 });
+
+describe('安靜的記錄（read: true 進來）', () => {
+    const quiet = (id: string, ts: number): SystemLog => ({ id, timestamp: ts, type: 'network', source: 'Network', message: '切到背景時中斷：Load failed', read: true });
+    it('新的一筆直接是已讀，不跳紅膠囊', () => {
+        const out = appendSystemLog([], quiet('a', 1000));
+        expect(out[0].read).toBe(true);
+        expect(unreadSystemLogs(out)).toHaveLength(0);
+    });
+    it('合併進已讀的那筆也不叫回來；一般錯誤照舊變未讀', () => {
+        const once = appendSystemLog([], quiet('a', 1000));
+        const twice = appendSystemLog(once, quiet('b', 2000));
+        expect(twice).toHaveLength(1);
+        expect(twice[0].count).toBe(2);
+        expect(twice[0].read).toBe(true);
+        const loud = appendSystemLog(twice, { ...quiet('c', 3000), read: undefined });
+        expect(loud[0].read).toBe(false);
+    });
+});
