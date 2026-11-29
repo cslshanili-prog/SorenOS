@@ -160,7 +160,7 @@ export const BondAnniversaryPage: React.FC<{
                     <>
                         <div className="flex items-start justify-between px-7 pt-6">
                             <div>
-                                <div className="leading-none" style={{ fontFamily: PLAYFAIR, fontSize: 58, fontVariantNumeric: 'lining-nums tabular-nums' }}>
+                                <div className="leading-none" style={{ fontFamily: PLAYFAIR, fontSize: 58 }}>
                                     {card.since ?? card.daysLeft ?? 0}
                                 </div>
                                 <div className="mt-2 text-[11px] tracking-[0.18em] text-[#a8939a]">{card.since !== null ? '至 今 · 天' : '還 有 · 天'}</div>
