@@ -29,7 +29,7 @@ export const memoryPalaceLaunch = oneShot<{ charId: string }>();
  */
 export const mallLaunch = oneShot<{ recipientCharId: string; lineKey: string; productName?: string; note?: string }>();
 /** 羈絆：直接進某段關係的空間（plans/bond-batch1.md 3.1）；page 'route' 是直接開路線設定頁 */
-export const bondLaunch = oneShot<{ bondId: string; page?: 'home' | 'route' | 'moments' | 'collect'; collect?: BondCollectRequest; itemKey?: string; essayId?: string;
+export const bondLaunch = oneShot<{ bondId: string; page?: 'home' | 'route' | 'moments' | 'collect' | 'anniversaries'; collect?: BondCollectRequest; itemKey?: string; essayId?: string;
     /** 心意（第 3 批）：直接開哪一格、哪一題、哪張紙條、哪天的日記 */
     heart?: 'diary' | 'question' | 'note'; questionId?: string; slipId?: string; diaryDate?: string;
     /** 約定（第 4 批）：直接開那張願望、約定、默契、里程碑 */

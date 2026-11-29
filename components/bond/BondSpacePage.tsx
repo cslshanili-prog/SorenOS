@@ -42,7 +42,8 @@ export const BondSpacePage: React.FC<{
     onOpenRoute: () => void;
     onOpenDays: () => void;
     onEditMine: () => void;
-    onAddAnniversary: () => void;
+    /** 點進紀念日小卡頁 */
+    onOpenAnniversaries: () => void;
     /** 分頁列（我們／拾光） */
     tabBar?: React.ReactNode;
     /** 首頁「最近拾光」點了去那一件 */
@@ -64,7 +65,7 @@ export const BondSpacePage: React.FC<{
     /** 角色之間：他們的故事與讀者視角概覽（plans/bond-batch6.md 第 1 節），放在主視覺下面第一塊 */
     storySlot?: React.ReactNode;
     addToast: (m: string, t?: 'success' | 'error' | 'info') => void;
-}> = ({ space, characters, events, apiConfig, onBack, onOpenRoute, onOpenDays, onEditMine, onAddAnniversary, tabBar, onOpenItem, onOpenNotice, onOpenPact, onOpenGift, onOpenCapsule, onOpenFeeling, onOpenSyncSource, onOpenStory, storySlot, addToast }) => {
+}> = ({ space, characters, events, apiConfig, onBack, onOpenRoute, onOpenDays, onEditMine, onOpenAnniversaries, tabBar, onOpenItem, onOpenNotice, onOpenPact, onOpenGift, onOpenCapsule, onOpenFeeling, onOpenSyncSource, onOpenStory, storySlot, addToast }) => {
     const notice = useHeartNotice(space);
     const ledger = useBondLedger(space.id);
     const pactEntries = useBondEntries(space.id);
@@ -243,20 +244,22 @@ export const BondSpacePage: React.FC<{
                             foot={`心意 · ${notice.kind === 'slip' ? '紙條' : notice.kind === 'question' ? '問答' : '日記'}`} action="打開看看" onClick={() => onOpenNotice(notice)} />
                     )}
 
-                    {/* 下一個紀念日 */}
+                    {/* 下一個紀念日（點進去是紀念日小卡） */}
                     <section className="bond-panel px-5 py-4">
-                        <PanelLabel icon={CalendarBlank}>下一個紀念日</PanelLabel>
-                        {anniversary ? (
-                            <div className="bond-serif mt-2.5 text-[17px] font-semibold leading-snug">{anniversary.event.title}</div>
-                        ) : (
-                            <p className="mt-2.5 text-[13px] text-[var(--bond-muted)]">還沒有記下的紀念日。</p>
-                        )}
-                        <div className="mt-3 flex items-baseline justify-between gap-3 text-[12.5px]">
-                            <span className="text-[var(--bond-ink-2)] min-w-0 truncate">
-                                {anniversary ? `${anniversary.date.slice(5).replace('-', '/')} · ${anniversary.daysLeft === 0 ? '就是今天' : `還有 ${anniversary.daysLeft} 天`}` : ''}
-                            </span>
-                            <button type="button" className="shrink-0 text-[var(--bond-ink-2)]" onClick={onAddAnniversary}>{anniversary ? '到行事曆 ›' : '到行事曆加一個 ›'}</button>
-                        </div>
+                        <button type="button" className="w-full text-left" onClick={onOpenAnniversaries}>
+                            <PanelLabel icon={CalendarBlank}>下一個紀念日</PanelLabel>
+                            {anniversary ? (
+                                <div className="bond-serif mt-2.5 text-[17px] font-semibold leading-snug">{anniversary.event.title}</div>
+                            ) : (
+                                <p className="mt-2.5 text-[13px] text-[var(--bond-muted)]">還沒有記下的紀念日。</p>
+                            )}
+                            <div className="mt-3 flex items-baseline justify-between gap-3 text-[12.5px]">
+                                <span className="text-[var(--bond-ink-2)] min-w-0 truncate">
+                                    {anniversary ? `${anniversary.date.slice(5).replace('-', '/')} · ${anniversary.daysLeft === 0 ? '就是今天' : `還有 ${anniversary.daysLeft} 天`}` : ''}
+                                </span>
+                                <span className="shrink-0 text-[var(--bond-ink-2)]">{anniversary ? '所有紀念日 ›' : '記一個 ›'}</span>
+                            </div>
+                        </button>
                     </section>
 
                     {recent && onOpenItem && (

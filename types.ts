@@ -6347,6 +6347,10 @@ export interface BondRecord {
     /** 「從最近的聊天挑幾件」上次掃到的那則訊息 id（plans/bond-batch2.md 3.2），之後只挑更新的 */
     /** 拾光片段寫過哪幾天（故事日期 key → 寫的時間）；一鍵補全照這個跳過，清空 AI 寫的時一起清（plans/bond-moments-v2.md） */
     fragmentDays?: Record<string, number>;
+    /** 紀念日小卡的照片（首頁「下一個紀念日」那頁，2026-11-29）：行事曆紀念日的 id → 資料庫照片 id；上傳的照片也先存進資料庫（只有我） */
+    anniversaryPhotos?: Record<string, string>;
+    /** 紀念日照片的取景（紀念日 id → 照片上放在框中央的點＋放大倍數，utils/bond/photoFrame.ts）；換照片就清掉 */
+    anniversaryPhotoFrames?: Record<string, { x: number; y: number; zoom: number }>;
     lastMomentScanId?: number;
     /** 主動產出設定（plans/bond-batch3.md 1.4）；沒設的類型照預設（utils/bond/output.ts） */
     output?: Partial<Record<BondOutputKind, Partial<BondOutputSetting>>>;
