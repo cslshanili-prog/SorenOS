@@ -6349,6 +6349,8 @@ export interface BondRecord {
     fragmentDays?: Record<string, number>;
     /** 紀念日小卡的照片（首頁「下一個紀念日」那頁，2026-11-29）：行事曆紀念日的 id → 資料庫照片 id；上傳的照片也先存進資料庫（只有我） */
     anniversaryPhotos?: Record<string, string>;
+    /** 紀念日照片的取景（紀念日 id → 照片上放在框中央的點＋放大倍數，utils/bond/photoFrame.ts）；換照片就清掉 */
+    anniversaryPhotoFrames?: Record<string, { x: number; y: number; zoom: number }>;
     lastMomentScanId?: number;
     /** 主動產出設定（plans/bond-batch3.md 1.4）；沒設的類型照預設（utils/bond/output.ts） */
     output?: Partial<Record<BondOutputKind, Partial<BondOutputSetting>>>;

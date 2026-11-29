@@ -1,7 +1,8 @@
 /**
  * 紀念日小卡（首頁「下一個紀念日」點進來，2026-11-29 Liora 給的版面）：全螢幕。
  * 上面一大張照片（點了換：上傳或從資料庫選）、底下壓一塊黑；白色小卡寫「至今第幾天」、標題、日期，左右換張。
- * 右上：行事曆、刪除、新增。資料就是行事曆的紀念日（calendar_events），照片記在 bonds.anniversaryPhotos（資料庫照片 id）。
+ * 右上：行事曆、刪除、新增。資料就是行事曆的紀念日（calendar_events），照片記在 bonds.anniversaryPhotos（資料庫照片 id），
+ * 取景（拖、縮放）記在 bonds.anniversaryPhotoFrames（utils/bond/photoFrame.ts）。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CalendarBlank, CaretLeft, ImageSquare, Plus, Trash } from '@phosphor-icons/react';
@@ -9,10 +10,11 @@ import type { CalendarEvent, GalleryImage } from '../../types';
 import type { ResolvedSpace } from './space';
 import { BondHeader, SectionLabel } from './bondUi';
 import { BondPhotoPicker } from './BondPhotoPicker';
-import TokenImg from '../os/TokenImg';
+import { FramedPhoto } from './FramedPhoto';
 import { DB } from '../../utils/db';
 import { spaceAnniversaries, type AnniversaryCard } from '../../utils/bond/spaces';
 import { updateBond } from '../../utils/bond/store';
+import { DEFAULT_PHOTO_FRAME, MAX_PHOTO_ZOOM, normalizePhotoFrame, type PhotoFrame } from '../../utils/bond/photoFrame';
 import { charParticipant, newEvent, personaParticipant } from '../../utils/calendarEvents';
 import { processImageToBlob } from '../../utils/file';
 import { putImageBlob } from '../../utils/blobRef';
@@ -43,7 +45,9 @@ export const BondAnniversaryPage: React.FC<{
     const cards = useMemo(() => spaceAnniversaries(events, who, space.todayKey), [events, who, space.todayKey]);
     const [index, setIndex] = useState(0);
     const [photos, setPhotos] = useState<Record<string, string>>(space.bond.anniversaryPhotos || {});
+    const [frames, setFrames] = useState<Record<string, PhotoFrame>>(space.bond.anniversaryPhotoFrames || {});
     const [images, setImages] = useState<Record<string, GalleryImage>>({});
+    const [framing, setFraming] = useState(false);
     const [menu, setMenu] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [picking, setPicking] = useState(false);
@@ -53,6 +57,7 @@ export const BondAnniversaryPage: React.FC<{
     const touch = useRef<number | null>(null);
 
     useEffect(() => { setPhotos(space.bond.anniversaryPhotos || {}); }, [space.bond.anniversaryPhotos]);
+    useEffect(() => { setFrames(space.bond.anniversaryPhotoFrames || {}); }, [space.bond.anniversaryPhotoFrames]);
     // 新增或改完回到那一張
     useEffect(() => {
         if (!pendingFocus) return;
@@ -70,18 +75,29 @@ export const BondAnniversaryPage: React.FC<{
         return () => { alive = false; };
     }, [photoId, images]);
     const photoUrl = photoId ? images[photoId]?.url : undefined;
+    const frame = card && frames[card.event.id] ? normalizePhotoFrame(frames[card.event.id]) : DEFAULT_PHOTO_FRAME;
 
     const go = (d: number) => setIndex(i => Math.min(cards.length - 1, Math.max(0, i + d)));
+    /** 換照片（null＝拿掉）；換了照片取景就重來，有新照片接著開調整位置 */
     const savePhoto = async (eventId: string, galleryId: string | null) => {
         const next = { ...photos };
         if (galleryId) next[eventId] = galleryId; else delete next[eventId];
         setPhotos(next);
+        setFrames(prev => { const m = { ...prev }; delete m[eventId]; return m; });
         await updateBond(space.id, b => {
             const map = { ...(b.anniversaryPhotos || {}) };
             if (galleryId) map[eventId] = galleryId; else delete map[eventId];
-            return { ...b, anniversaryPhotos: map, updatedAt: Date.now() };
+            const fm = { ...(b.anniversaryPhotoFrames || {}) };
+            delete fm[eventId];
+            return { ...b, anniversaryPhotos: map, anniversaryPhotoFrames: fm, updatedAt: Date.now() };
         });
         trackEvent('羁绊纪念日', { 动作: galleryId ? '换照片' : '拿掉照片' });
+        if (galleryId) setFraming(true);
+    };
+    const saveFrame = async (eventId: string, f: PhotoFrame) => {
+        setFrames(prev => ({ ...prev, [eventId]: f }));
+        await updateBond(space.id, b => ({ ...b, anniversaryPhotoFrames: { ...(b.anniversaryPhotoFrames || {}), [eventId]: f }, updatedAt: Date.now() }));
+        trackEvent('羁绊纪念日', { 动作: '调整位置' });
     };
     const upload = async (file: File) => {
         if (!card) return;
@@ -116,7 +132,11 @@ export const BondAnniversaryPage: React.FC<{
 
     if (picking && card) {
         return <BondPhotoPicker initial={photoId ? [photoId] : []} onBack={() => setPicking(false)}
-            onDone={ids => { setPicking(false); const id = ids.filter(x => x !== photoId).at(-1) || ids.at(-1); void savePhoto(card.event.id, id || null); }} />;
+            onDone={ids => { setPicking(false); const id = ids.filter(x => x !== photoId).at(-1) || ids.at(-1); if (id !== photoId) void savePhoto(card.event.id, id || null); }} />;
+    }
+    if (framing && card && photoUrl) {
+        return <AnniversaryFramePage url={photoUrl} initial={frame} title={card.event.title} onBack={() => setFraming(false)}
+            onSave={f => { setFraming(false); void saveFrame(card.event.id, f); }} />;
     }
     if (editing) {
         return <AnniversaryEditPage space={space} event={editing === 'new' ? undefined : editing} onBack={() => setEditing(null)} addToast={addToast}
@@ -131,7 +151,7 @@ export const BondAnniversaryPage: React.FC<{
             {/* 照片（點了換） */}
             <button type="button" className="absolute inset-x-0 top-0 bottom-[250px] block w-full overflow-hidden" aria-label="換照片" disabled={!card} onClick={() => setMenu(true)}>
                 {photoUrl ? (
-                    <TokenImg value={photoUrl} alt="" className="h-full w-full object-cover" />
+                    <FramedPhoto url={photoUrl} frame={frame} className="h-full w-full" />
                 ) : (
                     <div className="h-full w-full flex flex-col items-center justify-center gap-2 text-white/80"
                         style={{ background: 'radial-gradient(120% 90% at 30% 20%, #b8505f 0%, #6e2235 45%, #2a0b14 100%)' }}>
@@ -199,6 +219,7 @@ export const BondAnniversaryPage: React.FC<{
                         <div className="px-3 pt-2 pb-1 text-[12px] text-[#a8939a]">「{card.event.title}」的照片</div>
                         <button type="button" className="w-full rounded-xl px-3 py-3 text-left text-[14px] active:bg-black/5" onClick={() => { setMenu(false); fileRef.current?.click(); }}>上傳照片</button>
                         <button type="button" className="w-full rounded-xl px-3 py-3 text-left text-[14px] active:bg-black/5" onClick={() => { setMenu(false); setPicking(true); }}>從資料庫選</button>
+                        {photoUrl && <button type="button" className="w-full rounded-xl px-3 py-3 text-left text-[14px] active:bg-black/5" onClick={() => { setMenu(false); setFraming(true); }}>調整位置</button>}
                         {photoId && <button type="button" className="w-full rounded-xl px-3 py-3 text-left text-[14px] text-[#8e2d3b] active:bg-black/5" onClick={() => { setMenu(false); void savePhoto(card.event.id, null); }}>拿掉照片</button>}
                         <button type="button" className="w-full rounded-xl px-3 py-3 text-left text-[14px] text-[#a8939a] active:bg-black/5" onClick={() => setMenu(false)}>取消</button>
                     </div>
@@ -216,6 +237,48 @@ export const BondAnniversaryPage: React.FC<{
                     </div>
                 </div>
             )}
+        </div>
+    );
+};
+
+/**
+ * 調整照片位置：版面跟小卡一模一樣（照片區、白卡、黑塊），白卡和黑塊半透明，看得到哪裡會被蓋住；
+ * 拖照片挑要露哪一塊，兩指（或滑鼠滾輪、下面的拉桿）縮放，最小就是剛好蓋滿。
+ */
+const AnniversaryFramePage: React.FC<{
+    url: string;
+    initial: PhotoFrame;
+    title: string;
+    onBack: () => void;
+    onSave: (f: PhotoFrame) => void;
+}> = ({ url, initial, title, onBack, onSave }) => {
+    const [f, setF] = useState<PhotoFrame>(initial);
+    // 拉桿沒有手指位置：框中央那一點不動（x、y 本來就是中央那點，只換倍數；邊界由排版夾住）
+    const setZoom = (zoom: number) => setF(prev => ({ ...prev, zoom: Math.min(MAX_PHOTO_ZOOM, Math.max(1, zoom)) }));
+    return (
+        <div className="absolute inset-0 overflow-hidden bond-root" style={{ background: '#000' }}>
+            <div className="absolute inset-x-0 top-0 bottom-[250px]">
+                <FramedPhoto url={url} frame={f} onFrame={setF} className="h-full w-full" />
+            </div>
+            <div className="absolute inset-x-0 bottom-0 h-[250px] bg-black/70 pointer-events-none" />
+            <div className="absolute left-0 bottom-[40px] h-[270px] bg-white/35 border border-dashed border-white/80 pointer-events-none grid place-items-center" style={{ width: 'min(390px, calc(100% - 50px))' }}>
+                <span className="text-[12px] tracking-wide text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">小卡蓋住的地方</span>
+            </div>
+
+            <div className="absolute inset-x-0 top-0 px-4 flex items-center justify-between" style={{ paddingTop: 'max(calc(var(--safe-top, 0px) + 10px), 34px)' }}>
+                <button type="button" onClick={onBack} className="h-9 rounded-full bg-black/45 backdrop-blur-md px-4 text-[13.5px] text-white">取消</button>
+                <div className="min-w-0 px-3 text-center text-[12.5px] text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)] truncate">{title}</div>
+                <button type="button" onClick={() => onSave(f)} className="h-9 rounded-full bg-white px-4 text-[13.5px] text-[#1d1418]">好了</button>
+            </div>
+            <div className="absolute inset-x-0 px-5 pointer-events-none flex flex-col items-center gap-2.5" style={{ top: 'max(calc(var(--safe-top, 0px) + 58px), 82px)' }}>
+                <p className="text-center text-[11.5px] text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">拖動照片挑要露出的地方，兩指可以放大</p>
+                <div className="pointer-events-auto flex w-full max-w-[320px] items-center gap-3 rounded-full bg-black/50 backdrop-blur-md px-4 py-1.5 text-white">
+                    <span className="text-[11.5px] shrink-0">縮放</span>
+                    <input type="range" min={1} max={MAX_PHOTO_ZOOM} step={0.01} value={f.zoom} aria-label="縮放"
+                        onChange={e => setZoom(Number(e.target.value))} className="flex-1 accent-white" />
+                    <button type="button" className="shrink-0 text-[11.5px] text-white/85" onClick={() => setF(DEFAULT_PHOTO_FRAME)}>置中</button>
+                </div>
+            </div>
         </div>
     );
 };
