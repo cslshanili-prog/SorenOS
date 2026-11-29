@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowsClockwise, BookOpen, CaretLeft, CaretRight, Feather, PencilSimple, Sparkle, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
-import { BondAvatar, BondHeader, SectionLabel } from './bondUi';
+import { BondAvatar, BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import { useSpaceTimeline } from './useSpaceTimeline';
 import { runStory, summarizeStory } from './storyRun';
 import ExpandableTextarea from '../common/ExpandableTextarea';
@@ -224,7 +224,7 @@ export const BondStoryComposePage: React.FC<{
                 <Footer>
                     <button type="button" className="bond-btn" disabled={!!busy} onClick={discard} aria-label="丟掉"><Trash size={14} /></button>
                     <button type="button" className="bond-btn" disabled={!!busy} onClick={() => setEditing(v => !v)}><PencilSimple size={14} />{editing ? '看排版' : '改'}</button>
-                    <button type="button" className="bond-btn" disabled={!!busy} onClick={() => void write(true)}><ArrowsClockwise size={14} />{busy === 'write' ? '寫著…' : '重寫'}</button>
+                    <button type="button" className="bond-btn" disabled={!!busy} onClick={() => void write(true)}><BusyIcon busy={busy === 'write'} icon={ArrowsClockwise} size={14} />{busy === 'write' ? '寫著…' : '重寫'}</button>
                     <button type="button" className="bond-btn bond-btn-primary flex-1" disabled={!!busy || !draft.text.trim()} onClick={save}>{busy === 'save' ? '存檔中…' : '存下'}</button>
                 </Footer>
             </div>
@@ -290,7 +290,7 @@ export const BondStoryComposePage: React.FC<{
             </div>
             <Footer>
                 <button type="button" className="bond-btn bond-btn-primary w-full" disabled={!!busy || !words} onClick={() => void write(false)}>
-                    <Sparkle size={15} />{busy === 'write' ? '寫著這一章…' : '寫'}
+                    <BusyIcon busy={busy === 'write'} icon={Sparkle} size={15} />{busy === 'write' ? '寫著這一章…' : '寫'}
                 </button>
             </Footer>
         </div>

@@ -676,7 +676,7 @@ const SOREN_RELEASE_S4_9: SorenRelease = {
         { icon: LinkSimple, eyebrow: '我們', text: '路線與階段、相識第幾天、等級和下一個里程碑；選了友情或親情，角色在哪裡都不會往戀愛走。' },
         { icon: ClockCounterClockwise, eyebrow: '拾光', text: '每日總結串成時間線，從聊天收存片刻、請 TA 寫隨筆，再帶回私聊聊聊。' },
         { icon: NotePencil, eyebrow: '心意', text: '交換日記搬進來了；盲答的問答、心靈角落的紙條。TA 也會照你設的頻率自己寫。' },
-        { icon: BookmarkSimple, eyebrow: '約定', text: '願望、約定、默契、里程碑；完成會升等級、解鎖事件卡，演成了由你確認才改階段。' },
+        { icon: BookmarkSimple, eyebrow: '約定', text: '願望、約定、默契、里程碑；完成會升等級、解鎖事件卡，成了由你確認才改階段。' },
         { icon: Gift, eyebrow: '珍藏與他們的故事', text: '禮物圖鑑、慢寄的信、留給以後；兩位角色之間你當讀者，一章一章寫他們的故事。' },
     ],
     note: <>以前就有內容的空間會自己留著。要讓角色在 App 關著時也寫日記、寫信，記得到設定頁<b>重新部署一次 Worker</b>。</>,

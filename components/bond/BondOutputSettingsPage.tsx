@@ -6,7 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { Feather } from '@phosphor-icons/react';
 import type { APIConfig, BondOutputKind, BondOutputSetting } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { writeOne } from './outputRun';
 import { bondOutputCloudKinds } from './outputCloud';
@@ -161,7 +161,7 @@ export const BondOutputSettingsPage: React.FC<{
                                             {cloudKinds.includes(kind) && <><br />App 關著時由雲端寫</>}
                                         </span>
                                         <button type="button" className="bond-btn" disabled={!!busy} onClick={() => tryNow(kind)}>
-                                            <Feather size={14} />{busy === kind ? '寫著…' : '現在寫一份'}
+                                            <BusyIcon busy={busy === kind} icon={Feather} size={14} />{busy === kind ? '寫著…' : '現在寫一份'}
                                         </button>
                                     </div>
                                 </div>

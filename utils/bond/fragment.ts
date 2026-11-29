@@ -26,15 +26,23 @@ export const FRAGMENT_TAGS: Record<BondRoute | 'none', string[]> = {
 
 export const fragmentTagsFor = (route: BondRoute | undefined): string[] => FRAGMENT_TAGS[route || 'none'];
 
-export type FragmentTone = 'cherry' | 'cranberry' | 'mauve' | 'blush';
+export type FragmentTone =
+    | 'cherry' | 'cranberry' | 'mauve' | 'blush'
+    | 'peach' | 'lilac' | 'rose' | 'gold' | 'apricot' | 'sage' | 'sky' | 'slate' | 'coral' | 'olive' | 'teal';
 
-/** tag 的顏色：大事深、甜的偏紅、難受的灰紫、日常淡 */
+/**
+ * tag 的顏色（2026-11-29 Liora：心動、曖昧、約會、驚喜以前都是同一個紅，分不出來）：
+ * 每個 tag 一個色相，同一條路線的 tag 不撞色；大事黑櫻桃、爭執灰紫、日常淡粉照舊。色票在 bondUi 的 BOND_CSS。
+ */
+const TAG_TONE: Record<string, FragmentTone> = {
+    里程碑: 'cherry', 爭執: 'mauve', 日常: 'blush',
+    心動: 'peach', 曖昧: 'lilac', 約會: 'rose', 驚喜: 'gold', 禮物: 'apricot',
+    和好: 'sky', 約定: 'sage', 低潮: 'slate',
+    出遊: 'teal', 並肩: 'olive', 團聚: 'coral', 關心: 'peach', 見面: 'coral',
+};
+
 export function tagTone(tag: string | undefined): FragmentTone {
-    const t = String(tag || '');
-    if (t === '里程碑') return 'cherry';
-    if (['心動', '曖昧', '約會', '禮物', '驚喜', '團聚', '出遊'].includes(t)) return 'cranberry';
-    if (['爭執', '低潮'].includes(t)) return 'mauve';
-    return 'blush';
+    return TAG_TONE[String(tag || '')] || 'blush';
 }
 
 // ─── 分天 ─────────────────────────────────────────

@@ -235,7 +235,7 @@ export const BondSpacePage: React.FC<{
                             extra={<button type="button" className="text-[12px] text-[var(--bond-muted)] underline underline-offset-2" onClick={() => void saveBondEntry(patchGift(e, { remindedAt: Date.now() }))}>知道了</button>} />
                     ))}
                     {!isPair && onOpenPact && freshCards.length > 0 && (
-                        <PendingCard icon={Sparkle} title={`剛解鎖：${freshCards.map(c => c.title).join('、')}`} quote="不急，可以先放著；想演的時候再拿出來。"
+                        <PendingCard icon={Sparkle} title={`剛解鎖：${freshCards.map(c => c.title).join('、')}`} quote="不急，可以先放著；想開始的時候再拿出來。"
                             foot="事件卡" action="去看看" onClick={() => onOpenPact({ tab: 'milestone' })} />
                     )}
                     {notice && onOpenNotice && (

@@ -6,7 +6,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { ArrowCounterClockwise, Check, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, CharacterProfile } from '../../types';
 import type { ResolvedSpace } from './space';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BondThinking } from './bondUi';
 import { applyBackstory, prepareBackstory, retractBackstory } from './backstoryRun';
 import { BACKSTORY_SECTIONS, DAY_LABEL, type BackstoryItem } from '../../utils/bond/backstory';
 import { milestoneLabel, repeatLabel } from '../../utils/bond/pact';
@@ -165,9 +165,7 @@ export const BondBackstoryPage: React.FC<{
                     </>
                 )}
                 {busy === 'prep' && (
-                    <div className="mt-16 text-center text-[13px] leading-relaxed text-[var(--bond-muted)]">
-                        正在翻 {a.name} 和 {b.name} 的人設…<br /><span className="text-[11.5px]">信由寄信的那位另外寫，會久一點</span>
-                    </div>
+                    <BondThinking className="mt-16" text={<>正在翻 {a.name} 和 {b.name} 的人設…</>} sub="信由寄信的那位另外寫，會久一點" />
                 )}
                 {error && (
                     <div className="mt-10 text-center">

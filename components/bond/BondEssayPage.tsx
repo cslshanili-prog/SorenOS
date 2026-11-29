@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import { ArrowsClockwise, ChatCircleText, Check, Feather, PencilSimple, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile } from '../../types';
-import { BondAvatar, BondHeader } from './bondUi';
+import { BondAvatar, BondHeader, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useSpaceTimeline } from './useSpaceTimeline';
 import { itemHeadline } from './BondMomentsPage';
@@ -138,7 +138,7 @@ export const BondEssayPage: React.FC<{
                                     <div className="mt-3 flex flex-wrap gap-2">
                                         <button type="button" className="bond-btn bond-btn-primary" disabled={!!busyId} onClick={() => accept(e)}><Check size={14} />收下</button>
                                         <button type="button" className="bond-btn" disabled={!!busyId} onClick={() => rewrite(e)}>
-                                            <ArrowsClockwise size={14} />{busyId === e.id ? '重寫中…' : '重寫'}
+                                            <BusyIcon busy={busyId === e.id} icon={ArrowsClockwise} size={14} />{busyId === e.id ? '重寫中…' : '重寫'}
                                         </button>
                                         <button type="button" className="bond-btn" disabled={!!busyId} onClick={() => onEdit(e.id)}><PencilSimple size={14} />改一改</button>
                                         <button type="button" className="bond-btn" disabled={!!busyId} onClick={() => discard(e)}><Trash size={14} />丟掉</button>

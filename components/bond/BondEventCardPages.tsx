@@ -8,7 +8,7 @@ import { giftSceneText, giftsForScene } from '../../utils/bond/gift';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChatCircleText, Check, Coffee, Flag, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondSyncProposal, CharacterProfile } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries, useSpaceTimeline } from './useSpaceTimeline';
 import { useBondLedger } from './useBondLedger';
@@ -24,7 +24,7 @@ import { acceptSync, applyCardResult, createCustomCard, judgeCard, rejectSync, s
 type Toast = (m: string, t?: 'success' | 'error' | 'info') => void;
 
 const VENUE_LABEL = { chat: '私聊', date: '見面' } as const;
-const STATE_LABEL = { locked: '還沒解鎖', unlocked: '可以演', playing: '演出中', done: '演過了', setAside: '先放著' } as const;
+const STATE_LABEL = { locked: '還沒解鎖', unlocked: '可以開始', playing: '進行中', done: '一起走過了', setAside: '先放著' } as const;
 const RESULT_LABEL = { yes: '成了', notYet: '還沒', other: '換了個方向' } as const;
 
 /** 里程碑頁裡的事件卡清單：解鎖的、演出中、放著的、鎖著的（看得到名字和解鎖等級）、演過的 */
@@ -58,12 +58,12 @@ export const EventCardList: React.FC<{ space: ResolvedSpace; onOpen: (key: strin
     return (
         <section className="mt-6">
             <SectionLabel right={<button type="button" className="text-[11.5px] text-[var(--bond-accent)]" onClick={onNewCustom}>自訂一張</button>}>事 件 卡</SectionLabel>
-            <p className="mb-2 text-[11px] text-[var(--bond-muted)]">等級只解鎖機會、不換身份；演成了由你確認，才會記下來、改階段。</p>
+            <p className="mb-2 text-[11px] text-[var(--bond-muted)]">等級只解鎖機會、不換身份；成了由你確認，才會記下來、改階段。</p>
             <div className="bond-panel px-4 divide-y bond-hair">
                 {rows.map(r => (
                     <button key={r.key} type="button" onClick={() => onOpen(r.key)} className={`w-full py-3 flex items-center justify-between gap-3 text-left ${r.state === 'locked' ? 'opacity-55' : ''}`}>
                         <span className="bond-serif text-[14px]">{r.title}{freshIds.current.has(r.key) && <span className="ml-1.5 text-[10.5px] text-[var(--bond-accent)]">新</span>}</span>
-                        <span className="text-[11px] text-[var(--bond-muted)] shrink-0">{r.blocked ? '還不能演' : STATE_LABEL[r.state]} · {r.note}</span>
+                        <span className="text-[11px] text-[var(--bond-muted)] shrink-0">{r.blocked ? '還不能開始' : STATE_LABEL[r.state]} · {r.note}</span>
                     </button>
                 ))}
             </div>
@@ -151,7 +151,7 @@ export const BondEventCardPage: React.FC<{
         if (!card) return;
         await applyCardResult(space, card, { result: pick, note, messageIds: judge?.messageIds, changeStage: !!def?.result.stageTo && (def.result.stageOptional ? changeStage : true), anniversary: pick === 'yes' && anniversary });
         setJudge(null);
-        addToast(pick === 'yes' ? '記下來了' : pick === 'notYet' ? '好，之後可以再演' : '好，就這樣', 'success');
+        addToast(pick === 'yes' ? '記下來了' : pick === 'notYet' ? '好，之後可以再試一次' : '好，就這樣', 'success');
         if (pick !== 'notYet') onBack();
     };
 
@@ -167,7 +167,7 @@ export const BondEventCardPage: React.FC<{
                     <div className="bond-serif mt-3 text-[14.5px] leading-relaxed text-[var(--bond-ink-2)]">{theme}</div>
                     {def && (
                         <div className="mt-3 text-[11.5px] text-[var(--bond-muted)] leading-relaxed">
-                            演成了：記里程碑「{def.result.milestoneTitle || milestoneLabel(def.result.milestone)}」
+                            成了的話：記里程碑「{def.result.milestoneTitle || milestoneLabel(def.result.milestone)}」
                             {def.result.stageTo ? `，${def.result.stageOptional ? '可以' : ''}把階段改成「${stageName(def.result.stageTo)}」` : ''}
                             {def.result.habit ? '，記一條默契' : ''}{def.result.anniversary ? '，可以記成紀念日' : ''}{def.result.repair ? '，那件沒修好的事標成修好了' : ''}。
                         </div>
@@ -179,11 +179,11 @@ export const BondEventCardPage: React.FC<{
 
                     {card && av === 'hurt' && (
                         <section className="bond-block bg-[var(--bond-block-blush)] px-4 py-3">
-                            <div className="text-[13px]">先把沒修好的事談開，這張卡才開放演。</div>
+                            <div className="text-[13px]">先把沒修好的事談開，這張卡才會開放。</div>
                             <button type="button" className="mt-2 text-[11.5px] text-[var(--bond-accent)]" onClick={onOpenFeeling}>看那件事 ›</button>
                         </section>
                     )}
-                    {card && av === 'stage' && <p className="text-[12.5px] text-[var(--bond-muted)]">現在是「{stageLabel(space.bond)}」；要在「{def!.from!.map(stageName).join('／')}」的時候才演得了。</p>}
+                    {card && av === 'stage' && <p className="text-[12.5px] text-[var(--bond-muted)]">現在是「{stageLabel(space.bond)}」；要在「{def!.from!.map(stageName).join('／')}」的時候才能開始。</p>}
 
                     {card && (ec!.state === 'unlocked' || ec!.state === 'setAside') && av === 'ok' && (
                         <>
@@ -226,14 +226,14 @@ export const BondEventCardPage: React.FC<{
                                 </section>
                             )}
                             <section>
-                                <SectionLabel>在 哪 演</SectionLabel>
+                                <SectionLabel>在 哪 裡 赴 約</SectionLabel>
                                 <div className="flex gap-2">
                                     {(['chat', 'date'] as const).map(v => <button key={v} type="button" className="bond-chip" aria-pressed={venue === v} onClick={() => setVenue(v)}>{VENUE_LABEL[v]}</button>)}
                                 </div>
                                 <p className="mt-1.5 text-[11px] text-[var(--bond-muted)]">{venue === 'chat' ? `下一輪私聊會帶著這一刻（只帶一輪），${space.rightName}照自己的方式開口或回應——可能猶豫、可能拒絕、可能要時間。` : '放進下一場見面的大綱；開一場新的見面就會從這一刻開始。'}</p>
                             </section>
                             <section className="flex flex-wrap gap-2">
-                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={start}>{venue === 'chat' ? <ChatCircleText size={14} /> : <Coffee size={14} />}開演</button>
+                                <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={start}>{venue === 'chat' ? <ChatCircleText size={14} /> : <Coffee size={14} />}開始</button>
                                 {ec!.state === 'setAside'
                                     ? <button type="button" className="bond-btn" onClick={() => setAsideCard(space, card, false)}>拿出來</button>
                                     : <button type="button" className="bond-btn" onClick={() => { void setAsideCard(space, card, true); addToast('先放著，不急', 'info'); }}>先放著</button>}
@@ -243,11 +243,11 @@ export const BondEventCardPage: React.FC<{
 
                     {card && ec!.state === 'playing' && (
                         <section>
-                            <SectionLabel>演 完 了 嗎</SectionLabel>
-                            <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">在{VENUE_LABEL[ec!.venue || 'chat']}演完了，讓 AI 讀從開演到現在的那段，整理一句結果；你決定算不算。</p>
+                            <SectionLabel>結 束 了 嗎</SectionLabel>
+                            <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">在{VENUE_LABEL[ec!.venue || 'chat']}結束了，讓 AI 讀從開始到現在的那段，整理一句結果；你決定算不算。</p>
                             {!judge ? (
                                 <div className="mt-3 flex flex-wrap gap-2">
-                                    <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={runJudge}><Sparkle size={14} />{busy ? '讀那段中…' : '演完了，整理一下'}</button>
+                                    <button type="button" className="bond-btn bond-btn-primary" disabled={busy} onClick={runJudge}><BusyIcon busy={busy} icon={Sparkle} size={14} />{busy ? '讀那段中…' : '結束了，整理一下'}</button>
                                     <button type="button" className="bond-btn" onClick={() => setJudge({ result: 'yes', summary: '', messageIds: [] })}>自己選結果</button>
                                     {ec!.venue === 'chat' ? <button type="button" className="bond-btn" onClick={onGoChat}>回私聊</button> : <button type="button" className="bond-btn" onClick={() => onGoDate('')}>回見面</button>}
                                 </div>
@@ -274,7 +274,7 @@ export const BondEventCardPage: React.FC<{
 
                     {ec?.history?.length ? (
                         <section>
-                            <SectionLabel>演 過 的</SectionLabel>
+                            <SectionLabel>一 起 走 過 的</SectionLabel>
                             <div className="bond-panel px-4 divide-y bond-hair">
                                 {[...ec.history].reverse().map((h, i) => (
                                     <div key={i} className="py-2.5 text-[12.5px]">
@@ -308,10 +308,10 @@ export const BondCustomCardPage: React.FC<{ space: ResolvedSpace; onBack: () => 
                     <textarea className="bond-input bond-serif min-h-[90px]" value={theme} placeholder="天還沒亮就出門，在山上等太陽出來" onChange={e => setTheme(e.target.value)} />
                 </section>
                 <section>
-                    <SectionLabel>在 哪 演</SectionLabel>
+                    <SectionLabel>在 哪 裡 赴 約</SectionLabel>
                     <div className="flex gap-2">{(['chat', 'date'] as const).map(v => <button key={v} type="button" className="bond-chip" aria-pressed={venue === v} onClick={() => setVenue(v)}>{VENUE_LABEL[v]}</button>)}</div>
                 </section>
-                <p className="text-[11px] text-[var(--bond-muted)]">自訂的卡演成了只記里程碑；要改階段去路線頁。</p>
+                <p className="text-[11px] text-[var(--bond-muted)]">自訂的卡成了只記里程碑；要改階段去路線頁。</p>
             </div>
             <div className="shrink-0 px-5 pt-3 border-t bond-hair" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 12px)' }}>
                 <button type="button" className="bond-btn bond-btn-primary w-full justify-center" disabled={!title.trim() || !theme.trim()}

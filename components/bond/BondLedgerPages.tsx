@@ -7,7 +7,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowCounterClockwise, Check, Medal, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondLedgerRow } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon, BondThinking } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondLedger } from './useBondLedger';
 import { LevelPanel } from './BondLevel';
@@ -251,7 +251,7 @@ export const BondReviewPage: React.FC<{ space: ResolvedSpace; apiConfig: APIConf
                     <SectionLabel>二 、 回 顧 發 生 過 的 大 事</SectionLabel>
                     <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">讓 AI 讀這條線的每日總結（{summaries.length} 天），找出告白、在一起、和好、成為摯友這類轉折；你一個個確認才記成里程碑。</p>
                     {!picks ? (
-                        <button type="button" className="bond-btn mt-3" disabled={reviewing || !summaries.length} onClick={review}><Sparkle size={14} />{reviewing ? '讀總結中…' : summaries.length ? '開始回顧' : '還沒有每日總結'}</button>
+                        <button type="button" className="bond-btn mt-3" disabled={reviewing || !summaries.length} onClick={review}><BusyIcon busy={reviewing} icon={Sparkle} size={14} />{reviewing ? '讀總結中…' : summaries.length ? '開始回顧' : '還沒有每日總結'}</button>
                     ) : (
                         <div className="mt-3 space-y-3">
                             {picks.length === 0 && <p className="text-[12px] text-[var(--bond-muted)]">沒有找到。</p>}
@@ -281,7 +281,7 @@ export const BondReviewPage: React.FC<{ space: ResolvedSpace; apiConfig: APIConf
                 <section>
                     <SectionLabel>三 、 補 算 過 去 的 相 處</SectionLabel>
                     {!preview ? (
-                        <p className="text-[12px] text-[var(--bond-muted)]">讀聊天紀錄中…</p>
+                        <BondThinking className="py-4" text="讀聊天紀錄中…" />
                     ) : (
                         <>
                             <p className="text-[12px] leading-relaxed text-[var(--bond-ink-2)]">
@@ -303,7 +303,7 @@ export const BondReviewPage: React.FC<{ space: ResolvedSpace; apiConfig: APIConf
                             </div>
                             <div className="mt-3 flex gap-2">
                                 <button type="button" className="bond-btn bond-btn-primary flex-1" disabled={filling || !days} onClick={backfill}>
-                                    <ArrowCounterClockwise size={14} />{filling ? '補算中…' : `補算（約 ＋${fillPoints}，另加成就）`}
+                                    <BusyIcon busy={filling} icon={ArrowCounterClockwise} size={14} />{filling ? '補算中…' : `補算（約 ＋${fillPoints}，另加成就）`}
                                 </button>
                             </div>
                             {reviewed?.backfilledAt && <p className="mt-2 text-[11px] text-[var(--bond-muted)]">{dayKeyOf(reviewed.backfilledAt)} 補算過；再補一次只會補還沒記的。</p>}

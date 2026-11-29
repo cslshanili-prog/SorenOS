@@ -7,7 +7,7 @@ import { ensureSpaceOpen } from '../../utils/bond/store';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CaretDown, CaretUp, Sparkle } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, BondEventDate, BondPromiseRepeat, BondSource, CharacterProfile, Message } from '../../types';
-import { BondHeader, SectionLabel } from './bondUi';
+import { BondHeader, SectionLabel, BusyIcon } from './bondUi';
 import { BondDateField } from './BondDateField';
 import type { ResolvedSpace } from './space';
 import { DB } from '../../utils/db';
@@ -313,7 +313,7 @@ export const BondCollectPage: React.FC<{
                         <section>
                             <SectionLabel right={
                                 <button type="button" onClick={summarize} disabled={!!busy || !picked.length} className="text-[11.5px] text-[var(--bond-accent)] inline-flex items-center gap-1 disabled:opacity-40">
-                                    <Sparkle size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我填'}
+                                    <BusyIcon busy={busy === 'summary'} icon={Sparkle} size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我填'}
                                 </button>
                             }>誰 送 誰</SectionLabel>
                             <div className="flex flex-wrap gap-2">
@@ -365,7 +365,7 @@ export const BondCollectPage: React.FC<{
                         <section>
                             <SectionLabel right={
                                 <button type="button" onClick={summarize} disabled={!!busy || !picked.length} className="text-[11.5px] text-[var(--bond-accent)] inline-flex items-center gap-1 disabled:opacity-40">
-                                    <Sparkle size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我填'}
+                                    <BusyIcon busy={busy === 'summary'} icon={Sparkle} size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我填'}
                                 </button>
                             }>{kind === 'wish' ? '想 做 什 麼' : kind === 'promise' ? '說 好 了 什 麼' : '我 們 的 默 契'}</SectionLabel>
                             <textarea className="bond-input bond-serif min-h-[84px] leading-relaxed" value={text} maxLength={160}
@@ -395,7 +395,7 @@ export const BondCollectPage: React.FC<{
                 <section>
                     <SectionLabel right={
                         <button type="button" onClick={summarize} disabled={!!busy || !picked.length} className="text-[11.5px] text-[var(--bond-accent)] inline-flex items-center gap-1 disabled:opacity-40">
-                            <Sparkle size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我寫一句'}
+                            <BusyIcon busy={busy === 'summary'} icon={Sparkle} size={12} />{busy === 'summary' ? '寫著…' : '讓 AI 幫我寫一句'}
                         </button>
                     }>發 生 了 什 麼</SectionLabel>
                     <textarea className="bond-input bond-serif min-h-[96px] leading-relaxed" value={text} placeholder="可以不填，就用上面那幾則原文；只寫發生了什麼"

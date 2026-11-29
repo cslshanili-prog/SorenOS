@@ -41,6 +41,14 @@ const PAPER_STYLES = [
     { id: 'pink', name: '少女', css: 'bg-pink-50', text: 'text-slate-700', style: { backgroundImage: 'radial-gradient(#fbcfe8 2px, transparent 2px)', backgroundSize: '30px 30px' } },
 ];
 
+/** 信紙選擇的小圓點：把紙的花紋縮小畫出來，四張淺色紙才分得出來 */
+const PAPER_SWATCH: Record<string, React.CSSProperties> = {
+    grid: { backgroundImage: 'linear-gradient(#cbd5e1 1px, transparent 1px), linear-gradient(90deg, #cbd5e1 1px, transparent 1px)', backgroundSize: '6px 6px' },
+    dot: { backgroundImage: 'radial-gradient(#94a3b8 1px, transparent 1.2px)', backgroundSize: '5px 5px' },
+    lined: { backgroundImage: 'repeating-linear-gradient(transparent, transparent 4px, #cbd5e1 4px, #cbd5e1 5px)' },
+    pink: { backgroundImage: 'radial-gradient(#f9a8d4 1.5px, transparent 1.7px)', backgroundSize: '7px 7px' },
+};
+
 const DEFAULT_STICKERS = [
     twemojiUrl('2728'), twemojiUrl('1f496'), twemojiUrl('1f338'), twemojiUrl('1f380'), twemojiUrl('1f370'),
     twemojiUrl('1f431'), twemojiUrl('1f436'), twemojiUrl('2601-fe0f'), twemojiUrl('1f319'), twemojiUrl('2b50'),
@@ -880,7 +888,7 @@ ${charPart}
             <div className="opacity-20 animate-pulse"><img src={twemojiUrl('1f48c')} alt="letter" className="w-12 h-12" /></div>
             {isThinking ? (
                 <div className="space-y-2">
-                    <p className="text-sm font-medium text-amber-500">對方正在閱讀你的日記...</p>
+                    <p className="text-sm font-medium text-amber-500">{embed && !currentEntry?.userPage.text.trim() ? `${selectedChar?.name || '對方'} 正在寫…` : `${selectedChar?.name || '對方'} 正在讀你的日記…`}</p>
                     <div className="flex justify-center gap-1">
                         <div className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-bounce"></div>
                         <div className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-bounce delay-100"></div>
@@ -1296,15 +1304,25 @@ ${charPart}
                 </div>
 
                 <div className="flex items-center justify-between px-6 pb-4">
-                    <div className="sully-journal-paper-picker flex gap-3 bg-[#111] p-1.5 rounded-full border border-white/10">
-                        {PAPER_STYLES.slice(0, 4).map(s => (
-                            <button 
-                                key={s.id} 
-                                onClick={() => { updatePage({ paperStyle: s.id }, activeTab); trackEvent('切换日记纸张样式', { paperStyle: s.id }); }}
-                                className={`sully-journal-paper-swatch w-8 h-8 rounded-full border border-white/10 transition-transform active:scale-90 ${s.css}`}
-                                title={s.name}
-                            />
-                        ))}
+                    {/* 信紙：每個圓點縮小畫出紙的花紋（白紙、網格、點陣、橫線…），選中的那張有亮框（2026-11-29：以前四顆都是白點分不出來） */}
+                    <div className="sully-journal-paper-picker flex items-center gap-1.5 bg-[#111] py-1.5 pl-3 pr-1.5 rounded-full border border-white/10" role="radiogroup" aria-label="信紙">
+                        <span className="text-[10px] font-bold tracking-wider text-white/40 mr-0.5">信紙</span>
+                        {PAPER_STYLES.map(s => {
+                            const current = (activeTab === 'user' ? currentEntry?.userPage : currentEntry?.charPage)?.paperStyle || 'plain';
+                            const on = current === s.id;
+                            return (
+                                <button
+                                    key={s.id}
+                                    role="radio"
+                                    aria-checked={on}
+                                    aria-label={s.name}
+                                    onClick={() => { updatePage({ paperStyle: s.id }, activeTab); trackEvent('切换日记纸张样式', { paperStyle: s.id }); }}
+                                    className={`sully-journal-paper-swatch w-6 h-6 rounded-full border transition-transform active:scale-90 ${s.css} ${on ? 'border-amber-400 ring-2 ring-amber-400/60' : 'border-white/15'}`}
+                                    style={PAPER_SWATCH[s.id]}
+                                    title={s.name}
+                                />
+                            );
+                        })}
                     </div>
                     
                     <div className="flex gap-3">

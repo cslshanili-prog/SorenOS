@@ -128,7 +128,7 @@ export async function judgeCard(space: ResolvedSpace, card: BondEntry, apiConfig
     const since = card.eventCard?.startedAt || Date.now() - 86_400_000;
     let msgs = await DB.getLineMessagesSince(lineArgOf(space.char, space.personaKey), since);
     msgs = msgs.filter(m => m.role !== 'system' && m.type !== 'system' && (card.eventCard?.venue === 'date' ? m.metadata?.source === 'date' : m.metadata?.source !== 'date')).slice(-120);
-    if (!msgs.length) return { result: 'notYet', summary: '開演之後還沒有新的對話。', messageIds: [] };
+    if (!msgs.length) return { result: 'notYet', summary: '開始之後還沒有新的對話。', messageIds: [] };
     const nameOf = (m: Pick<Message, 'role'>) => (m.role === 'user' ? space.leftName : space.rightName);
     const raw = await ask(apiConfig, space.char, buildEventResultPrompt({ title: card.title || '', theme: card.text, leftName: space.leftName, rightName: space.rightName, transcript: numberedTranscript(msgs, nameOf) }), '事件卡結果');
     const out = parseEventResult(raw, msgs.length);
