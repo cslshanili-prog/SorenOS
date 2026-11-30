@@ -38,7 +38,7 @@ describe('提示詞', () => {
             authorName: '我', userName: '我', post: { content: '今天好累', images: [] }, thread: '',
             commenters: [{ id: 'a', name: 'Sully', brief: '話少', relation: '戀人' }],
         });
-        expect(p).toContain('跟我的關係：戀人');
+        expect(p).toContain('我對TA來說：戀人');
         expect(p).toContain('不要寫進陣列');
         expect(p).toContain('哈哈哈');
     });

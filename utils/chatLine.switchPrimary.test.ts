@@ -28,10 +28,10 @@ describe('你身邊的人：跟「你」的那條只在主線上算', () => {
     const nameOf = (id: string) => (id === 'c2' ? '小遙' : null);
 
     it('主線：跟你、跟別人的都在', () => {
-        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨' })).toEqual(['跟「小雨」：妹妹', '跟「小遙」：同事']);
+        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨' })).toEqual(['「小雨」是你的：妹妹', '「小遙」是你的：同事']);
     });
 
     it('別條線上的你是另一個人：不帶跟你的那條', () => {
-        expect(castRelationLines({ char, others: [], nameOf, userName: '阿晴', includeUser: false })).toEqual(['跟「小遙」：同事']);
+        expect(castRelationLines({ char, others: [], nameOf, userName: '阿晴', includeUser: false })).toEqual(['「小遙」是你的：同事']);
     });
 });
