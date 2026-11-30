@@ -3,7 +3,7 @@ import { charAliases, charIdentityLines, normalizeAliases } from './charIdentity
 import { buildEmotionInjection } from './emotionDecay';
 import { CharacterProfile, UserProfile, DailySchedule, MountedWorldbook } from '../types';
 import { normalizeUserImpression } from './impression';
-import { lineViewPersonaKey } from './userPersona';
+import { lineViewPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from './userPersona';
 import { personaExtraSetting } from './personaSetting';
 import { formatPersonaLinksBlock, sameIdentityKeys } from './personaLinks';
 import { formatCastRelationsBlock } from './castRelations';
@@ -383,8 +383,13 @@ export const ContextBuilder = {
         sections.relations = formatCastRelationsBlock({
             char, others: getCharRelations(), nameOf: getCharNameById, userName: user.name,
             aliasesOf: id => charAliases(getRegisteredCharacter<CharacterProfile>(id)),
-            // 跟「你」的關係寫的是主線那張卡：別條線上的你是另一個人，不帶
-            includeUser: !viewKey || viewKey === char.primaryPersonaKey,
+            // 對象是身份卡的：它認識的每一張都列（每條線都知道全家），現在這條線的那張標出來
+            persona: {
+                primaryKey: char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID,
+                currentKey: viewKey || char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID,
+                knownKeys: char.knownPersonaKeys?.length ? char.knownPersonaKeys : [char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID],
+                nameOf: key => personaNameForKey(user, key),
+            },
             routeNoteOf: id => pairRouteNote(bondForPair(char.id, id)?.route),
         });
 

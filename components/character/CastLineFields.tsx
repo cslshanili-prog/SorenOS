@@ -10,6 +10,7 @@ import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { switchPrimaryPersona } from '../../utils/chatLine';
 import { personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
+import { personaTargetId, relationPersonaKey } from '../../utils/castRelations';
 
 type ChangeFn = (field: keyof CharacterProfile, value: any) => void;
 
@@ -67,9 +68,18 @@ export const PrimaryPersonaField: React.FC<{ char: CharacterProfile; onChange: C
 export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: ChangeFn }> = ({ char, onChange }) => {
     const { characters, userProfileBase } = useOS();
     const rels: NPCRelationship[] = char.relationships || [];
-    const primaryName = personaNameForKey(userProfileBase, char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID);
+    const primaryKey = char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
+    const primaryName = personaNameForKey(userProfileBase, primaryKey);
+    // 身份卡也能當對象：它認識的每一張（每條線都知道全家）；舊資料的 'user' 是主線那張
+    const knownKeys = char.knownPersonaKeys?.length ? char.knownPersonaKeys : [primaryKey];
+    const cardOf = (targetId: string) => relationPersonaKey(targetId, primaryKey);
     const targets = characters.filter(c => c.id !== char.id && !c.altOf);
     const set = (next: NPCRelationship[]) => onChange('relationships', next);
+    const targetName = (targetId: string) => {
+        const key = cardOf(targetId);
+        if (key !== null) return `你（${personaNameForKey(userProfileBase, key)}）`;
+        return targets.find(c => c.id === targetId)?.name || '對方';
+    };
 
     return (
         <div>
@@ -77,7 +87,7 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">關係</label>
                 <button
                     type="button"
-                    onClick={() => set([...rels, { id: genId(), targetId: 'user', description: '' }])}
+                    onClick={() => set([...rels, { id: genId(), targetId: personaTargetId(primaryKey), description: '' }])}
                     className="text-[10px] bg-violet-50 text-violet-600 px-2.5 py-1 rounded-full font-bold"
                 >
                     + 新增關係
@@ -93,14 +103,17 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                         <div key={rel.id} className="bg-white rounded-2xl border border-slate-100 shadow-sm p-3 space-y-2" data-char-relation>
                             <div className="flex items-center gap-2">
                                 <select
-                                    value={rel.targetId}
+                                    value={cardOf(rel.targetId) !== null ? personaTargetId(cardOf(rel.targetId)!) : rel.targetId}
                                     onChange={e => set(rels.map(r => r.id === rel.id ? { ...r, targetId: e.target.value } : r))}
                                     aria-label="關係對象"
                                     className="flex-1 bg-slate-50 border border-slate-200/60 rounded-lg px-2.5 py-1.5 text-xs font-bold"
                                 >
-                                    <option value="user">你（{primaryName}）</option>
+                                    {knownKeys.map(key => (
+                                        <option key={key} value={personaTargetId(key)}>你（{personaNameForKey(userProfileBase, key)}）{knownKeys.length > 1 && key === primaryKey ? '・主線' : ''}</option>
+                                    ))}
+                                    {cardOf(rel.targetId) !== null && !knownKeys.includes(cardOf(rel.targetId)!) && <option value={personaTargetId(cardOf(rel.targetId)!)}>（它已經不認識的身份卡）</option>}
                                     {targets.map(c => <option key={c.id} value={c.id}>{c.name}{c.castRole === 'supporting' ? '（配角）' : ''}</option>)}
-                                    {rel.targetId !== 'user' && !targets.some(c => c.id === rel.targetId) && <option value={rel.targetId}>（已刪除的角色）</option>}
+                                    {cardOf(rel.targetId) === null && !targets.some(c => c.id === rel.targetId) && <option value={rel.targetId}>（已刪除的角色）</option>}
                                 </select>
                                 <button
                                     type="button"
@@ -112,7 +125,7 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                                 </button>
                             </div>
                             <div className="px-0.5 text-[10.5px] text-slate-400">
-                                {rel.targetId === 'user' ? `你（${primaryName}）` : (targets.find(c => c.id === rel.targetId)?.name || '對方')}是 {char.name} 的…
+                                {targetName(rel.targetId)}是 {char.name} 的…
                             </div>
                             <textarea
                                 value={rel.description}
@@ -126,7 +139,8 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                 </div>
             )}
             <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                站在 {char.name} 的角度寫對方是誰。例如 {char.name} 是哥哥、對象選你，就寫「妹妹」：{char.name} 的提示詞會看到「{primaryName} 是你的：妹妹」；對象是角色的話，對方那邊會看到「在「{char.name}」眼裡，你是TA的：妹妹」。「你」指的是主線上的那個你（{primaryName}）。
+                站在 {char.name} 的角度寫對方是誰。例如 {char.name} 是哥哥、對象選你，就寫「妹妹」：{char.name} 的提示詞會看到「{primaryName} 是你的：妹妹」；對象是角色的話，對方那邊會看到「在「{char.name}」眼裡，你是TA的：妹妹」。
+                對象可以選 {char.name} 認識的每一張身份卡（在聊天設定的「認識的你」加），每條線都看得到全部，正在聊的那張會標出來。這裡寫的是不會變的身份（妹妹、表哥、青梅竹馬）；你們現在算什麼關係、會不會變，在各條線的聊天設定「關係」裡。
             </p>
         </div>
     );

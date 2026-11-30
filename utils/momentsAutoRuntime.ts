@@ -150,7 +150,7 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
             const personaRel = post.author.kind === 'user' && graph.personaRelation ? graph.personaRelation(id, post.author.personaKey) : 'main';
             const relation = personaRel === 'seen' ? '在群裡見過，不熟'
                 : personaRel === 'stranger' ? '不認識的人'
-                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters });
+                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined });
             return { id, name: nameOf(id), brief, relation };
         });
         const authorName = actorDisplayName(post.author, ctx.characters, userName, graph);

@@ -30,6 +30,11 @@ describe('跟發文的人什麼關係', () => {
         expect(relationToAuthor({ commenterId: 'n', authorId: 'user', characters } as any)).toBe('樓下的房東');
         expect(relationToAuthor({ commenterId: 'n', authorId: 'b', characters } as any)).toBe('');
     });
+    it('你用哪張身份卡發的，就看記到那張卡的關係', () => {
+        const cast = [{ id: 'h', primaryPersonaKey: 'pA', relationships: [{ id: 'r1', targetId: 'persona:pA', description: '妹妹' }, { id: 'r2', targetId: 'persona:pB', description: '小妹妹' }] }];
+        expect(relationToAuthor({ commenterId: 'h', authorId: 'user', characters: cast } as any)).toBe('妹妹');
+        expect(relationToAuthor({ commenterId: 'h', authorId: 'user', authorPersonaKey: 'pB', characters: cast } as any)).toBe('小妹妹');
+    });
 });
 
 describe('提示詞', () => {
