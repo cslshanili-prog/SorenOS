@@ -54,6 +54,7 @@ import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '.
 import { personaOptions } from '../utils/calendarView';
 import { isOnStage } from '../utils/castRole';
 import { loadCalendarEvents } from '../utils/calendarEvents';
+import { spaceBirthdayEvents } from '../utils/calendarBirthdays';
 import { appReturn, bondLaunch, mallLaunch, chatBondRefLaunch, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
 import { bondRefFromDiary, bondRefFromEssay, bondRefFromGift, bondRefFromLetter, bondRefFromCapsule, bondRefFromItem, bondRefFromPact, bondRefFromQuestion, bondRefFromSlip, type BondRefMeta } from '../utils/bond/bondRef';
 import { characterLaunch } from '../utils/characterLaunch';
@@ -369,6 +370,10 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                 </div>
             );
         }
+        // 這段關係兩邊的生日，跟行事曆的紀念日一起排（不存，照角色卡／身份卡現算；plans/profile-basics.md）
+        const spaceEvents = [...events, ...spaceBirthdayEvents(s.kind === 'pair'
+            ? { chars: [s.char, ...(s.other ? [s.other] : [])] }
+            : { chars: [s.char], persona: { key: s.personaKey || REAL_IDENTITY_PERSONA_ID, name: s.leftName, birthday: s.user?.birthday } })];
         const toSpace = () => setPage({ page: 'space', id: page.id });
         const toMoments = () => setPage({ page: 'space', id: page.id, tab: 'moments' });
         // 時間線上的里程碑開里程碑頁（plans/bond-batch4.md 1.5），其他照舊開這件事
@@ -581,7 +586,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                         }} />
                 )}
                 {page.page === 'capsule-seal' && s.kind === 'persona' && (
-                    <BondCapsuleComposePage space={s} apiConfig={apiConfig} events={events} addToast={addToast}
+                    <BondCapsuleComposePage space={s} apiConfig={apiConfig} events={spaceEvents} addToast={addToast}
                         onBack={toCapsules} onDone={capsuleId => setPage({ page: 'capsule', id: s.id, capsuleId })} />
                 )}
                 {page.page === 'gift' && s.kind === 'persona' && (
@@ -604,7 +609,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                 )}
                 {page.page === 'gift-edit' && s.kind === 'persona' && (
                     <BondGiftEditPage key={page.entryId || page.mode} space={s} entryId={page.entryId} mode={page.mode}
-                        fromWish={page.fromWishId ? bondEntryById(page.fromWishId) : undefined} events={events} addToast={addToast}
+                        fromWish={page.fromWishId ? bondEntryById(page.fromWishId) : undefined} events={spaceEvents} addToast={addToast}
                         onBack={() => (page.back ? setPage({ page: 'gift', id: s.id, key: page.back.key }) : page.fromWishId ? setPage({ page: 'wish', id: s.id, entryId: page.fromWishId }) : toGifts())}
                         onDone={key => setPage({ page: 'gift', id: s.id, key })} />
                 )}
@@ -661,7 +666,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                     <BondMilestoneEditPage onBringToChat={bringPact} key={page.entryId || 'new'} space={s} entryId={page.entryId} onBack={page.exitOnBack ? closeApp : () => (page.from === 'moments' ? toMoments() : toPact('milestone'))} addToast={addToast} />
                 )}
                 {page.page === 'space' && page.tab !== 'moments' && !(page.tab === 'heart' || page.tab === 'pact' || page.tab === 'treasure') && (
-                    <BondSpacePage key={`${s.id}-${version}`} space={s} characters={chars} events={events} apiConfig={apiConfig}
+                    <BondSpacePage key={`${s.id}-${version}`} space={s} characters={chars} events={spaceEvents} apiConfig={apiConfig}
                         tabBar={tabBar('us')} onOpenItem={openItem} onOpenNotice={openNotice}
                         onBack={back}
                         onOpenRoute={() => setPage({ page: 'route', id: s.id, from: 'space' })}
@@ -691,9 +696,14 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                         onSaved={entryId => setPage({ page: 'story-writeback', id: s.id, entryId })} addToast={addToast} />
                 )}
                 {page.page === 'anniversaries' && (
-                    <BondAnniversaryPage key={s.id} space={s} events={events} onBack={toSpace}
+                    <BondAnniversaryPage key={s.id} space={s} events={spaceEvents} onBack={toSpace}
                         onOpenCalendar={() => { appReturn.set(AppID.Calendar, () => openApp(AppID.Bond)); bondLaunch.request({ bondId: s.id, page: 'anniversaries' }); openApp(AppID.Calendar); }}
-                        onChanged={() => { loadCalendarEvents().then(setEvents).catch(() => undefined); }} addToast={addToast} />
+                        onChanged={() => { loadCalendarEvents().then(setEvents).catch(() => undefined); }}
+                        onOpenCharacter={charId => {
+                            characterLaunch.request({ charId, backToCaller: true });
+                            appReturn.set(AppID.Character, () => { bondLaunch.request({ bondId: s.id, page: 'anniversaries' }); openApp(AppID.Bond); });
+                            openApp(AppID.Character);
+                        }} addToast={addToast} />
                 )}
                 {page.page === 'backstory' && s.kind === 'pair' && (
                     <BondBackstoryPage space={s} characters={chars} apiConfig={apiConfig} onBack={toSpace}

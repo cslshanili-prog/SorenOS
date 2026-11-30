@@ -29,7 +29,11 @@ export const makeEventId = (): string => `cal-${Date.now()}-${Math.random().toSt
 export const eventOnDay = (e: CalendarEvent, dayKey: string): boolean => {
     const startDay = e.start.slice(0, 10);
     if (e.repeat === 'yearly') {
-        return startDay === dayKey || nextOccurrenceDate({ date: startDay, repeatAnnually: true }, dayKey) === dayKey;
+        if (startDay === dayKey || nextOccurrenceDate({ date: startDay, repeatAnnually: true }, dayKey) === dayKey) return true;
+        // 2/29 的每年重複：平年落在 2/28（生日最常遇到，plans/profile-basics.md）
+        const y = Number(dayKey.slice(0, 4));
+        const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+        return startDay.slice(5) === '02-29' && !leap && dayKey.slice(5) === '02-28' && dayKey >= startDay;
     }
     if (e.end && !e.allDay && e.kind === 'event') {
         const endDay = e.end.slice(0, 10);

@@ -54,6 +54,7 @@ import { bondLedgerOf } from './bond/ledgerRegistry';
 import { giftOrdersOfLine } from './bond/giftOrderRegistry';
 import { lineFor, lineKey } from './chatLine';
 import { getLocalDateKey } from './localDate';
+import { basicsLines } from './birthday';
 import { bondEntriesOf } from './bond/entryRegistry';
 import { bondIdForChar } from './bond/model';
 /**
@@ -68,7 +69,8 @@ function formatUserProfileBlock(user: UserProfile, holidayLine = ''): string {
     // 別名（plans/character-identity-fields.md 第 3 批）：這張身份卡的其他名字，填了才出這行
     const aliases = normalizeAliases(user.aliases, user.name);
     if (aliases.length) block += `- 別名: ${aliases.join('、')}\n`;
-    if (user.gender) block += `- 性別: ${user.gender}\n`;
+    // 性別、國籍、生日（plans/profile-basics.md）：身份卡沒填就沒有；性別那行跟以前一字不差
+    for (const line of basicsLines(user, getLocalDateKey())) block += `${line}\n`;
     block += `- 設定/備註: ${user.bio || '無'}\n`;
     const extra = personaExtraSetting(user);
     if (extra) block += `- 補充設定: ${extra}\n`;
@@ -292,6 +294,8 @@ export const ContextBuilder = {
         // 別名、身份、簡介（plans/character-identity-fields.md）：沒填的那行不出。以前這裡把簡介標成「用戶備註／愛稱」，
         // 跟群聊、配角生成把同一格當「角色簡介」讀對不上；妳對 TA 的叫法另有 chatNickname（utils/chatRelationship.ts）
         for (const line of charIdentityLines(char)) identity += `${line}\n`;
+        // 性別、國籍、生日（plans/profile-basics.md）：沒填就沒有這幾行；年齡照角色那邊的今天算
+        for (const line of basicsLines(char, getLocalDateKey(nowInTimeZone(resolveCharTimeZone(char))))) identity += `${line}\n`;
         identity += `- 核心性格/指令:\n${char.systemPrompt || '你是一個溫柔、擬人化的AI伴侶。'}\n\n`;
         sections.identity = identity;
 
@@ -778,7 +782,7 @@ export const ContextBuilder = {
             text += `### 群裡的真人成員（共 ${users.length} 位，是不同的人）\n`;
             for (const u of users) {
                 text += `#### 「${u.name}」\n`;
-                if (u.gender) text += `- 性別: ${u.gender}\n`;
+                for (const line of basicsLines(u, getLocalDateKey())) text += `${line}\n`;
                 text += `- 設定/備註: ${u.bio || '無'}\n`;
                 const extra = personaExtraSetting(u);
                 if (extra) text += `- 補充設定: ${extra}\n`;

@@ -3388,6 +3388,12 @@ export interface CharacterProfile {
   aliases?: string[];
   /** 身份／職位，一行（「攝影師」「段家長子」）。不叫 identity：那是查手機聯繫人的欄位 */
   roleTitle?: string;
+  /** 基本資料（2026-11-30，plans/profile-basics.md；讀寫與提示詞一律走 utils/birthday.ts）：性別一行字（選項同身份卡，也能自己填） */
+  gender?: string;
+  /** 國籍，一行字 */
+  nationality?: string;
+  /** 生日 'MM-DD' 或 'YYYY-MM-DD'；行事曆、羈絆紀念日小卡、提示詞都從這裡現算，不另存 */
+  birthday?: string;
   systemPrompt: string;
   worldview?: string;
   /** 角色分組：指向 CharacterGroup.id；空或指向已刪分組 = 未分組。僅本地組織用，不隨角色卡導出 */
@@ -4178,6 +4184,9 @@ export interface UserProfile {
     aliases?: string[];
     /** 真實身份的性別，選填，跟身份卡的 UserGender 是同一套枚舉 */
     gender?: UserGender;
+    /** 生日 'MM-DD' 或 'YYYY-MM-DD'、國籍（plans/profile-basics.md）；身份卡各有各的，跟著卡走 */
+    birthday?: string;
+    nationality?: string;
     /** 真實身份的補充設定（介面上一格；讀一律走 utils/personaSetting.ts 的 personaExtraSetting） */
     customSetting?: string;
     /** 舊的「其他補充」：2026-11-19 併進補充設定，編輯頁存檔時清掉；舊資料還可能有字，讀的時候接在後面 */
@@ -4612,6 +4621,9 @@ export interface UserPersona {
     /** 這張身份卡的別名（最多 8 個）；跟角色的 aliases 同一套整理規則（utils/charIdentity.ts） */
     aliases?: string[];
     gender?: UserGender;
+    /** 生日、國籍（plans/profile-basics.md）；卡沒填就沒有，不借真實身份的 */
+    birthday?: string;
+    nationality?: string;
     /** 補充設定（介面上一格；讀一律走 utils/personaSetting.ts 的 personaExtraSetting） */
     customSetting?: string;
     /** 舊的「其他補充」：2026-11-19 併進補充設定，編輯頁存檔時清掉；舊資料還可能有字，讀的時候接在後面 */

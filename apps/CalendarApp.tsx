@@ -1,15 +1,20 @@
-import { calendarLaunch } from '../utils/appLaunch';
+import { appReturn, calendarLaunch } from '../utils/appLaunch';
+import { characterLaunch } from '../utils/characterLaunch';
+import { birthdayEventOwner, birthdayEvents, isBirthdayEvent } from '../utils/calendarBirthdays';
+import { ageOn } from '../utils/birthday';
+import UserPersonaEditor from '../components/user/UserPersonaEditor';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarBlank, CaretLeft, CaretRight, CheckCircle, Circle, DotsThree, Plus, Sparkle, Trash, User as UserIcon, UsersThree } from '@phosphor-icons/react';
 import { useOS } from '../context/OSContext';
 import TokenImg from '../components/os/TokenImg';
+import { AppID } from '../types';
 import type { CalendarEvent, CharacterProfile, DailySchedule, Participant, ScheduleSlot, Trip } from '../types';
 import { DB } from '../utils/db';
 import { isAltChar } from '../utils/charAlt';
 import { isSupporting } from '../utils/castRole';
 import { isScheduleFeatureOn } from '../utils/scheduleGenerator';
 import { charSchedulePerson, personaScheduleId, personaSchedulePerson, type SchedulePerson } from '../utils/schedulePerson';
-import { REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
+import { REAL_IDENTITY_PERSONA_ID, personaNameForKey } from '../utils/userPersona';
 import { cancelScheduleAutoTask, scheduleAutoCloudGate, submitScheduleAutoTask } from '../utils/scheduleAutoCloud';
 import type { ScheduleAutoConfig } from '../types';
 import { resolveCharacterMeterApi } from '../utils/characterApi';
@@ -76,7 +81,7 @@ const stateBadge = (state: 'past' | 'now' | 'future') =>
 const KIND_EMOJI: Record<CalendarEvent['kind'], string> = { event: '📌', todo: '☐', anniversary: '🎂' };
 
 const CalendarApp: React.FC = () => {
-    const { closeApp, characters, activeCharacterId, userProfileBase, apiConfig, groups, realtimeConfig, addToast, updateCharacter, updateUserProfile, updateUserPersona } = useOS();
+    const { closeApp, openApp, characters, activeCharacterId, userProfileBase, apiConfig, groups, realtimeConfig, addToast, updateCharacter, updateUserProfile, updateUserPersona } = useOS();
     // 從角色名片「行事曆」進來：直接看這個角色（utils/appLaunch.ts；看的人照 activeCharacterId）
     const [tab, setTab] = useState<Tab>(() => calendarLaunch.peek()?.tab || 'month');
     useEffect(() => { calendarLaunch.consume(); }, []);
@@ -106,7 +111,22 @@ const CalendarApp: React.FC = () => {
     const whoChar = who && who.kind !== 'persona' ? visibleChars.find(c => c.id === who.id) || null : null;
 
     // 約定層（時光契約的待辦、紀念日第一次打開就搬進來）
-    const [events, setEvents] = useState<CalendarEvent[]>([]);
+    const [storedEvents, setEvents] = useState<CalendarEvent[]>([]);
+    // 生日（plans/profile-basics.md）：從角色卡、身份卡現排，不存；畫面一律讀合起來的這份
+    const events = useMemo<CalendarEvent[]>(() => [
+        ...storedEvents,
+        ...birthdayEvents(characters, userProfileBase, key => personaNameForKey(userProfileBase, key)),
+    ], [storedEvents, characters, userProfileBase]);
+    // 點了生日：角色去神經鏈接改、身份卡在這裡開編輯頁
+    const [editingPersonaKey, setEditingPersonaKey] = useState<string | null>(null);
+    const openBirthdayOwner = (e: CalendarEvent) => {
+        const o = birthdayEventOwner(e);
+        if (!o) return;
+        if (o.kind === 'persona') { setEditingPersonaKey(o.id); return; }
+        characterLaunch.request({ charId: o.id, backToCaller: true });
+        appReturn.set(AppID.Character, () => openApp(AppID.Calendar));
+        openApp(AppID.Character);
+    };
     const [trips, setTrips] = useState<Trip[]>([]);
     const reloadEvents = useCallback(() => {
         loadCalendarEvents().then(setEvents).catch(() => setEvents([]));
@@ -231,19 +251,22 @@ const CalendarApp: React.FC = () => {
     };
 
     // ── 共用：一條約定 ──
-    const renderEventRow = (e: CalendarEvent, opts: { showOwner?: boolean; tz?: string } = {}) => {
+    const renderEventRow = (e: CalendarEvent, opts: { showOwner?: boolean; tz?: string; dayKey?: string } = {}) => {
+        const birthday = isBirthdayEvent(e);
+        const age = birthday && opts.dayKey ? ageOn(e.note, opts.dayKey) : undefined;
         const start = eventTime(e, 'start');
         const end = eventTime(e, 'end');
         const time = start ? dualTime(e.start.slice(0, 10), start, opts.tz, yourTz) : undefined;
         const others = (e.participants || []).filter(p => !sameParticipant(p, e.owner)).map(viewOf);
         const ownerView = viewOf(e.owner);
         return (
-            <button key={e.id} onClick={() => setEditing({ event: e, owner: e.owner, kind: e.kind })} className={`w-full text-left rounded-2xl bg-white/85 border border-white p-3 shadow-sm flex items-start gap-3 ${e.done ? 'opacity-50' : ''}`}>
+            <button key={e.id} onClick={() => (birthday ? openBirthdayOwner(e) : setEditing({ event: e, owner: e.owner, kind: e.kind }))} className={`w-full text-left rounded-2xl bg-white/85 border border-white p-3 shadow-sm flex items-start gap-3 ${e.done ? 'opacity-50' : ''}`}>
                 <div className="w-12 shrink-0 text-[11px] font-bold text-pink-500 tabular-nums leading-tight pt-0.5">
                     {time ? <>{time.local}{end ? <div className="text-slate-400 font-normal">{end}</div> : null}{time.yours && <div className="text-slate-400 font-normal">你 {time.yours}</div>}</> : e.kind === 'todo' ? '待辦' : '全天'}
                 </div>
                 <div className="min-w-0 flex-1">
-                    <div className={`text-[14px] font-bold text-slate-800 leading-snug ${e.done ? 'line-through' : ''}`}>{KIND_EMOJI[e.kind]} {e.title}</div>
+                    <div className={`text-[14px] font-bold text-slate-800 leading-snug ${e.done ? 'line-through' : ''}`}>{KIND_EMOJI[e.kind]} {e.title}{age !== undefined ? <span className="ml-1 text-[12px] font-normal text-slate-400">滿 {age} 歲</span> : null}</div>
+                    {birthday && <div className="text-[10px] text-slate-400">{birthdayEventOwner(e)?.kind === 'persona' ? '在身份卡上改' : '在神經鏈接的角色頁改'}</div>}
                     {e.location && <div className="text-[11px] text-slate-500">{e.location}</div>}
                     {(opts.showOwner || others.length > 0) && (
                         <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
@@ -423,7 +446,7 @@ const CalendarApp: React.FC = () => {
                     )}
                     <div className="rounded-2xl bg-sky-50 p-3 space-y-2">
                         <div className="text-[12px] font-bold text-slate-600">📌 我的行程 <span className="font-normal text-slate-400">· {persona.name}</span></div>
-                        {myDay.length === 0 && myRows.length === 0 ? <div className="text-[12px] text-slate-400">今天還沒有排程</div> : myDay.map(e => renderEventRow(e))}
+                        {myDay.length === 0 && myRows.length === 0 ? <div className="text-[12px] text-slate-400">今天還沒有排程</div> : myDay.map(e => renderEventRow(e, { dayKey }))}
                         {myRows.length > 0 && (
                             <ul className="space-y-1.5">
                                 {myRows.map((r, i) => (
@@ -437,7 +460,7 @@ const CalendarApp: React.FC = () => {
                     </div>
                     <div className="rounded-2xl bg-amber-50 p-3 space-y-2">
                         <div className="text-[12px] font-bold text-slate-600">☁️ 角色行程</div>
-                        {charDay.map(e => renderEventRow(e, { showOwner: true }))}
+                        {charDay.map(e => renderEventRow(e, { showOwner: true, dayKey }))}
                         {scheduleChars.length === 0
                             ? <div className="text-[12px] text-slate-400">還沒有角色開日程功能：神經鏈接 → 角色的「日程／情緒」打開。</div>
                             : rows.length === 0
@@ -492,7 +515,7 @@ const CalendarApp: React.FC = () => {
                 {day.length > 0 && (
                     <section className="space-y-2">
                         <h2 className="px-1 text-[12px] font-bold text-slate-500">約好的事</h2>
-                        {day.map(e => renderEventRow(e, { tz: yourTz }))}
+                        {day.map(e => renderEventRow(e, { tz: yourTz, dayKey }))}
                     </section>
                 )}
                 {mySchedule
@@ -558,7 +581,7 @@ const CalendarApp: React.FC = () => {
                 {hisDay.length > 0 && (
                     <section className="space-y-2">
                         <h2 className="px-1 text-[12px] font-bold text-slate-500">約好的事</h2>
-                        {hisDay.map(e => renderEventRow(e, { tz }))}
+                        {hisDay.map(e => renderEventRow(e, { tz, dayKey }))}
                     </section>
                 )}
                 {!hasSchedule ? (
@@ -659,6 +682,9 @@ const CalendarApp: React.FC = () => {
                     onPick={key => { setDayKey(key); setPickingDay(false); }}
                     onClose={() => setPickingDay(false)}
                 />
+            )}
+            {editingPersonaKey && (
+                <UserPersonaEditor target={editingPersonaKey === REAL_IDENTITY_PERSONA_ID ? 'real' : editingPersonaKey} onClose={() => setEditingPersonaKey(null)} />
             )}
             {editing && (
                 <AddEventPage

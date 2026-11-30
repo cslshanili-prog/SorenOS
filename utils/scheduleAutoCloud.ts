@@ -15,6 +15,7 @@ import { isAmsg2GlobalReady } from './amsg2ToolBridge';
 import { buildCharEmotionCredRow } from './amsgLlmCredentials';
 import { SCHEDULE_GENERATE_KIND, addDaysKey, buildScheduleJobInput, scheduleJobKey, type ScheduleJobInput } from './amsgScheduleJob';
 import { loadCalendarEvents } from './calendarEvents';
+import { ownBirthdayEvents } from './calendarBirthdays';
 import { buildAgreementsBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, type NamedParticipant } from './scheduleGenParts';
 import { buildCharContext, loadNamedParticipants, personTodayKey } from './scheduleGenerator';
 import { charSchedulePerson } from './schedulePerson';
@@ -59,7 +60,7 @@ export const buildScheduleJobForChar = async (
     const userProfile = resolveUserProfileForChar(scope.userProfileBase, char);
     const person = charSchedulePerson(char);
     const [events, trips, people, ctx] = await Promise.all([
-        deps?.events ? Promise.resolve(deps.events) : loadCalendarEvents().catch(() => [] as CalendarEvent[]),
+        (deps?.events ? Promise.resolve(deps.events) : loadCalendarEvents().catch(() => [] as CalendarEvent[])).then(list => [...list, ...ownBirthdayEvents(person)]),
         deps?.trips ? Promise.resolve(deps.trips) : DB.getAllTrips().catch(() => [] as Trip[]),
         deps?.people ? Promise.resolve(deps.people) : loadNamedParticipants(scope.userProfileBase),
         buildCharContext(char, userProfile),

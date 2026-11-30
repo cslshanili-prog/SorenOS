@@ -15,6 +15,7 @@ import { getLocalDateKey } from './localDate';
 import { nowInTimeZone } from './timezone';
 import { isAltChar } from './charAlt';
 import { loadCalendarEvents, newEvent } from './calendarEvents';
+import { ownBirthdayEvents } from './calendarBirthdays';
 import { charSchedulePerson, type SchedulePerson } from './schedulePerson';
 import {
     buildAgreementsBlock, buildOutlineBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, buildWeekOutlinePrompt, openTodosOf,
@@ -194,7 +195,8 @@ export async function generateScheduleFor(
         try { coverImage = (await DB.getScheduleCoverImage(person.scheduleId)) || undefined; } catch { /* 沒有就沒有 */ }
     }
 
-    const events = opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[]);
+    // 自己的生日也算「這天約好的事」（plans/profile-basics.md）
+    const events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
     const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
     const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
     const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
@@ -284,7 +286,7 @@ export async function generateWeekFor(
     if (person.kind === 'char' && !isScheduleFeatureOn(person.char)) return [];
     const start = opts.startKey || personTodayKey(person);
     const days = Array.from({ length: 7 }, (_, i) => addDaysKey(start, i));
-    let events = opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[]);
+    let events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
     const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
     const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
     const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
