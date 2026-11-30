@@ -7,6 +7,7 @@
  * - 草稿轉成配角：所在世界、認識的你都跟那位主角；關係寫進自己的關係清單，兩邊查手機的通訊錄各加一筆。
  */
 import { charNameLine, charOneLiner, normalizeAliases, ROLE_TITLE_MAX_LENGTH } from './charIdentity';
+import { cleanGender, cleanNationality, formatBirthdayValue, parseBirthday } from './birthday';
 import type { CharacterProfile, PhoneContact } from '../types';
 import { extractJson } from './safeApi';
 import { CONTEXT_RANGE_POLICY_VERSION, DEFAULT_MANUAL_CONTEXT_LIMIT } from './chatContextRange';
@@ -23,13 +24,20 @@ export interface CastDraftRelation {
 
 export interface CastDraft {
     name: string;
-    /** 一句話（別人眼中的 TA），當簡介 */
+    /** 一句話（別人眼中的 TA），當簡介；模板的 bio */
     brief: string;
-    /** 其他名字（本名、綽號、英文名…），沒有就空陣列 */
+    /** 其他名字（本名、綽號、英文名…），沒有就空陣列；模板的 nickname */
     aliases: string[];
-    /** 一行的身份或職位 */
+    /** 一行的身份或職位；模板的 identity */
     roleTitle: string;
-    /** 完整人設，當核心指令 */
+    /** 幾個關鍵詞（毒舌、護短…）；模板的 tag，只寫進人設開頭 */
+    tags: string;
+    /** 基本資料（utils/birthday.ts 的格式；沒有就空字串） */
+    gender: string;
+    nationality: string;
+    /** MM-DD 或 YYYY-MM-DD */
+    birthday: string;
+    /** 人設的【】那幾段（模板開頭四行在建立時才照欄位拼上，見 castPersonaText） */
     persona: string;
     /** 外觀，畫頭像用 */
     appearance: string;
@@ -40,6 +48,47 @@ type LeadRef = Pick<CharacterProfile, 'id' | 'name' | 'description' | 'systemPro
 type WorldRef = Pick<CharacterProfile, 'id' | 'name' | 'description' | 'castRole'> & Partial<Pick<CharacterProfile, 'aliases' | 'roleTitle'>>;
 
 const clip = (s: unknown, max: number): string => (typeof s === 'string' ? s.trim() : '').slice(0, max);
+
+export const CAST_PERSONA_MAX_LENGTH = 4000;
+
+/**
+ * 人設的段落（Liora 2026-11-30 給的模板）。開頭的 nickname／tag／identity／bio 四行不在這裡，
+ * AI 另外給欄位、建立時照欄位拼（castPersonaText），預覽改了別名或身份也會跟著。
+ */
+const CAST_PERSONA_SECTIONS_GUIDE = `【隱而不宣的秘密】／【資訊邊界】（選填）
+TA 不對外說的事寫在【隱而不宣的秘密】；TA 知道什麼、不知道什麼、哪些不能說出口寫在【資訊邊界】。兩種都有就兩段都寫，都沒有就整段不寫，不要硬編。
+【個性與說話方式】
+性格、在意什麼、想要什麼；說話的語氣、口頭禪、對不同人的態度差別。
+【外型介紹】
+年紀感、身形、五官、髮型、穿著、給人的感覺。
+【劇情作用】
+TA 在故事裡負責什麼：跟主角之間的拉扯、合作或衝突，能推動哪些劇情。
+【語氣示例】
+三到五句 TA 會說的話，每句一行，用「」括起來。`;
+
+/** 模板開頭四行＋段落；沒填的那行不寫 */
+export function castPersonaText(d: Pick<CastDraft, 'aliases' | 'tags' | 'roleTitle' | 'brief' | 'persona'>): string {
+    const head = [
+        ['nickname', (d.aliases || []).map(a => a.trim()).filter(Boolean).join('、')],
+        ['tag', (d.tags || '').trim()],
+        ['identity', (d.roleTitle || '').trim()],
+        ['bio', (d.brief || '').trim()],
+    ].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n');
+    const body = (d.persona || '').trim();
+    return [head, body].filter(Boolean).join('\n\n');
+}
+
+/** AI 寫的生日常常是「3-7」「3/7」「3月7日」「1998年3月7日」：先補成 MM-DD／YYYY-MM-DD 再照 birthday.ts 驗 */
+function looseBirthday(v: unknown): string {
+    const s = typeof v === 'string' ? v.trim() : '';
+    const m = /^(?:(\d{4})\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/.exec(s);
+    if (!m) return s;
+    const md = `${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    return m[1] ? `${m[1]}-${md}` : md;
+}
+
+const splitNames = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map(x => String(x ?? '')) : typeof v === 'string' ? v.split(/[、,，/／;；]/) : [];
 
 export function buildCastGenPrompt(args: {
     lead: LeadRef;
@@ -76,11 +125,16 @@ ${direction?.trim() || '照主角的人設和世界，挑劇情上最用得到�
 - 名字要符合這個世界的風格，不要用這些名字：${avoid.map(n => `「${n}」`).join('、')}。
 - 每個人至少要有一條跟「${lead.name}」的關係；彼此之間、跟世界裡現有的人有關係也寫上。
 - ${includeUser ? `可以讓其中幾個人跟用戶「${userName}」有關係（例如舊識、前任、對手），對象就寫「${userName}」；不是每個人都要有。` : `不要寫跟用戶的關係，也不要在人設裡提到用戶。`}
-- 人設用第二人稱「你是……」寫，300～600 字：身份、背景、性格、說話方式、想要什麼、跟主角之間的張力。不要寫成主角的附屬品，TA 有自己的生活。
+- 不要寫成主角的附屬品，TA 有自己的生活、想要的東西，跟主角之間有張力。
+- 性別、國籍、生日照這個世界合理地給；生日寫「MM-DD」，世界有明確年代、年紀算得出來才寫「YYYY-MM-DD」。
+
+## 人設的寫法（persona 欄位）
+照下面的段落寫，每段標題原樣保留、照這個順序，合計 600～1200 字。nickname、tag、identity、bio 那幾行不要寫進 persona（另外的欄位會拼在開頭）：
+${CAST_PERSONA_SECTIONS_GUIDE}
 
 ## 輸出
 只輸出一個 JSON 陣列，不要其他文字。每個元素：
-{"name":"名字","aliases":["TA 的其他名字：綽號、英文名、本名；沒有就給空陣列"],"roleTitle":"一行的身份或職位，例如「刑警隊長」「花店老闆」","brief":"一句話介紹（別人眼中的 TA）","persona":"完整人設","appearance":"外觀（給畫頭像用）：年紀感、髮型、五官、穿著、氛圍，一兩句","relations":[{"target":"對象名字","relation":"對象是這個人的什麼人（站在這個人的角度寫對方是誰，例如：家裡安排的聯姻對象、從小一起長大的妹妹）"}]}`;
+{"name":"名字","gender":"性別（男／女，或照世界寫）","nationality":"國籍或出身地","birthday":"MM-DD","nickname":["TA 的其他名字：綽號、英文名、本名；沒有就給空陣列"],"tag":"三到五個關鍵詞，用頓號分開，例如「毒舌、護短、工作狂」","identity":"一行的身份或職位，例如「刑警隊長」「花店老闆」","bio":"一句話介紹（別人眼中的 TA）","persona":"照上面段落寫的人設，段落之間空一行","appearance":"外觀（給畫頭像用）：年紀感、髮型、五官、穿著、氛圍，一兩句","relations":[{"target":"對象名字","relation":"對象是這個人的什麼人（站在這個人的角度寫對方是誰，例如：家裡安排的聯姻對象、從小一起長大的妹妹）"}]}`;
 }
 
 function normalizeDraft(raw: any): CastDraft | null {
@@ -91,12 +145,19 @@ function normalizeDraft(raw: any): CastDraft | null {
         .map((r: any) => ({ target: clip(r?.target, 20), relation: clip(r?.relation ?? r?.description, 80) }))
         .filter((r: CastDraftRelation) => r.target && r.relation)
         .slice(0, 8);
+    const birthday = parseBirthday(looseBirthday(clip(raw.birthday, 16)));
+    const tags = Array.isArray(raw.tag ?? raw.tags) ? (raw.tag ?? raw.tags).map((t: unknown) => String(t ?? '').trim()).filter(Boolean).join('、') : (raw.tag ?? raw.tags);
     return {
         name,
-        brief: clip(raw.brief ?? raw.description, 80),
-        aliases: normalizeAliases(Array.isArray(raw.aliases) ? raw.aliases : [], name),
-        roleTitle: clip(raw.roleTitle ?? raw.role, ROLE_TITLE_MAX_LENGTH),
-        persona: clip(raw.persona ?? raw.systemPrompt, 3000),
+        brief: clip(raw.bio ?? raw.brief ?? raw.description, 80),
+        aliases: normalizeAliases(splitNames(raw.nickname ?? raw.aliases), name),
+        roleTitle: clip(raw.identity ?? raw.roleTitle ?? raw.role, ROLE_TITLE_MAX_LENGTH),
+        tags: clip(tags, 60),
+        gender: cleanGender(typeof raw.gender === 'string' ? raw.gender : ''),
+        nationality: cleanNationality(typeof raw.nationality === 'string' ? raw.nationality : ''),
+        birthday: birthday ? formatBirthdayValue(birthday) : '',
+        // AI 有時會把開頭那四行也寫進來：拿掉，建立時照欄位拼一次就好
+        persona: clip(String(raw.persona ?? raw.systemPrompt ?? '').replace(/^\s*(nickname|tag|identity|bio)\s*[:：][^\n]*\n?/gim, ''), CAST_PERSONA_MAX_LENGTH),
         appearance: clip(raw.appearance, 300),
         relations,
     };
@@ -135,6 +196,14 @@ const contactFor = (target: Pick<CharacterProfile, 'id' | 'name'>, identity: str
     status: 'friend',
     createdAt: now,
 });
+
+/** 預覽頁手改過的性別、國籍、生日再整理一次；不合格式的生日不存 */
+function basicsOf(d: Partial<Pick<CastDraft, 'gender' | 'nationality' | 'birthday'>>): Partial<Pick<CharacterProfile, 'gender' | 'nationality' | 'birthday'>> {
+    const gender = cleanGender(d.gender);
+    const nationality = cleanNationality(d.nationality);
+    const b = parseBirthday(looseBirthday(d.birthday));
+    return { ...(gender ? { gender } : {}), ...(nationality ? { nationality } : {}), ...(b ? { birthday: formatBirthdayValue(b) } : {}) };
+}
 
 export interface CastBuildResult {
     chars: CharacterProfile[];
@@ -190,7 +259,8 @@ export function buildCastCharacters(args: {
             description: d.brief || '配角',
             ...(d.aliases?.length ? { aliases: d.aliases } : {}),
             ...(d.roleTitle ? { roleTitle: d.roleTitle } : {}),
-            systemPrompt: d.persona,
+            ...basicsOf(d),
+            systemPrompt: castPersonaText(d),
             memories: [],
             relationships,
             ...(args.lead.groupId ? { groupId: args.lead.groupId } : {}),

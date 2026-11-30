@@ -1262,9 +1262,10 @@ ${isInitialGeneration ? `
                    />
                )}
                {personaLinesEnabled && topTab === 'supporting' && (
-                   <div className="px-5 pb-3 shrink-0">
+                   <div className="px-5 pb-2 shrink-0 flex justify-end">
+                       {/* 小顆的膠囊：別佔一整排（2026-11-30 Liora） */}
                        <button onClick={() => setShowCastGenerator(true)}
-                           className="w-full py-3 rounded-2xl bg-white/80 border border-violet-200 text-violet-600 text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.99] transition-transform shadow-sm">
+                           className="px-3.5 py-1.5 rounded-full bg-white/80 border border-violet-200 text-violet-600 text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-transform">
                            ✦ AI 生成配角
                        </button>
                    </div>
