@@ -21,6 +21,10 @@ import { putImageBlob } from '../../utils/blobRef';
 import { makeLibraryImageId } from '../../utils/library';
 import { getLocalDateKey } from '../../utils/localDate';
 import { trackEvent } from '../../utils/analytics';
+import { birthdayEventOwner, isBirthdayEvent } from '../../utils/calendarBirthdays';
+import { nextBirthday, parseBirthday } from '../../utils/birthday';
+import { REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
+import UserPersonaEditor from '../user/UserPersonaEditor';
 
 type Toast = (m: string, t?: 'success' | 'error' | 'info') => void;
 
@@ -32,6 +36,13 @@ export const anniversaryDateLabel = (key: string): string => {
     return y && m && d ? `${d} ${MONTHS[m - 1]} ${y}` : key;
 };
 
+/** 生日卡的日期：有年份寫出生那天，沒有就只寫幾月幾日（錨點的 2000 年是假的） */
+const birthdayDateLabel = (raw: string | undefined): string => {
+    const b = parseBirthday(raw);
+    if (!b) return '';
+    return b.year ? `${b.day} ${MONTHS[b.month - 1]} ${b.year}` : `${b.day} ${MONTHS[b.month - 1]}`;
+};
+
 export const BondAnniversaryPage: React.FC<{
     space: ResolvedSpace;
     events: CalendarEvent[];
@@ -39,8 +50,10 @@ export const BondAnniversaryPage: React.FC<{
     onOpenCalendar: () => void;
     /** 新增、改、刪之後（重新讀行事曆） */
     onChanged: () => void;
+    /** 生日卡點了：去神經鏈接的角色頁改（身份卡的生日在這頁直接開身份卡） */
+    onOpenCharacter: (charId: string) => void;
     addToast: Toast;
-}> = ({ space, events, onBack, onOpenCalendar, onChanged, addToast }) => {
+}> = ({ space, events, onBack, onOpenCalendar, onChanged, onOpenCharacter, addToast }) => {
     const who = useMemo(() => ({ charIds: space.kind === 'pair' ? [space.char.id, space.other!.id] : [space.char.id], personaKey: space.personaKey }), [space]);
     const cards = useMemo(() => spaceAnniversaries(events, who, space.todayKey), [events, who, space.todayKey]);
     const [index, setIndex] = useState(0);
@@ -53,6 +66,7 @@ export const BondAnniversaryPage: React.FC<{
     const [picking, setPicking] = useState(false);
     const [editing, setEditing] = useState<CalendarEvent | 'new' | null>(null);
     const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+    const [editingPersona, setEditingPersona] = useState<string | null>(null);
     const fileRef = useRef<HTMLInputElement>(null);
     const touch = useRef<number | null>(null);
 
@@ -138,11 +152,22 @@ export const BondAnniversaryPage: React.FC<{
         return <AnniversaryFramePage url={photoUrl} initial={frame} title={card.event.title} onBack={() => setFraming(false)}
             onSave={f => { setFraming(false); void saveFrame(card.event.id, f); }} />;
     }
+    if (editingPersona) {
+        return <UserPersonaEditor target={editingPersona === REAL_IDENTITY_PERSONA_ID ? 'real' : editingPersona} onClose={() => setEditingPersona(null)} />;
+    }
     if (editing) {
         return <AnniversaryEditPage space={space} event={editing === 'new' ? undefined : editing} onBack={() => setEditing(null)} addToast={addToast}
             onSaved={id => { setEditing(null); setPendingFocus(id); onChanged(); }} />;
     }
 
+    // 生日卡：照角色卡／身份卡現算的，不能在這裡刪改；點了去改生日的地方，數字只算「還有幾天」
+    const birthday = card && isBirthdayEvent(card.event) ? { owner: birthdayEventOwner(card.event), next: nextBirthday(card.event.note, space.todayKey) } : null;
+    const openCard = () => {
+        if (!card) return;
+        if (!birthday) { setEditing(card.event); return; }
+        if (birthday.owner?.kind === 'persona') setEditingPersona(birthday.owner.id);
+        else if (birthday.owner) onOpenCharacter(birthday.owner.id);
+    };
     const iconBtn = 'h-10 w-10 grid place-items-center rounded-full text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.5)] active:bg-white/15';
     return (
         <div className="absolute inset-0 overflow-hidden bg-black bond-root" style={{ background: '#000' }}
@@ -169,7 +194,7 @@ export const BondAnniversaryPage: React.FC<{
                 </button>
                 <div className="flex items-center gap-1">
                     <button type="button" className={iconBtn} aria-label="到行事曆" onClick={onOpenCalendar}><CalendarBlank size={24} /></button>
-                    {card && <button type="button" className={iconBtn} aria-label="刪掉這個紀念日" onClick={() => setConfirmDelete(true)}><Trash size={22} /></button>}
+                    {card && !birthday && <button type="button" className={iconBtn} aria-label="刪掉這個紀念日" onClick={() => setConfirmDelete(true)}><Trash size={22} /></button>}
                     <button type="button" className={iconBtn} aria-label="新增紀念日" onClick={() => setEditing('new')}><Plus size={26} /></button>
                 </div>
             </div>
@@ -181,21 +206,26 @@ export const BondAnniversaryPage: React.FC<{
                         <div className="flex items-start justify-between px-7 pt-6">
                             <div>
                                 <div className="leading-none" style={{ fontFamily: PLAYFAIR, fontSize: 58 }}>
-                                    {card.since ?? card.daysLeft ?? 0}
+                                    {birthday ? (birthday.next?.daysLeft ?? 0) : (card.since ?? card.daysLeft ?? 0)}
                                 </div>
-                                <div className="mt-2 text-[11px] tracking-[0.18em] text-[#a8939a]">{card.since !== null ? '至 今 · 天' : '還 有 · 天'}</div>
+                                <div className="mt-2 text-[11px] tracking-[0.18em] text-[#a8939a]">{birthday ? (birthday.next?.daysLeft === 0 ? '就 是 今 天' : '還 有 · 天') : card.since !== null ? '至 今 · 天' : '還 有 · 天'}</div>
                             </div>
                             <div className="flex items-center gap-4 pt-3">
                                 <button type="button" aria-label="上一個" disabled={index === 0} onClick={() => go(-1)} className="disabled:text-[#c9c2c4] text-[#1d1418]"><ArrowLeft size={28} weight="light" /></button>
                                 <button type="button" aria-label="下一個" disabled={index >= cards.length - 1} onClick={() => go(1)} className="disabled:text-[#c9c2c4] text-[#1d1418]"><ArrowRight size={28} weight="light" /></button>
                             </div>
                         </div>
-                        <button type="button" className="mt-auto px-7 pb-6 text-left" onClick={() => setEditing(card.event)} aria-label="改這個紀念日">
-                            {card.daysLeft !== null && card.since !== null && (
+                        <button type="button" className="mt-auto px-7 pb-6 text-left" onClick={openCard}
+                            aria-label={birthday ? (birthday.owner?.kind === 'persona' ? '到身份卡改生日' : '到角色頁改生日') : '改這個紀念日'}>
+                            {birthday ? (
+                                <div className="mb-1.5 text-[11.5px] text-[#a8939a]">
+                                    {birthday.next?.age !== undefined ? `${birthday.next.daysLeft === 0 ? '今天' : '這次'}滿 ${birthday.next.age} 歲 · ` : ''}{birthday.owner?.kind === 'persona' ? '在身份卡上改' : '在神經鏈接的角色頁改'}
+                                </div>
+                            ) : card.daysLeft !== null && card.since !== null && (
                                 <div className="mb-1.5 text-[11.5px] text-[#a8939a]">{card.daysLeft === 0 ? '就是今天' : `下一次還有 ${card.daysLeft} 天`}</div>
                             )}
                             <div className="text-[19px] leading-snug line-clamp-2">{card.event.title}</div>
-                            <div className="mt-1 text-[16px] italic text-[#E7C7CF]" style={{ fontFamily: PLAYFAIR }}>{anniversaryDateLabel(card.anchor)}</div>
+                            <div className="mt-1 text-[16px] italic text-[#E7C7CF]" style={{ fontFamily: PLAYFAIR }}>{birthday ? birthdayDateLabel(card.event.note) : anniversaryDateLabel(card.anchor)}</div>
                         </button>
                         {cards.length > 1 && (
                             <div className="absolute right-4 bottom-3 text-[10.5px] tabular-nums text-[#c9bcc0]" style={{ fontFamily: PLAYFAIR }}>{index + 1} / {cards.length}</div>

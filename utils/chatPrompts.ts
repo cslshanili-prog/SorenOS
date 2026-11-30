@@ -43,11 +43,12 @@ import { chatHistoryTimeOptions, describeClockNote, makeChatClock } from './date
 import { calendarStamp, resolveCharCalendar } from './worldCalendar';
 import { buildLifeRecordInjection } from './lifeRecords';
 import { buildAnniversaryInjection } from './anniversary';
+import { birthdayPeopleFor, buildBirthdayInjection } from './birthday';
 import { anniversaryView, charParticipant, loadCalendarEvents, openTodos } from './calendarEvents';
 import { buildCharTodoInjection } from './calendarInjection';
 import { isWorkerReachableUrl } from './amsgToolPack';
 import { isAmsg2EnabledForChar } from './amsg2Tasks';
-import { getCharNameById, getCharRefs, getRegisteredCharacters, getActiveTrip } from './charNameRegistry';
+import { getCharNameById, getCharRefs, getRegisteredCharacters, getActiveTrip, getCharRelations, getRegisteredCharacter } from './charNameRegistry';
 import { buildAltSelfRevealPrompt, buildOwnerAltPrompt } from './altFriend';
 import { buildSideMessagePrompt, sideTargets } from './sideMessage';
 import { isPersonaLinesEnabled } from './devDebug';
@@ -735,9 +736,18 @@ ${groupLogStr}\n`;
         // 8. 行事曆（plans/calendar.md）：紀念日「讓 TA 記住這一天」按角色當地日期挑出近幾天的；
         //    角色自己沒做完的待辦＋標籤教學（有日程功能的角色才給；fire_pack 不烤，到點背景生成時用戶沒在說話）。
         const calendarEventsPromise = loadCalendarEvents().catch(e => { console.error('Failed to load calendar events:', e); return [] as Awaited<ReturnType<typeof loadCalendarEvents>>; });
+        // 生日（plans/profile-basics.md）：自己、這條線上的你、認識的人，幾天內的接在紀念日後面
+        const birthdayBlock = (() => {
+            try {
+                return buildBirthdayInjection(birthdayPeopleFor({
+                    char, user: userProfile, relations: getCharRelations(),
+                    lookup: id => getRegisteredCharacter<CharacterProfile>(id),
+                }), today, { forFirePack });
+            } catch (e) { console.error('Failed to inject birthday context:', e); return ''; }
+        })();
         const anniversaryPromise: Promise<string> = calendarEventsPromise.then(events => {
-            try { return buildAnniversaryInjection(anniversaryView(events), char.id, today, { forFirePack }); }
-            catch (e) { console.error('Failed to inject anniversary context:', e); return ''; }
+            try { return buildAnniversaryInjection(anniversaryView(events), char.id, today, { forFirePack }) + birthdayBlock; }
+            catch (e) { console.error('Failed to inject anniversary context:', e); return birthdayBlock; }
         });
         const todoPromise: Promise<string> = !forFirePack && isScheduleFeatureOn(char)
             ? calendarEventsPromise.then(events => buildCharTodoInjection(openTodos(events, charParticipant(char.id)).map(e => ({ title: e.title, deadline: e.start.slice(0, 10), fromChat: e.source === 'char' })), today))

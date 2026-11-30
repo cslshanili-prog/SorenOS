@@ -1,5 +1,6 @@
 import { ALIAS_MAX_COUNT, formatAliasInput, parseAliasInput } from '../../utils/charIdentity';
 import React, { useEffect, useRef, useState } from 'react';
+import ProfileBasicsFields from '../common/ProfileBasicsFields';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { createPortal } from 'react-dom';
 import { useOS } from '../../context/OSContext';
@@ -19,7 +20,6 @@ import { personaExtraSetting } from '../../utils/personaSetting';
 const hasAnyVoice = (vp: CharacterProfile['voiceProfile']): boolean =>
     !!(vp && (vp.voiceId?.trim() || vp.fishReferenceId?.trim() || vp.elevenLabsVoiceId?.trim() || vp.timberWeights?.length));
 
-const GENDER_OPTIONS: UserGender[] = ['男', '女', '保密', '二次元', '其他'];
 
 /** 'new' = 新增身份卡；'real' = 真實身份（不套用任何身份卡時的那份）；其餘是身份卡 id。 */
 export type UserPersonaEditTarget = 'new' | 'real' | string;
@@ -49,9 +49,11 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
     const [draftVoice, setDraftVoice] = useState<CharacterProfile['voiceProfile']>(undefined);
     // 所在地（時區，plans/time-system.md 第 2c 節）：算你跟角色的時差用；空＝跟設備
     const [draftTimezone, setDraftTimezone] = useState('');
+    const [draftBirthday, setDraftBirthday] = useState('');
+    const [draftNationality, setDraftNationality] = useState('');
     const uploadRef = useRef<HTMLInputElement>(null);
 
-    const loadDraft = (source: { name: string; avatar: string; bio: string; aliases?: string[]; gender?: UserGender; customSetting?: string; otherDetails?: string; imageGenConfig?: CharacterProfile['imageGenCharConfig']; voiceProfile?: CharacterProfile['voiceProfile']; timezone?: string }) => {
+    const loadDraft = (source: { name: string; avatar: string; bio: string; aliases?: string[]; gender?: UserGender; birthday?: string; nationality?: string; customSetting?: string; otherDetails?: string; imageGenConfig?: CharacterProfile['imageGenCharConfig']; voiceProfile?: CharacterProfile['voiceProfile']; timezone?: string }) => {
         setDraftImageGen(source.imageGenConfig);
         setDraftVoice(source.voiceProfile);
         setDraftTimezone(source.timezone || '');
@@ -61,6 +63,8 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
         setDraftAvatar(source.avatar);
         setDraftAvatarUrl(/^https?:\/\//i.test(source.avatar) ? source.avatar : '');
         setDraftGender(source.gender || '');
+        setDraftBirthday(source.birthday || '');
+        setDraftNationality(source.nationality || '');
         setDraftExtra(personaExtraSetting(source));
     };
 
@@ -114,6 +118,8 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
             bio: draftBio.trim(),
             aliases: parseAliasInput(draftAliases, draftName.trim()).length ? parseAliasInput(draftAliases, draftName.trim()) : undefined,
             gender: draftGender || undefined,
+            birthday: draftBirthday || undefined,
+            nationality: draftNationality.trim() || undefined,
             customSetting: draftExtra.trim() || undefined,
             // 舊的那格併進來了，存檔時清掉，免得讀的時候又接一次
             otherDetails: undefined,
@@ -204,17 +210,14 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
                         <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">{editingId === 'real' ? '你' : '這個身份'}本來就有的其他名字，最多 {ALIAS_MAX_COUNT} 個。角色會知道，寫這些名字時系統也認得出是你。某個角色專門怎麼叫你，是在那個聊天的設定裡填。</p>
                     </div>
 
-                    <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 block">性別</label>
-                        <select
-                            value={draftGender}
-                            onChange={(e) => setDraftGender(e.target.value as UserGender | '')}
-                            className="w-full bg-slate-50 border border-slate-100 focus:border-primary/30 rounded-xl px-4 py-2.5 text-sm text-slate-700 outline-none transition-all appearance-none"
-                        >
-                            <option value="">不設置</option>
-                            {GENDER_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
-                        </select>
-                    </div>
+                    {/* 性別、國籍、生日（plans/profile-basics.md）：生日會出現在行事曆，認識這張卡的角色快到時會知道 */}
+                    <ProfileBasicsFields who="你" freeGender={false}
+                        value={{ gender: draftGender || undefined, nationality: draftNationality || undefined, birthday: draftBirthday || undefined }}
+                        onChange={p => {
+                            if ('gender' in p) setDraftGender((p.gender || '') as UserGender | '');
+                            if ('nationality' in p) setDraftNationality(p.nationality || '');
+                            if ('birthday' in p) setDraftBirthday(p.birthday || '');
+                        }} />
 
                     <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 block">所在地（時區）</label>

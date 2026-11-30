@@ -120,7 +120,9 @@ export function nextOccurrenceDate(
     if (parts.length !== 3) return anni.date;
     const [, mm, dd] = parts;
     const todayYear = todayKey.split('-')[0];
-    const thisYearOccurrence = `${todayYear}-${mm}-${dd}`;
+    // 2/29 在平年落到 2/28（生日、閏日紀念日都靠這個）
+    const inYear = (y: number) => `${y}-${mm}-${mm === '02' && dd === '29' && !((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? '28' : dd}`;
+    const thisYearOccurrence = inYear(Number(todayYear));
     if (thisYearOccurrence >= todayKey) return thisYearOccurrence;
-    return `${Number(todayYear) + 1}-${mm}-${dd}`;
+    return inYear(Number(todayYear) + 1);
 }

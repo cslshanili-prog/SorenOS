@@ -49,6 +49,7 @@ import { confirmExportSafety } from '../utils/exportGuard';
 import { trackEvent } from '../utils/analytics';
 import BriefPersonaField from '../components/character/BriefPersonaField';
 import IdentityFields from '../components/character/IdentityFields';
+import ProfileBasicsFields from '../components/common/ProfileBasicsFields';
 import IdentityBatchFillPage from '../components/character/IdentityBatchFillPage';
 import DialogueExamplesField from '../components/character/DialogueExamplesField';
 import ChatGreetingsField from '../components/character/ChatGreetingsField';
@@ -1511,6 +1512,12 @@ ${isInitialGeneration ? `
                                 // 撞名提醒只看同一個世界的人（認人的名單多半也是同世界）
                                 others={characters.filter(c => c.id !== formData.id && (c.groupId || '') === (formData.groupId || ''))}
                                 // 「AI 幫我填」途中切去別的角色：結果不能寫到別人身上
+                                onChange={(patch) => setFormData(prev => prev && prev.id === formData.id ? { ...prev, ...patch } : prev)}
+                           />
+
+                           {/* 性別、國籍、生日（plans/profile-basics.md）：生日會出現在行事曆，TA 自己和認識 TA 的人快到時會知道 */}
+                           <ProfileBasicsFields
+                                value={{ gender: formData.gender, nationality: formData.nationality, birthday: formData.birthday }}
                                 onChange={(patch) => setFormData(prev => prev && prev.id === formData.id ? { ...prev, ...patch } : prev)}
                            />
 
