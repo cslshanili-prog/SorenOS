@@ -301,6 +301,9 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                                 <Toggle on={allowChange} onToggle={() => setAllowChange(v => !v)} label="允許角色自主更改關係" />
                             </Row>
                         </div>
+                        <p className="px-3 pt-2 text-[11px] leading-relaxed text-slate-400">
+                            這裡是你們現在算什麼關係，只在這條線、會隨劇情變。不會變的身份（妹妹、表哥、青梅竹馬）寫在神經鏈接角色頁的「關係」，那邊可以給 TA 認識的每一張身份卡各寫一條，每條線都看得到。
+                        </p>
                     </section>
 
                     {/* 聊天語言：說話語言、夾雜第二語言、翻譯成（plans/chat-language.md） */}

@@ -20,18 +20,27 @@ describe('換主線那張卡', () => {
     });
 });
 
-describe('你身邊的人：跟「你」的那條只在主線上算', () => {
-    const char = { id: 'c1', relationships: [
-        { targetId: 'user', description: '妹妹' },
-        { targetId: 'c2', description: '同事' },
-    ] } as any;
+describe('你身邊的人：身份卡也能當對象，每條線都知道全家', () => {
     const nameOf = (id: string) => (id === 'c2' ? '小遙' : null);
+    const cards: Record<string, string> = { pA: '小雨', pB: '阿晴' };
+    const persona = (currentKey: string, knownKeys = ['pA', 'pB']) => ({ primaryKey: 'pA', currentKey, knownKeys, nameOf: (k: string) => cards[k] || '？' });
 
-    it('主線：跟你、跟別人的都在', () => {
-        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨' })).toEqual(['「小雨」是你的：妹妹', '「小遙」是你的：同事']);
+    it('只記了主線那張（舊資料的 user）：主線上跟以前一樣，別條線上寫出名字', () => {
+        const char = { id: 'c1', relationships: [{ targetId: 'user', description: '妹妹' }, { targetId: 'c2', description: '同事' }] } as any;
+        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨', persona: persona('pA') })).toEqual(['「小雨」是你的：妹妹', '「小遙」是你的：同事']);
+        expect(castRelationLines({ char, others: [], nameOf, userName: '阿晴', persona: persona('pB') })).toEqual(['「小雨」是你的：妹妹', '「小遙」是你的：同事']);
     });
 
-    it('別條線上的你是另一個人：不帶跟你的那條', () => {
-        expect(castRelationLines({ char, others: [], nameOf, userName: '阿晴', includeUser: false })).toEqual(['「小遙」是你的：同事']);
+    it('兩張都記了：兩條線都列兩個妹妹，正在說話的那張標出來', () => {
+        const char = { id: 'c1', relationships: [{ targetId: 'persona:pA', description: '妹妹' }, { targetId: 'persona:pB', description: '小妹妹' }] } as any;
+        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨', persona: persona('pA') }))
+            .toEqual(['「小雨」是你的：妹妹（就是現在跟你說話的這位）', '「阿晴」是你的：小妹妹']);
+        expect(castRelationLines({ char, others: [], nameOf, userName: '阿晴', persona: persona('pB') }))
+            .toEqual(['「小雨」是你的：妹妹', '「阿晴」是你的：小妹妹（就是現在跟你說話的這位）']);
+    });
+
+    it('它不認識的卡不列', () => {
+        const char = { id: 'c1', relationships: [{ targetId: 'persona:pA', description: '妹妹' }, { targetId: 'persona:pB', description: '小妹妹' }] } as any;
+        expect(castRelationLines({ char, others: [], nameOf, userName: '小雨', persona: persona('pA', ['pA']) })).toEqual(['「小雨」是你的：妹妹']);
     });
 });

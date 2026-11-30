@@ -2,6 +2,8 @@ import { charOneLiner } from './charIdentity';
 import type { CharacterProfile, PhoneContact } from '../types';
 import { USER_ID } from './momentsPool';
 import { resolveBriefPersona } from './briefPersona';
+import { relationPersonaKey } from './castRelations';
+import { REAL_IDENTITY_PERSONA_ID } from './userPersona';
 
 /**
  * 朋友圈批次留言用的「這個人怎麼說話」片段，和「跟發文的人什麼關係」。
@@ -40,20 +42,26 @@ export function voiceSnippet(parts: Array<string | undefined>, max: number = VOI
 export const characterVoice = (char: Pick<CharacterProfile, 'description' | 'systemPrompt' | 'briefPersona'>): string =>
     resolveBriefPersona(char) || voiceSnippet([char.systemPrompt, charOneLiner(char)]);
 
-type RelChar = Pick<CharacterProfile, 'id' | 'charViewRelationship' | 'relationships'> & { phoneState?: { contacts?: PhoneContact[] } };
+type RelChar = Pick<CharacterProfile, 'id' | 'charViewRelationship' | 'relationships' | 'primaryPersonaKey'> & { phoneState?: { contacts?: PhoneContact[] } };
 
 /** 留言的人跟發文的人什麼關係（一句話；不知道就空字串）。 */
 export function relationToAuthor(params: {
     commenterId: string;
     authorId: string | undefined;
     characters: RelChar[];
+    /** 你發的貼文用的是哪張身份卡（不給＝主線那張） */
+    authorPersonaKey?: string;
 }): string {
     const { commenterId, authorId, characters } = params;
     if (!authorId) return '';
     const char = characters.find(c => c.id === commenterId);
     if (!char) return '';
     // 關係清單（配角多半從舊 NPC 搬來，關係寫在這裡）先看，沒寫再看私聊設定和通訊錄
-    const listed = char.relationships?.find(r => r.targetId === authorId)?.description?.trim();
+    // 你發的：關係清單裡記到那張身份卡的（'user'＝主線那張）
+    const primaryKey = char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
+    const listed = (authorId === USER_ID
+        ? char.relationships?.find(r => relationPersonaKey(r.targetId, primaryKey) === (params.authorPersonaKey || primaryKey))
+        : char.relationships?.find(r => r.targetId === authorId))?.description?.trim();
     if (listed) return listed;
     if (authorId === USER_ID) return char.charViewRelationship?.trim() || '';
     const contact = (char.phoneState?.contacts || []).find(c => c.linkedCharId === authorId || c.linkedNpcId === authorId);
