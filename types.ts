@@ -3193,6 +3193,12 @@ export interface CharacterProfile {
   id: string;
   name: string;
   avatar: string;
+  /** 神經鏈接卡面圖（直式，可選；沒有就用頭像）。blob 令牌或網址，跟頭像同一種存法 */
+  cardImage?: string;
+  /** 卡面圖的取景（utils/bond/photoFrame.ts） */
+  cardImageFrame?: { x: number; y: number; zoom: number };
+  /** 沒有卡面圖、拿頭像當卡面時的取景 */
+  avatarCardFrame?: { x: number; y: number; zoom: number };
   /**
    * 主角或配角（關係線第 6 批，plans/persona-line-batch6.md）；沒有就是主角。
    * 配角跟主角同一套資料和能力，差別只在神經鏈接有自己的分頁、可以下戲、主動消息預設關。
