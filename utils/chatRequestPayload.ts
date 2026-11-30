@@ -15,9 +15,10 @@ import { getMemoryPalaceHighWaterMarkForContext, selectCharacterContextMessages 
  */
 
 import type { CharacterProfile, UserProfile, GroupProfile, Emoji, EmojiCategory, Message, RealtimeConfig, ChatLanguageConfig, VisionApiConfig, ImageGenApiConfig } from '../types';
-import { ChatPrompts, detectChatModeTransition } from './chatPrompts';
+import { ChatPrompts, detectChatModeTransition, type ChatPromptParts } from './chatPrompts';
 import { ContextBuilder } from './context';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
+import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { renderLocalContextGuidance } from './memoryPalace/recallRouter';
 import { renderInteractionAdaptationGuidance } from './memoryPalace/interactionAdaptation';
 import { renderDeepEngagementGuidance } from './memoryPalace/deepEngagement';
@@ -124,6 +125,22 @@ export interface BuildChatPayloadInput {
      * 出現兩個鍾、兩份熱搜、兩套工具名。
      */
     timelyByWorker?: boolean;
+    /**
+     * 只看不送（角色頁「上下文」統計，plans/context-insight.md）：不做記憶宮殿召回、不識圖，
+     * 其他照同一條路組，結果多帶 inspection（各段原文）。char 會被改寫召回欄位，呼叫方要傳一份副本。
+     */
+    inspect?: boolean;
+}
+
+/** 只看不送時多帶的：各段原文（統計頁照段算字數） */
+export interface ChatPayloadInspection {
+    parts: ChatPromptParts;
+    /** 模式塊（聊天語言、HTML、思考鏈、MCP） */
+    modesBlock: string;
+    /** 實時狀態後面接的（點單、語境分析、協同文件櫃） */
+    liveExtras: string;
+    /** 羈絆的關係底線（整串最後那條） */
+    bondLock: string;
 }
 
 export interface BuildChatPayloadResult {
@@ -144,6 +161,8 @@ export interface BuildChatPayloadResult {
     volatileTailIndex: number;
     /** 本輪記憶召回的脫敏 Trace；Prompt Build 被整體跳過時不存在。 */
     recallTrace?: RecallTrace;
+    /** 只看不送時才有 */
+    inspection?: ChatPayloadInspection;
     /** 調試用：bilingual / mcd 是否實際注入 */
     flags: {
         bilingualActive: boolean;
@@ -260,7 +279,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     let historyMsgsForPrompt = selectedHistory;
     let recentMsgsHint = rawRecentMsgsHint;
 
-    if (useVisionDescriptions) {
+    if (useVisionDescriptions && !input.inspect) {
         // historyMsgs 通常來自 DB、recentMsgsHint 通常來自 React state；按 id 合併後只識別一次，
         // 再把寫回 metadata 的新快照映射回兩套窗口，避免同一輪的 system/history 各跑一次識圖。
         const uniqueMessages = new Map<number, Message>();
@@ -308,13 +327,16 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     }
 
     // ── 1. Memory Palace 向量召回 ─────────────────────────
-    const recallTrace = await injectMemoryPalace(
-        char,
-        recentMsgsHint,
-        input.recallQueryHint,
-        userProfile?.name,
-        { entryPoint: input.recallEntryPoint ?? 'chat_payload' },
-    );
+    // 只看不送：不召回（那是照這一輪說的話現撈的），門牌照召回那條路現讀（純本機）
+    const recallTrace = input.inspect
+        ? await prepareInspectRecall(char, userProfile?.name)
+        : await injectMemoryPalace(
+            char,
+            recentMsgsHint,
+            input.recallQueryHint,
+            userProfile?.name,
+            { entryPoint: input.recallEntryPoint ?? 'chat_payload' },
+        );
 
     // ── 2. 解析音樂共聽（如果 caller 沒顯式給，就從 snapshot 推） ──
     let userListeningContext = input.userListeningContext;
@@ -552,6 +574,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             : chatPreset ? fullMessages.findIndex(m => typeof m.content === 'string' && m.content.includes('[System: 實時狀態 (Live Context)]'))
             : 1 + messagesWithWorldbookDepth.length,
         recallTrace,
+        ...(input.inspect ? { inspection: { parts, modesBlock, liveExtras, bondLock: bondLock || '' } } : {}),
         flags: { bilingualActive, mcdActive, luckinActive, luckinChatActive, mcpChatActive, htmlActive, thinkingActive, sarModuleActive: !!sarModuleBlock, promptBuildSkipped: false, chatPresetActive: !!chatPreset },
     };
 }

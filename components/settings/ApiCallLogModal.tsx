@@ -746,7 +746,7 @@ const PromptBreakdownView: React.FC<{ blocks: PromptBlockStat[]; promptTokens?: 
     const merged: PromptBlockStat[] = fixed.length >= 2
         ? [
             ...blocks.filter(b => !isFixedPromptBlockLabel(b.label)),
-            { label: `固定提示詞（規則/格式，共 ${fixed.length} 塊）`, chars: fixed.reduce((s, b) => s + b.chars, 0) },
+            { label: `固定提示詞（規則/格式，共 ${fixed.length} 塊）`, chars: fixed.reduce((s, b) => s + b.chars, 0), children: fixed },
         ]
         : blocks;
     const rows = [...merged].sort((a, b) => b.chars - a.chars);
@@ -759,23 +759,38 @@ const PromptBreakdownView: React.FC<{ blocks: PromptBlockStat[]; promptTokens?: 
                     <span className="text-[9px] text-slate-300">token 列為按字符佔比折算的估算</span>
                 )}
             </div>
-            {rows.map((b, i) => {
-                const pct = (b.chars / totalChars) * 100;
-                const estTok = promptTokens != null ? Math.round(promptTokens * b.chars / totalChars) : null;
-                return (
-                    <div key={i} className="min-w-0">
-                        <div className="flex items-baseline justify-between gap-2 min-w-0">
-                            <span className="text-[10px] text-slate-500 truncate" title={b.label}>{b.label}</span>
-                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                                {fmt(b.chars)} 字{estTok != null ? ` · ~${fmt(estTok)} tok` : ''} · {pct < 1 ? '<1' : Math.round(pct)}%
-                            </span>
-                        </div>
-                        <div className="h-1 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full rounded-full bg-primary/50" style={{ width: `${Math.max(pct, 1.5)}%` }} />
-                        </div>
-                    </div>
-                );
-            })}
+            {rows.map((b, i) => <BreakdownRow key={i} block={b} totalChars={totalChars} promptTokens={promptTokens} />)}
+        </div>
+    );
+};
+
+/** 一行構成；有小塊的（世界書那幾段）點一下展開看裡面哪幾條最大 */
+const BreakdownRow: React.FC<{ block: PromptBlockStat; totalChars: number; promptTokens?: number; nested?: boolean }> = ({ block: b, totalChars, promptTokens, nested }) => {
+    const [open, setOpen] = useState(false);
+    const fmt = (n: number) => n.toLocaleString('en-US');
+    const pct = (b.chars / totalChars) * 100;
+    const estTok = promptTokens != null ? Math.round(promptTokens * b.chars / totalChars) : null;
+    const kids = b.children?.length ? [...b.children].sort((x, y) => y.chars - x.chars) : null;
+    return (
+        <div className={`min-w-0 ${nested ? 'pl-3' : ''}`}>
+            <button type="button" disabled={!kids} onClick={() => setOpen(v => !v)} className="w-full text-left disabled:cursor-default">
+                <div className="flex items-baseline justify-between gap-2 min-w-0">
+                    <span className={`text-[10px] truncate ${nested ? 'text-slate-400' : 'text-slate-500'}`} title={b.label}>
+                        {kids ? <span className="mr-1 inline-block w-2 text-slate-400">{open ? '▾' : '▸'}</span> : null}{b.label}{kids ? <span className="ml-1 text-slate-300">（{kids.length} 小塊）</span> : null}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {fmt(b.chars)} 字{estTok != null ? ` · ~${fmt(estTok)} tok` : ''} · {pct < 1 ? '<1' : Math.round(pct)}%
+                    </span>
+                </div>
+                <div className="h-1 rounded-full bg-slate-100 overflow-hidden">
+                    <div className={`h-full rounded-full ${nested ? 'bg-primary/30' : 'bg-primary/50'}`} style={{ width: `${Math.max(pct, 1.5)}%` }} />
+                </div>
+            </button>
+            {open && kids && (
+                <div className="mt-1.5 space-y-1.5">
+                    {kids.map((k, j) => <BreakdownRow key={j} block={k} totalChars={totalChars} promptTokens={promptTokens} nested />)}
+                </div>
+            )}
         </div>
     );
 };

@@ -512,3 +512,47 @@ describe('buildPromptBreakdown · 落單圍欄', () => {
         expect(labels).toEqual(['規則', '下一塊', '聊天歷史·用戶消息 ×1']);
     });
 });
+
+// 2026-11-30：照大小留塊、世界書條目的小標題收進它那段
+describe('buildPromptBreakdown · 照大小留、世界書收成一段', () => {
+    it('塊太多時留最大的，後面的大塊不會被併掉', () => {
+        const small = Array.from({ length: 60 }, (_, i) => `### 小${i}\n短`).join('\n');
+        const sys = `${small}\n## 最近的聊天記錄\n${'聊'.repeat(5000)}`;
+        const blocks = buildPromptBreakdown({ messages: [{ role: 'system', content: sys }] })!;
+        expect(blocks.length).toBeLessThanOrEqual(48);
+        const chat = blocks.find(b => b.label === '最近的聊天記錄');
+        expect(chat?.chars).toBeGreaterThan(5000);
+        expect(blocks.some(b => b.label.includes('其餘'))).toBe(true);
+    });
+
+    it('世界書條目自己的小標題收在那段底下，段結束後的標題照常分開', () => {
+        const sys = [
+            '### 世界書 · 角色設定前',
+            '## 6.2 登入與感官同步',
+            '甲'.repeat(300),
+            '## 2.4 Nexus',
+            '乙'.repeat(200),
+            '---',
+            '**Title: 舊條目**',
+            '丙'.repeat(100),
+            '---',
+            '',
+            '### 你的身份 (Character)',
+            '設定',
+        ].join('\n');
+        const blocks = buildPromptBreakdown({ messages: [{ role: 'system', content: sys }] })!;
+        expect(blocks.map(b => b.label)).toEqual(['世界書 · 角色設定前', '你的身份 (Character)']);
+        const book = blocks[0];
+        expect(book.children!.map(c => c.label)).toEqual(expect.arrayContaining(['6.2 登入與感官同步', '2.4 Nexus', '舊條目']));
+        expect(book.chars).toBe(book.children!.reduce((n, c) => n + c.chars, 0));
+        expect(book.chars).toBeGreaterThan(600);
+    });
+
+    it('沒有小標題的世界書整段一行、不帶 children', () => {
+        const sys = ['### 擴展設定集 (Worldbooks)', '內容'.repeat(50), '---', '', '### 記憶系統 (Memory Bank)', '- 一條'].join('\n');
+        const blocks = buildPromptBreakdown({ messages: [{ role: 'system', content: sys }] })!;
+        expect(blocks[0].label).toBe('擴展設定集 (Worldbooks)');
+        expect(blocks[0].children).toBeUndefined();
+        expect(blocks[1].label).toBe('記憶系統 (Memory Bank)');
+    });
+});

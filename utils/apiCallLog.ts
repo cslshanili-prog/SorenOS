@@ -111,6 +111,11 @@ export interface PromptBlockStat {
     label: string;
     /** 該塊字符數（含標題行與換行） */
     chars: number;
+    /**
+     * 這一大段裡面的小塊（2026-11-30）：世界書條目自己的 ##／### 小標題收在它那段底下，
+     * 不再把一份世界書切成兩百塊。只放最大的幾塊，其餘併一行。舊記錄沒有。
+     */
+    children?: PromptBlockStat[];
 }
 
 export type ApiRequestCaptureSectionKind =
@@ -423,27 +428,74 @@ function splitSystemBlocks(text: string): PromptBlockStat[] {
     let chars = 0;
     let sawHeader = false;
     let inFence = false;
+    // 世界書段（formatWorldbookSection 排的）：每條後面一行 ---，整段最後空一行。段裡用戶自己的
+    // 小標題收進這段的 children；遇到「--- 之後空一行」再來的標題，才是下一段。
+    let book: PromptBlockStat | null = null;
     const lines = text.split('\n');
     const fenceAt = fenceToggleLines(lines);
+    const flush = () => {
+        if (chars <= 0) return;
+        if (book) book.children!.push({ label, chars });
+        else out.push({ label, chars });
+    };
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (fenceAt.has(i)) inFence = !inFence;
-        const header = inFence ? null : matchBlockHeader(line);
+        // 舊格式的世界書條目用「**Title: 名字**」開頭：在世界書段裡也當一個小塊的名字
+        const entryTitle = book && !inFence ? /^\*\*Title: (.+)\*\*\s*$/.exec(line)?.[1] : undefined;
+        const header = inFence ? null : (matchBlockHeader(line) ?? entryTitle ?? null);
         if (header) {
-            if (chars > 0) out.push({ label, chars });
+            const sectionEnded = !book || (i >= 2 && !lines[i - 1].trim() && lines[i - 2].trim() === '---');
+            if (!sectionEnded) {
+                // 世界書條目裡的小標題：收進這段
+                flush();
+                label = header.slice(0, BLOCK_LABEL_MAX);
+                chars = line.length + 1;
+                continue;
+            }
+            flush();
+            if (book) { out.push(finishGroup(book)); book = null; }
             label = header.slice(0, BLOCK_LABEL_MAX);
             chars = line.length + 1;
             sawHeader = true;
+            if (WORLDBOOK_SECTION_RE.test(label)) {
+                book = { label, chars: 0, children: [] };
+                label = '（沒有小標題的部分）';
+            }
         } else {
             chars += line.length + 1;
         }
     }
-    if (chars > 0) out.push({ label, chars });
+    flush();
+    if (book) out.push(finishGroup(book));
     if (!sawHeader && out.length === 1) {
         const firstLine = text.trimStart().split('\n', 1)[0] || '(空 system)';
         out[0] = { ...out[0], label: firstLine.slice(0, BLOCK_LABEL_MAX) };
     }
     return out;
+}
+
+/** 世界書那幾段的標題（utils/worldbook.ts 的 formatWorldbookSection 排的；私聊、見面、劇情、日程都用它） */
+const WORLDBOOK_SECTION_RE = /^(世界書 ·|擴展設定集|劇情沙盒世界書)/;
+const MAX_GROUP_CHILDREN = 30;
+
+/** 一大段收尾：總數＝裡面加起來，小塊照大小留前幾塊，其餘併一行 */
+function finishGroup(group: PromptBlockStat): PromptBlockStat {
+    const kids = (group.children || []).filter(k => k.chars > 0);
+    const chars = kids.reduce((sum, k) => sum + k.chars, 0);
+    if (kids.length <= 1) return { label: group.label, chars };
+    return { label: group.label, chars, children: capBlocks(kids, MAX_GROUP_CHILDREN) };
+}
+
+/** 照大小留最大的 max−1 塊，其餘併成一行「其餘 N 小塊」（以前照順序留前面的，後半段的大塊全被併掉） */
+function capBlocks(blocks: PromptBlockStat[], max: number): PromptBlockStat[] {
+    if (blocks.length <= max) return blocks;
+    const ranked = blocks.map((b, i) => ({ b, i })).sort((x, y) => y.b.chars - x.b.chars);
+    const keep = new Set(ranked.slice(0, max - 1).map(x => x.i));
+    const kept = blocks.filter((_, i) => keep.has(i));
+    const rest = blocks.filter((_, i) => !keep.has(i));
+    kept.push({ label: `（其餘 ${rest.length} 小塊合計）`, chars: rest.reduce((sum, b) => sum + b.chars, 0) });
+    return kept;
 }
 
 /**
@@ -537,14 +589,8 @@ export function buildPromptBreakdown(body: unknown): PromptBlockStat[] | undefin
         if (otherCount) out.push({ label: `其他消息（tool 等）×${otherCount}`, chars: otherChars });
         if (out.length === 0) return undefined;
 
-        // 限容：病態多塊時合併尾巴，保證單條記錄體積可控
-        if (out.length > MAX_BREAKDOWN_BLOCKS) {
-            const head = out.slice(0, MAX_BREAKDOWN_BLOCKS - 1);
-            const restChars = out.slice(MAX_BREAKDOWN_BLOCKS - 1).reduce((sum, b) => sum + b.chars, 0);
-            head.push({ label: `（其餘 ${out.length - (MAX_BREAKDOWN_BLOCKS - 1)} 塊合計）`, chars: restChars });
-            return head;
-        }
-        return out;
+        // 限容：病態多塊時照大小留最大的，其餘併一行，保證單條記錄體積可控
+        return capBlocks(out, MAX_BREAKDOWN_BLOCKS);
     } catch {
         return undefined;
     }

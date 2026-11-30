@@ -336,3 +336,17 @@ it('ChatApp user modules explicitly identify the pending messages without changi
     const other = await buildChatRequestPayload(input);
     expect(joinMessages(other.fullMessages)).not.toContain('USER_SURFACE 的聊天專用格式');
 });
+
+// 角色頁「上下文」統計（plans/context-insight.md）：只看不送跟真的送出去是同一份
+describe('只看不送（inspect）', () => {
+    it('記憶宮殿沒開時跟真的那份一字不差，另外帶各段原文；不改到傳進來以外的角色', async () => {
+        const real = await buildChatRequestPayload({ ...baseInput(), realtimeConfig: undefined });
+        const char = { ...baseInput().char, memoryPalaceInjection: '上一輪留下的召回' } as any;
+        const insp = await buildChatRequestPayload({ ...baseInput(), char, realtimeConfig: undefined, inspect: true });
+        expect(joinMessages(insp.fullMessages)).toBe(joinMessages(real.fullMessages));
+        expect(insp.inspection).toBeDefined();
+        expect(insp.inspection!.parts.segments.charWorld.length).toBeGreaterThan(0);
+        expect(real.inspection).toBeUndefined();
+        expect(char.memoryPalaceInjection).toBe('');
+    });
+});

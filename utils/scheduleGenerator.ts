@@ -1,10 +1,11 @@
 
 import { charAliases } from './charIdentity';
 import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, Message, Emoji, CalendarEvent, Participant, Trip } from '../types';
-import { ContextBuilder } from './context';
+import { ContextBuilder, type CoreContextSections } from './context';
 import { DB } from './db';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
+import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { getDailyScheduleForChar } from './dailySchedule';
 import { getScheduleWallClock } from './scheduleTime';
 import { loadCharacterContextRange } from './chatContextRange';
@@ -23,7 +24,7 @@ import {
 } from './scheduleGenParts';
 import { REAL_IDENTITY_PERSONA_ID, personaAliasesForKey, personaNameForKey } from './userPersona';
 import { personaExtraSetting } from './personaSetting';
-import { buildCharSchedulePrompt, buildPersonaSchedulePrompt, SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE } from './schedulePromptCore';
+import { buildCharSchedulePrompt, buildPersonaSchedulePrompt, SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE, SCHEDULE_LLM_TIMEOUT_MS } from './schedulePromptCore';
 
 /** 身份卡的「這個人」幾行（名字、簡介、補充設定） */
 const personaLines = (person: SchedulePerson): string => {
@@ -129,8 +130,26 @@ export async function loadNamedParticipants(profileBase?: UserProfile | null): P
 }
 
 const callJson = async (apiConfig: ApiConfig, prompt: string, meta: Record<string, unknown>, maxTokens: number): Promise<any | null> => {
+    // 跟雲端那條同一個上限（3 分鐘）：以前本機沒有，對面不回就一直掛著（2026-11-30 看到掛了 489 秒才失敗）
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SCHEDULE_LLM_TIMEOUT_MS);
+    try {
+        return await callJsonOnce(apiConfig, prompt, meta, maxTokens, controller.signal);
+    } catch (e) {
+        if (controller.signal.aborted) {
+            console.error(`[Schedule] 等了 ${SCHEDULE_LLM_TIMEOUT_MS / 1000} 秒沒回，放棄這次`);
+            return null;
+        }
+        throw e;
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+const callJsonOnce = async (apiConfig: ApiConfig, prompt: string, meta: Record<string, unknown>, maxTokens: number, signal: AbortSignal): Promise<any | null> => {
     const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
         body: JSON.stringify({ model: apiConfig.model, messages: [{ role: 'user', content: prompt }], temperature: SCHEDULE_LLM_TEMPERATURE, max_tokens: maxTokens }),
         // API 調用記錄標籤（全局 fetch 攔截器讀取）；不傳會兜底成「用戶當時打開的 App」
@@ -148,8 +167,20 @@ const callJson = async (apiConfig: ApiConfig, prompt: string, meta: Record<strin
     return parsed;
 };
 
-/** 角色的核心上下文（人設、記憶、世界書）＋聊天記錄；身份卡沒有這些 */
-export async function buildCharContext(char: CharacterProfile, userProfile: UserProfile): Promise<{ baseContext: string; chatHistoryBlock: string }> {
+export interface CharScheduleContext {
+    baseContext: string;
+    chatHistoryBlock: string;
+    /** 核心上下文的各段（統計頁照段算字數） */
+    sections: CoreContextSections;
+    /** 讀到的聊天範圍 */
+    historyMessages: Message[];
+}
+
+/**
+ * 角色的核心上下文（人設、記憶、世界書）＋聊天記錄；身份卡沒有這些。
+ * inspect：只看不送（角色頁「上下文」統計），不做記憶宮殿召回，char 要傳副本。
+ */
+export async function buildCharContext(char: CharacterProfile, userProfile: UserProfile, opts: { inspect?: boolean } = {}): Promise<CharScheduleContext> {
     // 上下文範圍對齊私聊：adaptive/manual、記憶宮殿水位線、用戶斷點全部複用同一讀取器
     const historyMessages: Message[] = await loadCharacterContextRange(char)
         .then(snapshot => snapshot.messages)
@@ -160,13 +191,55 @@ export async function buildCharContext(char: CharacterProfile, userProfile: User
     const emojis = await DB.getEmojis().catch(() => [] as Emoji[]);
     // 記憶宮殿：結果掛到 char.memoryPalaceInjection 上，由 buildCoreContext 自動讀取注入
     try {
-        await injectMemoryPalace(char as any, historyMessages, undefined, userProfile?.name);
+        if (opts.inspect) await prepareInspectRecall(char, userProfile?.name);
+        else await injectMemoryPalace(char as any, historyMessages, undefined, userProfile?.name);
     } catch (e) {
         console.warn('[Schedule] memory palace inject failed (non-fatal):', e);
     }
-    const baseContext = ContextBuilder.buildCoreContext(char, userProfile, true, undefined, undefined, { worldbookMessages: historyMessages });
+    const core = ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, { worldbookMessages: historyMessages });
     const chatHistoryBlock = formatChatHistoryForSchedule(historyMessages, char, userProfile, emojis);
-    return { baseContext, chatHistoryBlock };
+    return { baseContext: core.text, chatHistoryBlock, sections: core.sections, historyMessages };
+}
+
+export interface SchedulePromptBuild {
+    prompt: string;
+    dateKey: string;
+    people: NamedParticipant[];
+    todos: CalendarEvent[];
+    /** 行程提示詞、旅行、約定、待辦、大綱那幾段接起來 */
+    extra: string;
+    /** 角色才有 */
+    charContext?: CharScheduleContext;
+}
+
+/** 組某個人某一天的日程提示詞（生成和角色頁的統計共用同一條路） */
+export async function buildSchedulePrompt(
+    person: SchedulePerson,
+    userProfile: UserProfile,
+    opts: GenerateScheduleOptions & { dateKey: string },
+    build: { inspect?: boolean } = {},
+): Promise<SchedulePromptBuild> {
+    const dateKey = opts.dateKey;
+    // 自己的生日也算「這天約好的事」（plans/profile-basics.md）
+    const events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
+    const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
+    const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
+    const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
+    const todos = openTodosOf(events, person.participant);
+    const extra = buildSchedulePromptBlock(person.schedulePrompt)
+        + buildTripBlock(tripOn(trips, person.participant, dateKey), dateKey)
+        + buildAgreementsBlock(events, person.participant, dateKey, nameOf)
+        + buildTodosBlock(events, person.participant, dateKey)
+        + buildOutlineBlock(opts.outline);
+    const dayOfWeek = weekdayOf(dateKey);
+
+    if (person.kind === 'char' && person.char) {
+        const charContext = await buildCharContext(person.char, userProfile, { inspect: build.inspect });
+        const prompt = buildCharSchedulePrompt({ style: person.style, baseContext: charContext.baseContext, charName: person.char.name, userName: userProfile.name, today: dateKey, dayOfWeek, chatHistoryBlock: charContext.chatHistoryBlock, extra });
+        return { prompt, dateKey, people, todos, extra, charContext };
+    }
+    const prompt = buildPersonaSchedulePrompt({ name: person.name, lines: personaLines(person), today: dateKey, dayOfWeek, extra });
+    return { prompt, dateKey, people, todos, extra };
 }
 
 /**
@@ -195,26 +268,7 @@ export async function generateScheduleFor(
         try { coverImage = (await DB.getScheduleCoverImage(person.scheduleId)) || undefined; } catch { /* 沒有就沒有 */ }
     }
 
-    // 自己的生日也算「這天約好的事」（plans/profile-basics.md）
-    const events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
-    const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
-    const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
-    const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
-    const todos = openTodosOf(events, person.participant);
-    const extra = buildSchedulePromptBlock(person.schedulePrompt)
-        + buildTripBlock(tripOn(trips, person.participant, dateKey), dateKey)
-        + buildAgreementsBlock(events, person.participant, dateKey, nameOf)
-        + buildTodosBlock(events, person.participant, dateKey)
-        + buildOutlineBlock(opts.outline);
-    const dayOfWeek = weekdayOf(dateKey);
-
-    let prompt: string;
-    if (person.kind === 'char' && person.char) {
-        const { baseContext, chatHistoryBlock } = await buildCharContext(person.char, userProfile);
-        prompt = buildCharSchedulePrompt({ style: person.style, baseContext, charName: person.char.name, userName: userProfile.name, today: dateKey, dayOfWeek, chatHistoryBlock, extra });
-    } else {
-        prompt = buildPersonaSchedulePrompt({ name: person.name, lines: personaLines(person), today: dateKey, dayOfWeek, extra });
-    }
+    const { prompt, people, todos } = await buildSchedulePrompt(person, userProfile, { ...opts, dateKey });
 
     try {
         const parsed = await callJson(apiConfig, prompt, { charId: person.scheduleId, charName: person.name, purpose: opts.purpose || (opts.outline ? '生成一週日程' : '生成當日日程') }, SCHEDULE_LLM_MAX_TOKENS);

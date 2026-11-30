@@ -1,0 +1,282 @@
+/**
+ * 神經鏈接角色頁「上下文」分頁（plans/context-insight.md）：這個角色每一次私聊／生成日程，
+ * 實際會送出去哪些東西、各多少字、大約多少 token。拿真的組提示詞那條路只看不送跑一次，不叫模型。
+ * 只看不改：要改就跳去改的地方（設定、記憶、印象、門牌、世界書 App、記憶宮殿）。
+ */
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowClockwise, CaretDown, CaretRight } from '@phosphor-icons/react';
+import type { APIConfig, CharacterProfile, GroupProfile, UserProfile } from '../../types';
+import { inspectChatContext, inspectScheduleContext, loadLoggedCalls } from '../../utils/contextInsightRun';
+import {
+    INSIGHT_GROUP_NOTES, WORLDBOOK_STATUS_LABELS, lastRealCall, tokenRatioFor,
+    type ContextInsight, type InsightGroupKey, type InsightScene, type LoggedCall, type WorldbookRowStatus,
+} from '../../utils/contextInsight';
+import { coreModelName } from '../../utils/apiCallLog';
+import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../../utils/characterApi';
+import { isScheduleFeatureOn } from '../../utils/scheduleFeature';
+import { WORLDBOOK_POSITION_LABELS } from '../../utils/worldbook';
+import { trackEvent } from '../../utils/analytics';
+
+export type InsightJump = 'identity' | 'memory' | 'impression' | 'plates' | 'worldbook' | 'palace';
+
+const GROUP_COLOR: Record<InsightGroupKey, string> = {
+    character: '#8b5cf6', worldbook: '#10b981', you: '#f472b6', memory: '#f59e0b', life: '#38bdf8',
+    history: '#fb923c', live: '#06b6d4', rules: '#94a3b8', task: '#818cf8', other: '#cbd5e1',
+};
+
+/** 每一大類能跳去哪裡改 */
+const GROUP_JUMPS: Partial<Record<InsightGroupKey, Array<[InsightJump, string]>>> = {
+    character: [['identity', '去設定改']],
+    worldbook: [['worldbook', '去世界書 App']],
+    you: [['impression', '看印象']],
+    memory: [['memory', '看記憶'], ['plates', '看門牌'], ['palace', '去記憶宮殿']],
+    history: [['palace', '去記憶宮殿（整理就會往前推）']],
+};
+
+const n = (x: number) => x.toLocaleString('en-US');
+const pct = (x: number, total: number) => (total ? x / total * 100 : 0);
+const pctLabel = (x: number, total: number) => { const p = pct(x, total); return p < 1 ? '<1%' : `${Math.round(p)}%`; };
+const timeLabel = (ts: number) => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+const STATUS_STYLE: Record<WorldbookRowStatus, string> = {
+    constant: 'bg-emerald-50 text-emerald-700', triggered: 'bg-violet-50 text-violet-600', chance: 'bg-amber-50 text-amber-700',
+    waiting: 'bg-slate-100 text-slate-500', disabled: 'bg-slate-100 text-slate-400', empty: 'bg-slate-100 text-slate-400', outlet: 'bg-slate-100 text-slate-400',
+};
+
+type BookFilter = 'counted' | 'waiting' | 'all';
+
+const ContextInsightPanel: React.FC<{
+    char: CharacterProfile;
+    userProfile: UserProfile;
+    apiConfig: APIConfig;
+    groups: GroupProfile[];
+    onJump: (to: InsightJump) => void;
+}> = ({ char, userProfile, apiConfig, groups, onJump }) => {
+    const scheduleOn = isScheduleFeatureOn(char);
+    const [scene, setScene] = useState<InsightScene>('chat');
+    const [insight, setInsight] = useState<ContextInsight | null>(null);
+    const [calls, setCalls] = useState<LoggedCall[]>([]);
+    const [error, setError] = useState('');
+    const [revision, setRevision] = useState(0);
+    const [open, setOpen] = useState<Partial<Record<InsightGroupKey, boolean>>>({});
+    const [bookFilter, setBookFilter] = useState<BookFilter>('counted');
+    const [bookLimit, setBookLimit] = useState(30);
+
+    useEffect(() => {
+        let cancelled = false;
+        setInsight(null); setError('');
+        const run = scene === 'chat' ? inspectChatContext(char, userProfile, { groups, apiConfig }) : inspectScheduleContext(char, userProfile);
+        Promise.all([run, loadLoggedCalls()])
+            .then(([r, c]) => { if (!cancelled) { setInsight(r); setCalls(c); } })
+            .catch(e => { if (!cancelled) setError(String((e as Error)?.message || e)); });
+        return () => { cancelled = true; };
+        // 角色存檔變了就重算（只看存好的）
+    }, [char, userProfile, scene, revision, groups, apiConfig]);
+
+    const model = scene === 'chat' ? resolveCharacterChatApi(char, apiConfig).model : resolveCharacterMeterApi(char, apiConfig).model;
+    const ratio = useMemo(() => tokenRatioFor(model || '', calls, coreModelName), [model, calls]);
+    const last = useMemo(() => lastRealCall(calls, char.id, scene), [calls, char.id, scene]);
+
+    const books = useMemo(() => {
+        const rows = insight?.worldbook || [];
+        const filtered = bookFilter === 'counted' ? rows.filter(r => r.counted)
+            : bookFilter === 'waiting' ? rows.filter(r => r.status === 'waiting' || r.status === 'chance')
+            : rows;
+        return [...filtered].sort((a, b) => Number(b.counted) - Number(a.counted) || b.chars - a.chars);
+    }, [insight, bookFilter]);
+
+    const total = insight?.total || 0;
+    const tokens = ratio ? Math.round(total * ratio.ratio) : total;
+
+    return (
+        <section className="space-y-5 animate-fade-in" aria-label="上下文">
+            <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">每一次送出去的東西</div>
+                    <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+                        照真的組法跑一次、不送出去，看{char.name}{scene === 'chat' ? '回你一句私聊' : '排今天的日程'}時會帶哪些東西、各多少字。照存好的設定算。
+                    </p>
+                </div>
+                <button type="button" onClick={() => setRevision(v => v + 1)} aria-label="重新算"
+                    className="shrink-0 h-9 w-9 grid place-items-center rounded-full bg-white text-slate-500 shadow-sm active:scale-95">
+                    <ArrowClockwise size={16} />
+                </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1 text-[13px] font-bold">
+                {(['chat', 'schedule'] as InsightScene[]).map(s => (
+                    <button key={s} type="button" disabled={s === 'schedule' && !scheduleOn}
+                        onClick={() => { setScene(s); trackEvent('查看角色上下文', { scene: s }); }}
+                        className={`rounded-xl py-2 transition-colors disabled:opacity-40 ${scene === s ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}`}>
+                        {s === 'chat' ? '私聊' : '生成日程'}
+                    </button>
+                ))}
+            </div>
+            {!scheduleOn && <p className="-mt-3 text-[11px] text-slate-400">這個角色沒開日程功能，所以沒有「生成日程」。</p>}
+
+            {error ? (
+                <div role="alert" className="rounded-2xl bg-rose-50 px-4 py-4 text-[13px] text-rose-600">算不出來：{error}。按右上的重新算再試一次。</div>
+            ) : !insight ? (
+                <div role="status" className="rounded-2xl bg-white px-4 py-8 text-center text-[13px] text-slate-400 shadow-sm">正在照真的組法跑一次…</div>
+            ) : (
+                <>
+                    {/* 總數 */}
+                    <div className="rounded-3xl bg-white px-5 py-5 shadow-sm">
+                        <div className="text-[11px] font-bold text-slate-400">這次會送出去</div>
+                        <div className="mt-1 flex items-baseline gap-2">
+                            <span className="font-mono text-[34px] leading-none tracking-tight text-slate-800">{n(total)}</span>
+                            <span className="text-[12px] text-slate-400">字</span>
+                        </div>
+                        <div className="mt-4 flex h-2 overflow-hidden rounded-full bg-slate-100" aria-hidden>
+                            {insight.groups.map(g => <div key={g.key} style={{ width: `${pct(g.chars, total)}%`, background: GROUP_COLOR[g.key] }} />)}
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5 text-[11px] text-slate-500">
+                            {insight.groups.map(g => (
+                                <span key={g.key} className="inline-flex items-center gap-1">
+                                    <span className="h-2 w-2 rounded-full" style={{ background: GROUP_COLOR[g.key] }} />{g.label} <b className="font-mono font-medium">{pctLabel(g.chars, total)}</b>
+                                </span>
+                            ))}
+                        </div>
+                        <div className="mt-4 rounded-2xl bg-violet-50/70 px-4 py-3">
+                            <div className="text-[14px] font-bold text-violet-700">≈ {n(tokens)} token</div>
+                            <p className="mt-1 text-[11.5px] leading-relaxed text-violet-700/80">
+                                {ratio
+                                    ? `照你最近 ${ratio.samples} 次用「${model}」的真實請求算：一個字約 ${ratio.ratio.toFixed(2)} token。不同模型切字的方法不一樣，換模型會變。`
+                                    : `還沒有「${model || '這個模型'}」成功的請求記錄，先用一字一 token 粗估。用過幾次以後會照你的真實用量算。`}
+                            </p>
+                        </div>
+                        {last && (
+                            <p className="mt-3 text-[11.5px] leading-relaxed text-slate-500">
+                                最近一次真的送出去（{timeLabel(last.timestamp)}）：{n(last.promptBreakdown!.reduce((s, b) => s + b.chars, 0))} 字
+                                {last.promptTokens ? ` · ${n(last.promptTokens)} token` : ''}{last.ok ? '' : ' · 失敗'}。那次含記憶宮殿召回和當時的實時資訊，所以會跟上面差一些。
+                            </p>
+                        )}
+                        <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
+                            沒算進來的：記憶宮殿的召回（每一輪照你說的話現撈）{scene === 'chat' ? '、天氣／新聞／Notion 日記這些要連網的實時資訊、你這一輪要說的話' : ''}。
+                            {insight.presetActive ? ' 這個角色的私聊用自訂預設，預設自己的條目算在「其他」。' : ''}
+                        </p>
+                    </div>
+
+                    {/* 各大類 */}
+                    <div className="space-y-2">
+                        {insight.groups.map(g => {
+                            const isOpen = !!open[g.key];
+                            return (
+                                <div key={g.key} className="rounded-2xl bg-white shadow-sm">
+                                    <button type="button" onClick={() => setOpen(o => ({ ...o, [g.key]: !o[g.key] }))} className="w-full px-4 py-3 text-left">
+                                        <div className="flex items-baseline justify-between gap-2">
+                                            <span className="flex min-w-0 items-center gap-1.5 text-[14px] font-bold text-slate-700">
+                                                {isOpen ? <CaretDown size={12} className="text-slate-400" /> : <CaretRight size={12} className="text-slate-400" />}
+                                                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: GROUP_COLOR[g.key] }} />
+                                                <span className="truncate">{g.label}</span>
+                                            </span>
+                                            <span className="shrink-0 font-mono text-[12px] text-slate-500">{n(g.chars)} 字 · {pctLabel(g.chars, total)}</span>
+                                        </div>
+                                        <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-100">
+                                            <div className="h-full rounded-full" style={{ width: `${Math.max(pct(g.chars, total), 1)}%`, background: GROUP_COLOR[g.key] }} />
+                                        </div>
+                                    </button>
+                                    {isOpen && (
+                                        <div className="border-t border-slate-100 px-4 pb-4 pt-3">
+                                            {INSIGHT_GROUP_NOTES[g.key] && <p className="mb-3 text-[11.5px] leading-relaxed text-slate-400">{INSIGHT_GROUP_NOTES[g.key]}</p>}
+                                            <div className="space-y-1.5">
+                                                {g.parts.map(p => (
+                                                    <div key={p.key} className="flex items-baseline justify-between gap-3 text-[12.5px]">
+                                                        <span className="min-w-0 truncate text-slate-600">{p.label}</span>
+                                                        <span className="shrink-0 font-mono text-[11.5px] text-slate-400">{n(p.chars)}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                            {g.key === 'history' && <HistoryDetail insight={insight} />}
+                                            {GROUP_JUMPS[g.key] && !(g.key === 'history' && insight.history.mode !== 'adaptive') && (
+                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                    {GROUP_JUMPS[g.key]!.map(([to, label]) => (
+                                                        <button key={to} type="button" onClick={() => onJump(to)} className="rounded-full bg-slate-100 px-3 py-1.5 text-[12px] font-bold text-slate-600 active:bg-slate-200">{label} ›</button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* 世界書逐條 */}
+                    {insight.worldbook.length > 0 && (
+                        <div className="rounded-2xl bg-white px-4 py-4 shadow-sm">
+                            <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-[14px] font-bold text-slate-700">世界書逐條</span>
+                                <span className="font-mono text-[11.5px] text-slate-400">
+                                    會帶 {insight.worldbook.filter(r => r.counted).length} 條 · 共 {insight.worldbook.length} 條
+                                </span>
+                            </div>
+                            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-400">
+                                照最近的聊天掃關鍵詞，所以下一輪說了別的話，「被觸發」的會換。看機率的條目每一輪抽一次，沒算進總數。
+                            </p>
+                            <div className="mt-3 flex gap-1.5">
+                                {([['counted', '會帶的'], ['waiting', '等關鍵詞／看機率'], ['all', '全部']] as Array<[BookFilter, string]>).map(([f, label]) => (
+                                    <button key={f} type="button" onClick={() => { setBookFilter(f); setBookLimit(30); }}
+                                        className={`rounded-full px-3 py-1 text-[12px] font-bold ${bookFilter === f ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>
+                                ))}
+                            </div>
+                            <div className="mt-3 divide-y divide-slate-100">
+                                {books.slice(0, bookLimit).map(r => (
+                                    <div key={r.id} className="flex items-start justify-between gap-3 py-2.5">
+                                        <div className="min-w-0">
+                                            <div className="truncate text-[13px] text-slate-700">{r.title}</div>
+                                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                                                <span className={`rounded-full px-2 py-0.5 ${STATUS_STYLE[r.status]}`}>{WORLDBOOK_STATUS_LABELS[r.status]}{r.status === 'chance' ? ` ${r.probability}%` : ''}</span>
+                                                <span className="text-slate-400">{WORLDBOOK_POSITION_LABELS[(r.position ?? 1) as keyof typeof WORLDBOOK_POSITION_LABELS] || ''}</span>
+                                                {r.category && <span className="truncate text-slate-400">· {r.category}</span>}
+                                                {r.global && <span className="rounded-full bg-sky-50 px-2 py-0.5 text-sky-600">全局</span>}
+                                            </div>
+                                        </div>
+                                        <span className={`shrink-0 font-mono text-[11.5px] ${r.counted ? 'text-slate-500' : 'text-slate-300'}`}>{n(r.chars)}</span>
+                                    </div>
+                                ))}
+                                {books.length === 0 && <p className="py-4 text-center text-[12px] text-slate-400">這一類沒有條目</p>}
+                            </div>
+                            {books.length > bookLimit && (
+                                <button type="button" onClick={() => setBookLimit(l => l + 50)} className="mt-2 w-full rounded-xl bg-slate-50 py-2 text-[12px] font-bold text-slate-500">再看 {Math.min(50, books.length - bookLimit)} 條</button>
+                            )}
+                            <button type="button" onClick={() => onJump('worldbook')} className="mt-3 rounded-full bg-slate-100 px-3 py-1.5 text-[12px] font-bold text-slate-600 active:bg-slate-200">去世界書 App 改 ›</button>
+                        </div>
+                    )}
+                </>
+            )}
+        </section>
+    );
+};
+
+/** 聊天記錄：讀到哪、照什麼範圍、從哪些地方來 */
+const HistoryDetail: React.FC<{ insight: ContextInsight }> = ({ insight }) => {
+    const h = insight.history;
+    const range = h.mode === 'adaptive'
+        ? (h.hwm > 0 ? `跟著記憶宮殿的整理水位：只讀已經整理進記憶以後的 ${n(h.count)} 則。整理一次，這段就會變短。` : `跟著記憶宮殿的整理水位，但還沒整理過，所以從第一則讀到現在，共 ${n(h.count)} 則。`)
+        : `照你設的條數：最近 ${n(h.count)} 則（在聊天設定裡改）。`;
+    return (
+        <div className="mt-3 space-y-2">
+            <p className="text-[11.5px] leading-relaxed text-slate-500">
+                {range}{h.userStartMessageId ? ' 你在聊天裡設了「從這則開始讀」，前面的不帶。' : ''}
+            </p>
+            {h.sources.length > 1 && (
+                <div className="space-y-1.5">
+                    {h.sources.map(s => (
+                        <div key={s.label}>
+                            <div className="flex items-baseline justify-between text-[12px]">
+                                <span className="text-slate-600">{s.label} <span className="text-slate-400">{n(s.count)} 則</span></span>
+                                <span className="font-mono text-[11px] text-slate-400">約 {n(s.chars)} 字</span>
+                            </div>
+                            <div className="mt-1 h-1 overflow-hidden rounded-full bg-slate-100">
+                                <div className="h-full rounded-full bg-orange-300" style={{ width: `${Math.max(pct(s.chars, h.chars), 1)}%` }} />
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default ContextInsightPanel;
