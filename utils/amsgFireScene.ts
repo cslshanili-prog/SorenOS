@@ -103,7 +103,11 @@ export const renderFireSceneBlock = (
   scene: AmsgFireScene | null,
   nowMs: number,
   tz: AmsgTzRef,
-  options?: { includeClock?: boolean },
+  options?: {
+    includeClock?: boolean;
+    /** 聊天的時鐘（自定義、靜止）算出的故事時刻：挑「現在是哪個時段」用；日期照舊比現實的 nowMs */
+    slotNowMs?: number;
+  },
 ): string => {
   if (!scene?.schedule?.slots?.length) return '';
 
@@ -112,10 +116,13 @@ export const renderFireSceneBlock = (
   // 跨天的包整段不用：這是 scene.dateKey 那天的安排，第二天再照著念就是在說昨天的事。
   // 寧缺勿錯，跟「實時世界拉不到就整段消失」同一條線。
   if (getLocalDateKey(wallNow) !== scene.dateKey) return '';
+  const slotWall = options?.slotNowMs != null && options.slotNowMs !== nowMs
+    ? nowInTimeZone(tz.tzId, new Date(options.slotNowMs))
+    : wallNow;
   const scheduleText = buildScheduleInjection(
     scene.schedule,
     scene.evolvedNarrative,
-    wallNow,
+    slotWall,
     {
       includeClock: options?.includeClock !== false,
       // 到點主動開口的角色最容易撞上「表上寫著睡覺、我卻正在給對方發消息」，

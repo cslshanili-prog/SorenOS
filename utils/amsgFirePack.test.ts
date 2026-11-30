@@ -20,15 +20,17 @@ import {
   createSelfLog,
   DEFAULT_MAX_UNANSWERED_SENDS,
   describeLastSkip,
+  fireClockIsReal,
+  fireStoryNow,
   formatFireTimeFull,
   formatFireTimeShort,
   formatTimeSinceUser,
   parseFirePack,
   parseLastSkip,
   parseSelfLog,
+  renderFirePack,
   packStateValue,
   reconcileSelfLogWithPack,
-  renderFirePack,
   renderSelfLogBlock,
   resolveMaxUnansweredSends,
   unpackStateValue,
@@ -846,5 +848,54 @@ describe('renderFirePack — 把 includeClock 透傳給場景塊', () => {
     const out = renderFirePack(scenePack, at, '指令', { includeClock: false });
     expect(out).toContain('你正在睡覺');
     expect(out).not.toContain('22:00');
+  });
+});
+
+// 聊天的時鐘（聊天設定的「時間」：自定義、靜止）上雲：2026-11-30 Liora 實測，即時對話開著時
+// 自定義的凌晨被雲端報成現實的早上——worker 一直照現實報時。現在照包裡的 clock 換算。
+describe('聊天的時鐘（fire_pack.clock）', () => {
+  // 舊金山角色、洛杉磯用戶（同一個時區），故事裡是 2026-11-30 00:57；打包那一刻現實是 2026-11-30 15:00Z
+  const anchor = Date.UTC(2026, 10, 30, 15, 0);
+  const base = Date.UTC(2026, 10, 30, 8, 57); // 舊金山 00:57（PST = UTC-8）
+  const clock = { base, anchor, frozen: false, custom: true, note: '這是故事裡的時間，跟現實不同；記錄裡標了時間的都是故事裡的時間。' };
+  const pack: AmsgFirePack = {
+    v: FIRE_PACK_VERSION, builtAt: anchor, pendingTasks: [], scene: null, selfScheduleEnabled: true, lastUserMessageAt: null,
+    template: `現在是 ${AMSG_SLOT_CURRENT_TIME}。${AMSG_SLOT_USER_CLOCK}`,
+    tzId: 'America/Los_Angeles', userTzId: 'Asia/Taipei', targetName: '小星',
+    clock,
+  };
+
+  it('流動：從故事裡的起點跟著現實往前走；靜止：停在起點；沒有時鐘就是現實', () => {
+    expect(fireStoryNow(clock, anchor + 10 * 60_000)).toBe(base + 10 * 60_000);
+    expect(fireStoryNow({ ...clock, frozen: true }, anchor + 10 * 60_000)).toBe(base);
+    expect(fireStoryNow(undefined, anchor)).toBe(anchor);
+  });
+
+  it('「現在是」照故事裡的時間報、接上說明；對方那邊的鐘也照故事時間換算', () => {
+    const out = renderFirePack(pack, anchor + 5 * 60_000, '指令');
+    expect(out).toContain('現在是 2026年11月30日 週一 凌晨 01:02。這是故事裡的時間，跟現實不同；記錄裡標了時間的都是故事裡的時間。');
+    // 台北比舊金山快 16 小時：故事裡舊金山 01:02 → 台北 17:02
+    expect(out).toContain('小星那邊現在是 11月30日 傍晚 17:02');
+    expect(out).not.toContain('07:05'); // 現實的舊金山時間不能出現
+  });
+
+  it('架空曆法的世界：日期照世界的曆法寫', () => {
+    const timeline = { anchorReal: '2026-11-30', anchorWorld: '3019-03-25', epochLabel: '第三紀元 {年} 年' };
+    const out = renderFirePack({ ...pack, clock: undefined, timeline } as AmsgFirePack, Date.UTC(2026, 10, 30, 20, 0), '指令');
+    expect(out).toContain('現在是 第三紀元 3019 年 3 月 25 日 中午 12:00。');
+  });
+
+  it('是不是現實的日子：自定義或架空曆法都不是（不報現實的節日）', () => {
+    expect(fireClockIsReal({})).toBe(true);
+    expect(fireClockIsReal({ clock: { ...clock, custom: false, frozen: true } })).toBe(true);
+    expect(fireClockIsReal({ clock })).toBe(false);
+    expect(fireClockIsReal({ timeline: { anchorReal: '2026-01-01', anchorWorld: '3019-01-01' } as any })).toBe(false);
+  });
+
+  it('parseFirePack：沒帶時鐘照收；時鐘形狀壞了整包打回', () => {
+    const { clock: _c, ...noClock } = pack;
+    expect(parseFirePack(JSON.stringify(noClock))).not.toBeNull();
+    expect(parseFirePack(JSON.stringify(pack))?.clock).toEqual(clock);
+    expect(parseFirePack(JSON.stringify({ ...pack, clock: { base: 'x' } }))).toBeNull();
   });
 });

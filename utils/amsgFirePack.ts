@@ -15,8 +15,9 @@
  * 運行時都自帶），其餘都是純函數。
  */
 
-import type { ActiveMsg2TaskRecord } from '../types';
+import type { ActiveMsg2TaskRecord, WorldTimeline } from '../types';
 import { renderFireSceneBlock, type AmsgFireScene } from './amsgFireScene';
+import { formatCalendarText } from './worldCalendar';
 import { DEFAULT_MAX_UNANSWERED_SENDS } from './amsgLimits';
 
 // 連發上限的默認值與解析搬進了 amsgLimits（和其餘幾項上限住在一起），這裡轉出去給老調用方。
@@ -378,6 +379,37 @@ export interface AmsgFirePackChat {
   builtAt: number;
 }
 
+/**
+ * 私聊的時鐘上雲的樣子（從 utils/dateStoryTime.ts 的時鐘換算來）：現實的 anchor 那一刻，故事裡是 base。
+ * 流動就跟著現實往前走，靜止就停在 base。
+ */
+export interface AmsgChatClock {
+  /** 故事裡的時刻（epoch ms，已照角色時區、世界曆法換算好） */
+  base: number;
+  /** 對應的現實時刻（epoch ms） */
+  anchor: number;
+  frozen: boolean;
+  /** 自定義（不是現實的時間）：不報現實的節日 */
+  custom: boolean;
+  /** 給角色看的那句說明（describeClockNote），例如「這是故事裡的時間，跟現實不同……」 */
+  note: string;
+}
+
+/** 現實的 realNow 這一刻，故事裡是幾點；沒有時鐘就是現實 */
+export const fireStoryNow = (clock: AmsgChatClock | null | undefined, realNow: number): number =>
+  !clock ? realNow : clock.frozen ? clock.base : clock.base + (realNow - clock.anchor);
+
+/** 這份包報的是不是現實的日子（現實曆法、時間不是自定義）：不是的話不報現實的節日、假日 */
+export const fireClockIsReal = (pack: Pick<AmsgFirePack, 'clock' | 'timeline'>): boolean =>
+  !pack.clock?.custom && !pack.timeline;
+
+const clockOk = (c: unknown): boolean => c === undefined || (
+  !!c && typeof c === 'object'
+  && Number.isFinite((c as AmsgChatClock).base) && Number.isFinite((c as AmsgChatClock).anchor)
+  && typeof (c as AmsgChatClock).frozen === 'boolean' && typeof (c as AmsgChatClock).custom === 'boolean'
+  && typeof (c as AmsgChatClock).note === 'string'
+);
+
 export interface AmsgFirePack {
   v: typeof FIRE_PACK_VERSION;
   /** 完整 prompt 模板，時間性內容與本次任務指令留 AMSG_SLOT_* 槽位。 */
@@ -425,6 +457,14 @@ export interface AmsgFirePack {
    * 絕不退回主動消息模板去答聊天。
    */
   chat?: AmsgFirePackChat;
+  /**
+   * 私聊這條線的時鐘（聊天設定的「時間」：自定義、靜止；plans/time-system.md）。真實＋流動不帶。
+   * worker 到點用 fireStoryNow 算「故事裡現在幾點」，給角色看的鐘（現在是、對方那邊、此刻在做什麼）
+   * 一律照它；排程、連發、間隔這些照現實。可選：舊客戶端沒帶就照現實。
+   */
+  clock?: AmsgChatClock;
+  /** 角色所在世界的架空曆法（世界的時間線）：日期照它寫、不報現實的節日。沒有就是現實曆法。 */
+  timeline?: WorldTimeline;
   /**
    * 角色級「主動消息 2.0」開關（打包時取 isAmsg2EnabledForChar）。false 時雲端 fire
    * 不注入排程說明塊 / 排程工具 / 任務清單——本地路徑的同名閘門是 useChatAI 的
@@ -499,6 +539,21 @@ const pad2 = (n: number) => n.toString().padStart(2, '0');
 export const formatFireTimeFull = (nowMs: number, tz: AmsgTzRef): string => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.year}年${p.month}月${p.day}日 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
+};
+
+/**
+ * 給角色看的「現在是」：架空曆法的世界照世界的曆法寫（跟本機 ContextBuilder 的時間塊同一個寫法），
+ * 其餘同 formatFireTimeFull。
+ */
+export const formatFireStoryTime = (nowMs: number, tz: AmsgTzRef, timeline?: WorldTimeline | null): string => {
+  if (!timeline) return formatFireTimeFull(nowMs, tz);
+  return formatCalendarText(nowMs, tz.tzId, timeline, { timeOfDay: timeOfDayWord(wallClockPartsInZone(nowMs, tz).hour) });
+};
+
+/** 「現在是」那一句後面接的時鐘說明（沒有時鐘就空串）；去掉句尾的句號，留給模板自己的「。」 */
+export const fireClockNoteSuffix = (clock: AmsgChatClock | null | undefined): string => {
+  const note = clock?.note?.trim().replace(/。$/, '');
+  return note ? `。${note}` : '';
 };
 
 /** self_log 時間戳 / 排程清單用的短格式：`8月1日 08:00`（同一參照系，只是省地方）。 */
@@ -835,7 +890,9 @@ export const renderFirePack = (
   },
 ): string => {
   const tz: AmsgTzRef = { tzId: pack.tzId };
-  const currentTime = formatFireTimeFull(nowMs, tz);
+  // 給角色看的鐘照聊天的時鐘（自定義、靜止）；距離上次、連發這些時長照現實
+  const storyNow = fireStoryNow(pack.clock, nowMs);
+  const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
   const diffMinutes = pack.lastUserMessageAt == null
     ? null
     : Math.max(0, Math.floor((nowMs - pack.lastUserMessageAt) / 60_000));
@@ -845,7 +902,7 @@ export const renderFirePack = (
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
   // 對方那邊的鐘：跟上面那行是兩個主體各自的時間，文案裡各自寫清主語（見 buildUserClockHint）。
-  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(nowMs, tz, { tzId: pack.userTzId }, pack.targetName));
+  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: pack.userTzId }, pack.targetName));
   out = fillSlot(out, AMSG_SLOT_TIME_SINCE_USER, timeSinceUser);
   out = fillSlot(out, AMSG_SLOT_AWAY_HINT, awayHint);
   out = fillSlot(out, AMSG_SLOT_TASK_INSTRUCTION, taskInstruction);
@@ -855,6 +912,8 @@ export const renderFirePack = (
   out = fillSlot(out, AMSG_SLOT_TASK_LIST, extras?.taskListBlock ?? '');
   out = fillSlot(out, AMSG_SLOT_SCENE, renderFireSceneBlock(pack.scene, nowMs, tz, {
     includeClock: extras?.includeClock !== false,
+    // 日程照真實的今天讀（日程是按真實日子生成的），「現在是哪個時段」照聊天的時鐘——跟本機一樣
+    slotNowMs: storyNow,
   }));
   // 實時世界那一段是獨立的一整塊，前導空行在這裡補：拉到東西才隔開成段，
   // 沒拉到（或功能沒開）填空串，輸出跟沒有這個槽位時一模一樣。
@@ -942,7 +1001,9 @@ export const parseFirePack = (value: string): AmsgFirePack | null => {
       typeof parsed.builtAt === 'number' &&
       Array.isArray(parsed.pendingTasks) &&
       (parsed.scene === null || typeof parsed.scene === 'object') &&
-      typeof parsed.selfScheduleEnabled === 'boolean'
+      typeof parsed.selfScheduleEnabled === 'boolean' &&
+      clockOk(parsed.clock) &&
+      (parsed.timeline === undefined || (!!parsed.timeline && typeof parsed.timeline === 'object'))
     ) {
       return parsed as AmsgFirePack;
     }

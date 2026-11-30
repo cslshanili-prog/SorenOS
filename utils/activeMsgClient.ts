@@ -69,6 +69,8 @@ import {
 import { observeRemoteStateUpdatedAt, stampStateUpdatedAt } from './amsgStateClock';
 import { flattenContentPartsToText } from './promptMessageCleanup';
 import { resolveBlobRefsDeep } from './blobRef';
+import { chatHistoryTimeOptions, describeClockNote, makeChatClock } from './dateStoryTime';
+import { resolveCharCalendar } from './worldCalendar';
 import {
   AMSG_FIRE_PACK_KEY,
   FIRE_PACK_VERSION,
@@ -85,6 +87,7 @@ import {
   AMSG_SLOT_TIME_SINCE_USER,
   AMSG_SLOT_USER_CLOCK,
   AmsgFirePack,
+  type AmsgChatClock,
   type AmsgFirePackChatContent,
   type AmsgLastSkip,
   amsgStateNamespace,
@@ -768,6 +771,15 @@ export const buildFirePack = async (
   // 是同一個開關的兩套行為。關掉時這幾行連槽位一起不進模板。
   // 排程工具的 send_at 說明不受影響（那份在 amsgFireSchedule）：排時間本來就得知道現在幾點。
   const timeAware = hasTimeAwareness(char);
+  // 聊天的時鐘（聊天設定的「時間」，plans/time-system.md）：自定義、靜止時帶上雲，worker 到點照它報時。
+  // 換成「現實這一刻＝故事裡哪一刻」的一對數字，worker 不用懂設定的細節。
+  const packedAt = Date.now();
+  const chatClock = makeChatClock(char, packedAt);
+  const cloudClock: AmsgChatClock | undefined = chatClock && !chatClock.off
+    ? { base: chatClock.now, anchor: packedAt, frozen: chatClock.frozen, custom: chatClock.custom, note: describeClockNote(chatClock) }
+    : undefined;
+  // 世界的架空曆法：worker 照它寫日期、不報現實的節日
+  const timeline = resolveCharCalendar(char);
   // 只摘渲染會讀到的字段：整份日程裡還掛著每個時段緩存的小劇場台詞和看板圖，
   // 帶上去只是白佔雲端狀態的體積（fire_pack 本來就有幾萬字）。
   const scene: AmsgFireScene | null = schedule
@@ -848,6 +860,9 @@ export const buildFirePack = async (
     char,
     userProfile,
     emojis,
+    undefined,
+    // 聊天設了自定義／靜止的時間：記錄上的時間戳也換成故事裡的（跟本機私聊同一把尺）
+    chatHistoryTimeOptions(chatClock),
   ).apiMessages
     .map((message) => formatHistoryLine(message.role, message.content, char, userProfile))
     .join('\n\n');
@@ -953,6 +968,9 @@ export const buildFirePack = async (
     // 「此刻在做什麼」也帶原始素材：整天的作息表 + 歌單抽樣池，worker 到點按 tzId
     // 挑當前時段。烤成文字的話，凌晨三點觸發時角色會說「我在健身房呢」。
     scene,
+    // 聊天的時鐘、世界的曆法：沒設就不帶（worker 照現實）
+    ...(cloudClock ? { clock: cloudClock } : {}),
+    ...(timeline ? { timeline } : {}),
   };
 };
 

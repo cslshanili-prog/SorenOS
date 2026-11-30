@@ -952,6 +952,18 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
     expect(out.tzId).toBe('Asia/Tokyo');
   });
 
+  it('聊天設了自定義時間 → 帶上時鐘（現實這一刻＝故事裡哪一刻）；沒設不帶', async () => {
+    const custom = await pack(baseChar({
+      customTimezoneEnabled: true, customTimezone: 'America/Los_Angeles',
+      chatTime: { source: 'custom', flow: 'flowing', customStart: '2026-11-30T00:57', anchorAt: Date.now() },
+    }));
+    expect(custom.clock).toMatchObject({ frozen: false, custom: true });
+    expect(custom.clock!.note).toContain('故事裡的時間');
+    // 故事裡的起點 ≈ 舊金山 2026-11-30 00:57（PST）
+    expect(Math.abs(custom.clock!.base - Date.UTC(2026, 10, 30, 8, 57))).toBeLessThan(60_000);
+    expect((await pack(baseChar())).clock).toBeUndefined();
+  });
+
   it('沒開自定義時區 → tzId 用設備的', async () => {
     const out = await pack(baseChar());
     expect(out.tzId).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);

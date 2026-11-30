@@ -61,8 +61,8 @@ function bytesToBase64Url(buf) {
 }
 function base64UrlToBytes(input) {
   const s = String(input).replace(/-/g, "+").replace(/_/g, "/");
-  const pad = (4 - s.length % 4) % 4;
-  const padded = s + "=".repeat(pad);
+  const pad3 = (4 - s.length % 4) % 4;
+  const padded = s + "=".repeat(pad3);
   const bin = typeof atob === "function" ? atob(padded) : Buffer.from(padded, "base64").toString("binary");
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-11-27.2";
+var AMSG_BUNDLE_VERSION = "2026-11-30";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8091,10 +8091,11 @@ var renderFireSceneBlock = (scene, nowMs, tz, options) => {
   if (!scene?.schedule?.slots?.length) return "";
   const wallNow = nowInTimeZone(tz.tzId, new Date(nowMs));
   if (getLocalDateKey(wallNow) !== scene.dateKey) return "";
+  const slotWall = options?.slotNowMs != null && options.slotNowMs !== nowMs ? nowInTimeZone(tz.tzId, new Date(options.slotNowMs)) : wallNow;
   const scheduleText = buildScheduleInjection(
     scene.schedule,
     scene.evolvedNarrative,
-    wallNow,
+    slotWall,
     {
       includeClock: options?.includeClock !== false,
       // 到點主動開口的角色最容易撞上「表上寫著睡覺、我卻正在給對方發消息」，
@@ -8111,6 +8112,40 @@ var renderFireSceneBlock = (scene, nowMs, tz, options) => {
   return `
 
 ${lines.join("\n")}`;
+};
+
+// utils/worldCalendar.ts
+var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
+var DAY_MS2 = 864e5;
+var pad = (n) => String(n).padStart(2, "0");
+var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
+var dayNumber = (ymd) => {
+  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})$/.exec(ymd.trim());
+  if (!m) return NaN;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
+};
+var timelineDeltaDays = (timeline) => {
+  const a = dayNumber(timeline.anchorReal || "");
+  const b = dayNumber(timeline.anchorWorld || "");
+  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
+};
+var formatEpochYear = (timeline, year) => {
+  const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
+  return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
+};
+var calendarParts = (ms, tz, timeline) => {
+  const d = nowInTimeZone(tz, new Date(ms));
+  if (!timeline) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: d.getDay() };
+  const shifted = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) + timelineDeltaDays(timeline) * DAY_MS2);
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: shifted.getUTCDay() };
+};
+var formatCalendarText = (ms, tz, timeline, opts = {}) => {
+  const p = calendarParts(ms, tz, timeline);
+  const weekday = timeline ? timeline.showWeekday ? ` ${WEEKDAYS[p.weekday]}` : "" : ` ${WEEKDAYS[p.weekday]}`;
+  const datePart = timeline ? `${formatEpochYear(timeline, p.year)} ${p.month} \u6708 ${p.day} \u65E5` : `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5`;
+  const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
+  const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
+  return `${datePart}${weekday}${timeOfDay}${time}`;
 };
 
 // utils/amsgLimits.ts
@@ -8304,6 +8339,9 @@ var AMSG_SLOT_SELF_LOG = "{{AMSG_SELF_LOG}}";
 var AMSG_SLOT_TASK_LIST = "{{AMSG_TASK_LIST}}";
 var AMSG_SLOT_SCENE = "{{AMSG_SCENE}}";
 var AMSG_SLOT_REALTIME_WORLD = "{{AMSG_REALTIME_WORLD}}";
+var fireStoryNow = (clock, realNow) => !clock ? realNow : clock.frozen ? clock.base : clock.base + (realNow - clock.anchor);
+var fireClockIsReal = (pack) => !pack.clock?.custom && !pack.timeline;
+var clockOk = (c) => c === void 0 || !!c && typeof c === "object" && Number.isFinite(c.base) && Number.isFinite(c.anchor) && typeof c.frozen === "boolean" && typeof c.custom === "boolean" && typeof c.note === "string";
 var wallClockPartsInZone = (nowMs, tz) => {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: tz.tzId,
@@ -8335,6 +8373,14 @@ var pad2 = (n) => n.toString().padStart(2, "0");
 var formatFireTimeFull = (nowMs, tz) => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
+};
+var formatFireStoryTime = (nowMs, tz, timeline) => {
+  if (!timeline) return formatFireTimeFull(nowMs, tz);
+  return formatCalendarText(nowMs, tz.tzId, timeline, { timeOfDay: timeOfDayWord(wallClockPartsInZone(nowMs, tz).hour) });
+};
+var fireClockNoteSuffix = (clock) => {
+  const note = clock?.note?.trim().replace(/。$/, "");
+  return note ? `\u3002${note}` : "";
 };
 var formatFireTimeShort = (nowMs, tz) => {
   const p = wallClockPartsInZone(nowMs, tz);
@@ -8458,13 +8504,14 @@ var renderSelfLogBlock = (log, nowMs, tz, maxUnanswered = DEFAULT_MAX_UNANSWERED
 var fillSlot = (text, slot, value) => text.split(slot).join(value);
 var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   const tz = { tzId: pack.tzId };
-  const currentTime = formatFireTimeFull(nowMs, tz);
+  const storyNow = fireStoryNow(pack.clock, nowMs);
+  const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
   const diffMinutes = pack.lastUserMessageAt == null ? null : Math.max(0, Math.floor((nowMs - pack.lastUserMessageAt) / 6e4));
   const timeSinceUser = formatTimeSinceUser(diffMinutes);
   const awayHint = buildAwayHint(pack.targetName, timeSinceUser);
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
-  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(nowMs, tz, { tzId: pack.userTzId }, pack.targetName));
+  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: pack.userTzId }, pack.targetName));
   out = fillSlot(out, AMSG_SLOT_TIME_SINCE_USER, timeSinceUser);
   out = fillSlot(out, AMSG_SLOT_AWAY_HINT, awayHint);
   out = fillSlot(out, AMSG_SLOT_TASK_INSTRUCTION, taskInstruction);
@@ -8476,7 +8523,9 @@ var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   ));
   out = fillSlot(out, AMSG_SLOT_TASK_LIST, extras?.taskListBlock ?? "");
   out = fillSlot(out, AMSG_SLOT_SCENE, renderFireSceneBlock(pack.scene, nowMs, tz, {
-    includeClock: extras?.includeClock !== false
+    includeClock: extras?.includeClock !== false,
+    // 日程照真實的今天讀（日程是按真實日子生成的），「現在是哪個時段」照聊天的時鐘——跟本機一樣
+    slotNowMs: storyNow
   }));
   const realtimeWorld = extras?.realtimeWorldBlock?.trim();
   out = fillSlot(out, AMSG_SLOT_REALTIME_WORLD, realtimeWorld ? `
@@ -8515,7 +8564,7 @@ var chatFieldOk = (chat) => {
 var parseFirePack = (value) => {
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean") {
+    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object")) {
       return parsed;
     }
   } catch {
@@ -8760,10 +8809,10 @@ var TODO_TAG_RE = /\[\[\s*(?:ACTION\s*[:：]\s*)?(TODO_DONE|TODO|待[辦办]完�
 var OUTPUT_EXTRA_FIELDS = `- with: \u9019\u6BB5\u8DDF\u8AB0\u4E00\u8D77\uFF08\u5BEB\u540D\u5B57\uFF0C\u597D\u5E7E\u500B\u7528\u9813\u865F\u9694\u958B\uFF1B\u4E00\u500B\u4EBA\u5C31\u7701\u7565\u9019\u6B04\uFF09
 - todo: \u9019\u6BB5\u662F\u5728\u505A\u4E0A\u9762\u54EA\u689D\u5F85\u8FA6\uFF08\u5BEB\u90A3\u689D\u7684\u6A19\u984C\uFF1B\u4E0D\u662F\u5F85\u8FA6\u5C31\u7701\u7565\uFF09`;
 var OUTPUT_DONE_TODOS = `  "doneTodos": ["\u524D\u4E00\u5929\u5DF2\u7D93\u505A\u5B8C\u3001\u53EF\u4EE5\u52FE\u6389\u7684\u5F85\u8FA6\u6A19\u984C", ...]`;
-var WEEKDAYS = ["\u65E5", "\u4E00", "\u4E8C", "\u4E09", "\u56DB", "\u4E94", "\u516D"];
+var WEEKDAYS2 = ["\u65E5", "\u4E00", "\u4E8C", "\u4E09", "\u56DB", "\u4E94", "\u516D"];
 var weekdayOf = (dayKey) => {
   const [y, m, d] = dayKey.split("-").map(Number);
-  return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return WEEKDAYS2[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
 };
 
 // utils/schedulePromptCore.ts
@@ -9405,8 +9454,8 @@ var getKindFireStash = (scratch) => {
 var ACTIVE_CHAT_WINDOW_MS = 10 * 6e4;
 var FIRE_GRACE_MS = 9e4;
 var DEFAULT_LOOKBACK_MS = 48 * 36e5;
-var DAY_MS2 = 24 * 36e5;
-var recurrencePeriodMs = (recurrenceType) => recurrenceType === "daily" ? DAY_MS2 : recurrenceType === "weekly" ? 7 * DAY_MS2 : null;
+var DAY_MS3 = 24 * 36e5;
+var recurrencePeriodMs = (recurrenceType) => recurrenceType === "daily" ? DAY_MS3 : recurrenceType === "weekly" ? 7 * DAY_MS3 : null;
 function shouldExpireFire(input) {
   if (input.policy !== "expire") return false;
   if (input.occurrenceMs == null) return false;
@@ -10914,7 +10963,9 @@ var buildInstantTimelyBlock = (args) => {
   if (!args.timeAwarenessEnabled && blocks.length === 0) return "";
   const head = args.timeAwarenessEnabled ? [
     "\u3010\u6B64\u523B\u7684\u7CFB\u7D71\u4FE1\u606F\xB7\u50C5\u4F60\u53EF\u898B\u3011",
-    `\u73FE\u5728\u662F ${formatFireTimeFull(args.nowMs, args.tz)}\u3002`,
+    `\u73FE\u5728\u662F ${formatFireStoryTime(args.nowMs, args.tz, args.timeline)}\u3002`,
+    // 跟本機私聊時間塊同一句（describeClockNote），緊接在報時後面
+    ...args.clockNote?.trim() ? [args.clockNote.trim()] : [],
     // 報時後面跟那句語境框定，跟前台聊天引的是同一份常量。這一輪是用戶剛按下發送、
     // 正等著回覆，所以「對方還在跟你說話」是真的；少了它，深夜的那行鍾就夠讓角色
     // 每輪都往「快睡吧、明天見」上收——本地那條路修好了、雲端沒修的話，同一個角色
@@ -16199,7 +16250,7 @@ var amsgHooks = {
     const worldArgs = {
       toolConfig,
       userName: pack.targetName,
-      timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
+      timeAwarenessEnabled: toolPack.timeAwarenessEnabled && fireClockIsReal(pack),
       tzId: pack.tzId,
       nowMs: ctx.now.getTime(),
       globalRows,
@@ -16237,7 +16288,10 @@ var amsgHooks = {
     };
     if (instant) {
       const timelyBlock = buildInstantTimelyBlock({
-        nowMs: ctx.now.getTime(),
+        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
+        nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
+        clockNote: pack.clock?.note,
+        timeline: pack.timeline,
         tz,
         userTzId: pack.userTzId,
         targetName: pack.targetName,

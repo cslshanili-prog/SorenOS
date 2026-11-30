@@ -22,9 +22,10 @@ import {
   AMSG_FIRE_PACK_KEY,
   amsgStateNamespace,
   buildUserClockHint,
-  formatFireTimeFull,
+  formatFireStoryTime,
   type AmsgTzRef,
 } from '../../../utils/amsgFirePack';
+import type { WorldTimeline } from '../../../types';
 import { TIME_FRAMING_CONVERSATIONAL } from '../../../utils/timeFramingNote';
 
 // ─── 時間參數 ───
@@ -59,7 +60,12 @@ export const isInstantChatTask = (metadata: Record<string, unknown> | undefined 
  * blocks 裡的每一塊自帶前導空行 / 分隔線（各自的渲染函數已經處理），空串直接跳過。
  */
 export const buildInstantTimelyBlock = (args: {
+  /** 給角色看的「現在」：聊天設了自定義／靜止的時間就是故事裡的時刻（fireStoryNow），不然是現實 */
   nowMs: number;
+  /** 聊天時鐘的說明（「這是故事裡的時間……」），沒設時鐘就不給 */
+  clockNote?: string;
+  /** 世界的架空曆法：日期照它寫 */
+  timeline?: WorldTimeline;
   tz: AmsgTzRef;
   userTzId: string;
   targetName: string;
@@ -80,7 +86,9 @@ export const buildInstantTimelyBlock = (args: {
   const head = args.timeAwarenessEnabled
     ? [
         '【此刻的系統信息·僅你可見】',
-        `現在是 ${formatFireTimeFull(args.nowMs, args.tz)}。`,
+        `現在是 ${formatFireStoryTime(args.nowMs, args.tz, args.timeline)}。`,
+        // 跟本機私聊時間塊同一句（describeClockNote），緊接在報時後面
+        ...(args.clockNote?.trim() ? [args.clockNote.trim()] : []),
         // 報時後面跟那句語境框定，跟前台聊天引的是同一份常量。這一輪是用戶剛按下發送、
         // 正等著回覆，所以「對方還在跟你說話」是真的；少了它，深夜的那行鍾就夠讓角色
         // 每輪都往「快睡吧、明天見」上收——本地那條路修好了、雲端沒修的話，同一個角色

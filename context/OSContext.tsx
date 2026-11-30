@@ -4625,12 +4625,33 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   /** 世界的其它欄位（時區、架空時間線，plans/time-system.md）：合併後存 */
   const updateCharacterGroup = async (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline'>>) => {
       let target: CharacterGroup | undefined;
+      let nextWorlds: CharacterGroup[] | undefined;
       setCharacterGroups(prev => {
           const updated = prev.map(g => g.id === id ? { ...g, ...patch } : g);
           target = updated.find(g => g.id === id);
+          nextWorlds = updated;
           return updated;
       });
       if (target) await DB.saveCharacterGroup(target);
+      // 下面刷雲端要照新的時區算（resolveCharTimeZone 讀登記表），別等下一次渲染
+      if (nextWorlds) setWorldRegistry(nextWorlds);
+      // 世界的時區、曆法也在雲端的 fire_pack 裡（tzId、timeline）：同一個世界的人一起打髒；
+      // 時區還凍在遠端任務行上（循環任務照它推下次觸發），變了也一起刷
+      const members = charactersRef.current.filter(c => c.groupId === id);
+      for (const member of members) {
+          for (const view of cloudLineViewsOf(member)) {
+              markAmsgStateDirty({
+                  char: view,
+                  userProfile: resolveUserProfileForChar(userProfileBaseRef.current, view),
+                  groups, realtimeConfig,
+              });
+              if ('timezone' in patch) {
+                  ActiveMsgClient.refreshCharPendingTaskRow(view, { timeZone: true, contactName: false }).catch((error) => {
+                      console.warn('[amsg2] 世界時區變更後刷新遠端任務行失敗', member.id, error);
+                  });
+              }
+          }
+      }
   };
 
   const setCharacterGroupSections = async (id: string, sections: WorldSection[]) => {

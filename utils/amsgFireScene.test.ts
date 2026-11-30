@@ -40,6 +40,13 @@ describe('renderFireSceneBlock — 到點現挑時段', () => {
         expect(lateNight).not.toContain('健身房');
     });
 
+    it('聊天設了自定義時間：日期照現實的今天比，時段照故事裡的時刻挑', () => {
+        // 現實是下午 14:30，故事裡是晚上 23:10
+        const out = renderFireSceneBlock(scene, shanghaiAt(14, 30), { tzId: 'Asia/Shanghai' }, { slotNowMs: shanghaiAt(23, 10) });
+        expect(out).toContain('當前時段：22:00 你正在戴著耳機癱在沙發上');
+        expect(out).not.toContain('健身房');
+    });
+
     it('按角色時區讀表，不吃 worker 自己的 UTC', () => {
         // 同一個絕對時刻：上海是下午 14:30，紐約是凌晨 02:30（當天第一條 08:00 還沒到）。
         // 時區吃錯的話，紐約角色會在凌晨兩點半說自己正在健身房跑步。
