@@ -1,5 +1,4 @@
 import { charOneLiner, charSubtitle } from '../utils/charIdentity';
-import { loadCharacterContextMessages } from '../utils/chatContextRange';
 import { canAnalyzeVoiceSource, isVoiceAudioPriming, primeVoiceAudio, voicePlaybackErrorMessage } from '../utils/voicePlayback';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { knowsPersona, lineArgOf, lineMsgFields, lineView } from '../utils/chatLine';
@@ -21,18 +20,11 @@ import { CANTONESE_VOICE_SUPPORT_NOTE, VOICE_LANGUAGE_OPTIONS, voiceLanguageAnal
 import { startStt, isSttSupported, type SttSession } from '../utils/speechToText';
 import { USER_VOICE_STT_LANGS, readUserVoiceSttLang, saveUserVoiceSttLang } from '../utils/userVoice';
 import { ContextBuilder } from '../utils/context';
-import { injectWorldbookDepthEntries, resolveWorldbookDepthEntries } from '../utils/worldbook';
-import { resolveCharTimeZone } from '../utils/timezone';
-import {
-  injectMemoryPalace,
-} from '../utils/memoryPalace/pipeline';
 import { processNewMessagesWithAutoArchive } from '../utils/memoryPalace/autoArchive';
 import { incrementDigestRound, runCognitiveDigestion } from '../utils/memoryPalace';
 import { RealtimeContextManager } from '../utils/realtimeContext';
-import { buildCallPromptParts, currentVoiceActingGuide, type CallMode } from '../utils/callPrompt';
-import { assembleCallPreset, buildCallPresetSlots, loadCallPresetDoc } from '../utils/callPresetSession';
-import { bondForChar } from '../utils/bond/registry';
-import { bondFinalLock } from '../utils/bond/prompt';
+import { currentVoiceActingGuide, type CallMode } from '../utils/callPrompt';
+import { buildCallHistoryMessages, buildCallRequest } from '../utils/callRequest';
 import { DB } from '../utils/db';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { Message, ChatTheme, AppID, type CharacterProfile } from '../types';
@@ -50,7 +42,6 @@ import CallUpdateAnnouncement from '../components/call/CallUpdateAnnouncement';
 import { deleteAvatarModel, inspectAvatarFile, saveAvatarModel } from '../utils/avatarModelStore';
 import { getLive2DAIActions, prewarmLive2DModelSource, saveLive2DModelFromFiles, saveLive2DModelFromZip, upgradeLive2DAutoPermissions, type Live2DAvatarConfig } from '../utils/live2dModelStore';
 import { preloadLive2DRuntime } from '../utils/live2dCore';
-import { buildThinkingChainPrompt } from '../utils/thinkingChainPrompt';
 import { parseCallAssistantMessage, stripCallTextFormatting, type ParsedCallReply } from '../utils/callReplyFormat';
 import { runCallMemoryPalacePostFlow } from '../utils/memoryPalace/callPostFlow';
 import {
@@ -110,10 +101,8 @@ import {
   type UserCameraEmotionResult,
 } from '../utils/userCameraEmotion';
 import {
-  attachSnapshotToLatestUserMessage,
   captureUserCameraSnapshot,
   isVisionInputUnsupportedError,
-  USER_CAMERA_SNAPSHOT_SYSTEM_NOTE,
 } from '../utils/userCameraSnapshot';
 import { markAmsgStateDirty } from '../utils/amsgStateSync';
 import { trackEvent } from '../utils/analytics';
@@ -132,9 +121,7 @@ import {
 import { addCompanionModelOutfit, addUploadedCompanionOutfit } from '../utils/companionWardrobe';
 import VoiceFavoriteActionSheet from '../components/voice/VoiceFavoriteActionSheet';
 import { getVoiceFavorite, removeVoiceFavorite, saveVoiceFavorite } from '../utils/voiceFavorites';
-import { buildTriggeredLinesPrompt } from '../utils/fixedLines';
 import { globalPersonaKey, resolveUserProfileForChar } from '../utils/userPersona';
-import { withGlobalWorldbooks } from '../utils/globalWorldbooks';
 type CallState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'ended' | 'error';
 type VideoCallLayout = 'stage' | 'story' | 'mini';
 type UserCameraPreviewSize = 'small' | 'medium' | 'large';
@@ -1618,31 +1605,11 @@ const CallApp: React.FC = () => {
   // buildDateHistory 也是它）：[聊天] [通話] [約會] 三種來源是同一條"真正的
   // 上下文"，按時間順序注入；來源標籤、角色時區時間戳、圖片(image_url)/表情/
   // 引用回覆的處理全部與其它入口一致，不再手搓一套只屬於通話的格式。
-  const buildHistoryMessages = async (
+  const buildHistoryMessages = (
     input: string,
     skipDbId?: number,
     touchContext = '',
-  ): Promise<any[]> => {
-    if (!selectedChar?.id) return [{ role: 'user', content: input }];
-    const [allMsgs, emojis] = await Promise.all([
-      loadCharacterContextMessages(selectedChar),
-      DB.getEmojis().catch(() => []),
-    ]);
-    const filtered = allMsgs.filter(m => !(skipDbId && m.id === skipDbId));
-    const { apiMessages } = ChatPrompts.buildMessageHistory(
-      filtered, Math.max(1, filtered.length), selectedChar, userProfile || ({} as any), emojis,
-    );
-    const lastMsg = filtered[filtered.length - 1];
-    const timeGapHint = ChatPrompts.getTimeGapHint(lastMsg, Date.now());
-    // 現場這句也帶上與歷史一致的 [通話] 標——裸著的輸入容易被模型接到
-    // 最近的 [聊天] 線程上，通話裡剛說的反而被忘掉。
-    const inputWithTouch = touchContext
-      ? `${touchContext}\n\n[用戶本輪說的話]\n${input}`
-      : input;
-    const taggedInput = `[${new Date().toLocaleString('zh-CN')}] [通話] ${inputWithTouch}`;
-    const finalInput = timeGapHint ? `${taggedInput}\n\n${timeGapHint}` : taggedInput;
-    return [...apiMessages, { role: 'user', content: finalInput }];
-  };
+  ): Promise<any[]> => buildCallHistoryMessages(selectedChar, userProfile || ({} as any), input, skipDbId, touchContext);
   const getAllowedModelActions = (): Array<{
     id: string;
     name: string;
@@ -1831,47 +1798,12 @@ ${sentencePlan}`;
     const baseUrl = chatApi.baseUrl?.replace(/\/+$/, '');
     if (!baseUrl) throw new Error('請先在設置裡配置聊天 API URL');
     const userName = userProfile?.name?.trim() || '用戶';
-    if (selectedChar) {
-      const callMsgs = await loadCharacterContextMessages(selectedChar);
-      await injectMemoryPalace(selectedChar, callMsgs);
-    }
     const touchContext = selectedChar
       ? buildPendingAvatarTouchContext(
           pendingTouches,
           selectedChar.name,
           userName,
         )
-      : '';
-    // 歷史先建好：世界書關鍵詞要掃它，「聊天記錄指定深度」的條目也要插進它
-    const messages = await buildHistoryMessages(input, skipDbId, touchContext);
-    // conversational：通話是實時對話，時間塊補那句語境框定（見 buildTimeAwarenessBlock）。
-    // 角色塊連各段一起拿：選了自訂預設（plans/preset-library.md 第 3a 批）時要分別放進 ST 佔位
-    const core = selectedChar
-      ? ContextBuilder.buildCoreContextWithSections(selectedChar, userProfile, true, undefined, undefined, {
-          conversational: true,
-          worldbookMessages: messages,
-        })
-      : null;
-    const callParts = selectedChar
-      ? buildCallPromptParts(
-          userName,
-          selectedChar.name,
-          core!.text,
-          voiceLang || undefined,
-          callMode,
-          resolveCharTimeZone(selectedChar),
-          callLangPlan,
-        )
-      : buildCallPromptParts(userName, undefined, undefined, voiceLang || undefined, callMode);
-    const baseCallPrompt = callParts.text;
-    const callPreset = selectedChar ? await loadCallPresetDoc(selectedChar, userProfile) : null;
-    const thinkingPrompt = selectedChar?.showThinkingChain
-      ? [
-          buildThinkingChainPrompt(selectedChar.name, userName),
-          selectedChar.thinkingChainCustomPrompt?.trim()
-            ? `【用戶追加的 THINKING 要求】\n${selectedChar.thinkingChainCustomPrompt.trim()}`
-            : '',
-        ].filter(Boolean).join('\n\n')
       : '';
     // 模型專屬動作白名單：Live2D 用用戶授權的 actions；VRM 用加載時枚舉出的
     // 自定義表情（星星眼/黑臉這類，預設之外的全部可用）。
@@ -1891,45 +1823,21 @@ ${sentencePlan}`;
     if (includeUserCameraContext && callMode === 'video' && userCameraMode === 'snapshot' && !userCameraSnapshot && userCameraSnapshotForTurn === undefined) {
       addToast('攝像頭畫面還沒準備好，本輪已只發送文字', 'info');
     }
-    // 固定台詞：對方這句踩中了就這一輪原樣說出（見 utils/fixedLines.ts）
-    const fixedLineNote = selectedChar ? buildTriggeredLinesPrompt(selectedChar, input, userName) : '';
     const avatarPerformancePrompt = callMode === 'video' && !highQualityPerformance ? buildAvatarPerformancePrompt(allowedModelActions) : '';
-    const baseSystemPrompt = [
-      baseCallPrompt,
+    // 組請求跟角色頁「上下文」統計同一條路（utils/callRequest.ts）
+    const { requestMessages, textOnlyMessages, systemPrompt, baseSystemPrompt, compose: composeMessages } = await buildCallRequest({
+      char: selectedChar,
+      userProfile,
+      input,
+      skipDbId,
+      touchContext,
+      voiceLang,
+      callMode,
+      languagePlan: callLangPlan,
       avatarPerformancePrompt,
       userCameraEmotionContext,
-      thinkingPrompt,
-      fixedLineNote,
-    ].filter(Boolean).join('\n\n');
-    const systemPrompt = [baseSystemPrompt, userCameraSnapshot ? USER_CAMERA_SNAPSHOT_SYSTEM_NOTE : '']
-      .filter(Boolean)
-      .join('\n\n');
-    // 深度條目在貼完快照之後再插：快照要貼在用戶本輪的話上，
-    // 不能讓插進來的 user 角色條目頂掉「最後一條 user 消息」的位置
-    const depthEntries = selectedChar
-      ? resolveWorldbookDepthEntries(withGlobalWorldbooks(selectedChar.mountedWorldbooks), messages, selectedChar.name, userName)
-      : [];
-    const textOnlyMessages = injectWorldbookDepthEntries(messages, depthEntries);
-    const requestMessages = userCameraSnapshot
-      ? injectWorldbookDepthEntries(attachSnapshotToLatestUserMessage(messages, userCameraSnapshot), depthEntries)
-      : textOnlyMessages;
-    // 選了自訂預設：照預設組（快照那一輪多帶快照說明）；沒選照舊「一則 system＋通話記錄」
-    // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
-    const bondLock = selectedChar ? bondFinalLock(bondForChar(selectedChar), userName) : '';
-    const withBondLock = (list: any[]): any[] => (bondLock ? [...list, { role: 'system', content: bondLock }] : list);
-    const composeMessages = (nextMessages: any[], nextSystemPrompt: string): any[] => withBondLock(composeMessagesInner(nextMessages, nextSystemPrompt));
-    const composeMessagesInner = (nextMessages: any[], nextSystemPrompt: string): any[] => {
-      if (!callPreset || !core || !selectedChar) return [{ role: 'system', content: nextSystemPrompt }, ...nextMessages];
-      const withSnapshot = nextSystemPrompt !== baseSystemPrompt;
-      const slots = buildCallPresetSlots({
-        core: core.sections,
-        segments: callParts.segments,
-        video: [avatarPerformancePrompt, userCameraEmotionContext, withSnapshot ? USER_CAMERA_SNAPSHOT_SYSTEM_NOTE : ''].filter(Boolean).join('\n\n'),
-        modes: thinkingPrompt,
-        fixedLine: fixedLineNote,
-      });
-      return assembleCallPreset({ doc: callPreset, slots, history: nextMessages, char: selectedChar, userName });
-    };
+      userCameraSnapshot,
+    });
     const sendChatRequest = (
       nextMessages: any[],
       nextSystemPrompt: string,

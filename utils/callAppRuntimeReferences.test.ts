@@ -183,7 +183,10 @@ describe('CallApp runtime references', () => {
     expect(source).toContain('await captureUserCameraEmotionContext()');
     expect(source).toContain("userCameraMode === 'snapshot'");
     expect(source).toContain('captureUserCameraSnapshotContext()');
-    expect(source).toContain('attachSnapshotToLatestUserMessage(messages, userCameraSnapshot)');
+    // 組請求搬到 utils/callRequest.ts（CallApp 和角色頁「上下文」統計共用）：快照照舊貼在本輪那句上
+    const requestSource = readFileSync(path.resolve(__dirname, './callRequest.ts'), 'utf8');
+    expect(requestSource).toContain('attachSnapshotToLatestUserMessage(messages, userCameraSnapshot)');
+    expect(source).toContain('userCameraSnapshot,');
     expect(source).toContain('userCameraSnapshot ? 0 : 2');
     expect(source).toContain('isVisionInputUnsupportedError(error)');
     expect(source).toContain('await requestAssistantReply(input, userDbId, pendingTouchesForTurn, true, userCameraSnapshotForTurn)');

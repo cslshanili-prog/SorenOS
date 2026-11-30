@@ -21,10 +21,11 @@ import { resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { clockTurnNote, describeClockNote, formatStoryClock, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
 import type { CharacterProfile, Emoji, Message, UserProfile } from '../types';
-import { ContextBuilder } from './context';
+import { ContextBuilder, type CoreContextSections } from './context';
 import { buildDateHistory, DATE_VOICE_GUIDE, type ApiMessage } from './datePrompts';
 import { buildBlockedMeetingNote } from './chatBlock';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
+import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { resolveCharTimeZone } from './timezone';
 import { getVoicePromptOverride } from './ttsProvider';
 import { buildTriggeredLinesPrompt } from './fixedLines';
@@ -46,6 +47,13 @@ const flattenContent = (content: unknown): string => {
 export interface MeetingPresetPayload {
     messages: ApiMessage[];
     generation: MeetingPresetGeneration;
+    /** 只看不送（角色頁「上下文」統計）才有：各段原文，預設實際放了哪些由統計那邊照送出去的字比對 */
+    inspection?: {
+        core: CoreContextSections;
+        slots: Partial<Record<MeetingPresetSlot, string>>;
+        history: Array<{ role: string; content: string }>;
+        scan: WorldbookScanMessage[];
+    };
 }
 
 export const buildMeetingPresetPayload = async (input: {
@@ -63,6 +71,8 @@ export const buildMeetingPresetPayload = async (input: {
     recap?: string;
     /** 故事時鐘（utils/dateStoryTime.ts）；真實＋流動是 null */
     clock?: DateClock | null;
+    /** 只看不送：不做記憶宮殿召回、交出各段。char 會被改寫，給副本 */
+    inspect?: boolean;
 }): Promise<MeetingPresetPayload> => {
     const { preset, char, userProfile, allMsgs, emojis, userText } = input;
     const userName = userProfile?.name || '';
@@ -74,7 +84,8 @@ export const buildMeetingPresetPayload = async (input: {
     const history = buildDateHistory(allMsgs, char, userProfile, emojis, input.useVisionDescriptions === true, rawClock);
     const scan: WorldbookScanMessage[] = [...history, { role: 'user', content: userText }];
 
-    await injectMemoryPalace(char, allMsgs, undefined, userName);
+    if (input.inspect) await prepareInspectRecall(char, userName);
+    else await injectMemoryPalace(char, allMsgs, undefined, userName);
     const sections = ContextBuilder.buildCoreSections(char, userProfile, true, undefined, undefined, {
         skipTimeAwareness: !timeOn || !!clock,
         conversational: true,
@@ -145,5 +156,9 @@ export const buildMeetingPresetPayload = async (input: {
         },
     });
 
-    return { messages, generation: preset.generation };
+    return {
+        messages,
+        generation: preset.generation,
+        ...(input.inspect ? { inspection: { core: sections, slots, history: presetHistory, scan } } : {}),
+    };
 };

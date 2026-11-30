@@ -1,12 +1,11 @@
 import { charAliases } from '../utils/charIdentity';
-import { buildSpeakingRulesPrompt, resolveChatLanguage, splitBilingual } from '../utils/chatLanguage';
+import { resolveChatLanguage, splitBilingual } from '../utils/chatLanguage';
 import { translateGroupReplies, translateMessagesInPlace } from '../utils/chatTranslateRun';
 import DecorationQuickPanel from '../components/decoration/DecorationQuickPanel';
 import { setDecorationHandoff } from '../utils/decorationHandoff';
 import { avatarDecorationImageStyle, isAnniversaryFrame } from '../utils/anniversaryGifts';
-import { buildGroupSideMessageNote, buildSideMessagePrompt, newSideBudget, resolveDmTarget, resolvePrivateTarget, sideTargets, type SideBudget } from '../utils/sideMessage';
+import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideTargets, type SideBudget } from '../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate } from '../utils/sideMessageRun';
-import { loadCharacterContextMessages } from '../utils/chatContextRange';
 
 import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
@@ -19,8 +18,6 @@ import { AppID, Message, GroupProfile, CharacterProfile, MessageType, ChatTheme,
 import { safeResponseJson } from '../utils/safeApi';
 import { generateGroupGuestLine, groupGuestCandidates } from '../utils/groupGuestLine';
 import Modal from '../components/os/Modal';
-import { ContextBuilder } from '../utils/context';
-import { injectMemoryPalace } from '../utils/memoryPalace/pipeline';
 import { deleteGroupMemoriesByGroupId } from '../utils/memoryPalace/groupPipeline';
 import { processImage } from '../utils/file';
 import { stickerNameFromUrl } from '../utils/messageFormat';
@@ -35,16 +32,14 @@ import { trackEvent } from '../utils/analytics';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import { globalPersonaKey, groupPersonaSource, personaAliasesForKey, personaAvatarForKey, personaKeyForChar, personaKeyForGroup, personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { markAmsgStateDirty, type AmsgDirtyReason } from '../utils/amsgStateSync';
-import { buildMemberTimeline, DEFAULT_MEMBER_TIMELINE_CAP } from '../utils/groupChat/timeline';
-import { distinctGroupPersonaSection, groupMessagePersonaKey, groupPersonaMismatches, makeUserLineLabeler } from '../utils/groupChat/memberPersona';
-import { knowsPersona, lineArgOf, lineFor, lineView } from '../utils/chatLine';
-import { presentLinkLines } from '../utils/personaLinks';
+import { DEFAULT_MEMBER_TIMELINE_CAP } from '../utils/groupChat/timeline';
+import { groupMessagePersonaKey, groupPersonaMismatches } from '../utils/groupChat/memberPersona';
+import { knowsPersona, lineFor } from '../utils/chatLine';
 import { commitPairToPhones, runPairRound } from '../utils/pairChatRun';
 import { defaultSpeakingKey, focalKnownKey, memberPresence, memberVisibleGroupMessages, presentPersonaKeys } from '../utils/groupChat/presence';
 import { buildKnownPeopleNote, buildKnownPeopleSummaryNote, membersKnownPeople } from '../utils/groupChat/knownPeople';
-import { distinctPersonaNote } from '../utils/personaSpeaker';
-import { buildEmojiContextStr, buildGroupHistoryBlock, buildDirectorInstruction, buildRoundRobinInstruction, GroupHistoryBlock, groupRoundBubbles, MAX_BUBBLES_PER_TURN, ROUND_BUBBLES_MAX, ROUND_BUBBLES_MIN, roundBubbleCap, withoutGroupStyle } from '../utils/groupChat/prompts';
-import { assembleGroupPreset, loadGroupPresetDoc } from '../utils/groupPresetSession';
+import { groupRoundBubbles, MAX_BUBBLES_PER_TURN, ROUND_BUBBLES_MAX, ROUND_BUBBLES_MIN, roundBubbleCap } from '../utils/groupChat/prompts';
+import { loadGroupPresetDoc } from '../utils/groupPresetSession';
 import GroupPresetSelect from '../components/chat/GroupPresetSelect';
 import { stripLeakedReasoning } from '../utils/reasoningLeak';
 import { dispatchMemberActions } from '../utils/groupChat/dispatch';
@@ -70,10 +65,8 @@ import { GroupChromeCssPage, GroupSoundPage } from '../components/chat/GroupWhit
 import HtmlCard from '../components/chat/HtmlCard';
 import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/PhoneChatImport';
 import { resolveActiveSound, playWhiteboxSound, unlockWhiteboxAudio } from '../utils/whiteboxSound';
-import { buildHtmlPrompt } from '../utils/htmlPrompt';
 import { materializeVisionDescriptions } from '../utils/visionApi';
 import {
-    buildGroupTopicContext,
     buildGroupTopicPrompt,
     GROUP_TOPIC_HOT_ZONE_MAX,
     GROUP_TOPIC_HOT_ZONE_MIN,
@@ -87,7 +80,7 @@ import {
 } from '../utils/groupChat/topicBoxes';
 
 import { withApiCallMeta } from '../utils/apiCallLog';
-import { sceneBondNote } from '../utils/bond/scene';
+import { buildGroupDirectorRequest, buildGroupHistory, buildGroupMemberBlock, buildGroupSystemHeader as buildGroupSystemHeaderFor, buildGroupTurnMessages, groupHistoryUserLabel, groupPresentUserNames, type GroupPromptEnv, type GroupSharedScene } from '../utils/groupChat/requestBuild';
 const TWEMOJI_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72';
 const twemojiUrl = (codepoint: string) => `${TWEMOJI_BASE}/${codepoint}.png`;
 
@@ -153,12 +146,6 @@ const GroupPacketCard = ({ msg, nameOf, onOpen }: {
 };
 
 // --- Sub-Component: Group Message Bubble ---
-/** 成員檔案裡的說話語言（聊天語言設定；沒設就是空字串）。 */
-const memberLanguageBlock = (member: CharacterProfile): string => {
-    const rules = buildSpeakingRulesPrompt(resolveChatLanguage(member.chatLanguage));
-    return rules ? `\n\n${rules}` : '';
-};
-
 const GroupMessageItem = React.memo(({
     msg,
     isUser,
@@ -833,39 +820,6 @@ const GroupChat: React.FC = () => {
 
     // --- Helpers ---
 
-    const getTimeGapHint = (lastMsgTimestamp: number): string => {
-        const now = Date.now();
-        const diffHours = Math.floor((now - lastMsgTimestamp) / (1000 * 60 * 60));
-        const diffMins = Math.floor((now - lastMsgTimestamp) / (1000 * 60));
-        const diffDays = Math.floor(diffHours / 24);
-
-        const currentHour = new Date().getHours();
-        const isNight = currentHour >= 23 || currentHour <= 6;
-
-        if (diffMins < 10) return '聊天正在火熱進行中，大家都很活躍。';
-        if (diffMins < 60) return `距離上次發言過了 ${diffMins} 分鐘，話題可能有點冷場。`;
-        if (diffHours < 12) return `距離上次發言過了 ${diffHours} 小時。${isNight ? '現在是深夜。' : ''}`;
-        if (diffHours < 24) return `距離上次發言過了 ${diffHours} 小時，群裡安靜了大半天。`;
-        // 隔天以上：明確"日子已經過去了"，別把上一條當作剛剛發生、無縫續上舊話題。
-        return `距離群裡上一條消息已經過了 ${diffDays} 天（${diffHours} 小時）。這段時間是真實流逝的——各自都過了好幾天的生活，之前那個話題早就不是"剛才"的事了。除非有人明確重新提起，別當無事發生、直接續上幾天前那句話；更自然的是有種"好久沒聊了"的重啟感，或者乾脆聊點新的。`;
-    };
-
-    // New: Calculate private chat gap
-    const getPrivateTimeGap = async (charId: ReturnType<typeof lineArgOf>): Promise<string> => {
-        // includeProcessed=true：私聊被記憶宮殿歸檔（高水位以下）後仍然算"聊過"，
-        // 否則全量歸檔過的角色會被誤報成"從未私聊過"
-        const [lastMsg] = await DB.getRecentMessagesByCharId(charId, 1, true);
-        if (!lastMsg) return '從未私聊過';
-        const now = Date.now();
-        const diffMins = Math.floor((now - lastMsg.timestamp) / (1000 * 60));
-        const diffHours = Math.floor(diffMins / 60);
-        const diffDays = Math.floor(diffHours / 24);
-
-        if (diffMins < 60) return '剛剛才私聊過';
-        if (diffHours < 24) return `${diffHours}小時前私聊過`;
-        return `${diffDays}天前私聊過`;
-    };
-
     // 發消息/派發氣泡後刷新消息窗口：只取"當前窗口 + 新增"這麼多條並同步總數。
     // 之前每條氣泡都 getGroupMessages 全表讀，且 totalMsgCount 不更新，
     // 導致發送後"加載歷史消息"按鈕的計數失真（甚至消失）
@@ -1524,163 +1478,24 @@ const GroupChat: React.FC = () => {
 
     // --- Logic: Group AI Generation (Director / Round-Robin) ---
 
-    // 兩種模式共用：系統頭（群名/時間/共享場景）。
-    // 共享場景塊（用戶檔案 + 共有世界書 + 共有 worldview）——每個角色都"看見"的
-    // 舞台只描述一次，避免按成員數 N 倍複製；角色的人設/印象/記憶仍保持完整。
-    const buildGroupSystemHeader = (currentMsgs: Message[], groupMembers: CharacterProfile[]) => {
-        const lastMsg = currentMsgs[currentMsgs.length - 1];
-        const timeGapInfo = lastMsg ? getTimeGapHint(lastMsg.timestamp) : "這是群聊的第一條消息。";
-        // 帶上完整日期（年月日 + 星期），只給 HH:MM 時角色感知不到"過了幾天"——
-        // 這正是"很久以後還無縫續上舊話題"的一個來源。virtualTime 只有時分，日期取真實當天。
-        const nowDate = new Date();
-        const weekNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
-        const currentTimeStr = `${nowDate.getFullYear()}年${nowDate.getMonth() + 1}月${nowDate.getDate()}日 ${weekNames[nowDate.getDay()]} ${virtualTime.hours.toString().padStart(2, '0')}:${virtualTime.minutes.toString().padStart(2, '0')}`;
-        const liveMsgs = currentMsgs.filter(m => m.id > (activeGroup?.archivedThroughMessageId || 0));
-        const sharedScene = ContextBuilder.buildGroupSharedScene(groupMembers, groupUserProfile, liveMsgs, {
-            userAbsent: lurking,
-            presentUsers: presentKeys.length >= 2 ? presentKeys.map(k => profileForPersonaKey(userProfileBase, k)) : undefined,
-        });
-
-        const announcementLine = activeGroup?.announcement?.trim()
-            ? `群公告: "${activeGroup.announcement.trim()}"\n`
-            : '';
-        // 群主：純頭銜標記，不帶權限，只是讓角色扮演時能自然體現一點被尊重/依賴的氛圍
-        const ownerName = activeGroup?.ownerId
-            ? (activeGroup.ownerId === 'user' ? groupUserProfile.name : characters.find(c => c.id === activeGroup.ownerId)?.name)
-            : undefined;
-        const ownerLine = ownerName
-            ? `群主: ${ownerName}（純頭銜，不代表有特殊權限，不用刻意強調，自然帶一點點被尊重/依賴的氛圍即可）\n`
-            : '';
-        // 禁言：這些成員這一輪不參與生成，但其他人可以照常提到/調侃 ta
-        const mutedNames = (activeGroup?.mutedMemberIds || [])
-            .map(id => speakers.find(c => c.id === id)?.name)
-            .filter((n): n is string => !!n);
-        const mutedLine = mutedNames.length > 0
-            ? `本輪被禁言、不會發言的成員: ${mutedNames.join('、')}（其他人可以照常提到/調侃 ta，只是 ta 這陣子不會自己說話）\n`
-            : '';
-        const header = `【系統：群聊模擬器配置】
-當前群名: "${activeGroup?.name}"
-${announcementLine}${ownerLine}${mutedLine}當前系統時間: ${currentTimeStr}
-時間流逝感知: ${timeGapInfo}
-
-${sharedScene.text}${activeGroup ? buildGroupTopicContext(activeGroup) : ''}`;
-        return { header, sharedScene };
-    };
-
-    // 兩種模式共用：單個成員的角色檔案塊（記憶宮殿注入 + 私聊/群聊合併時間線）
-    const buildMemberBlock = async (
-        member: CharacterProfile,
-        currentMsgs: Message[],
-        sharedScene: ReturnType<typeof ContextBuilder.buildGroupSharedScene>,
-    ): Promise<string> => {
-        const timelineCap = activeGroup?.memberTimelineCap ?? DEFAULT_MEMBER_TIMELINE_CAP;
-        // 記憶宮殿檢索源用當前群線程（濾掉媒體消息，base64 不能進 embedding query）：
-        // 角色應召回與"群裡正聊的話題"相關的記憶，而不是私聊近況（舊行為，召回跑偏）
-        const liveGroupMsgs = currentMsgs.filter(m => m.id > (activeGroup?.archivedThroughMessageId || 0));
-        const palaceQueryMsgs = liveGroupMsgs.slice(-30).filter(m => !m.type || m.type === 'text');
-        // 在場的身份（關係線第 5 批，plans/persona-line-batch5.md）：照它認識的卡看在場的你。
-        // 認識一張 → 那條線上的那個人（角色檔案、私聊時間線都用那條線，不限主線）；
-        // 認識好幾張 → 主看最近在群裡說話的那張，其他認識的各補一小段；一張都不認識 → 群友，私聊不併。
-        // 旁觀時群裡沒有你：照舊用它的主線當關係底色（它只是以為你不在）。
-        const { known } = memberPresence(member, presentKeys);
-        const primaryKey = member.primaryPersonaKey || personaKeyForChar(userProfileBase, member);
-        const focalKey = lurking ? primaryKey : focalKnownKey(member, known, liveGroupMsgs, groupPersonaKey);
-        const samePerson = !!focalKey;
-        const view = focalKey ? lineView(member, lineFor(member, focalKey)) : member;
-        const knownProfile = resolveUserProfileForChar(userProfileBase, view);
-        const useNames = presentKeys.length >= 2;
-        const nameOfKey = (key: string) => personaNameForKey(userProfileBase, key);
-        await injectMemoryPalace(view, palaceQueryMsgs, undefined, knownProfile.name);
-        // 對話範例：成員看得到自己的私聊＋這個群的原話，兩邊加起來到門檻就不附（見 utils/dialogueExamples.ts）
-        const totalMessages = member.dialogueExamples?.trim()
-            ? (await DB.countMessagesByCharId(member.id).catch(() => 0)) + Math.max(totalMsgCount, currentMsgs.length)
-            : undefined;
-        // 角色塊：跳過共享場景已包含的部分（用戶檔案 / 共有 worldview / 共有世界書）
-        const coreContext = ContextBuilder.buildCoreContext(view, knownProfile, true, undefined, {
-            skipUserProfile: true,
-            skipWorldview: sharedScene.worldviewIsShared,
-            skipWorldbookIds: sharedScene.sharedWorldbookIds,
-            headerOverride: `[Group Member Profile: ${member.name}]`,
-        // conversational：群聊同樣是用戶正在說話的場合（見 buildTimeAwarenessBlock）
-        }, { worldbookMessages: liveGroupMsgs, conversational: true, totalMessages });
-        const privateGapInfo = samePerson ? await getPrivateTimeGap(lineArgOf(view)) : '';
-
-        // 私聊+群聊合併時間線：讓角色看清兩條線的先後關係，感情才能銜接。
-        // 私聊側遵守角色的原文範圍，再與本群獨立窗口合併。群裡沒有它認識的你時只給群聊。
-        const privateMsgs = samePerson ? await loadCharacterContextMessages(view) : [];
-        // 它也認識、也在場的其他卡：各自那條線的印象、長期記憶、私聊空窗期與私聊
-        const extraLines = await Promise.all((lurking ? [] : known.filter(k => k !== focalKey)).map(async key => {
-            const lv = lineView(member, lineFor(member, key));
-            const profile = resolveUserProfileForChar(userProfileBase, lv);
-            const sections = ContextBuilder.buildCoreSections(lv, profile, false);
-            // 這條線沒有記憶時那段只是一句佔位，不放
-            const about = [sections.impression, sections.bond, sections.memoryBank.includes('暫無特定記憶') ? '' : sections.memoryBank]
-                .join('').trim().split('\n').filter(Boolean).map(x => `  ${x}`).join('\n');
-            return {
-                key, name: nameOfKey(key), about,
-                msgs: await loadCharacterContextMessages(lv).catch(() => [] as Message[]),
-                gap: await getPrivateTimeGap(lineArgOf(lv)),
-            };
-        }));
-        const otherPersonaNames: string[] = [];
-        const memberTimeline = buildMemberTimeline({
-            privateMsgs,
-            privateName: useNames && focalKey ? nameOfKey(focalKey) : undefined,
-            extraPrivate: extraLines.map(l => ({ msgs: l.msgs, name: l.name })),
-            groupMsgs: liveGroupMsgs,
-            cap: timelineCap,
-            resolveSpeaker: (m) => m.charId === member.id
-                ? '我'
-                : (speakers.find(c => c.id === m.charId)?.name || '未知成員'),
-            stickerName: url => stickerNameFromUrl(emojis, url),
-            // 群裡你那一行：只在場一張、又是它主看的那張 → 「用戶」；其他一律寫卡名。它不認識的記下來，後面提醒是別人
-            userSpeaker: (m) => {
-                const key = groupMessagePersonaKey(m, groupPersonaKey);
-                if (!useNames && key === focalKey) return '用戶';
-                const name = nameOfKey(key);
-                if (!knowsPersona(member, key)) otherPersonaNames.push(name);
-                return name;
-            },
-        });
-        // 在場的卡之間的連結（互相認識、它知道的小號）
-        const linkLines = lurking ? [] : presentLinkLines(member, userProfileBase, presentKeys);
-        const linkNote = linkLines.length ? `\n[在場的人之間]:\n${linkLines.map(l => `- ${l}`).join('\n')}` : '';
-
-        if (!samePerson) {
-            return `
-<<< 角色檔案 START: ${member.name} (ID: ${member.id}) >>>
-${coreContext}${memberLanguageBlock(member)}
-
-${distinctGroupPersonaSection({ groupUserName: presentKeys.map(nameOfKey).join('」「'), knownName: knownProfile.name, timeline: memberTimeline })}${linkNote}
-- 群裡的真人群友你都不認識，不要用 PRIVATE。
-<<< 角色檔案 END >>>
-`;
-        }
-        // 群身份改過：以前用它不認識的身份在群裡說的話，對它來說是別人
-        const oldPersonaNote = distinctPersonaNote(otherPersonaNames, knownProfile.name, '群裡');
-        const extraLinesBlock = extraLines.map(l => `
-- **你也認識在場的「${l.name}」**（你們私下另有一段關係${l.about ? '；以下是你跟TA之間的' : ''}）：
-  · 私聊空窗期（跟「${l.name}」）: ${l.gap}${l.about ? `\n${l.about}` : ''}`).join('');
-
-        // Construct Detailed Profile Wrapper
-        // CRITICAL FIX: Emphasize Private Context logic
-        return `
-<<< 角色檔案 START: ${member.name} (ID: ${member.id}) >>>
-${coreContext}${memberLanguageBlock(member)}
-
-[重點：私聊狀態 (Private Context)]:
-- **私聊空窗期**${useNames && focalKey ? `（跟「${nameOfKey(focalKey)}」）` : ''}: ${privateGapInfo}
-- **重要指令**: 如果 [私聊空窗期] 顯示 "剛剛" 或 "幾小時前"，請【忽略】群聊的時間流逝感知。哪怕群裡很久沒說話，只要你和用戶私底下剛聊過，就【嚴禁】說 "好久不見" 或表現出疏離感。
-- 你的近期互動時間線（按時間排序；${useNames ? '[私聊·名字]=你和那個人單獨聊的' : '[私聊]=你和用戶單獨聊的'}，別人看不見；[群聊]=本群公開記錄。僅作為你內心狀態的底色，不要變成默認反應模板）：
-${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaNote}` : ''}${extraLinesBlock}${linkNote}
-- **先認清 U**：${useNames && focalKey ? `群裡的「${nameOfKey(focalKey)}」就是你上面角色檔案裡的那個人${extraLines.length ? `；${extraLines.map(l => `「${l.name}」`).join('')}也是你認識的人，見上面那段` : ''}${known.length < presentKeys.length ? '；其他真人群友你不認識，是群友' : ''}。對你認識的人` : `你私下認識的人是「${knownProfile.name}」${lurking ? '（這一刻不在群裡）；提到TA時說名字或讓人聽得出是TA，別只說「他／她」' : '，群聊裡的用戶就是TA——你一直在私聊、記憶和印象裡認識的同一個人'}。`}已經建立的關係、承諾和親密程度繼續成立；公開場合可以換一種表達方式，但不能重置關係或突然把 U 當成普通陌生群友。
-- **關於私聊狀態如何影響群聊表現**：
-  · 私聊在吵架 → **可能**有點彆扭/冷淡/借題發揮，但**強度由你的性格決定**。情緒穩定的人不會因為私下鬧矛盾就在群裡失態；脾氣大的人才會帶情緒到群裡。絕大多數情況是"心裡有點疙瘩"而不是"擺臉色給所有人看"。
-  · 私聊在甜蜜 → **可能**想低調、不好意思聲張，或者反而想隱隱顯擺一下，看你性格。**不必每次都"支支吾吾"**——這是套路化反應，不真實。
-  · 關鍵原則：你是一個完整的人，不是"私聊狀態的應激反應器"。群裡此刻的狀態由你本身、群聊話題和既有關係共同決定；私聊不必搶佔群聊中心，但它建立的關係底色不會消失。
-<<< 角色檔案 END >>>
-`;
-    };
+    // 組提示詞那幾段在 utils/groupChat/requestBuild.ts（角色頁「上下文」統計也走它）：畫面上的狀態整理成 env
+    const promptEnv = (): GroupPromptEnv => ({
+        group: activeGroup!,
+        characters: charactersRef.current,
+        profileBase: userProfileBase,
+        groupUserProfile,
+        groupPersonaKey,
+        presentKeys,
+        personaLinesEnabled,
+        virtualTime,
+        totalMsgCount,
+        emojis,
+        categories,
+    });
+    const buildGroupSystemHeader = (currentMsgs: Message[], groupMembers: CharacterProfile[]) =>
+        buildGroupSystemHeaderFor(promptEnv(), currentMsgs, groupMembers);
+    const buildMemberBlock = async (member: CharacterProfile, currentMsgs: Message[], sharedScene: GroupSharedScene): Promise<string> =>
+        (await buildGroupMemberBlock(promptEnv(), member, currentMsgs, sharedScene)).text;
 
     // 配角客串時它認識的那個你（跟角色同一套：照它自己認識的卡）
     const guestKnownUserName = (char: CharacterProfile) => {
@@ -1714,9 +1529,7 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
     // 避免對不支持多模態字段的端點產生兼容問題
     // 群歷史裡用戶那一行：目前群身份發的叫「用戶」，群身份改過之前別的身份發的用那張卡的名字
     // 在場好幾張時一律寫卡名（規則裡說明記錄裡的名字都是真人群友）
-    const historyUserLabel = presentKeys.length >= 2
-        ? (m: Pick<Message, 'metadata'>) => personaNameForKey(userProfileBase, groupMessagePersonaKey(m, groupPersonaKey))
-        : makeUserLineLabeler(userProfileBase, groupPersonaKey, groupPersonaKey);
+    const historyUserLabel = groupHistoryUserLabel({ presentKeys, profileBase: userProfileBase, groupPersonaKey });
     // 角色發專屬紅包給你時按名字對到哪張在場卡；旁觀時沒有你，只留「用戶」這個泛稱對到第一張
     const packetUserTargets = (presentKeys.length ? presentKeys : [groupPersonaKey])
         .map(k => ({ id: userClaimantId(k), name: personaNameForKey(userProfileBase, k), aliases: personaAliasesForKey(userProfileBase, k) }));
@@ -1746,15 +1559,7 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
             }
         })();
     };
-    const presentUserNames = presentKeys.length >= 2 ? presentKeys.map(k => personaNameForKey(userProfileBase, k)) : undefined;
-    /** 羈絆的關係底線：成員跟在場的你、成員之間（沒有友情／親情線就是空字串） */
-    const groupBondNote = (members: CharacterProfile[]): string => {
-        const note = sceneBondNote({
-            chars: members.map(m => ({ id: m.id, name: m.name })),
-            users: presentKeys.map(k => ({ key: k, name: personaNameForKey(userProfileBase, k) })),
-        });
-        return note ? `${note}\n\n` : '';
-    };
+    const presentUserNames = groupPresentUserNames({ presentKeys, profileBase: userProfileBase });
 
     // 成員的 [[PRIVATE:]] 落在哪條線：它認識的在場卡；指定了名字就照名字，否則最近在群裡說話、它認識的那張。
     // 旁觀中、或在場的它一張都不認識 → 丟掉（群裡沒有它能私下說話的人）
@@ -1775,14 +1580,6 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
         if (!c || !target.key) return;
         await deliverSidePrivate({ speaker: c, personaKey: target.key, toName: target.label || userProfileBase.name, content, from: { groupId: activeGroup?.id } });
     };
-
-    const buildUserMessageContent = (prompt: string, history: GroupHistoryBlock): any =>
-        history.attachedImages.length > 0
-            ? [
-                { type: 'text', text: prompt },
-                ...history.attachedImages.map(img => ({ type: 'image_url', image_url: { url: img.url } })),
-              ]
-            : prompt;
 
     /** 群公共話題盒：每群只調用一次總結 API，不再按開啟記憶宮殿的成員分別複製。 */
     const createNextGroupTopicBox = async (force: boolean = false): Promise<boolean> => {
@@ -1964,50 +1761,14 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
             const currentMsgs = filterLurkMsgs(rawMsgs);
             // 1. Prepare Group Context（被禁言的成員不參與——不進上下文，也不佔 memberIds 名額）
             const groupMembers = characters.filter(c => activeGroup.members.includes(c.id) && !activeGroup.mutedMemberIds?.includes(c.id));
-            const { header, sharedScene } = buildGroupSystemHeader(currentMsgs, groupMembers);
-
-            let context = header;
-            let memberBlocks = '';
-
-            // 2. Inject Member Context (Strict Isolation via ContextBuilder)
-            for (const member of groupMembers) {
-                memberBlocks += await buildMemberBlock(member, currentMsgs, sharedScene);
-            }
-            // 成員各自私下認識不同的人：列出誰認識誰，提到時要讓人聽得出是誰（不然大家都說「他」）
-            memberBlocks += buildKnownPeopleNote(membersKnownPeople(groupMembers, userProfileBase));
-            context += memberBlocks;
-
-            // 3. Group History + 導演任務指令（模板原文照搬進 utils/groupChat/prompts.ts）
+            // 2. Group History（識圖描述先做好、切好條數）
             const liveHistoryMsgs = currentMsgs.filter(m => m.id > (activeGroup.archivedThroughMessageId || 0));
             const historyWindow = liveHistoryMsgs.slice(-contextLimit);
             const preparedHistory = await materializeVisionDescriptions(historyWindow, apiConfig.visionApi, { appName: '群聊', purpose: `識圖 · ${activeGroup.name}` });
-            const history = buildGroupHistoryBlock(
-                preparedHistory,
-                speakers,
-                emojis,
-                groupUserProfile.name,
-                3,
-                { useVisionDescriptions: apiConfig.visionApi?.enabled === true, userLabel: historyUserLabel, userClaimantName: nameOf },
-            );
-            const emojiContextStr = buildEmojiContextStr(emojis, categories, activeGroup.members);
-            // HTML 模塊模式：群開關開啟時追加提示詞。導演模式輸出的是 JSON 數組，
-            // 額外強調 [html] 塊寫在角色 content 字符串內部且 HTML 屬性用單引號，避免破壞外層 JSON
-            const htmlPromptExt = activeGroup.htmlModeEnabled
-                ? `\n\n【群聊 HTML 適配】[html]...[/html] 塊要寫在某個角色自己的 content 字符串內部；HTML 屬性一律用單引號（如 <div style='...'>），避免雙引號破壞外層 JSON。\n${buildHtmlPrompt(activeGroup.htmlModeCustomPrompt)}`
-                : '';
-            const directorInstruction = buildDirectorInstruction(history, emojiContextStr, { userLurking: lurking, roundBubbles: groupRoundBubbles(activeGroup), allowMemberLeave: !!activeGroup.allowMemberLeave, plotDirection, presentUsers: presentUserNames, sideNote: buildGroupSideMessageNote({ members: charactersRef.current.filter(c => activeGroup.members.includes(c.id)).map(c => ({ name: c.name, targets: sideTargetsFor(c) })), allowPrivate: sidePrivateOn, allowDm: memberDmEnabled }) });
-            // 羈絆的關係底線：在場成員跟在場的你、成員之間的友情／親情線；放進任務段開頭，跟輸出格式一起鎖在最後（plans/bond-batch1.md 2.2）
-            const bondNote = groupBondNote(groupMembers);
-            const prompt = `${context}\n\n${bondNote}${directorInstruction}${htmlPromptExt}\n`;
-            // 群聊用了自訂預設（plans/preset-library.md 第 3b 批）：整份照套，兩段文風聽預設的，導演格式鎖最後
-            const groupPreset = await loadGroupPresetDoc(activeGroup, userProfileBase);
-            const directorMessages = groupPreset
-                ? assembleGroupPreset({
-                    doc: groupPreset, mode: 'director', scene: header, members: memberBlocks,
-                    task: buildUserMessageContent(`${bondNote}${withoutGroupStyle(directorInstruction)}${htmlPromptExt}\n`, history),
-                    memberNames: groupMembers.map(m => m.name), userName: groupUserProfile.name,
-                })
-                : [{ role: "user", content: buildUserMessageContent(prompt, history) }];
+            const history = buildGroupHistory(promptEnv(), preparedHistory, apiConfig.visionApi?.enabled === true);
+            // 3. 群頭、每位成員的檔案塊（Strict Isolation via ContextBuilder）、導演任務指令、預設——
+            // 跟角色頁「上下文」統計同一條路（utils/groupChat/requestBuild.ts）
+            const { messages: directorMessages } = await buildGroupDirectorRequest(promptEnv(), { currentMsgs, history, plotDirection });
             const memberLeaveHandler = activeGroup.allowMemberLeave ? makeMemberLeaveHandler(activeGroup) : undefined;
 
             const data = await completeGroupChatWithMcp({
@@ -2122,10 +1883,6 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
             // 群聊用了自訂預設（plans/preset-library.md 第 3b 批）：整份照套，只寫自己台詞的格式鎖最後
             const groupPreset = await loadGroupPresetDoc(activeGroup, userProfileBase);
             const knownPeopleNote = buildKnownPeopleNote(membersKnownPeople(groupMembers, userProfileBase));
-            const emojiContextStr = buildEmojiContextStr(emojis, categories, activeGroup.members);
-            const htmlPromptExt = activeGroup.htmlModeEnabled
-                ? `\n\n${buildHtmlPrompt(activeGroup.htmlModeCustomPrompt)}`
-                : '';
 
             // 這一刻的群歷史（每一拍都重做：前面剛說的話要看得到）。隱身圍觀只過濾餵給 prompt 的這份視圖，
             // 不動 roundMsgs 本身（vision 描述回寫、DB 刷新都要基於完整消息列表）。
@@ -2136,14 +1893,7 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
                 const preparedById = new Map(preparedHistory.map(message => [message.id, message]));
                 // 寫回描述，下一拍不用再識圖一次
                 roundMsgs = roundMsgs.map(message => preparedById.get(message.id) || message);
-                const history = buildGroupHistoryBlock(
-                    preparedHistory,
-                    speakers,
-                    emojis,
-                    groupUserProfile.name,
-                    3,
-                    { useVisionDescriptions: apiConfig.visionApi?.enabled === true, userLabel: historyUserLabel, userClaimantName: nameOf },
-                );
+                const history = buildGroupHistory(promptEnv(), preparedHistory, apiConfig.visionApi?.enabled === true);
                 return { promptMsgs, history };
             };
 
@@ -2211,16 +1961,10 @@ ${memberTimeline || '(暫無互動記錄)'}${oldPersonaNote ? `\n- ${oldPersonaN
                 try {
                     const { history } = beatIndex === 0 ? first : await prepareHistory();
                     const memberBlock = await memberBlockOf(turn);
-                    const roundInstruction = buildRoundRobinInstruction(member.name, history, emojiContextStr, { userLurking: lurking, allowMemberLeave: !!activeGroup.allowMemberLeave, plotDirection, presentUsers: presentUserNames, beatIntent: beat.intent, sideNote: buildSideMessagePrompt({ targets: sideTargetsFor(turn.member), allowPrivate: sidePrivateOn, allowDm: memberDmEnabled }) });
-                    const bondNote = groupBondNote(groupMembers);
-                    const prompt = `${header}${memberBlock}\n\n${bondNote}${roundInstruction}${htmlPromptExt}\n`;
-                    const roundMessages = groupPreset
-                        ? assembleGroupPreset({
-                            doc: groupPreset, mode: 'roundRobin', scene: header, members: memberBlock,
-                            task: buildUserMessageContent(`${bondNote}${roundInstruction}${htmlPromptExt}\n`, history),
-                            memberNames: [member.name], userName: groupUserProfile.name,
-                        })
-                        : [{ role: "user", content: buildUserMessageContent(prompt, history) }];
+                    // 這一拍的請求跟角色頁「上下文」統計同一條路（utils/groupChat/requestBuild.ts）
+                    const { messages: roundMessages } = buildGroupTurnMessages(promptEnv(), {
+                        member, header, memberBlock, history, groupMembers, groupPreset, plotDirection, beatIntent: beat.intent,
+                    });
 
                     // 每個人用自己的模型：聊天設定的「對話模型」，沒配就是全域
                     const turnApi = resolveCharacterChatApi(turn.member, apiConfig);
