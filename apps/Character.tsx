@@ -1,4 +1,3 @@
-import { charSubtitle } from '../utils/charIdentity';
 import WorldTimeEditor from '../components/character/WorldTimeEditor';
 import { TIME_AWARENESS_OPTIONS, resolveTimeAwareness, timeAwarenessPatch } from '../utils/timeAwareness';
 import { loadCharacterContextMessages } from '../utils/chatContextRange';
@@ -68,6 +67,8 @@ import { resolveUserProfileForChar, globalPersonaKey } from '../utils/userPerson
 import { isPrimaryLine, lineArgOf, linePatchForChar, lineView } from '../utils/chatLine';
 import LinePersonaPicker from '../components/user/LinePersonaPicker';
 import ContextInsightPanel from '../components/character/ContextInsightPanel';
+import { CharacterTile, NewCharacterTile } from '../components/character/CharacterTile';
+import CardFaceField from '../components/character/CardFaceField';
 
 // ── 神經鏈接 · 列表頁視覺件（淡紫留白風）────────────────────
 // 之前的「星點 + 玻璃飾帶 + 華麗頭像框」看久了眼花、低端機也重繪卡。
@@ -82,45 +83,6 @@ const ToolButton: React.FC<{ label: string; title?: string; onClick: () => void;
         </span>
         <span className="text-[11px] text-violet-400/90 font-medium tracking-wider">{label}</span>
     </button>
-);
-
-const CharacterCard: React.FC<{
-    char: CharacterProfile;
-    /** 當前激活（正在聊）的角色走淡紫高亮 */
-    active?: boolean;
-    onClick: () => void;
-    onDelete: (e: React.MouseEvent) => void;
-}> = ({ char, active, onClick, onDelete }) => (
-    <div
-        data-guide={char.id === 'preset-sully-v2' ? 'sully-card' : undefined}
-        onClick={onClick}
-        className={`relative px-4 py-3.5 rounded-3xl border bg-white transition-colors cursor-pointer group shrink-0 shadow-[0_2px_10px_rgba(140,120,200,0.07)] ${
-            active ? 'border-violet-300' : 'border-slate-100 hover:border-violet-200'
-        }`}
-    >
-        <div className="flex items-center gap-4">
-            <div className="w-14 h-14 shrink-0 rounded-full overflow-hidden border border-violet-100 bg-violet-50">
-                <TokenImg value={char.avatar} className="w-full h-full object-cover" alt={char.name} />
-            </div>
-            <div className="flex-1 min-w-0 pr-6">
-                <h3 className="text-lg font-bold truncate text-slate-800">
-                    {char.name}
-                    {char.benchedAt ? <span className="ml-1.5 align-middle text-[10px] font-bold text-slate-400 bg-slate-100 rounded-full px-1.5 py-0.5">下戲中</span> : null}
-                </h3>
-                <p className="text-xs truncate mt-0.5 text-violet-400/80">
-                    {charSubtitle(char) || '暫無簡介'}
-                </p>
-            </div>
-        </div>
-        <button
-            onClick={onDelete}
-            className="absolute top-1/2 -translate-y-1/2 right-4 w-7 h-7 flex items-center justify-center rounded-full bg-slate-50 border border-slate-100 text-slate-300 hover:text-violet-400 hover:border-violet-200 active:scale-90 transition-colors"
-        >
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
-            </svg>
-        </button>
-    </div>
 );
 
 const Character: React.FC = () => {
@@ -1358,18 +1320,18 @@ ${isInitialGeneration ? `
                                                                {section.world?.sections?.length ? (
                                                                    <div className="px-2 pt-1 text-[11px] font-bold text-violet-400" data-world-section-heading>{part.section?.name || '其他'}<span className="ml-1.5 font-normal text-slate-300">{part.chars.length}</span></div>
                                                                ) : null}
-                                                               {part.chars.map(char => (
-                                                                   <CharacterCard
-                                                                       key={char.id}
-                                                                       char={char}
-                                                                       active={char.id === activeCharacterId}
-                                                                       onClick={() => { setEditingId(char.id); setView('detail'); }}
-                                                                       onDelete={(e) => {
-                                                                           e.stopPropagation();
-                                                                           setDeleteConfirmTarget(char.id);
-                                                                       }}
-                                                                   />
-                                                               ))}
+                                                               <div className="grid grid-cols-2 gap-3">
+                                                                   {part.chars.map(char => (
+                                                                       <CharacterTile
+                                                                           key={char.id}
+                                                                           char={char}
+                                                                           active={char.id === activeCharacterId}
+                                                                           onOpen={() => { setEditingId(char.id); setView('detail'); }}
+                                                                           onChat={() => openChatWith(char.id)}
+                                                                           onDelete={() => setDeleteConfirmTarget(char.id)}
+                                                                       />
+                                                                   ))}
+                                                               </div>
                                                            </React.Fragment>
                                                        ))}
                                                        {section.chars.length === 0 && (
@@ -1393,21 +1355,20 @@ ${isInitialGeneration ? `
                        const pageChars = listChars.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
                        return (
                            <>
-                               {pageChars.map(char => (
-                                   <CharacterCard
-                                       key={char.id}
-                                       char={char}
-                                       active={char.id === activeCharacterId}
-                                       onClick={() => { setEditingId(char.id); setView('detail'); }}
-                                       onDelete={(e) => {
-                                           e.stopPropagation();
-                                           setDeleteConfirmTarget(char.id);
-                                       }}
-                                   />
-                               ))}
-                               <button onClick={handleAddCharacter} className="w-full py-4 rounded-3xl border border-dashed border-violet-300/70 text-violet-400 text-sm bg-white/50 hover:bg-white transition-colors flex items-center justify-center gap-2 shrink-0">
-                                   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>{personaLinesEnabled && topTab === 'supporting' ? '新建配角' : '新建鏈接'}
-                               </button>
+                               {/* 卡面兩欄（plans/character-tiles.md）：圖片鋪滿、名字壓在圖上；新建是最後一張虛線空卡 */}
+                               <div className="grid grid-cols-2 gap-3 shrink-0">
+                                   {pageChars.map(char => (
+                                       <CharacterTile
+                                           key={char.id}
+                                           char={char}
+                                           active={char.id === activeCharacterId}
+                                           onOpen={() => { setEditingId(char.id); setView('detail'); }}
+                                           onChat={() => openChatWith(char.id)}
+                                           onDelete={() => setDeleteConfirmTarget(char.id)}
+                                       />
+                                   ))}
+                                   <NewCharacterTile label={personaLinesEnabled && topTab === 'supporting' ? '新建配角' : '新建鏈接'} onClick={handleAddCharacter} />
+                               </div>
                                {stCardImport}
                                {totalPages > 1 && (
                                    <div className="flex items-center justify-center gap-3 pt-2 shrink-0">
@@ -1513,6 +1474,9 @@ ${isInitialGeneration ? `
                                    />
                                </div>
                            </div>
+
+                           {/* 卡面（plans/character-tiles.md）：列表那張直式卡的圖和取景 */}
+                           <CardFaceField char={formData} onChange={handleChange} addToast={addToast} />
 
                            {/* 別名、身份、簡介（plans/character-identity-fields.md）：以前是名字下面那一格「描述」 */}
                            <IdentityFields

@@ -30,7 +30,11 @@ export const FramedPhoto: React.FC<{
         ro.observe(el);
         return () => ro.disconnect();
     }, []);
-    useEffect(() => { setImg({ w: 0, h: 0 }); }, [url]);
+    // 換圖時歸零；但快取裡的圖可能在這之前就載完了（load 先跑、這裡再歸零就永遠透明），所以先看元素本身
+    useEffect(() => {
+        const el = boxRef.current?.querySelector('img');
+        setImg(el && el.complete && el.naturalWidth > 0 ? { w: el.naturalWidth, h: el.naturalHeight } : { w: 0, h: 0 });
+    }, [url]);
 
     const layout = layoutPhoto(frame, box, img);
     const local = (e: { clientX: number; clientY: number }) => {
