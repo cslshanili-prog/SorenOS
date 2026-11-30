@@ -1,0 +1,193 @@
+/**
+ * 電話組請求（CallApp 送出去的那一串，和角色頁「上下文」統計共用，plans/context-insight.md）。
+ *
+ * 跟聊天、見面同一條歷史管線（ChatPrompts.buildMessageHistory）：[聊天] [通話] [約會] 三種來源按時間
+ * 順序注入；現場這句帶 [通話] 標。系統段照 buildCallPromptParts，選了自訂預設照預設組；羈絆的關係底線貼最後。
+ * 視訊那幾段（動作白名單、攝像頭情緒、快照）是畫面上現抓的，由 CallApp 先備好傳進來。
+ */
+import type { CharacterProfile, UserProfile } from '../types';
+import { DB } from './db';
+import { ChatPrompts } from './chatPrompts';
+import { ContextBuilder, type CoreContextSections } from './context';
+import { loadCharacterContextMessages } from './chatContextRange';
+import { injectMemoryPalace } from './memoryPalace/pipeline';
+import { prepareInspectRecall } from './memoryPalace/inspectRecall';
+import { buildCallPromptParts, type CallMode, type CallPromptSegments } from './callPrompt';
+import { assembleCallPreset, buildCallPresetSlots, loadCallPresetDoc } from './callPresetSession';
+import { resolveCharTimeZone } from './timezone';
+import { buildThinkingChainPrompt } from './thinkingChainPrompt';
+import { buildTriggeredLinesPrompt } from './fixedLines';
+import { injectWorldbookDepthEntries, resolveWorldbookDepthEntries } from './worldbook';
+import { withGlobalWorldbooks } from './globalWorldbooks';
+import { bondForChar } from './bond/registry';
+import { bondFinalLock } from './bond/prompt';
+import { attachSnapshotToLatestUserMessage, USER_CAMERA_SNAPSHOT_SYSTEM_NOTE } from './userCameraSnapshot';
+import type { callLanguagePlan } from './chatLanguage';
+
+type CallMessage = { role: string; content: any };
+
+export interface CallRequestInput {
+    char: CharacterProfile | null;
+    userProfile: UserProfile;
+    /** 你這一輪說的話 */
+    input: string;
+    /** 重說時跳過的那則（已經在庫裡） */
+    skipDbId?: number;
+    /** 摸頭像這類動作的現場描述（buildPendingAvatarTouchContext），沒有就空字串 */
+    touchContext?: string;
+    voiceLang?: string;
+    callMode: CallMode;
+    languagePlan?: ReturnType<typeof callLanguagePlan>;
+    /** 視訊才有：模型動作提示、攝像頭情緒、這一輪的快照（data URL） */
+    avatarPerformancePrompt?: string;
+    userCameraEmotionContext?: string;
+    userCameraSnapshot?: string;
+    /** 只看不送：不做記憶宮殿召回（門牌照讀），另外交出各段原文。char 會被改寫，給副本 */
+    inspect?: boolean;
+}
+
+export interface CallRequestInspection {
+    core: CoreContextSections;
+    segments: CallPromptSegments;
+    thinkingPrompt: string;
+    fixedLineNote: string;
+    video: string;
+    bondLock: string;
+    /** 歷史＋本輪（還沒插深度條目） */
+    history: CallMessage[];
+    presetActive: boolean;
+}
+
+export interface CallRequest {
+    /** 第一次送出去的那串（有快照就帶快照） */
+    requestMessages: CallMessage[];
+    /** 模型不收圖時退回的純文字那串 */
+    textOnlyMessages: CallMessage[];
+    systemPrompt: string;
+    baseSystemPrompt: string;
+    /** 照預設或內建，把系統段和對話接起來（羈絆底線貼最後） */
+    compose: (nextMessages: CallMessage[], nextSystemPrompt: string) => CallMessage[];
+    inspection?: CallRequestInspection;
+}
+
+/** 歷史：跟聊天、見面同一條管線；現場這句帶 [通話] 標與時間空檔提示 */
+export async function buildCallHistoryMessages(
+    char: CharacterProfile | null,
+    userProfile: UserProfile,
+    input: string,
+    skipDbId?: number,
+    touchContext = '',
+): Promise<CallMessage[]> {
+    if (!char?.id) return [{ role: 'user', content: input }];
+    const [allMsgs, emojis] = await Promise.all([
+        loadCharacterContextMessages(char),
+        DB.getEmojis().catch(() => []),
+    ]);
+    const filtered = allMsgs.filter(m => !(skipDbId && m.id === skipDbId));
+    const { apiMessages } = ChatPrompts.buildMessageHistory(
+        filtered, Math.max(1, filtered.length), char, userProfile || ({} as any), emojis,
+    );
+    const lastMsg = filtered[filtered.length - 1];
+    const timeGapHint = ChatPrompts.getTimeGapHint(lastMsg, Date.now());
+    // 現場這句也帶上與歷史一致的 [通話] 標——裸著的輸入容易被模型接到
+    // 最近的 [聊天] 線程上，通話裡剛說的反而被忘掉。
+    const inputWithTouch = touchContext
+        ? `${touchContext}\n\n[用戶本輪說的話]\n${input}`
+        : input;
+    const taggedInput = `[${new Date().toLocaleString('zh-CN')}] [通話] ${inputWithTouch}`;
+    const finalInput = timeGapHint ? `${taggedInput}\n\n${timeGapHint}` : taggedInput;
+    return [...apiMessages, { role: 'user', content: finalInput }];
+}
+
+export async function buildCallRequest(req: CallRequestInput): Promise<CallRequest> {
+    const { char, userProfile, input, callMode } = req;
+    const userName = userProfile?.name?.trim() || '用戶';
+    if (char) {
+        if (req.inspect) await prepareInspectRecall(char, userProfile?.name);
+        else await injectMemoryPalace(char, await loadCharacterContextMessages(char));
+    }
+    // 歷史先建好：世界書關鍵詞要掃它，「聊天記錄指定深度」的條目也要插進它
+    const messages = await buildCallHistoryMessages(char, userProfile, input, req.skipDbId, req.touchContext || '');
+    // conversational：通話是實時對話，時間塊補那句語境框定（見 buildTimeAwarenessBlock）。
+    // 角色塊連各段一起拿：選了自訂預設（plans/preset-library.md 第 3a 批）時要分別放進 ST 佔位
+    const core = char
+        ? ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, {
+            conversational: true,
+            worldbookMessages: messages,
+        })
+        : null;
+    const callParts = char
+        ? buildCallPromptParts(userName, char.name, core!.text, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan)
+        : buildCallPromptParts(userName, undefined, undefined, req.voiceLang || undefined, callMode);
+    const callPreset = char ? await loadCallPresetDoc(char, userProfile) : null;
+    const thinkingPrompt = char?.showThinkingChain
+        ? [
+            buildThinkingChainPrompt(char.name, userName),
+            char.thinkingChainCustomPrompt?.trim()
+                ? `【用戶追加的 THINKING 要求】\n${char.thinkingChainCustomPrompt.trim()}`
+                : '',
+        ].filter(Boolean).join('\n\n')
+        : '';
+    // 固定台詞：對方這句踩中了就這一輪原樣說出（見 utils/fixedLines.ts）
+    const fixedLineNote = char ? buildTriggeredLinesPrompt(char, input, userName) : '';
+    const avatarPerformancePrompt = req.avatarPerformancePrompt || '';
+    const userCameraEmotionContext = req.userCameraEmotionContext || '';
+    const userCameraSnapshot = req.userCameraSnapshot || '';
+    const baseSystemPrompt = [
+        callParts.text,
+        avatarPerformancePrompt,
+        userCameraEmotionContext,
+        thinkingPrompt,
+        fixedLineNote,
+    ].filter(Boolean).join('\n\n');
+    const systemPrompt = [baseSystemPrompt, userCameraSnapshot ? USER_CAMERA_SNAPSHOT_SYSTEM_NOTE : '']
+        .filter(Boolean)
+        .join('\n\n');
+    // 深度條目在貼完快照之後再插：快照要貼在用戶本輪的話上，
+    // 不能讓插進來的 user 角色條目頂掉「最後一條 user 消息」的位置
+    const depthEntries = char
+        ? resolveWorldbookDepthEntries(withGlobalWorldbooks(char.mountedWorldbooks), messages, char.name, userName)
+        : [];
+    const textOnlyMessages = injectWorldbookDepthEntries(messages, depthEntries);
+    const requestMessages = userCameraSnapshot
+        ? injectWorldbookDepthEntries(attachSnapshotToLatestUserMessage(messages, userCameraSnapshot), depthEntries)
+        : textOnlyMessages;
+    // 選了自訂預設：照預設組（快照那一輪多帶快照說明）；沒選照舊「一則 system＋通話記錄」
+    // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
+    const bondLock = char ? bondFinalLock(bondForChar(char), userName) : '';
+    const composeInner = (nextMessages: CallMessage[], nextSystemPrompt: string): CallMessage[] => {
+        if (!callPreset || !core || !char) return [{ role: 'system', content: nextSystemPrompt }, ...nextMessages];
+        const withSnapshot = nextSystemPrompt !== baseSystemPrompt;
+        const slots = buildCallPresetSlots({
+            core: core.sections,
+            segments: callParts.segments,
+            video: [avatarPerformancePrompt, userCameraEmotionContext, withSnapshot ? USER_CAMERA_SNAPSHOT_SYSTEM_NOTE : ''].filter(Boolean).join('\n\n'),
+            modes: thinkingPrompt,
+            fixedLine: fixedLineNote,
+        });
+        return assembleCallPreset({ doc: callPreset, slots, history: nextMessages, char, userName });
+    };
+    const compose = (nextMessages: CallMessage[], nextSystemPrompt: string): CallMessage[] => {
+        const list = composeInner(nextMessages, nextSystemPrompt);
+        return bondLock ? [...list, { role: 'system', content: bondLock }] : list;
+    };
+    return {
+        requestMessages,
+        textOnlyMessages,
+        systemPrompt,
+        baseSystemPrompt,
+        compose,
+        ...(req.inspect && core ? {
+            inspection: {
+                core: core.sections,
+                segments: callParts.segments,
+                thinkingPrompt,
+                fixedLineNote,
+                video: [avatarPerformancePrompt, userCameraEmotionContext].filter(Boolean).join('\n\n'),
+                bondLock,
+                history: messages,
+                presetActive: !!callPreset,
+            },
+        } : {}),
+    };
+}

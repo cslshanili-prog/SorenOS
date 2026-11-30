@@ -1976,6 +1976,7 @@ ${isInitialGeneration ? `
 
                    {detailTab === 'context' && insightChar && (
                        <ContextInsightPanel char={insightChar} userProfile={insightUser || userProfile} apiConfig={apiConfig} groups={chatGroups}
+                           profileBase={userProfileBase} characters={characters} personaLinesEnabled={personaLinesEnabled}
                            onJump={to => {
                                if (to === 'identity' || to === 'memory' || to === 'impression' || to === 'plates') { setDetailTab(to); return; }
                                const backHere = () => { characterLaunch.request({ charId: insightChar.id, detailTab: 'context' }); openApp(AppID.Character); };

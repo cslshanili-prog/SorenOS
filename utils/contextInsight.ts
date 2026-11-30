@@ -12,10 +12,10 @@ import type { ChatPromptSegments, ChatSegmentKey } from './chatPrompts';
 import type { Message, MountedWorldbook } from '../types';
 import { expandWorldbookMacros, isWorldbookEntryActive, type WorldbookScanMessage } from './worldbook';
 
-export type InsightScene = 'chat' | 'schedule';
+export type InsightScene = 'chat' | 'schedule' | 'date' | 'call' | 'group';
 
 /** 大類：統計頁一類一行，點開看裡面 */
-export type InsightGroupKey = 'character' | 'worldbook' | 'you' | 'memory' | 'life' | 'history' | 'live' | 'rules' | 'task' | 'other';
+export type InsightGroupKey = 'character' | 'worldbook' | 'you' | 'memory' | 'life' | 'history' | 'live' | 'rules' | 'task' | 'members' | 'other';
 
 export const INSIGHT_GROUP_LABELS: Record<InsightGroupKey, string> = {
     character: '角色設定',
@@ -27,6 +27,7 @@ export const INSIGHT_GROUP_LABELS: Record<InsightGroupKey, string> = {
     live: '實時狀態',
     rules: '聊天規則與功能',
     task: '這件事的說明',
+    members: '其他成員的檔案',
     other: '其他',
 };
 
@@ -39,7 +40,17 @@ export const INSIGHT_GROUP_NOTES: Partial<Record<InsightGroupKey, string>> = {
     history: '讀到的那段聊天原文（照記憶水位線或你設的條數），格式化成送出去的樣子。',
     live: '時間、心情、日程、天氣這些每一輪都會變的。天氣、新聞、Notion 日記要連網，這裡沒算。',
     rules: 'Soren 自己的聊天規則、格式、表情、動作、語音、聊天語言等模式，以及文風收尾。這些跟你的資料無關，字數大致固定。',
-    task: '排日程的說明與這天的約定、待辦、旅行、行程提示詞。',
+    task: '這件事自己的說明與輸出格式。',
+    members: '導演模式一次寫整輪，群裡每位成員的角色檔案都在同一則裡；各自發言模式只帶它自己的。',
+};
+
+/** 「這件事的說明」照場景講 */
+export const INSIGHT_TASK_NOTES: Record<InsightScene, string> = {
+    chat: '私聊沒有另外的任務段。',
+    schedule: '排日程的說明與這天的約定、待辦、旅行、行程提示詞。',
+    date: '見面的寫法（文風、視角、場景規則）、這場故事的劇情大綱、這一輪的註記與固定台詞。',
+    call: '電話的場景、說話方式、語音演出標記、歷史來源標記與底線、這一輪的固定台詞。',
+    group: '群聊模擬器的設定（群名、時間、公告、話題）、輸出格式與這一輪的導演指令。',
 };
 
 export interface InsightPart {
@@ -189,7 +200,7 @@ const SEGMENT_LABELS: Partial<Record<ChatSegmentKey, [InsightGroupKey, string]>>
     anchor: ['rules', '文風 · 回到你自己'],
 };
 
-interface RawPart { group: InsightGroupKey; key: string; label: string; text: string; chars?: number }
+export interface RawPart { group: InsightGroupKey; key: string; label: string; text: string; chars?: number }
 
 const coreParts = (core: CoreContextSections): RawPart[] =>
     (Object.keys(CORE_LABELS) as Array<keyof CoreContextSections>).map(key => ({ group: CORE_LABELS[key][0], key: `core.${key}`, label: CORE_LABELS[key][1], text: core[key] || '' }));
@@ -234,6 +245,8 @@ export interface HistoryInsight {
     hwm: number;
     userStartMessageId?: number;
     sources: HistorySource[];
+    /** 不照私聊範圍讀的（群聊）：怎麼讀的，給人看 */
+    note?: string;
 }
 
 export interface ContextInsight {
@@ -312,6 +325,55 @@ export function summarizeScheduleInsight(args: {
     };
 }
 
+/** 送出去的整串拼成一份（拿來比對哪些段真的放進去了：自訂預設可能沒放某些佔位） */
+const joinedText = (messages: Array<{ content: unknown }>): string =>
+    messages.map(m => typeof m.content === 'string' ? m.content
+        : Array.isArray(m.content) ? m.content.filter((p: any) => p?.type === 'text').map((p: any) => String(p.text || '')).join('\n') : '').join('\n');
+
+/**
+ * 見面、電話、群聊共用：核心上下文各段、場景自己的段，只算真的出現在送出去那串裡的
+ * （預設沒放的佔位不算）；聊天記錄＝送出去的歷史扣掉插在裡面的世界書深度條目；對不上的放「其他」。
+ */
+export function summarizeSceneInsight(args: {
+    scene: InsightScene;
+    fullMessages: Array<{ content: unknown }>;
+    core?: CoreContextSections;
+    /** 核心上下文以外的段；有原文的才比對在不在 */
+    parts: RawPart[];
+    /** 送出去的聊天記錄（含插在對話裡的世界書深度條目）；沒有就給 historyChars */
+    historyMessages?: Array<{ content: unknown }>;
+    historyChars?: number;
+    worldbook: WorldbookRow[];
+    history: Omit<HistoryInsight, 'chars' | 'sources'>;
+    rawHistory: Pick<Message, 'content' | 'metadata'>[];
+    presetActive?: boolean;
+    /** 深度條目算不算（群聊不插深度條目） */
+    depth?: boolean;
+    /** 聊天記錄的來源另外給（群聊：全是群裡的） */
+    sources?: HistorySource[];
+}): ContextInsight {
+    const total = args.fullMessages.reduce((n, m) => n + contentChars(m.content), 0);
+    const joined = joinedText(args.fullMessages);
+    const present = (p: RawPart) => p.chars !== undefined || (!!p.text && joined.includes(p.text));
+    const depthChars = args.depth === false ? 0 : args.worldbook.filter(r => r.counted && r.position === 4).reduce((n, r) => n + r.chars, 0);
+    const rawHistoryChars = args.historyMessages ? args.historyMessages.reduce((n, m) => n + contentChars(m.content), 0) : (args.historyChars || 0);
+    const historyChars = Math.max(0, rawHistoryChars - depthChars);
+    const raw: RawPart[] = [
+        ...(args.core ? coreParts(args.core) : []),
+        ...args.parts,
+    ].filter(present);
+    if (depthChars) raw.push({ group: 'worldbook', key: 'worldbook.depth', label: '世界書 · 插在對話裡（指定深度）', text: '', chars: depthChars });
+    raw.push({ group: 'history', key: 'history', label: '聊天記錄', text: '', chars: historyChars });
+    return {
+        scene: args.scene,
+        total,
+        groups: groupParts(raw, total),
+        worldbook: args.worldbook,
+        history: { ...args.history, chars: historyChars, sources: args.sources ?? historySources(args.rawHistory, historyChars) },
+        presetActive: args.presetActive,
+    };
+}
+
 // ── Token：從真的請求記錄反推 ──────────────────────────────────
 
 export interface LoggedCall {
@@ -355,10 +417,23 @@ export function roughTokens(text: string): number {
     return Math.ceil(latin / 4 + other);
 }
 
-/** 這個角色最近一次真的送出去的那筆（私聊回覆／生成日程） */
-export function lastRealCall(calls: LoggedCall[], charId: string, scene: InsightScene): LoggedCall | null {
-    const match = (p?: string) => scene === 'chat' ? p === '聊天回覆' : !!p && /日程/.test(p);
+/** 這個角色最近一次真的送出去的那筆（私聊回覆、生成日程、見面、電話；群聊照群名：導演那筆不分角色、各自發言要是它那一拍） */
+export function lastRealCall(calls: LoggedCall[], charId: string, scene: InsightScene, opts: { groupName?: string } = {}): LoggedCall | null {
+    const match = (c: LoggedCall) => {
+        const p = c.purpose;
+        if (!p) return false;
+        if (scene === 'group') {
+            if (!opts.groupName) return false;
+            if (p === `群聊導演 · ${opts.groupName}`) return true;
+            return p === `群聊發言 · ${opts.groupName}` && c.charId === charId;
+        }
+        if (c.charId !== charId) return false;
+        return scene === 'chat' ? p === '聊天回覆'
+            : scene === 'schedule' ? /日程/.test(p)
+            : scene === 'date' ? p === '見面回覆'
+            : /通話/.test(p);
+    };
     return calls
-        .filter(c => c.charId === charId && match(c.purpose) && c.promptBreakdown?.length)
+        .filter(c => match(c) && c.promptBreakdown?.length)
         .sort((a, b) => b.timestamp - a.timestamp)[0] || null;
 }

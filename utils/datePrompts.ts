@@ -31,6 +31,8 @@ import { buildBlockedMeetingNote } from './chatBlock';
 import { ContextBuilder } from './context';
 import { ChatPrompts } from './chatPrompts';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
+import { prepareInspectRecall } from './memoryPalace/inspectRecall';
+import type { CoreContextSections } from './context';
 import { resolveCharTimeZone, nowInTimeZone } from './timezone';
 import { getVoicePromptOverride } from './ttsProvider';
 import { selectCharacterContextMessages } from './chatContextRange';
@@ -357,6 +359,19 @@ export const buildDateTurnTimeLine = (char: CharacterProfile, clock: DateClock |
  * reroll 的差異只體現在末尾 user 消息的 System Note 裡，不在這裡分叉。
  * 風格 / 人稱 / 自定義補充按 char.dateStyleConfig 動態拼裝。
  */
+/** 只看不送時交出的各段（plans/context-insight.md）；prose 裡含 scenario 和 recap */
+export interface DateSessionInspection {
+    core: CoreContextSections;
+    prose: string;
+    sar: string;
+    /** 本輪那則（你的話＋每輪註記＋固定台詞） */
+    turn: string;
+    scenario: string;
+    recap: string;
+    history: ApiMessage[];
+    scan: WorldbookScanMessage[];
+}
+
 const buildMeetingProseBlock = (char: CharacterProfile, userName: string, recap = '', rawClock: DateClock | null = null): string => {
     const dateTimeOn = isDateTimeAwarenessOn(char, rawClock);
     const clock = storyClock(rawClock);
@@ -582,7 +597,9 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         recap?: string;
         /** 故事時鐘（utils/dateStoryTime.ts）；真實＋流動是 null */
         clock?: DateClock | null;
-    }): Promise<{ messages: ApiMessage[] }> => {
+        /** 只看不送（角色頁「上下文」統計）：不做記憶宮殿召回，另外交出各段原文。char 會被改寫，給副本 */
+        inspect?: boolean;
+    }): Promise<{ messages: ApiMessage[]; inspection?: DateSessionInspection }> => {
         const { char, userProfile, allMsgs, emojis, userText, variant } = input;
 
         const rawClock = input.clock ?? null;
@@ -599,16 +616,18 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         // 世界書關鍵詞掃描：歷史 + 本輪輸入原文（不帶下面的 System Note，免得格式指令裡的字眼誤觸發）
         const worldbookScan: WorldbookScanMessage[] = [...historyMsgs, { role: 'user', content: userText }];
 
-        // 向量召回掛到 char.memoryPalaceInjection，buildCoreContext 會讀取
-        await injectMemoryPalace(char, allMsgs, undefined, userProfile?.name);
+        // 向量召回掛到 char.memoryPalaceInjection，buildCoreContext 會讀取（只看不送時不召回、門牌照讀）
+        if (input.inspect) await prepareInspectRecall(char, userProfile?.name);
+        else await injectMemoryPalace(char, allMsgs, undefined, userProfile?.name);
         // 故事時鐘不是現實的話，核心上下文那段現實時間不帶，改由下面散文塊的 Time 那行說
-        const systemPrompt = ContextBuilder.buildCoreContext(char, userProfile, true, undefined, undefined, {
+        const core = ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, {
             skipTimeAwareness: !isDateTimeAwarenessOn(char, rawClock) || !!clock,
             conversational: true,
             worldbookMessages: worldbookScan,
-        })
-            + buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock)
-            + ContextBuilder.buildSARModuleContext(char, userProfile, 'date');
+        });
+        const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock);
+        const sar = ContextBuilder.buildSARModuleContext(char, userProfile, 'date');
+        const systemPrompt = core.text + prose + sar;
 
         // 每輪輪換的聚焦線索：把注意力推向不同的具體方向，相鄰回覆天然有差異
         const note = buildDateTurnNote(variant, !!char.dateVoiceEnabled, isDigDeeperOn(char.dateStyleConfig) ? pickFocusHint() : '', buildDateTurnTimeLine(char, rawClock));
@@ -616,16 +635,24 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         // 固定台詞：對方這句踩中了就這一輪原樣說出，跟每輪的註記放在一起、緊貼開口（見 utils/fixedLines.ts）
         // 只拿說出口的部分去比對：旁白裡寫到的字不算「對方說了」
         const fixedLineNote = buildTriggeredLinesPrompt(char, spokenPartOfDateInput(userText), userProfile?.name || '用戶');
+        const turnMsg = `${formatDateUserInput(userText)}\n\n${note}${fixedLineNote ? `\n${fixedLineNote}` : ''}`;
         return {
             messages: [
                 { role: 'system', content: systemPrompt },
                 ...withWorldbookDepthEntries(
-                    [...historyMsgs, { role: 'user', content: `${formatDateUserInput(userText)}\n\n${note}${fixedLineNote ? `\n${fixedLineNote}` : ''}` }],
+                    [...historyMsgs, { role: 'user', content: turnMsg }],
                     char,
                     userProfile?.name || '',
                     worldbookScan,
                 ),
             ],
+            ...(input.inspect ? {
+                inspection: {
+                    core: core.sections, prose, sar, turn: turnMsg,
+                    scenario: buildScenarioBlock(char, userProfile?.name || ''), recap: input.recap || '',
+                    history: historyMsgs, scan: worldbookScan,
+                },
+            } : {}),
         };
     },
 };
