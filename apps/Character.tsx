@@ -34,6 +34,7 @@ import CharacterSpriteManager, { CharacterSpritePanel } from '../components/char
 import TokenImg from '../components/os/TokenImg';
 import { resolveBlobRefsDeep, migrateDataUrlToRef } from '../utils/blobRef';
 import { characterLaunch } from '../utils/characterLaunch';
+import { appReturn, memoryPalaceLaunch } from '../utils/appLaunch';
 import { safeFetchJson, extractContent } from '../utils/safeApi';
 import VoiceProfileFields from '../components/voice/VoiceProfileFields';
 import { CharRelationsField, PrimaryPersonaField } from '../components/character/CastLineFields';
@@ -66,6 +67,7 @@ import {
 import { resolveUserProfileForChar, globalPersonaKey } from '../utils/userPersona';
 import { isPrimaryLine, lineArgOf, linePatchForChar, lineView } from '../utils/chatLine';
 import LinePersonaPicker from '../components/user/LinePersonaPicker';
+import ContextInsightPanel from '../components/character/ContextInsightPanel';
 
 // ── 神經鏈接 · 列表頁視覺件（淡紫留白風）────────────────────
 // 之前的「星點 + 玻璃飾帶 + 華麗頭像框」看久了眼花、低端機也重繪卡。
@@ -155,7 +157,7 @@ const Character: React.FC = () => {
           return next;
       });
   };
-  const [detailTab, setDetailTab] = useState<'identity' | 'memory' | 'impression' | 'plates' | 'chibi'>(() => launchIntent?.openChibiStudio ? 'chibi' : launchIntent?.detailTab || 'identity');
+  const [detailTab, setDetailTab] = useState<'identity' | 'memory' | 'impression' | 'plates' | 'chibi' | 'context'>(() => launchIntent?.openChibiStudio ? 'chibi' : launchIntent?.detailTab || 'identity');
   // QQ捏人工坊（手辦櫃）全屏覆蓋層
   const [showChibiStudio, setShowChibiStudio] = useState(() => !!launchIntent?.openChibiStudio);
   const [showSpriteManager, setShowSpriteManager] = useState(false);
@@ -170,6 +172,13 @@ const Character: React.FC = () => {
   const editView = useMemo(() => (formData && editLine ? lineView(formData, editLine) : formData), [formData, editLine]);
   const userProfile = useMemo(() => (editView ? resolveUserProfileForChar(userProfileBase, editView) : globalUserProfile), [editView, userProfileBase, globalUserProfile]);
   const memoryCharacter = characters.find(character => character.id === formData?.id) || formData;
+  // 上下文分頁：照存好的角色、這條線算（plans/context-insight.md）
+  const { groups: chatGroups } = useOS();
+  const insightChar = useMemo(() => {
+      const saved = characters.find(character => character.id === formData?.id);
+      return saved && editLine ? lineView(saved, editLine) : saved || null;
+  }, [characters, formData?.id, editLine]);
+  const insightUser = useMemo(() => (insightChar ? resolveUserProfileForChar(userProfileBase, insightChar) : null), [insightChar, userProfileBase]);
   const linkedMemoryEnabled = !!memoryCharacter?.memoryPalaceEnabled;
   const archiveMemories = useLinkedArchives(formData?.id, formData?.memories, linkedMemoryEnabled);
   const { memoryPalaceConfig, remoteVectorConfig } = useOS();
@@ -1439,18 +1448,19 @@ ${isInitialGeneration ? `
                            />
                        )}
                    </div>
-                   <div className="flex gap-6 text-sm font-medium text-slate-400 pl-1">
+                   <div className="flex gap-6 text-sm font-medium text-slate-400 pl-1 overflow-x-auto no-scrollbar whitespace-nowrap">
                        <button onClick={() => { setDetailTab('identity'); trackEvent('切换角色详情标签页', { tab: 'identity' }); }} className={`pb-2 transition-colors relative ${detailTab === 'identity' ? 'text-slate-800' : ''}`}>設定{detailTab === 'identity' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('memory'); trackEvent('切换角色详情标签页', { tab: 'memory' }); }} className={`pb-2 transition-colors relative ${detailTab === 'memory' ? 'text-slate-800' : ''}`}>記憶 ({(formData.memories || []).length}){detailTab === 'memory' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('impression'); trackEvent('切换角色详情标签页', { tab: 'impression' }); }} className={`pb-2 transition-colors relative ${detailTab === 'impression' ? 'text-slate-800' : ''}`}>印象{detailTab === 'impression' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('plates'); trackEvent('切换角色详情标签页', { tab: 'plates' }); }} className={`pb-2 transition-colors relative ${detailTab === 'plates' ? 'text-slate-800' : ''}`}>門牌{detailTab === 'plates' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('chibi'); trackEvent('切换角色详情标签页', { tab: 'chibi' }); }} className={`pb-2 transition-colors relative ${detailTab === 'chibi' ? 'text-slate-800' : ''}`}>形象{detailTab === 'chibi' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
+                       <button onClick={() => { setDetailTab('context'); trackEvent('切换角色详情标签页', { tab: 'context' }); }} className={`pb-2 transition-colors relative shrink-0 ${detailTab === 'context' ? 'text-slate-800' : ''}`}>上下文{detailTab === 'context' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                    </div>
                  </div>
                </div>
                <div className="flex-1 overflow-y-auto p-5 no-scrollbar pb-10">
                    {/* 關係線：印象、記憶照「現在的我」那條線，這裡就地換線看 */}
-                   {(detailTab === 'memory' || detailTab === 'impression') && (
+                   {(detailTab === 'memory' || detailTab === 'impression' || detailTab === 'context') && (
                        <div className="relative z-30 mb-4">
                            <LinePersonaPicker char={formData} label="這條線" align="left" />
                        </div>
@@ -1962,6 +1972,18 @@ ${isInitialGeneration ? `
 
                    {detailTab === 'plates' && formData.id && (
                        <RoomPlatePanel charId={formData.id} userName={userProfile.name} />
+                   )}
+
+                   {detailTab === 'context' && insightChar && (
+                       <ContextInsightPanel char={insightChar} userProfile={insightUser || userProfile} apiConfig={apiConfig} groups={chatGroups}
+                           onJump={to => {
+                               if (to === 'identity' || to === 'memory' || to === 'impression' || to === 'plates') { setDetailTab(to); return; }
+                               const backHere = () => { characterLaunch.request({ charId: insightChar.id, detailTab: 'context' }); openApp(AppID.Character); };
+                               if (to === 'worldbook') { appReturn.set(AppID.Worldbook, backHere); openApp(AppID.Worldbook); return; }
+                               memoryPalaceLaunch.request({ charId: insightChar.id });
+                               appReturn.set(AppID.MemoryPalace, backHere);
+                               openApp(AppID.MemoryPalace);
+                           }} />
                    )}
                </div>
            </div>
