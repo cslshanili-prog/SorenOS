@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CharacterProfile } from '../types';
-import { buildCastCharacters, buildCastGenPrompt, castAvatarPrompt, parseCastDrafts } from './castGenerate';
+import { buildCastCharacters, buildCastGenPrompt, castAvatarPrompt, castPersonaText, parseCastDrafts } from './castGenerate';
 
 const lead = {
     id: 'c1', name: '阿澈', description: '豪門長子', systemPrompt: '你是阿澈，家族企業的繼承人。', worldview: '現代都市',
@@ -31,13 +31,34 @@ describe('提示詞', () => {
 describe('解析（兩層容錯）', () => {
     it('整段陣列', () => {
         const raw = '```json\n[{"name":"林小姐","brief":"聯姻對象","persona":"你是林小姐","appearance":"長髮","relations":[{"target":"阿澈","relation":"家裡安排的聯姻對象"}]}]\n```';
-        expect(parseCastDrafts(raw)).toEqual([{ name: '林小姐', brief: '聯姻對象', aliases: [], roleTitle: '', persona: '你是林小姐', appearance: '長髮', relations: [{ target: '阿澈', relation: '家裡安排的聯姻對象' }] }]);
+        expect(parseCastDrafts(raw)).toEqual([{ name: '林小姐', brief: '聯姻對象', aliases: [], roleTitle: '', tags: '', gender: '', nationality: '', birthday: '', persona: '你是林小姐', appearance: '長髮', relations: [{ target: '阿澈', relation: '家裡安排的聯姻對象' }] }]);
     });
     it('別名和身份：照收，跟名字一樣或重複的別名丟掉', () => {
         const raw = '[{"name":"林小姐","aliases":["Lin","林小姐","lin","林知夏"],"roleTitle":"林氏集團千金","brief":"聯姻對象"}]';
         const [draft] = parseCastDrafts(raw);
         expect(draft.aliases).toEqual(['Lin', '林知夏']);
         expect(draft.roleTitle).toBe('林氏集團千金');
+    });
+    it('模板欄位：nickname／tag／identity／bio、性別國籍生日；persona 裡混進開頭四行就拿掉', () => {
+        const raw = JSON.stringify([{
+            name: '林知夏', gender: '女', nationality: '台灣', birthday: '3-7',
+            nickname: '夏夏、Summer', tag: ['毒舌', '護短'], identity: '林氏集團千金', bio: '家裡安排給阿澈的聯姻對象',
+            persona: 'nickname: 夏夏\nbio: 重複的\n【個性與說話方式】\n嘴硬心軟。\n\n【語氣示例】\n「你很閒？」',
+        }]);
+        const [d] = parseCastDrafts(raw);
+        expect(d).toMatchObject({ aliases: ['夏夏', 'Summer'], tags: '毒舌、護短', roleTitle: '林氏集團千金', brief: '家裡安排給阿澈的聯姻對象', gender: '女', nationality: '台灣', birthday: '03-07' });
+        expect(d.persona).toBe('【個性與說話方式】\n嘴硬心軟。\n\n【語氣示例】\n「你很閒？」');
+        expect(parseCastDrafts('[{"name":"A","birthday":"不知道"}]')[0].birthday).toBe('');
+        expect(parseCastDrafts('[{"name":"A","birthday":"1998年3月7日"}]')[0].birthday).toBe('1998-03-07');
+    });
+    it('人設全文：開頭四行照欄位拼、沒填的不寫，再接段落', () => {
+        expect(castPersonaText({ aliases: ['夏夏', 'Summer'], tags: '毒舌、護短', roleTitle: '千金', brief: '', persona: '【劇情作用】\n攪局。' }))
+            .toBe('nickname: 夏夏、Summer\ntag: 毒舌、護短\nidentity: 千金\n\n【劇情作用】\n攪局。');
+        expect(castPersonaText({ aliases: [], tags: '', roleTitle: '', brief: '', persona: '只有段落' })).toBe('只有段落');
+    });
+    it('提示詞照模板教段落', () => {
+        const p = buildCastGenPrompt({ lead, worldChars: [], count: 1, userName: '小星' });
+        for (const h of ['【隱而不宣的秘密】', '【資訊邊界】', '【個性與說話方式】', '【外型介紹】', '【劇情作用】', '【語氣示例】', '"nickname"', '"tag"', '"identity"', '"bio"', '"birthday"']) expect(p).toContain(h);
     });
     it('包在 characters 裡也認', () => {
         expect(parseCastDrafts('{"characters":[{"name":"A"}]}').map(d => d.name)).toEqual(['A']);
@@ -53,8 +74,8 @@ describe('解析（兩層容錯）', () => {
 
 describe('草稿轉配角', () => {
     const drafts = [
-        { name: '林小姐', brief: '聯姻對象', aliases: ['Lin'], roleTitle: '林氏千金', persona: '你是林小姐', appearance: '', relations: [{ target: '阿澈', relation: '聯姻對象' }, { target: '阿琪', relation: '閨蜜' }, { target: '小星', relation: '情敵' }, { target: '不存在', relation: 'x' }] },
-        { name: '阿琪', brief: '閨蜜', aliases: [], roleTitle: '', persona: '你是阿琪', appearance: '', relations: [{ target: '林小姐', relation: '閨蜜' }] },
+        { name: '林小姐', brief: '聯姻對象', aliases: ['Lin'], roleTitle: '林氏千金', tags: '', gender: '女', nationality: '台灣', birthday: '2-30', persona: '你是林小姐', appearance: '', relations: [{ target: '阿澈', relation: '聯姻對象' }, { target: '阿琪', relation: '閨蜜' }, { target: '小星', relation: '情敵' }, { target: '不存在', relation: 'x' }] },
+        { name: '阿琪', brief: '閨蜜', aliases: [], roleTitle: '', tags: '', gender: '', nationality: '', birthday: '', persona: '你是阿琪', appearance: '', relations: [{ target: '林小姐', relation: '閨蜜' }] },
     ];
     const run = (includeUser: boolean) => buildCastCharacters({
         drafts, lead, existing: [lead], userName: '小星', includeUser, defaultAvatar: n => `av:${n}`, now: 1000,
@@ -62,7 +83,9 @@ describe('草稿轉配角', () => {
 
     it('所在世界、認識的你跟主角；配角、主動消息不開', () => {
         const { chars } = run(false);
-        expect(chars[0]).toMatchObject({ name: '林小姐', castRole: 'supporting', groupId: 'w1', primaryPersonaKey: 'pA', knownPersonaKeys: ['pA'], avatar: 'av:林小姐', systemPrompt: '你是林小姐', description: '聯姻對象' });
+        expect(chars[0]).toMatchObject({ name: '林小姐', castRole: 'supporting', groupId: 'w1', primaryPersonaKey: 'pA', knownPersonaKeys: ['pA'], avatar: 'av:林小姐', systemPrompt: 'nickname: Lin\nidentity: 林氏千金\nbio: 聯姻對象\n\n你是林小姐', description: '聯姻對象', gender: '女', nationality: '台灣' });
+        expect('birthday' in chars[0]).toBe(false); // 2-30 不是真的日期
+        expect(chars[1].systemPrompt).toBe('bio: 閨蜜\n\n你是阿琪');
         expect(chars[0].activeMsg2Config).toBeUndefined();
     });
     it('別名和身份落在角色上；沒有的那個不寫空欄位', () => {

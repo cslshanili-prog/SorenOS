@@ -9,7 +9,8 @@ import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import { isSupporting } from '../../utils/castRole';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
-import { buildCastCharacters, castAvatarPrompt, CAST_GEN_MAX, CAST_GEN_MIN, type CastDraft } from '../../utils/castGenerate';
+import { buildCastCharacters, castAvatarPrompt, CAST_GEN_MAX, CAST_GEN_MIN, CAST_PERSONA_MAX_LENGTH, type CastDraft } from '../../utils/castGenerate';
+import { GENDER_MAX_LENGTH, NATIONALITY_MAX_LENGTH } from '../../utils/birthday';
 import { requestCastDrafts } from '../../utils/castGenerateRun';
 import { canGenerateFor } from '../../utils/imageStyle';
 import { generateImage } from '../../utils/imageGeneration';
@@ -103,7 +104,7 @@ const CastGeneratorPage: React.FC<{ initialLeadId?: string; onClose: () => void;
                         console.warn(`[生成配角] ${r.name} 的頭像沒畫成`, e);
                     }
                 }
-                withAvatars.push({ name: r.name, brief: r.brief, aliases: normalizeAliases(r.aliases, r.name), roleTitle: r.roleTitle, persona: r.persona, appearance: r.appearance, relations: r.relations, avatar });
+                withAvatars.push({ name: r.name, brief: r.brief, aliases: normalizeAliases(r.aliases, r.name), roleTitle: r.roleTitle, tags: r.tags, gender: r.gender, nationality: r.nationality, birthday: r.birthday, persona: r.persona, appearance: r.appearance, relations: r.relations, avatar });
             }
             setProgress('正在建立…');
             const { chars, contactsForExisting } = buildCastCharacters({
@@ -204,7 +205,14 @@ const CastGeneratorPage: React.FC<{ initialLeadId?: string; onClose: () => void;
                                 {/* 別名打字時先存原樣的字（逗號不會被吃掉），存檔時才整理 */}
                                 <input value={formatAliasInput(r.aliases)} onChange={e => patchRow(r.key, { aliases: e.target.value.split('、') })} aria-label={`${r.name} 的別名`} className={`${field} text-xs`} placeholder="別名（用頓號分開，沒有就空著）" />
                                 <input value={r.brief} onChange={e => patchRow(r.key, { brief: e.target.value.slice(0, 80) })} className={`${field} text-xs`} placeholder="一句話簡介" />
-                                <ExpandableTextarea title="人設" value={r.persona} onChange={v => patchRow(r.key, { persona: v.slice(0, 3000) })} rows={5} className={`${field} text-xs resize-none leading-relaxed`} placeholder="人設" />
+                                <input value={r.tags} onChange={e => patchRow(r.key, { tags: e.target.value.slice(0, 60) })} aria-label={`${r.name} 的 tag`} className={`${field} text-xs`} placeholder="tag（幾個關鍵詞，用頓號分開）" />
+                                <div className="grid grid-cols-3 gap-2">
+                                    <input value={r.gender} onChange={e => patchRow(r.key, { gender: e.target.value.slice(0, GENDER_MAX_LENGTH) })} aria-label={`${r.name} 的性別`} className={`${field} text-xs`} placeholder="性別" />
+                                    <input value={r.nationality} onChange={e => patchRow(r.key, { nationality: e.target.value.slice(0, NATIONALITY_MAX_LENGTH) })} aria-label={`${r.name} 的國籍`} className={`${field} text-xs`} placeholder="國籍" />
+                                    <input value={r.birthday} onChange={e => patchRow(r.key, { birthday: e.target.value.slice(0, 10) })} aria-label={`${r.name} 的生日`} className={`${field} text-xs`} placeholder="生日 MM-DD" />
+                                </div>
+                                <ExpandableTextarea title="人設" value={r.persona} onChange={v => patchRow(r.key, { persona: v.slice(0, CAST_PERSONA_MAX_LENGTH) })} rows={6} className={`${field} text-xs resize-none leading-relaxed`} placeholder="人設（【個性與說話方式】【外型介紹】【劇情作用】【語氣示例】…）" />
+                                <p className="text-[10px] text-slate-400 leading-relaxed">存成人設時，開頭會照上面幾格自動加上 nickname（別名）、tag、identity（身份）、bio（簡介）。</p>
                                 <input value={r.appearance} onChange={e => patchRow(r.key, { appearance: e.target.value.slice(0, 300) })} className={`${field} text-xs`} placeholder="外觀（畫頭像用）" />
                                 {r.relations.length > 0 && (
                                     <div className="space-y-1">
