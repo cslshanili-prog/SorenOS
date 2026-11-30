@@ -490,7 +490,7 @@ export const ChatPrompts = {
             includeDetailedMemories: true,
             // conversational：私聊是真的有人在這個點跟角色說話，時間塊才補那句語境框定
             // （見 ContextBuilder.buildTimeAwarenessBlock）。生成器類調用不給，默認就沒有。
-            // 私聊的時鐘（utils/dateStoryTime.ts 的 makeChatClock）：「現在是」照它說；雲端那兩條路照現實
+            // 私聊的時鐘（utils/dateStoryTime.ts 的 makeChatClock）：「現在是」照它說；雲端那兩條路由 fire_pack.clock 帶上去、worker 到點照它算
             timeOptions: { skipTimeAwareness: forFirePack || timelyByWorker, conversational: true, userTz: userProfile?.timezone, ...(chatClock ? { now: chatClock.now, clockNote: describeClockNote(chatClock) } : {}) },
         });
 

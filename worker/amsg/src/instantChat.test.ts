@@ -582,6 +582,13 @@ describe('buildInstantTimelyBlock', () => {
     timeAwarenessEnabled: true,
   };
 
+  it('聊天設了自定義時間：報故事裡的時刻，緊接時鐘說明；架空曆法照世界的曆法寫', () => {
+    const block = buildInstantTimelyBlock({ ...base, nowMs: Date.UTC(2026, 10, 29, 16, 57), clockNote: '這是故事裡的時間，跟現實不同。', blocks: [] });
+    expect(block).toContain('現在是 2026年11月30日 週一 凌晨 00:57。\n這是故事裡的時間，跟現實不同。');
+    const world = buildInstantTimelyBlock({ ...base, timeline: { anchorReal: '2026-08-01', anchorWorld: '3019-03-25' } as any, blocks: [] });
+    expect(world).toContain('現在是 第三紀元 3019 年 3 月 25 日 早晨 08:00。');
+  });
+
   it('寫清「現在幾點」，用的是角色自己的時區', () => {
     const block = buildInstantTimelyBlock({ ...base, blocks: [] });
     expect(block).toContain('2026年8月1日 週六 早晨 08:00');

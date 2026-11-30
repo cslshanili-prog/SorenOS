@@ -37,7 +37,7 @@ const ChatTimeSettings: React.FC<{
                     {current.source === 'custom' && current.flow === 'frozen' && '停在填的時間；記錄不再標時間：'}
                     {preview && current.source === 'custom' && <span className="font-bold text-slate-500"> 現在是 {formatStoryClock(preview, tz, timeline)}</span>}
                 </p>
-                <p className="text-[10px] text-slate-400 leading-relaxed">雲端那兩條路（主動消息、即時對話）照現實報時，不看這裡。</p>
+                <p className="text-[10px] text-slate-400 leading-relaxed">主動消息、即時對話也照這裡報時（Worker 要更新到 2026-11-30 以後的版本）；排程發送的時間照現實。</p>
             </div>
         </section>
     );

@@ -69,6 +69,8 @@ import {
   parseSelfLog,
   reconcileSelfLogWithPack,
   renderFirePack,
+  fireStoryNow,
+  fireClockIsReal,
   renderSelfLogBlock,
   unpackStateValue,
 } from '../../../utils/amsgFirePack';
@@ -2150,10 +2152,12 @@ export const amsgHooks = {
     // 拉不到 / 超時都只是返回空串，那一段整個消失，這次觸發照常往下走。
     // 節假日感知那句（用戶所在地今天放假／補班）同一批參數一起拉，但插在「互動對象 (User)」段，
     // 不混進這塊——這塊講外面的世界，那句講用戶本人。
+    // 聊天設了自定義時間、或世界用架空曆法：現實的節日和用戶所在地的假日都不報（跟本機私聊同一條規矩），
+    // 天氣熱搜照給
     const worldArgs: RealtimeWorldArgs = {
       toolConfig,
       userName: pack.targetName,
-      timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
+      timeAwarenessEnabled: toolPack.timeAwarenessEnabled && fireClockIsReal(pack),
       tzId: pack.tzId,
       nowMs: ctx.now.getTime(),
       globalRows,
@@ -2222,7 +2226,10 @@ export const amsgHooks = {
       // 到點才知道的那些事（現在幾點、外面在下雨、還掛著哪些排程…）。一件都沒有時是空串，
       // 那就一條都不追加——空的系統消息掛在對話末尾只會讓模型以為話沒說完。
       const timelyBlock = buildInstantTimelyBlock({
-        nowMs: ctx.now.getTime(),
+        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
+        nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
+        clockNote: pack.clock?.note,
+        timeline: pack.timeline,
         tz,
         userTzId: pack.userTzId,
         targetName: pack.targetName,
