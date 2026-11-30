@@ -198,7 +198,8 @@ export function buildBatchCommentPrompt(params: {
     const { authorName, post, thread, commenters, userName, strangerRule } = params;
     const photos = post.images.length ? `（配了 ${post.images.length} 張照片）` : '';
     const list = commenters.map(c => {
-        const relation = c.relation ? `\n  跟${authorName}的關係：${c.relation}` : '';
+        // 方向寫死：關係清單寫的是「對方是我的什麼人」（utils/castRelations.ts），別讓模型猜誰是誰的哥哥
+        const relation = c.relation ? `\n  ${authorName}對TA來說：${c.relation}` : '';
         return `- ${c.name}（id: ${c.id}）：${c.brief || '（沒有更多設定）'}${relation}`;
     }).join('\n');
     return `朋友圈裡，${authorName}發了一篇動態${photos}：

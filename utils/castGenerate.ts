@@ -17,7 +17,7 @@ export const CAST_GEN_MAX = 5;
 export interface CastDraftRelation {
     /** 對象名字（主角、同一批的其他人、世界裡現有的角色，或你） */
     target: string;
-    /** 這個人跟對象的關係，從這個人的角度寫 */
+    /** 對象是這個人的什麼人（站在這個人的角度寫對方是誰） */
     relation: string;
 }
 
@@ -80,7 +80,7 @@ ${direction?.trim() || '照主角的人設和世界，挑劇情上最用得到�
 
 ## 輸出
 只輸出一個 JSON 陣列，不要其他文字。每個元素：
-{"name":"名字","aliases":["TA 的其他名字：綽號、英文名、本名；沒有就給空陣列"],"roleTitle":"一行的身份或職位，例如「刑警隊長」「花店老闆」","brief":"一句話介紹（別人眼中的 TA）","persona":"完整人設","appearance":"外觀（給畫頭像用）：年紀感、髮型、五官、穿著、氛圍，一兩句","relations":[{"target":"對象名字","relation":"這個人跟對象是什麼關係（從這個人的角度寫，例如：家裡安排的聯姻對象）"}]}`;
+{"name":"名字","aliases":["TA 的其他名字：綽號、英文名、本名；沒有就給空陣列"],"roleTitle":"一行的身份或職位，例如「刑警隊長」「花店老闆」","brief":"一句話介紹（別人眼中的 TA）","persona":"完整人設","appearance":"外觀（給畫頭像用）：年紀感、髮型、五官、穿著、氛圍，一兩句","relations":[{"target":"對象名字","relation":"對象是這個人的什麼人（站在這個人的角度寫對方是誰，例如：家裡安排的聯姻對象、從小一起長大的妹妹）"}]}`;
 }
 
 function normalizeDraft(raw: any): CastDraft | null {

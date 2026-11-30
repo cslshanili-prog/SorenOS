@@ -71,21 +71,21 @@ describe('你身邊的人', () => {
     const nameOf = (id: string) => names[id];
     it('自己的關係清單、別人記到你的都列', () => {
         const others = [{ id: 'n1', name: '林小姐', relationships: [{ targetId: 'c1', description: '聯姻對象' }] }];
-        expect(castRelationLines({ char: { id: 'c1' }, others, nameOf, userName: '小星' })).toEqual(['「林小姐」跟你：聯姻對象']);
+        expect(castRelationLines({ char: { id: 'c1' }, others, nameOf, userName: '小星' })).toEqual(['在「林小姐」眼裡，你是TA的：聯姻對象']);
         expect(castRelationLines({ char: { id: 'n1', relationships: [{ id: 'r', targetId: 'c1', description: '聯姻對象' }, { id: 'u', targetId: 'user', description: '只見過一面' }] }, others, nameOf, userName: '小星' }))
-            .toEqual(['跟「阿澈」：聯姻對象', '跟「小星」：只見過一面']);
+            .toEqual(['「阿澈」是你的：聯姻對象', '「小星」是你的：只見過一面']);
     });
     it('有別名就寫在名字後面；沒別名的字面不變', () => {
         const others = [{ id: 'n1', name: '林小姐', relationships: [{ targetId: 'c1', description: '聯姻對象' }] }];
         const aliasesOf = (id: string) => (id === 'n1' ? ['Lin', '林知夏'] : []);
-        expect(castRelationLines({ char: { id: 'c1' }, others, nameOf, aliasesOf, userName: '小星' })).toEqual(['「林小姐」（又叫 Lin、林知夏）跟你：聯姻對象']);
-        expect(castRelationLines({ char: { id: 'n1', relationships: [{ id: 'r', targetId: 'c1', description: '聯姻對象' }] }, others: [], nameOf, aliasesOf, userName: '小星' })).toEqual(['跟「阿澈」：聯姻對象']);
-        expect(castRelationLines({ char: { id: 'c1', relationships: [{ id: 'r', targetId: 'n1', description: '未婚妻' }] }, others: [], nameOf, aliasesOf, userName: '小星' })).toEqual(['跟「林小姐」（又叫 Lin、林知夏）：未婚妻']);
+        expect(castRelationLines({ char: { id: 'c1' }, others, nameOf, aliasesOf, userName: '小星' })).toEqual(['在「林小姐」（又叫 Lin、林知夏）眼裡，你是TA的：聯姻對象']);
+        expect(castRelationLines({ char: { id: 'n1', relationships: [{ id: 'r', targetId: 'c1', description: '聯姻對象' }] }, others: [], nameOf, aliasesOf, userName: '小星' })).toEqual(['「阿澈」是你的：聯姻對象']);
+        expect(castRelationLines({ char: { id: 'c1', relationships: [{ id: 'r', targetId: 'n1', description: '未婚妻' }] }, others: [], nameOf, aliasesOf, userName: '小星' })).toEqual(['「林小姐」（又叫 Lin、林知夏）是你的：未婚妻']);
     });
     it('兩邊都記了：對方那邊的加括號', () => {
         const others = [{ id: 'n1', name: '林小姐', relationships: [{ targetId: 'c1', description: '聯姻對象' }] }];
         expect(castRelationLines({ char: { id: 'c1', relationships: [{ id: 'r', targetId: 'n1', description: '不想娶的人' }] }, others, nameOf, userName: '小星' }))
-            .toEqual(['跟「林小姐」：不想娶的人', '（「林小姐」那邊記的是：聯姻對象）']);
+            .toEqual(['「林小姐」是你的：不想娶的人', '（在「林小姐」眼裡，你是TA的：聯姻對象）']);
     });
     it('刪掉的角色不列；沒有就是空字串', () => {
         expect(formatCastRelationsBlock({ char: { id: 'c1', relationships: [{ id: 'r', targetId: 'gone', description: 'x' }] }, others: [], nameOf, userName: '小星' })).toBe('');

@@ -1,6 +1,9 @@
 /**
  * 提示詞「你身邊的人」（關係線第 6 批，plans/persona-line-batch6.md 第 6 節）：角色的關係清單，
  * 加上別人關係清單裡記到它的（不然生了一個聯姻對象，主角自己卻不知道）。主角配角都適用。純邏輯。
+ *
+ * 描述一律是「對方是我的什麼人」（站在寫清單那個角色的角度）：哥哥的清單裡對象選妹妹，寫「妹妹」。
+ * 提示詞把方向寫死，不讓模型猜：自己的寫「「小雨」是你的：妹妹」，別人記到你的寫「在「哥哥」眼裡，你是TA的：妹妹」。
  */
 import type { CharacterProfile } from '../types';
 
@@ -33,18 +36,18 @@ export function castRelationLines(args: {
     for (const r of char.relationships || []) {
         const desc = r.description?.trim();
         if (!desc) continue;
-        if (r.targetId === 'user') { if (includeUser) lines.push(`跟「${userName}」：${desc}`); continue; }
+        if (r.targetId === 'user') { if (includeUser) lines.push(`「${userName}」是你的：${desc}`); continue; }
         const name = nameOf(r.targetId);
         if (!name) continue;
         seen.add(r.targetId);
-        lines.push(withRoute(r.targetId, `跟${tag(r.targetId, name)}：${desc}`));
+        lines.push(withRoute(r.targetId, `${tag(r.targetId, name)}是你的：${desc}`));
     }
     for (const o of others) {
         if (o.id === char.id) continue;
         for (const r of o.relationships) {
             const desc = r.description?.trim();
             if (r.targetId !== char.id || !desc) continue;
-            lines.push(seen.has(o.id) ? `（「${o.name}」那邊記的是：${desc}）` : withRoute(o.id, `${tag(o.id, o.name)}跟你：${desc}`));
+            lines.push(seen.has(o.id) ? `（在「${o.name}」眼裡，你是TA的：${desc}）` : withRoute(o.id, `在${tag(o.id, o.name)}眼裡，你是TA的：${desc}`));
         }
     }
     return lines.slice(0, CAST_RELATION_LIMIT);

@@ -111,6 +111,9 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                                     ×
                                 </button>
                             </div>
+                            <div className="px-0.5 text-[10.5px] text-slate-400">
+                                {rel.targetId === 'user' ? `你（${primaryName}）` : (targets.find(c => c.id === rel.targetId)?.name || '對方')}是 {char.name} 的…
+                            </div>
                             <textarea
                                 value={rel.description}
                                 onChange={e => set(rels.map(r => r.id === rel.id ? { ...r, description: e.target.value } : r))}
@@ -123,7 +126,7 @@ export const CharRelationsField: React.FC<{ char: CharacterProfile; onChange: Ch
                 </div>
             )}
             <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                寫在這裡的會變成 {char.name} 的「你身邊的人」；對方那邊也會知道（例如你寫「哥哥」，對方的提示詞會看到「{char.name}跟你：哥哥」）。「你」指的是主線上的那個你（{primaryName}）。
+                站在 {char.name} 的角度寫對方是誰。例如 {char.name} 是哥哥、對象選你，就寫「妹妹」：{char.name} 的提示詞會看到「{primaryName} 是你的：妹妹」；對象是角色的話，對方那邊會看到「在「{char.name}」眼裡，你是TA的：妹妹」。「你」指的是主線上的那個你（{primaryName}）。
             </p>
         </div>
     );
