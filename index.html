@@ -125,6 +125,23 @@
       /* 按鈕預設是 inline-block，iOS Safari／WebKit 會拿按鈕裡「最後一行字」對齊基線——line-clamp 藏起來的那幾行也算，
          整列就照全文的高度撐開（預覽只畫兩行、底下一大片空白）。含 line-clamp 的按鈕改成頂端對齊就不跟著藏起來的字走。 */
       button:has([class*="line-clamp-"]) { vertical-align: top; }
+      /* iPhone 上的日期／時間輸入框會比外框寬（主動消息的「首次發送時間」、羈絆的天數頁都衝出右邊）：
+         iOS 給這類輸入框自己的一套尺寸，不聽 width: 100%。拿掉系統外觀、不准比外框寬就好，點了照樣跳系統的選日期。
+         只套在 iOS（-webkit-touch-callout 只有它認得），桌面和 Android 完全不動；用 :where 是不搶各處 class 的優先。 */
+      @supports (-webkit-touch-callout: none) {
+        :where(input[type="date"], input[type="datetime-local"], input[type="time"], input[type="month"], input[type="week"]) {
+          -webkit-appearance: none;
+          appearance: none;
+          box-sizing: border-box;
+          min-width: 0;
+          max-width: 100%;
+          -webkit-min-logical-width: 0;
+        }
+        /* 拿掉系統外觀後，沒填值時裡面那格沒有高度，輸入框會扁掉 */
+        :where(input[type="date"], input[type="datetime-local"], input[type="time"], input[type="month"], input[type="week"])::-webkit-date-and-time-value {
+          min-height: 1.5em;
+        }
+      }
       :root {
         --primary-hue: 245; 
         --primary-sat: 25%;
