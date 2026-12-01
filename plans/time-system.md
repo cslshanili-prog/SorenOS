@@ -45,6 +45,7 @@
 - 角色的 `customTimezone*` 留在神經鏈接，照舊。
 - **身份卡加「所在地（時區）」**，只有這一項。用來算你跟角色的時差、你那邊的節假日。沒設就跟設備。
 - 世界上原本就有 `timezone` 覆蓋成員的設計（家園的 `WorldProfile.timezone`）；神經鏈接的 `CharacterGroup` 也加同一個，家園之後讀它，別留兩套。
+- **2026-12-01 改**：神經鏈接的世界時區不再蓋過成員，改成預設值（角色自己設的 ＞ 世界的），因為同一個世界的人可能四散各地。見 [`location-weather.md`](./location-weather.md)。家園的照舊。
 
 ### 2d. 時間感知改三檔，留在神經鏈接
 
@@ -124,7 +125,7 @@
 - **存哪**：`CharacterGroup.timezone`（現實曆法的世界：大家活在哪個時區，覆蓋成員各自的 `customTimezone`）、`CharacterGroup.timeline`（架空曆法：`epochLabel` 年份寫法「第三紀元 {年} 年」＋對應點 `anchorReal`／`anchorWorld`＋`showWeekday`）；`UserPersona.timezone`／`UserProfile.timezone`（身份卡所在地，`utils/userPersona.ts` 套用時跟著卡走）。
 - **重映射**在 `utils/worldCalendar.ts`：日期＝現實的牆上日期平移「對應點差幾天」，月日照公曆、時分不動，年份套寫法；星期默認不寫（`showWeekday` 才寫）。`formatCalendarText`（給模型／給你看的那句）、`calendarStamp`／`calendarDateStamp`（記錄上的戳）、`formatCalendarClock`（設定頁預覽）、`calendarWallNow`（自定義時間的起點）、`worldWallClockToTimestamp`（照世界曆法填的時間換回現實）。`resolveCharCalendar(char)` 從世界登記表讀。
 - **世界登記表**：`charNameRegistry.ts` 的 `setWorldRegistry`／`getWorld`（原本只登畫風，現在整份），OSProvider 分組變化時登記；`updateCharacterGroup(id, {timezone, timeline})` 存。
-- **時區解析**：`resolveCharTimeZone` 改成先看世界——架空曆法 → 沒有時區（時分照設備）；世界設了時區 → 世界的；否則角色自己的。所有「角色那邊幾點」自動跟著，雲端 fire pack 的 `tzId` 也是。
+- **時區解析**：`resolveCharTimeZone` 改成先看世界——架空曆法 → 沒有時區（時分照設備）；世界設了時區 → 世界的；否則角色自己的。（**2026-12-01 後兩項倒過來**：角色自己的 ＞ 世界的，見 `location-weather.md`。）所有「角色那邊幾點」自動跟著，雲端 fire pack 的 `tzId` 也是。
 - **提示詞**：核心上下文的「現在是」照曆法寫，架空多一句「這個世界用自己的曆法，日期一律照它寫」；歷史時間戳、群聊片段、見面的 Time 那行、故事時鐘的預覽與每輪那句、自訂預設的 `time` 佔位全走同一套格式；架空曆法下實時那段不報時不報節日、用戶節假日不給。時差那句（`tzAwarenessNote`）知道身份卡所在地就直說「對方在哪、那邊現在幾點」，同一個時區不提。
 - **介面**：世界管理頁每個世界多「曆法 現實／架空」：現實選時區；架空填年份寫法、對應點、要不要寫星期，下面預覽「現在是 ……」。身份卡編輯多「所在地（時區）」，真實身份和每張卡各有各的。自定義時間在架空世界照世界的曆法填（欄位下面提示此刻是幾年幾月）。
 - **沒接**：電話、群聊的「現在是」還沒走曆法（它們也還沒看私聊的時鐘）；家園（`WorldProfile.timezone`）照舊自己那套，之後再合；日程的日期 key 照真實日子。

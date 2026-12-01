@@ -3950,7 +3950,7 @@ export interface CharacterGroup {
     name: string;
     /** 這個世界的畫風（畫風庫 id，'none'＝不套）；沒有＝跟全域 */
     imageStyleId?: string;
-    /** 現實曆法的世界：大家活在哪個時區（IANA id）；**覆蓋**成員各自的 customTimezone（同一個世界裡的人不可能各活一個時區）。沒設＝各看各的 */
+    /** 現實曆法的世界：預設在哪個時區（IANA id）。是預設值：成員自己開了 customTimezone 的照自己的（同一個世界的人可能四散各地），沒開的才跟這裡。沒設＝各看各的 */
     timezone?: string;
     /** 架空曆法（utils/worldCalendar.ts）；有的話時區不看 */
     timeline?: WorldTimeline;
