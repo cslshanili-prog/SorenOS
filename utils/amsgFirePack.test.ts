@@ -16,6 +16,7 @@ import {
   appendSelfLogEntry,
   buildAwayHint,
   buildUserClockHint,
+  fireUserClockTzId,
   countUnansweredSends,
   createSelfLog,
   DEFAULT_MAX_UNANSWERED_SENDS,
@@ -192,6 +193,39 @@ describe('對方那邊現在幾點（AMSG_SLOT_USER_CLOCK）', () => {
   it('同一個時區 → 整行消失（同一個鍾報兩遍就成了兩個打架的時間）', () => {
     const out = renderFirePack({ ...nyChar, userTzId: 'America/New_York' }, AT, '指令');
     expect(out).toBe('當前本地時間（你所在地）：2026年8月2日 週日 上午 09:00');
+  });
+
+  // 用戶回報（2026-12-01）：角色在洛杉磯、身份卡的所在地也設洛杉磯，人實際在台北用手機。
+  // 即時對話裡角色卻一直被告知「對方那邊是凌晨一點」——這一行拿的是手機的時區，沒看身份卡的所在地。
+  describe('身份卡設了所在地：對方那邊照所在地算，不照手機的時區', () => {
+    // 2026-12-01T17:25Z = 洛杉磯 12/1 09:25、台北 12/2 01:25
+    const AT2 = Date.UTC(2026, 11, 1, 17, 25);
+    const laChar: AmsgFirePack = { ...nyChar, tzId: 'America/Los_Angeles', userTzId: 'Asia/Taipei', targetName: 'Lily' };
+
+    it('沒帶所在地（舊資料包）：照手機的時區，跟以前一樣', () => {
+      expect(renderFirePack(laChar, AT2, '指令')).toContain('對方所在時區參考：Lily那邊現在是 12月2日 凌晨 01:25');
+      expect(fireUserClockTzId(laChar)).toBe('Asia/Taipei');
+    });
+
+    it('所在地跟角色同一個時區：那一行整個消失，角色不會再以為你在別的時區', () => {
+      const pack = { ...laChar, userClockTzId: 'America/Los_Angeles' };
+      const out = renderFirePack(pack, AT2, '指令');
+      expect(out).toBe('當前本地時間（你所在地）：2026年12月1日 週二 上午 09:25');
+      expect(fireUserClockTzId(pack)).toBe('America/Los_Angeles');
+    });
+
+    it('所在地在第三個地方：照所在地報', () => {
+      const out = renderFirePack({ ...laChar, userClockTzId: 'Asia/Tokyo' }, AT2, '指令');
+      expect(out).toContain('對方所在時區參考：Lily那邊現在是 12月2日 凌晨 02:25');
+    });
+
+    it('資料包驗形狀：可以不帶；帶了要是非空字串', () => {
+      const base = { ...laChar };
+      expect(parseFirePack(JSON.stringify(base))).not.toBeNull();
+      expect(parseFirePack(JSON.stringify({ ...base, userClockTzId: 'America/Los_Angeles' }))?.userClockTzId).toBe('America/Los_Angeles');
+      expect(parseFirePack(JSON.stringify({ ...base, userClockTzId: '' }))).toBeNull();
+      expect(parseFirePack(JSON.stringify({ ...base, userClockTzId: 8 }))).toBeNull();
+    });
   });
 
   it('buildUserClockHint 只認 userTz，不吃運行時本地時區', () => {
