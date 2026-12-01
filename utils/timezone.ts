@@ -21,7 +21,7 @@ export const COMMON_TIMEZONES: { id: string; label: string }[] = [
     { id: 'America/New_York', label: '紐約 / 多倫多 (UTC-5/-4)' },
     { id: 'America/Chicago', label: '芝加哥 (UTC-6/-5)' },
     { id: 'America/Denver', label: '丹佛 (UTC-7/-6)' },
-    { id: 'America/Los_Angeles', label: '洛杉磯 / 西雅圖 (UTC-8/-7)' },
+    { id: 'America/Los_Angeles', label: '洛杉磯 / 舊金山 (UTC-8/-7)' },
     { id: 'Australia/Sydney', label: '悉尼 (UTC+10/+11)' },
     { id: 'Pacific/Auckland', label: '奧克蘭 (UTC+12/+13)' },
 ];
