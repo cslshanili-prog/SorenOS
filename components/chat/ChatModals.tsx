@@ -84,6 +84,8 @@ interface ChatModalsProps {
     /** 這個私聊裡生效的「你」（名字、頭像），聊天設定頁頂部用。 */
     chatUser: { name: string; avatar: string };
     onOpenHistoryCleanup?: () => void;
+    /** 清空這條聊天、重新開始（全螢幕警示頁，components/chat/ChatRestartPage.tsx） */
+    onOpenRestart?: () => void;
     /** 從別的 App 匯入聊天紀錄（plans/chat-import-export.md） */
     onOpenChatImport?: () => void;
     onOpenChatExport?: () => void;
@@ -200,6 +202,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     contextRangeSnapshot,
     onTransfer, onImportEmoji, onSaveSettings, chatUser,
     onOpenHistoryCleanup,
+    onOpenRestart,
     onOpenChatImport,
     onOpenChatExport,
     onArchive, onCreatePrompt, onEditPrompt, onSavePrompt, onDeletePrompt,
@@ -606,6 +609,10 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                         {onOpenHistoryCleanup && <div>
                             <button type="button" onClick={onOpenHistoryCleanup} className="w-full rounded-2xl border border-red-100 bg-red-50 py-3 text-sm font-bold text-red-600">清理指定範圍 / 保留最近 N 條</button>
                             <p className="mt-2 text-center text-[10px] text-slate-400">按頁選擇記錄，永久刪除前需要兩次確認。</p>
+                        </div>}
+                        {onOpenRestart && <div className="mt-4 pt-3 border-t border-slate-100">
+                            <button type="button" onClick={onOpenRestart} className="w-full rounded-2xl border border-red-200 bg-white py-3 text-sm font-bold text-red-500">清空這條聊天，重新開始…</button>
+                            <p className="mt-2 text-center text-[10px] text-slate-400">刪掉這條線的全部聊天，可以選擇連記憶、羈絆一起清；角色本身不動。</p>
                         </div>}
                     </ChatSettingsSection>
             </ChatSettingsPage>
