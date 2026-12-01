@@ -4391,7 +4391,6 @@ const Chat: React.FC = () => {
                     char={char}
                     from="private"
                     onClose={() => setCharacterCardOpen(false)}
-                    onChatSettings={() => setModalType('chat-settings')}
                     returnHere={() => { setActiveCharacterId(char.id); openApp(AppID.Chat); }}
                 />
             )}

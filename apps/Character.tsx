@@ -33,6 +33,7 @@ import CharacterSpriteManager, { CharacterSpritePanel } from '../components/char
 import TokenImg from '../components/os/TokenImg';
 import { resolveBlobRefsDeep, migrateDataUrlToRef } from '../utils/blobRef';
 import { characterLaunch } from '../utils/characterLaunch';
+import { changedCharFields, charFormSavable } from '../utils/charFormPatch';
 import { appReturn, memoryPalaceLaunch } from '../utils/appLaunch';
 import { safeFetchJson, extractContent } from '../utils/safeApi';
 import VoiceProfileFields from '../components/voice/VoiceProfileFields';
@@ -85,9 +86,20 @@ const ToolButton: React.FC<{ label: string; title?: string; onClick: () => void;
     </button>
 );
 
-const Character: React.FC = () => {
+/**
+ * embedded：角色名片的「設定」分頁把這一頁的「設定」直接嵌進去（components/chat/CharacterCard.tsx，
+ * plans/character-card.md）。只有那一個角色、只有「設定」那些欄位，沒有頂欄和其他分頁；
+ * 存檔只寫改過的欄位（utils/charFormPatch.ts）。
+ */
+export interface CharacterEmbedProps {
+  charId: string;
+  /** 記憶、印象、形象這些在完整的角色頁：名片負責跳過去再回來 */
+  onOpenFull?: () => void;
+}
+
+const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) => {
   const { closeApp, openApp, characters, activeCharacterId, setActiveCharacterId, addCharacter, updateCharacter, updateLine, activeLineFor, deleteCharacter, characterGroups, createCharacterGroup, renameCharacterGroup, setCharacterGroupStyle, updateCharacterGroup, setCharacterGroupSections, deleteCharacterGroup, apiConfig, addToast, userProfile: globalUserProfile, userProfileBase, worldbooks, addWorldbook, apiPresets, personaLinesEnabled, setCharBenched } = useOS();
-  const launchIntent = characterLaunch.peek();
+  const launchIntent = embedded ? null : characterLaunch.peek();
   const launchedBackToCaller = useRef(!!launchIntent?.backToCaller);
   // 神經鏈接頂部「主角 / 配角」分頁（配角是同一張表的角色，plans/persona-line-batch6.md）
   const [topTab, setTopTab] = useState<'characters' | 'supporting'>(() => launchIntent?.tab || 'characters');
@@ -99,7 +111,7 @@ const Character: React.FC = () => {
   const listChars = personaLinesEnabled
       ? sortByCast(characters.filter(c => !c.altOf && (topTab === 'supporting') === isSupporting(c)))
       : characters.filter(c => !c.altOf);
-  const [view, setView] = useState<'list' | 'detail'>(() => launchIntent?.charId ? 'detail' : 'list');
+  const [view, setView] = useState<'list' | 'detail'>(() => embedded || launchIntent?.charId ? 'detail' : 'list');
   const [charPage, setCharPage] = useState(0); // 角色列表分頁（每頁 6 個，僅未建分組時）
   // 分組展開狀態：存"已展開"的分組 id（未記錄 = 收起）。跨會話記住，key 見下
   const [expandedGroups, setExpandedGroups] = useState<string[]>(() => {
@@ -123,7 +135,7 @@ const Character: React.FC = () => {
   // QQ捏人工坊（手辦櫃）全屏覆蓋層
   const [showChibiStudio, setShowChibiStudio] = useState(() => !!launchIntent?.openChibiStudio);
   const [showSpriteManager, setShowSpriteManager] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(() => launchIntent?.charId || null);
+  const [editingId, setEditingId] = useState<string | null>(() => embedded?.charId || launchIntent?.charId || null);
   const [formData, setFormData] = useState<CharacterProfile | null>(null);
   // 身份照這個角色的綁定走（角色自己指定 > 世界預設 > 全域默認），見 utils/userPersona.ts
   // 關係線（plans/persona-line-batch3.md）：神經鏈接的印象、月度總結、激活月份、手動整理傳統記憶都照「現在的我」那條線。
@@ -169,7 +181,8 @@ const Character: React.FC = () => {
           .catch(() => {});
   }, []);
   useEffect(() => {
-      characterLaunch.consume();
+      // 內嵌在名片裡時不碰字條：那張字條是給真的打開角色頁用的
+      if (!embedded) characterLaunch.consume();
   }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cardImportRef = useRef<HTMLInputElement>(null);
@@ -262,6 +275,8 @@ const Character: React.FC = () => {
   // EXTERNAL-UPDATE SYNC: pull in memories/refinedMemories written by other apps
   // (e.g. Chat archive calling updateCharacter) so stale formData doesn't overwrite them.
   useEffect(() => {
+    // 內嵌模式不用：那裡只寫改過的欄位，記憶不會被表單手上的舊快照蓋掉
+    if (embedded) return;
     if (!editingId || !formData || formData.id !== editingId) return;
     const latest = characters.find(c => c.id === editingId);
     if (!latest) return;
@@ -276,6 +291,8 @@ const Character: React.FC = () => {
     }
   }, [characters, editingId]);
 
+  // 內嵌模式：上一次存的那份表單，用來比出這次改了哪些欄位
+  const savedFormRef = useRef<CharacterProfile | null>(null);
   // Auto-save Effect with Safety Guard
   useEffect(() => {
     if (formData && editingId) {
@@ -286,8 +303,14 @@ const Character: React.FC = () => {
             // 下戲、主動消息的留底和任務清單是別處（下戲按鈕、見面、主動消息）在寫的，編輯頁不碰；
             // 整份寫回會拿舊的蓋掉剛停下來的任務
             // 小號的好友申請與好友狀態（關係線第 7 批 7c）也是別處在寫（訊息列表、本人那一區）
-            const { lines: _lines, benchedAt: _benched, dateOfflinePause: _pause, activeMsg2Config: _amsg, altFriendRequest: _req, altUserFriend: _friend, ...rest } = formData;
-            updateCharacter(editingId, rest);
+            if (embedded) {
+                // 名片開在聊天上面，聊天那頭隨時在寫這張卡（情緒、心聲、記憶）：只寫這裡改過的欄位，剛載入不寫
+                const patch = changedCharFields(savedFormRef.current, formData);
+                savedFormRef.current = formData;
+                if (Object.keys(patch).length) updateCharacter(editingId, patch);
+                return;
+            }
+            updateCharacter(editingId, charFormSavable(formData));
         } else {
             console.warn(`Race condition prevented: Tried to save data for ${formData.id} into slot ${editingId}`);
         }
@@ -1390,14 +1413,20 @@ ${isInitialGeneration ? `
                </div>
            </div>
        ) : formData && (
-           <div className="flex flex-col h-full animate-fade-in bg-slate-50/50 relative">
+           <div className={`flex flex-col h-full animate-fade-in relative ${embedded ? '' : 'bg-slate-50/50'}`} data-char-embed={embedded ? formData.id : undefined}>
+               {embedded && (
+                   <div className="sully-char-card-title shrink-0 border-b border-slate-200/70 pb-2.5 pl-3 pr-12 pt-4">
+                       <div className="truncate text-[12px] tracking-wider text-slate-400">{formData.name}</div>
+                       <h2 className="text-[20px] font-bold leading-tight tracking-wide text-slate-800">角色設定</h2>
+                   </div>
+               )}
                {/* safe-area: OUTER 保留漸變背景 + 模糊 + sticky，劉海高度由 paddingTop 讓位；
                    INNER 不再用 h-32 沉底——那是老的「做高欄 + 內容沉底」狀態欄預留寫法，會和 safe-top 疊加出一大塊空白。
                    改為內容自然高度、直接貼在 safe-top 下方。 */}
                {/* 頂欄 paddingTop 用 max(2.75rem, safe-top) 保底：--safe-top 為 0 的環境
                    （無劉海/某些 WebView）下也留出狀態欄高度，避免「列表/發消息」貼到狀態欄。
                    與列表頁及全項目 detail 頂欄慣例（max(rem, var(--safe-top))）一致。 */}
-               <div className="bg-gradient-to-b from-white/90 to-transparent backdrop-blur-sm shrink-0 z-40 sticky top-0" style={{ paddingTop: 'max(2.75rem, var(--safe-top))' }}>
+               {!embedded && <div className="bg-gradient-to-b from-white/90 to-transparent backdrop-blur-sm shrink-0 z-40 sticky top-0" style={{ paddingTop: 'max(2.75rem, var(--safe-top))' }}>
                  <div className="flex flex-col px-5 pt-2 pb-2">
                    <div className="flex justify-between items-center mb-3">
                        <button onClick={handleBack} className="p-2 -ml-2 rounded-full hover:bg-white/60 flex items-center gap-1 text-slate-600"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg><span className="text-sm font-medium">{launchedBackToCaller.current ? "返回" : "列表"}</span></button>
@@ -1419,8 +1448,8 @@ ${isInitialGeneration ? `
                        <button onClick={() => { setDetailTab('context'); trackEvent('切换角色详情标签页', { tab: 'context' }); }} className={`pb-2 transition-colors relative shrink-0 ${detailTab === 'context' ? 'text-slate-800' : ''}`}>上下文{detailTab === 'context' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                    </div>
                  </div>
-               </div>
-               <div className="flex-1 overflow-y-auto p-5 no-scrollbar pb-10">
+               </div>}
+               <div className={`flex-1 overflow-y-auto no-scrollbar ${embedded ? 'sully-char-card-body px-3 pt-4 pb-9' : 'p-5 pb-10'}`}>
                    {/* 關係線：印象、記憶照「現在的我」那條線，這裡就地換線看 */}
                    {(detailTab === 'memory' || detailTab === 'impression' || detailTab === 'context') && (
                        <div className="relative z-30 mb-4">
@@ -1887,6 +1916,14 @@ ${isInitialGeneration ? `
                                </button>
                                <p className="text-[10px] text-slate-400 text-center mt-2">導出內容不包含記憶庫和聊天記錄</p>
                            </div>
+
+                           {embedded?.onOpenFull && (
+                               <button type="button" onClick={embedded.onOpenFull} data-char-embed-full
+                                   className="flex w-full items-center justify-end gap-1 pt-1 text-[12px] font-bold text-slate-500 active:opacity-60">
+                                   記憶、印象、門牌、形象、上下文在完整的角色頁
+                                   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3.5 w-3.5"><path strokeLinecap="round" strokeLinejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
+                               </button>
+                           )}
                        </div>
                    )}
                    
