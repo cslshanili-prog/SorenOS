@@ -41,7 +41,7 @@ import { CharRelationsField, PrimaryPersonaField } from '../components/character
 import { normalizeUserImpression } from '../utils/impression';
 import { parseGeneratedImpression } from '../utils/impressionGeneration';
 import { injectMemoryPalace } from '../utils/memoryPalace/pipeline';
-import { COMMON_TIMEZONES } from '../utils/timezone';
+import { charTimeZoneSource, COMMON_TIMEZONES, tzLabel } from '../utils/timezone';
 import { toMountedWorldbook } from '../utils/worldbook';
 import { stripSensitiveCardFields } from '../utils/characterCard';
 import { shareOrDownloadFile } from '../utils/shareExport';
@@ -1750,6 +1750,16 @@ ${isInitialGeneration ? `
                                            <div className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${formData.customTimezoneEnabled ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                                        </button>
                                    </div>
+                                   {/* 現在照哪一層（plans/location-weather.md）：角色自己的 ＞ 世界的 ＞ 設備 */}
+                                   {(() => {
+                                       const world = characterGroups.find(g => g.id === formData.groupId);
+                                       const source = charTimeZoneSource(formData);
+                                       const line = source === 'fictional' ? `「${world?.name || '所在世界'}」用的是架空曆法，時區不看（時分照設備）。`
+                                           : source === 'own' && world?.timezone ? `照這裡選的。「${world.name}」的預設是 ${tzLabel(world.timezone)}，這個角色不跟。`
+                                           : source === 'world' && world?.timezone ? `現在跟著「${world.name}」的預設：${tzLabel(world.timezone)}。這個角色不在那裡的話，打開上面的開關另外選。`
+                                           : '';
+                                       return line ? <p className="mt-2 rounded-xl bg-indigo-50/70 px-3 py-2 text-[10.5px] leading-relaxed text-indigo-600" data-char-tz-source={source}>{line}</p> : null;
+                                   })()}
                                    {formData.customTimezoneEnabled && (
                                        <select
                                            value={formData.customTimezone || ''}
@@ -2283,7 +2293,7 @@ ${isInitialGeneration ? `
                                         {(apiConfig.imageGenConfig?.stylePresets || []).map(st => <option key={st.id} value={st.id}>{st.name}</option>)}
                                     </select>
                                 </div>
-                                {/* 世界的曆法與時區（plans/time-system.md 第 2a、2c 節）：現實曆法選時區（覆蓋成員各自的）；架空曆法填對應點和年份寫法，時區不看 */}
+                                {/* 世界的曆法與時區（plans/time-system.md 第 2a、2c 節）：現實曆法選時區（預設值，成員自己設的優先）；架空曆法填對應點和年份寫法，時區不看 */}
                                 <WorldTimeEditor world={g} onChange={patch => { void updateCharacterGroup(g.id, patch); }} />
                                 <WorldSectionsEditor world={g} />
                             </section>

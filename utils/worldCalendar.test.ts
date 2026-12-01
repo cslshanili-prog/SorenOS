@@ -3,7 +3,7 @@ import type { CharacterProfile, UserProfile, WorldTimeline } from '../types';
 import { setWorldRegistry } from './charNameRegistry';
 import { ContextBuilder } from './context';
 import { ChatPrompts } from './chatPrompts';
-import { resolveCharTimeZone, tzAwarenessNote } from './timezone';
+import { charsWithOwnTzUnderWorldTz, charTimeZoneSource, resolveCharTimeZone, tzAwarenessNote } from './timezone';
 import { applyActivePersona } from './userPersona';
 import { calendarDateStamp, calendarStamp, formatCalendarClock, formatCalendarText, formatEpochYear, resolveCharCalendar, timelineDeltaDays, worldWallClockToTimestamp } from './worldCalendar';
 
@@ -41,15 +41,27 @@ describe('重映射', () => {
     });
 });
 
-describe('時區先看世界', () => {
+describe('時區：角色自己的優先，世界的是預設值', () => {
     const c = { id: 'c1', name: 'V', groupId: 'w1', customTimezoneEnabled: true, customTimezone: 'Asia/Tokyo' } as unknown as CharacterProfile;
-    it('架空曆法沒有時區；世界設了時區蓋過角色的；都沒有才看角色', () => {
+    const plain = { id: 'c2', name: 'W', groupId: 'w1' } as unknown as CharacterProfile;
+    it('架空曆法沒有時區；角色自己設的贏過世界的；沒自己設才跟世界；都沒有跟設備', () => {
         setWorldRegistry([{ id: 'w1', timeline: tl }]);
         expect(resolveCharTimeZone(c)).toBeUndefined();
         expect(resolveCharCalendar(c)).toEqual(tl);
+        expect(charTimeZoneSource(c)).toBe('fictional');
+        // 同一個世界的人可能四散各地：世界設紐約，這個角色自己在東京
         setWorldRegistry([{ id: 'w1', timezone: 'America/New_York' }]);
-        expect(resolveCharTimeZone(c)).toBe('America/New_York');
+        expect(resolveCharTimeZone(c)).toBe('Asia/Tokyo');
+        expect(charTimeZoneSource(c)).toBe('own');
+        expect(resolveCharTimeZone(plain)).toBe('America/New_York');
+        expect(charTimeZoneSource(plain)).toBe('world');
+        // 開了但還沒選時區：不算自己設的，照世界
+        expect(resolveCharTimeZone({ ...c, customTimezone: '' })).toBe('America/New_York');
+        expect(resolveCharTimeZone({ ...c, customTimezoneEnabled: false })).toBe('America/New_York');
         expect(resolveCharCalendar(c)).toBeUndefined();
+        setWorldRegistry([{ id: 'w1' }]);
+        expect(resolveCharTimeZone(plain)).toBeUndefined();
+        expect(charTimeZoneSource(plain)).toBe('device');
         setWorldRegistry([{ id: 'w1' }]);
         expect(resolveCharTimeZone(c)).toBe('Asia/Tokyo');
         expect(resolveCharTimeZone({ ...c, groupId: undefined })).toBe('Asia/Tokyo');
@@ -57,6 +69,20 @@ describe('時區先看世界', () => {
         setWorldRegistry([{ id: 'w1', timeline: { ...tl, anchorWorld: '' } }]);
         expect(resolveCharCalendar(c)).toBeUndefined();
         expect(resolveCharTimeZone(c)).toBe('Asia/Tokyo');
+    });
+
+    it('順序倒過來後會變的角色：世界有時區、自己也開著而且不一樣', () => {
+        const worlds = [{ id: 'w1', timezone: 'America/New_York' }, { id: 'w2', timezone: 'Asia/Tokyo', timeline: tl }, { id: 'w3' }];
+        const chars = [
+            { id: 'a', groupId: 'w1', customTimezoneEnabled: true, customTimezone: 'Asia/Tokyo' },       // 會變
+            { id: 'b', groupId: 'w1', customTimezoneEnabled: true, customTimezone: 'America/New_York' }, // 一樣，不變
+            { id: 'c', groupId: 'w1', customTimezoneEnabled: false, customTimezone: 'Asia/Tokyo' },      // 沒開，照舊跟世界
+            { id: 'd', groupId: 'w1' },
+            { id: 'e', groupId: 'w2', customTimezoneEnabled: true, customTimezone: 'Europe/London' },    // 架空曆法，時區不看
+            { id: 'f', groupId: 'w3', customTimezoneEnabled: true, customTimezone: 'Europe/London' },    // 世界沒設，本來就照自己的
+            { id: 'g', customTimezoneEnabled: true, customTimezone: 'Europe/London' },
+        ];
+        expect(charsWithOwnTzUnderWorldTz(chars, worlds).map(c => c.id)).toEqual(['a']);
     });
 });
 

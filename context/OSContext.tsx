@@ -106,7 +106,7 @@ import {
   type MemoryAutoArchiveSyncDetail,
 } from '../utils/memoryPalace/autoArchive';
 import { ActiveMsgClient } from '../utils/activeMsgClient';
-import { resolveCharTimeZone } from '../utils/timezone';
+import { charsWithOwnTzUnderWorldTz, resolveCharTimeZone } from '../utils/timezone';
 import { ActiveMsgStore, exportAmsg2GlobalConfig } from '../utils/activeMsgStore';
 import { charMayHaveCloudState, purgeCharAllLinesCloudState, purgeCloudCharById } from '../utils/amsg2CharCleanup';
 import { allCloudIdsOf, cloudLine, cloudLineViewsOf, findCloudChar, setCloudLineRegistry } from '../utils/amsgCloudLine';
@@ -118,6 +118,8 @@ import { markAmsgStateDirty, markAmsgStateDirtyForAll, resumePendingAmsgStateSyn
 
 /** 身份段換寫法後的那一次全體重傳做過了沒（每台裝置一次） */
 const AMSG_IDENTITY_LABELS_RESYNC_LS_KEY = 'amsg2_identity_labels_resync_v1';
+// 時區順序倒過來（角色自己的 ＞ 世界的，plans/location-weather.md）：生效時區變了的角色重傳一次
+const AMSG_TZ_PRECEDENCE_RESYNC_LS_KEY = 'amsg2_tz_char_over_world_resync_v1';
 import { loadMusicPlaybackSnapshot } from './MusicContext';
 import { setCharNameRegistry, setWorldRegistry } from '../utils/charNameRegistry';
 import { refreshTripRegistry } from '../utils/trips';
@@ -2093,6 +2095,26 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               groups: dbGroups,
               realtimeConfig: savedRealtime ? { ...defaultRealtimeConfig, ...JSON.parse(savedRealtime) } : defaultRealtimeConfig,
             });
+          }
+          // 時區順序倒過來：世界設了時區、自己也開著而且不一樣的角色，雲端烤著的是世界的那個（fire_pack 的 tzId、
+          // 循環任務行上凍著的時區）。每台裝置照新的順序重傳一次。
+          if (!localStorage.getItem(AMSG_TZ_PRECEDENCE_RESYNC_LS_KEY)) {
+            localStorage.setItem(AMSG_TZ_PRECEDENCE_RESYNC_LS_KEY, String(Date.now()));
+            // 下面算時區要讀世界登記表，這時候登記的 effect 還沒跑
+            setWorldRegistry(dbCharGroups);
+            const realtimeNow = savedRealtime ? { ...defaultRealtimeConfig, ...JSON.parse(savedRealtime) } : defaultRealtimeConfig;
+            for (const member of charsWithOwnTzUnderWorldTz(finalChars, dbCharGroups)) {
+              for (const view of cloudLineViewsOf(member)) {
+                markAmsgStateDirty({
+                  char: view,
+                  userProfile: resolveUserProfileForChar(dbUser ?? defaultUserProfile, view),
+                  groups: dbGroups, realtimeConfig: realtimeNow,
+                });
+                ActiveMsgClient.refreshCharPendingTaskRow(view, { timeZone: true, contactName: false }).catch((error) => {
+                  console.warn('[amsg2] 時區順序調整後刷新遠端任務行失敗', member.id, error);
+                });
+              }
+            }
           }
         } catch (err) {
           console.warn('[AmsgStateSync] 啟動補傳失敗（不影響啟動）', err);

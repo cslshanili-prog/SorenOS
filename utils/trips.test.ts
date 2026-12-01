@@ -47,16 +47,21 @@ describe('時區多一層', () => {
     const todayKey = new Date().toISOString().slice(0, 10);
     const wide = { from: '2000-01-01', to: '2099-12-31' };
 
-    it('角色：旅行 > 世界 > 角色；旅行沒選時區就不換', () => {
+    it('角色：旅行 > 角色自己的 > 世界；旅行沒選時區就不換', () => {
+        // 沒自己設時區的同世界成員：跟世界
+        const follower = { ...char, customTimezoneEnabled: false } as CharacterProfile;
         expect(resolveCharTimeZone(char)).toBe('America/New_York');
         setWorldRegistry([{ id: 'w1', timezone: 'Europe/London' }]);
-        expect(resolveCharTimeZone(char)).toBe('Europe/London');
+        expect(resolveCharTimeZone(char)).toBe('America/New_York');
+        expect(resolveCharTimeZone(follower)).toBe('Europe/London');
         setTripRegistry([trip({ ...wide, timezone: 'Asia/Tokyo' })]);
         expect(resolveCharTimeZone(char)).toBe('Asia/Tokyo');
+        expect(resolveCharTimeZone(follower)).toBe('Asia/Tokyo');
         setTripRegistry([trip({ ...wide })]);
-        expect(resolveCharTimeZone(char)).toBe('Europe/London');
+        expect(resolveCharTimeZone(char)).toBe('America/New_York');
+        expect(resolveCharTimeZone(follower)).toBe('Europe/London');
         setTripRegistry([trip({ from: '2000-01-01', to: '2000-01-02', timezone: 'Asia/Tokyo' })]);
-        expect(resolveCharTimeZone(char)).toBe('Europe/London');
+        expect(resolveCharTimeZone(char)).toBe('America/New_York');
         expect(getActiveTrip(him, todayKey)).toBeUndefined();
     });
 

@@ -28,10 +28,12 @@ export const COMMON_TIMEZONES: { id: string; label: string }[] = [
 
 /** 取角色當前生效的時區 id；未開啟自定義時區時返回 undefined（= 跟隨本機）。 */
 /**
- * 角色生效的時區（plans/time-system.md 第 2c 節）：
+ * 角色生效的時區（plans/time-system.md 第 2c 節；順序 2026-12-01 倒過來，見 plans/location-weather.md）：
+ * 0. 旅行中 → 目的地的
  * 1. 所在世界是架空曆法 → 沒有時區（時分照設備）
- * 2. 所在世界設了時區 → 世界的（覆蓋成員各自的；同一個世界裡的人不可能各活一個時區）
- * 3. 否則角色自己開的自定義時區；都沒有就 undefined（＝跟隨設備）
+ * 2. 角色自己開的自定義時區 → 角色的
+ * 3. 所在世界設的時區 → 世界的（世界那格是預設值：成員沒自己設才跟它；同一個世界的人可能四散各地）
+ * 4. 都沒有 → undefined（＝跟隨設備）
  */
 export const resolveCharTimeZone = (
     char?: Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { id?: string; groupId?: string } | null,
@@ -46,14 +48,45 @@ export const resolveCharTimeZone = (
     return base;
 };
 
-/** 不看旅行的那層（世界 > 角色） */
+/** 不看旅行的那層（架空曆法 > 角色自己的 > 世界的） */
 export const resolveCharBaseTimeZone = (
     char?: Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { groupId?: string } | null,
 ): string | undefined => {
     const world = getWorld(char?.groupId);
     if (world?.timeline?.anchorReal && world.timeline.anchorWorld) return undefined;
-    if (world?.timezone) return world.timezone;
-    return char?.customTimezoneEnabled && char.customTimezone ? char.customTimezone : undefined;
+    if (char?.customTimezoneEnabled && char.customTimezone) return char.customTimezone;
+    return world?.timezone || undefined;
+};
+
+/**
+ * 角色的時區是哪一層定的（角色頁那行說明用）：
+ * 'fictional' 所在世界是架空曆法、時區不看；'own' 角色自己設的；'world' 跟著世界；'device' 跟設備。
+ * 不看旅行（旅行是暫時的，行事曆那邊自己說）。
+ */
+export const charTimeZoneSource = (
+    char?: Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { groupId?: string } | null,
+): 'fictional' | 'own' | 'world' | 'device' => {
+    const world = getWorld(char?.groupId);
+    if (world?.timeline?.anchorReal && world.timeline.anchorWorld) return 'fictional';
+    if (char?.customTimezoneEnabled && char.customTimezone) return 'own';
+    return world?.timezone ? 'world' : 'device';
+};
+
+/**
+ * 順序倒過來之後，生效的時區會變的角色：世界設了時區、自己也開著而且兩個不一樣（以前被世界蓋掉，現在照自己的）。
+ * 雲端烤著的是舊的那個，啟動時拿這份名單重傳一次（context/OSContext.tsx）。
+ */
+export const charsWithOwnTzUnderWorldTz = <C extends Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { groupId?: string }>(
+    characters: readonly C[],
+    worlds: ReadonlyArray<{ id: string; timezone?: string; timeline?: { anchorReal?: string; anchorWorld?: string } }>,
+): C[] => {
+    const byId = new Map(worlds.map(w => [w.id, w]));
+    return characters.filter(c => {
+        const world = c.groupId ? byId.get(c.groupId) : undefined;
+        if (!world?.timezone) return false;
+        if (world.timeline?.anchorReal && world.timeline.anchorWorld) return false;
+        return !!c.customTimezoneEnabled && !!c.customTimezone && c.customTimezone !== world.timezone;
+    });
 };
 
 /** 時區 id → 友好標籤；不在清單裡就原樣返回 id。 */

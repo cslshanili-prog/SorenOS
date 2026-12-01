@@ -5,7 +5,8 @@ import { DEFAULT_EPOCH_LABEL, formatCalendarText, worldCalendar } from '../../ut
 
 /**
  * 世界的曆法與時區（plans/time-system.md 第 2a、2c 節），放在神經鏈接的世界管理頁每個世界卡片裡。
- * - 現實曆法：選這個世界活在哪個時區（覆蓋成員各自的自定義時區）；沒設＝各看各的
+ * - 現實曆法：選這個世界預設在哪個時區。是預設值：成員自己開了自定義時區的照自己的（同一個世界的人可能四散各地），
+ *   沒開的才跟這裡；沒設＝各看各的
  * - 架空曆法：年份寫法（{年} 換成數字）＋對應點（現實的某天＝時間線裡的某天）＋要不要寫星期；時區不看
  * 存在 CharacterGroup.timezone / CharacterGroup.timeline（utils/worldCalendar.ts 讀）。
  */
@@ -45,13 +46,16 @@ const WorldTimeEditor: React.FC<{
                 </div>
             </div>
             {!fictional ? (
+                <div>
                 <div className="flex items-center gap-2">
                     <span className="text-[11px] font-bold text-slate-400 shrink-0 w-8">時區</span>
                     <select aria-label={`${world.name}的時區`} value={world.timezone || ''} onChange={e => onChange({ timezone: e.target.value || undefined })}
                         className="flex-1 min-w-0 bg-slate-50 border border-slate-200/60 rounded-xl px-2.5 py-1.5 text-[12px] text-slate-600">
-                        <option value="">各看各的（角色自己的設定）</option>
+                        <option value="">沒設（各看各的）</option>
                         {COMMON_TIMEZONES.map(tz => <option key={tz.id} value={tz.id}>{tz.label}</option>)}
                     </select>
+                </div>
+                    {world.timezone && <p className="mt-1 pl-10 text-[10px] leading-relaxed text-slate-400" data-world-tz-hint>這是這個世界的預設。成員自己開了「自定義時區」的照自己的，沒開的才跟這裡。</p>}
                 </div>
             ) : (
                 <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3 space-y-2">
