@@ -344,7 +344,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                 onBlockAction={onChatBlockAction}
             >
                     {onSaveChatApi && (
-                        <ChatSettingsSection title="🧠 AI 模型（可單獨為這個角色配置）" summary="默認用全局API，也可以單獨換一個模型" defaultOpen>
+                        <ChatSettingsSection title="🧠 AI 模型（可單獨為這個角色配置）" summary="默認用全局API，也可以單獨換一個模型">
                             <ChatApiSettingsPanel
                                 char={activeCharacter}
                                 apiPresets={apiPresets || []}
