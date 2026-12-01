@@ -27,6 +27,8 @@ export async function loadRangeMessagePage(charId: string, options: {
     limit?: number;
     includeEmpty?: boolean;
     signal?: AbortSignal;
+    /** 只列某一條私聊線（關係線）：personaKey 沒有＝主線。不給就照舊列這個角色所有私聊 */
+    line?: { personaKey?: string };
 } = {}): Promise<RangeMessagePage> {
     const db = await openDB();
     const limit = Math.max(1, Math.min(100, options.limit || 50));
@@ -55,7 +57,8 @@ export async function loadRangeMessagePage(charId: string, options: {
                 return;
             }
             const message = cursor.value as Message;
-            if (!message.groupId) {
+            const onLine = !options.line || (options.line.personaKey ? message.personaKey === options.line.personaKey : !message.personaKey);
+            if (!message.groupId && onLine) {
                 const rawContent = readableContent(message);
                 const content = rawContent.trim() || !options.includeEmpty ? rawContent : '[空消息]';
                 if (content.trim() && (!query || normalizeRangeSearchText(`${content} ${formatRangeTimestamp(message.timestamp)}`).includes(query))) {

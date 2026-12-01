@@ -37,6 +37,21 @@ describe('聊天記錄區間永久清理', () => {
         expect(localStorage.getItem('mp_lastMsgId_cleanup-scope')).toBe(String(ids[2]));
     });
 
+    it('只清這一條線：主線不碰別張身份卡的聊天，別條線也不碰主線（關係線）', async () => {
+        const main = await seed('cleanup-line', 3);
+        const pB: number[] = [];
+        for (let n = 0; n < 3; n++) pB.push(await DB.saveMessage({ charId: 'cleanup-line', personaKey: 'pB', role: 'user', type: 'text', content: `B ${n}`, timestamp: 1700000001000 + n }));
+        const all = [...main, ...pB].sort((a, b) => a - b);
+        const mainPlan = await prepareChatHistoryCleanup('cleanup-line', { fromId: all[0], toId: all[all.length - 1] });
+        expect(mainPlan.ids).toEqual(main);
+        const keepPlan = await prepareChatHistoryCleanup({ charId: 'cleanup-line', personaKey: 'pB' }, { keepRecent: 1 });
+        expect(keepPlan.personaKey).toBe('pB');
+        expect(keepPlan.ids).toEqual(pB.slice(0, 2));
+        expect(await deleteChatHistoryCleanup(keepPlan, confirmed)).toBe(2);
+        expect((await DB.getMessagesByCharId('cleanup-line', true)).map(m => m.id)).toEqual(main);
+        expect((await DB.getMessagesByCharId({ charId: 'cleanup-line', personaKey: 'pB' }, true)).map(m => m.id)).toEqual([pB[2]]);
+    });
+
     it('保留最近 N 條，確認期間新來的消息也保留', async () => {
         const ids = await seed('cleanup-retain');
         const plan = await prepareChatHistoryCleanup('cleanup-retain', { keepRecent: 2 });

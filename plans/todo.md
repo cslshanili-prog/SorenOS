@@ -27,9 +27,9 @@
 
 - 認識的你、關係、聊天語言、時間、預設（從場景與玩法拆出來：私聊、電話）、場景與玩法都能收起，收起時一行寫目前的設定；預設全收，開或關記在這台裝置（`components/chat/SettingsGroup.tsx`，localStorage `chat_settings_groups_open_v1`，「更多設定」底下那幾段也記在同一處，AI 模型那段不再預設撐開）。
 
-### 一般私聊的「清理指定範圍」不分線（2026-12-01 順手發現）
+### ~~一般私聊的「清理指定範圍」不分線~~（2026-12-01 順手發現）2026-12-01 修好
 
-- `utils/chatHistoryCleanup.ts` 的 `prepareChatHistoryCleanup` 照 charId 撈訊息，沒照身份卡那條線篩；角色認識好幾張卡時，可能把別條線的訊息也算進範圍。「重新開始」（`utils/chatRestart.ts`）已經照線篩，清理這邊要補。
+- `prepareChatHistoryCleanup` 改收線（字串＝主線、非主線帶 `personaKey`），計畫記 `personaKey`、刪之前驗證也照線；挑起止訊息的清單（`loadRangeMessagePage` 的 `line`）也只列這條線。記憶宮殿手動總結那邊沒帶 `line`，照舊列全部。
 
 ### 3. 羈絆（2026-11-26 定案，分六批）
 
