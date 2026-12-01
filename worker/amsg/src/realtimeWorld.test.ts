@@ -8,7 +8,7 @@
  */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { buildRealtimeWorldBlock, AMSG_HOTNEWS_SNAPSHOT_KEY, AMSG_WEATHER_SNAPSHOT_KEY } from './realtimeWorld';
+import { buildRealtimeWorldBlock, weatherSnapshotKey, AMSG_HOTNEWS_SNAPSHOT_KEY, AMSG_WEATHER_SNAPSHOT_KEY } from './realtimeWorld';
 import type { AmsgToolConfig } from '../../../utils/amsgToolPack';
 
 /** 上海時間 2026-12-25 12:00（聖誕節，用來驗節日那一行）。 */
@@ -47,8 +47,10 @@ const run = (args: {
     timeAwarenessEnabled?: boolean;
     globalRows?: Array<{ key: string; value: string }>;
     writeState?: any;
+    weatherPlaces?: any;
 }) => buildRealtimeWorldBlock({
     toolConfig: args.toolConfig,
+    ...(args.weatherPlaces ? { weatherPlaces: args.weatherPlaces } : {}),
     timeAwarenessEnabled: args.timeAwarenessEnabled ?? true,
     tzId: TZ,
     nowMs: NOW,
@@ -281,3 +283,72 @@ describe('全拉掛也不斷鏈', () => {
         expect(out).toContain('實時天氣');
     });
 });
+
+// 所在地（plans/location-weather.md）：資料包帶了兩邊各自在哪
+describe('兩邊各自的城市', () => {
+    const place = (city: string, name?: string) => ({ city, name: name || city, named: !!name });
+    const snapshotAt = (key: string, city: string, description: string, temp: number) => ({
+        key,
+        value: JSON.stringify({ city, data: { temp, feelsLike: temp - 1, humidity: 50, description, icon: '01d', city }, fetchedAt: NOW }),
+    });
+    const config = cfg({ weatherEnabled: true, weatherCity: '上海' });
+
+    it('資料包沒帶（舊客戶端）：照設置裡那一個城市寫一段，跟以前一樣', async () => {
+        const out = await run({ toolConfig: config, globalRows: [weatherSnapshot('上海', NOW)] });
+        expect(out).toContain('🌤️ 【上海實時天氣】');
+        expect(out).not.toContain('你那邊');
+    });
+
+    it('帶了但在同一個地方：還是一段；用戶那邊沒自己填就用設置的城市', async () => {
+        const out = await run({ toolConfig: config, globalRows: [weatherSnapshot('上海', NOW)], weatherPlaces: { char: null, user: null } });
+        expect(out).toBe(await run({ toolConfig: config, globalRows: [weatherSnapshot('上海', NOW)] }));
+        const same = await run({ toolConfig: config, globalRows: [weatherSnapshot('上海', NOW)], weatherPlaces: { char: place('上海'), user: null } });
+        expect(same).toContain('🌤️ 【上海實時天氣】');
+        expect(same).not.toContain('你那邊');
+    });
+
+    it('不在同一個地方：兩邊各用各的快照，分兩段；角色那邊取了地名就只寫地名', async () => {
+        const rows = [
+            weatherSnapshot('上海', NOW),
+            snapshotAt(weatherSnapshotKey('London', '上海'), 'London', '小雨', 8),
+        ];
+        const out = await run({ toolConfig: config, globalRows: rows, weatherPlaces: { char: place('London', '霧都'), user: null } });
+        expect(out).toContain('🌤️ 【你那邊 · 霧都實時天氣】');
+        expect(out).toContain('現在外面: 小雨，氣溫 8°C');
+        expect(out).toContain('🌤️ 【對方那邊 · 上海實時天氣】');
+        expect(out).toContain('那邊現在: 小雪，氣溫 3°C');
+        expect(out).not.toContain('London');
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('用戶這張身份卡自己填了城市：對方那邊照卡上的，不照設置的', async () => {
+        const rows = [
+            snapshotAt(weatherSnapshotKey('Tokyo', '上海'), 'Tokyo', '晴', 14),
+            snapshotAt(weatherSnapshotKey('London', '上海'), 'London', '小雨', 8),
+        ];
+        const out = await run({ toolConfig: config, globalRows: rows, weatherPlaces: { char: place('London'), user: place('Tokyo') } });
+        expect(out).toContain('🌤️ 【你那邊 · London實時天氣】');
+        expect(out).toContain('🌤️ 【對方那邊 · Tokyo實時天氣】');
+        expect(out).not.toContain('上海');
+    });
+
+    it('快照照城市分：別的城市寫進自己那一把，設置的城市用原本那一把；查不到的那一邊不寫', async () => {
+        expect(weatherSnapshotKey('上海', '上海')).toBe(AMSG_WEATHER_SNAPSHOT_KEY);
+        expect(weatherSnapshotKey(' Tokyo ', '上海')).toBe(`${AMSG_WEATHER_SNAPSHOT_KEY}:tokyo`);
+        // 東京查得到（Open-Meteo），上海這次查不到、也沒有舊快照
+        fetchMock.mockImplementation(async (url: any) => {
+            const u = String(url);
+            if (u.includes('geocoding') && u.includes('Tokyo')) return new Response(JSON.stringify({ results: [{ latitude: 35, longitude: 139, name: '東京都' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+            if (u.includes('forecast') && u.includes('latitude=35')) return new Response(JSON.stringify({ current: { temperature_2m: 14, apparent_temperature: 13, relative_humidity_2m: 40, weather_code: 0 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+            return new Response('{}', { status: 500 });
+        });
+        const writeState = vi.fn(async () => undefined);
+        const out = await run({ toolConfig: config, writeState, weatherPlaces: { char: place('Tokyo'), user: null } });
+        expect(out).toContain('🌤️ 【你那邊 · 東京都實時天氣】');
+        expect(out).not.toContain('對方那邊 ·');
+        expect(out).toContain('對方那邊的這次沒查到');
+        const written = (writeState.mock.calls[0] as any)[1] as Array<{ key: string }>;
+        expect(written.map(w => w.key)).toEqual([`${AMSG_WEATHER_SNAPSHOT_KEY}:tokyo`]);
+    });
+});
+

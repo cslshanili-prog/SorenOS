@@ -2159,6 +2159,8 @@ export const amsgHooks = {
       userName: pack.targetName,
       timeAwarenessEnabled: toolPack.timeAwarenessEnabled && fireClockIsReal(pack),
       tzId: pack.tzId,
+      // 兩邊各自在哪（plans/location-weather.md）：舊資料包沒帶就照設置裡那一個城市
+      ...(pack.weatherPlaces ? { weatherPlaces: pack.weatherPlaces } : {}),
       nowMs: ctx.now.getTime(),
       globalRows,
       globalNamespace: AMSG_GLOBAL_NAMESPACE,

@@ -19,6 +19,7 @@ import type { ActiveMsg2TaskRecord, WorldTimeline } from '../types';
 import { renderFireSceneBlock, type AmsgFireScene } from './amsgFireScene';
 import { formatCalendarText } from './worldCalendar';
 import { DEFAULT_MAX_UNANSWERED_SENDS } from './amsgLimits';
+import type { WeatherPlace } from './realtimeWorldCore';
 
 // 連發上限的默認值與解析搬進了 amsgLimits（和其餘幾項上限住在一起），這裡轉出去給老調用方。
 export { DEFAULT_MAX_UNANSWERED_SENDS, resolveMaxUnansweredSends } from './amsgLimits';
@@ -465,6 +466,13 @@ export interface AmsgFirePack {
   clock?: AmsgChatClock;
   /** 角色所在世界的架空曆法（世界的時間線）：日期照它寫、不報現實的節日。沒有就是現實曆法。 */
   timeline?: WorldTimeline;
+  /**
+   * 兩邊各自在哪（plans/location-weather.md）：`char` 是角色那邊（旅行＞自己的＞世界的；null＝跟用戶同一個地方），
+   * `user` 是用戶這張身份卡自己填的（null＝用設置裡的城市，那個跟著工具設定另外上雲）。
+   * worker 到點照 weatherPlacesFrom 算這一輪查哪裡：不在同一個地方就各查各的、分兩段。
+   * 可選：兩邊都沒填就不帶；舊客戶端沒帶、舊 worker 不認，都是照設置裡那一個城市寫一段。
+   */
+  weatherPlaces?: { char: WeatherPlace | null; user: WeatherPlace | null };
   /**
    * 角色級「主動消息 2.0」開關（打包時取 isAmsg2EnabledForChar）。false 時雲端 fire
    * 不注入排程說明塊 / 排程工具 / 任務清單——本地路徑的同名閘門是 useChatAI 的
@@ -985,6 +993,16 @@ const chatFieldOk = (chat: unknown): boolean => {
       && chatContentOk((m as { content?: unknown }).content));
 };
 
+const weatherPlaceOk = (p: unknown): boolean =>
+  p === null || (!!p && typeof p === 'object'
+    && typeof (p as WeatherPlace).city === 'string' && (p as WeatherPlace).city.trim().length > 0
+    && typeof (p as WeatherPlace).name === 'string' && (p as WeatherPlace).name.trim().length > 0
+    && typeof (p as WeatherPlace).named === 'boolean');
+/** 兩邊的地方：可以不帶；帶了兩邊都要是一個地方或 null。形狀不對整包打回（寧可不發，也不拿壞資料去查天氣）。 */
+const weatherPlacesOk = (v: unknown): boolean =>
+  v === undefined || (!!v && typeof v === 'object'
+    && weatherPlaceOk((v as { char?: unknown }).char) && weatherPlaceOk((v as { user?: unknown }).user));
+
 /** worker 側從 client_state 讀回的 value 解析成 fire_pack；形狀不對返回 null（調用方拋錯）。 */
 export const parseFirePack = (value: string): AmsgFirePack | null => {
   try {
@@ -1003,7 +1021,8 @@ export const parseFirePack = (value: string): AmsgFirePack | null => {
       (parsed.scene === null || typeof parsed.scene === 'object') &&
       typeof parsed.selfScheduleEnabled === 'boolean' &&
       clockOk(parsed.clock) &&
-      (parsed.timeline === undefined || (!!parsed.timeline && typeof parsed.timeline === 'object'))
+      (parsed.timeline === undefined || (!!parsed.timeline && typeof parsed.timeline === 'object')) &&
+      weatherPlacesOk(parsed.weatherPlaces)
     ) {
       return parsed as AmsgFirePack;
     }

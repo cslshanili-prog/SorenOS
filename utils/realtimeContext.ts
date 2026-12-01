@@ -30,6 +30,7 @@ import {
     sameHotNewsPlatforms,
     pickRandomNews,
     renderRealtimeWorldBlock,
+    loadWeatherForPlaces,
     HOTNEWS_PLATFORM_LABELS,
     DEFAULT_HOTNEWS_PLATFORMS,
     REALTIME_NEWS_PICK_COUNT,
@@ -469,26 +470,15 @@ export const RealtimeContextManager = {
 
         // 2. 天氣（有沒有 OWM key 都能取：無 key 走 Open-Meteo）
         //    兩邊不在同一個地方就各查各的，分兩段寫；在同一個地方只查一次、一段（跟以前一樣）
-        const places = opts.places;
-        let weather: WeatherData | null = null;
-        let weatherLabel: string | undefined;
-        let weatherSplit: RealtimeWorldRenderInput['weatherSplit'];
-        if (config.weatherEnabled && places?.split && places.char) {
-            const [mine, theirs] = await Promise.all([
-                RealtimeContextManager.fetchWeatherForCity(places.char.city, config),
-                places.user ? RealtimeContextManager.fetchWeatherForCity(places.user.city, config) : Promise.resolve(null),
-            ]);
-            weatherSplit = {
-                mine: { label: places.char.named || !mine ? places.char.name : mine.city, weather: mine },
-                theirs: { label: places.user ? (places.user.named || !theirs ? places.user.name : theirs.city) : '', weather: theirs },
-            };
-        } else if (config.weatherEnabled) {
-            // 在同一個地方：查你這邊的城市。就是設置裡那個城市時照舊走 fetchWeather（沒填新欄位的人走的是原本那條路）
-            const here = places ? places.user : null;
-            const isGlobalCity = !here || here.city === (config.weatherCity || '').trim();
-            weather = isGlobalCity ? await RealtimeContextManager.fetchWeather(config) : await RealtimeContextManager.fetchWeatherForCity(here?.city, config);
-            if (here?.named) weatherLabel = here.name;
-        }
+        //    設置裡那個城市照舊走 fetchWeather（沒填新欄位的人走的是原本那條路）
+        const globalCity = (config.weatherCity || '').trim();
+        const { weather = null, weatherLabel, weatherSplit } = config.weatherEnabled
+            ? await loadWeatherForPlaces(
+                opts.places,
+                city => (city === globalCity ? RealtimeContextManager.fetchWeather(config) : RealtimeContextManager.fetchWeatherForCity(city, config)),
+                () => RealtimeContextManager.fetchWeather(config),
+            )
+            : {} as { weather?: WeatherData | null; weatherLabel?: string; weatherSplit?: RealtimeWorldRenderInput['weatherSplit'] };
 
         // 3. 新聞熱點（背景認知）
         //    完整快照存 IndexedDB 給「熱點」App；這裡每輪隨機抽幾條打散注入，控 token + 保持新鮮感。

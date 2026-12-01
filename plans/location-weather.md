@@ -1,6 +1,6 @@
 # 所在地與天氣：角色、世界、身份卡各自在哪
 
-> 狀態：**定案（Liora 2026-12-01）**，照建議做。分三批：**第 1、2 批做完**（時區順序倒過來；所在城市與兩邊的天氣，本機私聊），第 3 批（雲端：即時對話、主動消息）還沒做——**開了即時對話的角色，在第 3 批之前天氣還是原本那一段**。
+> 狀態：**定案（Liora 2026-12-01）**，照建議做。**三批都做完**（時區順序倒過來；所在城市與兩邊的天氣；雲端）。雲端那半要用戶的 Worker 更新到 `2026-12-01` 這一版才有，沒更新的照舊一段。
 
 ## 1. 起因
 
@@ -120,7 +120,7 @@
 |---|---|
 | **1（做完）** | 時區順序倒過來；世界頁、角色頁寫清楚照哪一層；雲端重傳一次 |
 | **2（做完）** | `locationCity`／`locationName` 三處欄位與介面；`utils/location.ts`；本機私聊的天氣分兩邊；試查天氣與時區提示 |
-| **3** | 雲端：`fire_pack` 帶兩邊、worker 各查各的、快照照城市存、打髒 |
+| **3（做完）** | 雲端：`fire_pack` 帶兩邊、worker 各查各的、快照照城市存 |
 
 ## 9. 不在這次範圍
 
@@ -152,5 +152,17 @@
 - **順手修了一個原本就有的 bug**：世界頁改時區、改名、改畫風、改分組，是在 `setState` 的回呼裡把結果帶出來再存庫；React 不保證回呼當下就跑，沒跑的那次就不會存、也不會刷雲端（畫面上變了，重開又還原）。實測世界頁改時區沒存進資料庫。改成 `commitCharacterGroup`：照 `characterGroupsRef` 手上最新的那份算好再交給 React。
 - **實測**（無頭瀏覽器，天氣來源換成假的）：沒填 → 一段、跟以前一樣；角色填 Tokyo → 你那邊東京都、對方那邊臺北市兩段；城市 London＋地名霧都 → 只出現「霧都」；世界設倫敦／霧都、角色自己沒填 → 照世界的；身份卡填 Tokyo、角色沒另外設 → 一段東京。三處的試查、時區提示、套用、存檔都點過。
 - 測試：`utils/location.test.ts`、`utils/realtimeWorldCore.test.ts`（地名、兩段、缺一邊）、`utils/realtimeContext.weather.test.ts`（照兩邊查、照城市快取、沒給 places 時字面不變）。
-- **還沒做的**：雲端（第 3 批）。真的天氣來源沒打過（這裡連不到，用假的回應測的）。
+- 真的天氣來源沒打過（這裡連不到，用假的回應測的）。
+
+### 第 3 批（2026-12-01）：雲端（即時對話、主動消息）
+
+- **地方的型別和「這一輪查哪裡」搬進零依賴的 `utils/realtimeWorldCore.ts`**（worker 也要用）：`WeatherPlace`、`WeatherPlaces`、`weatherPlaceOf`、`sameWeatherPlace`、`weatherPlacesFrom(角色那邊, 用戶自己填的, 設置的城市)`、`loadWeatherForPlaces(places, fetchCity, fetchDefault)`（取數交給呼叫方，組出渲染要的三樣）。`utils/location.ts` 的 `placeOf`／`samePlace`／`resolveWeatherPlaces` 現在是它們的別名，瀏覽器的 `buildFullContext` 也改用 `loadWeatherForPlaces`，兩邊走同一段。
+- **`fire_pack` 多一個可選欄位 `weatherPlaces: { char, user }`**（`utils/location.ts` 的 `firePackWeatherPlaces` 產生，`activeMsgClient.ts` 打包時帶）：`char` 是角色那邊（旅行＞自己的＞世界的，null＝跟你同一個地方），`user` 是這張身份卡自己填的（null＝用設置的城市）。**設置裡的城市不放進來**，它跟著工具設定另外上雲、worker 到點拿最新的去補，所以改設置的城市不用重打包。兩邊都沒填就不帶，資料包跟以前一樣。版本號沒升（還是 v7）：欄位可選，`parseFirePack` 帶了才驗形狀，壞的整包打回。
+- **worker**（`worker/amsg/src/realtimeWorld.ts`）：`RealtimeWorldArgs.weatherPlaces`（`index.ts` 從資料包帶進來）。有就照 `weatherPlacesFrom` 算、各查各的、分兩段；沒有（舊客戶端）照舊查設置裡那一個。
+- **快照照城市存**：`weatherSnapshotKey(city, 設置的城市)`。設置的那個城市用原本那一把 `world_weather`（舊資料直接接得上），別的城市用 `world_weather:<小寫城市>`，互相不洗掉；兩邊同時查不會搶同一把。城市數量跟角色數一個量級，不做淘汰。
+- **誰改了要重傳**：都走原本就有的路。角色卡（`updateCharacter`）、世界（`updateCharacterGroup` 對成員打髒）、身份卡（`updateUserProfile` 對全部打髒）。
+- **新舊混搭**：新客戶端＋舊 worker → worker 不認新欄位，照舊一段；舊客戶端＋新 worker → 資料包沒帶，照舊一段。都不會壞，只是沒有兩段。`AMSG_BUNDLE_VERSION` 升到 `2026-12-01`，設置頁會提示 Worker 有新版。
+- **旅行**：資料包是打包那一刻算的。旅行開始、結束那天如果沒有任何會重傳的動作（聊天、改設定），雲端要等下一次同步才換城市；時區（`tzId`）原本就是這樣，這次沒改。本機的私聊是每一輪現算，不受影響。
+- 測試：`worker/amsg/src/realtimeWorld.test.ts`（沒帶＝一段、同一個地方＝一段、不同地方兩段各用各的快照、身份卡的城市蓋過設置的、快照的 key、查不到的那邊不寫）、`utils/location.test.ts`（上雲的那份、worker 算出來跟瀏覽器一樣、資料包驗形狀）。
+- **沒實測到的**：沒有接真的 Worker 從頭到尾跑過（即時對話、主動消息到點）；真的天氣來源也沒打過。
 

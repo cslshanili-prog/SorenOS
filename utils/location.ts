@@ -16,25 +16,16 @@ import type { CharacterProfile } from '../types';
 import { getActiveTrip, getWorld } from './charNameRegistry';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharBaseTimeZone } from './timezone';
+import { sameWeatherPlace, weatherPlaceOf, weatherPlacesFrom, type WeatherPlace, type WeatherPlaces } from './realtimeWorldCore';
 
-export interface Place {
-    /** 查天氣用的真實城市 */
-    city: string;
-    /** 給角色看的地名（沒另外取就等於 city） */
-    name: string;
-    /** 這個地名是另外取的（要蓋掉天氣來源回的城市名，不透露對到哪個真實城市） */
-    named: boolean;
-}
+/** 一個地方（型別和判斷在零依賴的 realtimeWorldCore，worker 也用同一份） */
+export type Place = WeatherPlace;
+export type { WeatherPlaces };
 
 type LocationFields = { locationCity?: string; locationName?: string };
 
 /** 城市＋地名 → 一個地方；沒有城市就不算（查不了天氣）。 */
-export const placeOf = (city?: string | null, name?: string | null): Place | null => {
-    const c = (city || '').trim();
-    if (!c) return null;
-    const n = (name || '').trim();
-    return { city: c, name: n || c, named: !!n && n !== c };
-};
+export const placeOf = weatherPlaceOf;
 
 /** 你這邊：已套用身份卡（含旅行）的檔案上的城市 ＞ 設置裡的城市。都沒有回 null。 */
 export const resolveUserPlace = (user: LocationFields | null | undefined, globalCity?: string): Place | null =>
@@ -65,17 +56,7 @@ export const resolveCharPlace = (char: Parameters<typeof resolveCharPlaceWithSou
     resolveCharPlaceWithSource(char, at).place;
 
 /** 是不是同一個地方：給角色看的地名一樣就算（不分大小寫）。 */
-export const samePlace = (a: Place | null, b: Place | null): boolean =>
-    !!a && !!b && a.name.toLowerCase() === b.name.toLowerCase();
-
-export interface WeatherPlaces {
-    /** 你這邊（提示詞裡是「對方那邊」）；null＝你這邊沒有城市可查 */
-    user: Place | null;
-    /** 角色那邊（提示詞裡是「你那邊」）；null＝跟你在同一個地方 */
-    char: Place | null;
-    /** 兩邊不在同一個地方，天氣要分兩段寫 */
-    split: boolean;
-}
+export const samePlace = sameWeatherPlace;
 
 /** 這一輪天氣要查哪裡、要不要分兩段。 */
 export const resolveWeatherPlaces = (
@@ -83,9 +64,19 @@ export const resolveWeatherPlaces = (
     user: LocationFields | null | undefined,
     globalCity?: string,
     at?: Date,
-): WeatherPlaces => {
-    const userPlace = resolveUserPlace(user, globalCity);
+): WeatherPlaces => weatherPlacesFrom(resolveCharPlace(char, at), placeOf(user?.locationCity, user?.locationName), globalCity);
+
+/**
+ * 上雲用（fire_pack 的 weatherPlaces）：角色那邊、用戶自己填的那邊，各自原樣帶上去；
+ * 設置裡的城市不放進來（它跟著工具設定另外上雲，改了不用重打包），worker 到點再照同一個順序算。
+ * 兩邊都沒有就回 undefined，資料包跟以前一樣。
+ */
+export const firePackWeatherPlaces = (
+    char: Parameters<typeof resolveCharPlaceWithSource>[0],
+    user: LocationFields | null | undefined,
+    at?: Date,
+): { char: Place | null; user: Place | null } | undefined => {
     const charPlace = resolveCharPlace(char, at);
-    const split = !!charPlace && !samePlace(charPlace, userPlace);
-    return { user: userPlace, char: split ? charPlace : null, split };
+    const userOwn = placeOf(user?.locationCity, user?.locationName);
+    return charPlace || userOwn ? { char: charPlace, user: userOwn } : undefined;
 };

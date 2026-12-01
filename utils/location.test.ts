@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setTripRegistry, setWorldRegistry } from './charNameRegistry';
-import { placeOf, resolveCharPlaceWithSource, resolveUserPlace, resolveWeatherPlaces, samePlace } from './location';
+import { firePackWeatherPlaces, placeOf, resolveCharPlaceWithSource, resolveUserPlace, resolveWeatherPlaces, samePlace } from './location';
+import { parseFirePack, FIRE_PACK_VERSION } from './amsgFirePack';
+import { weatherPlacesFrom } from './realtimeWorldCore';
 import { newTrip } from './trips';
 import { profileForPersonaKey, REAL_IDENTITY_PERSONA_ID } from './userPersona';
 import type { UserProfile } from '../types';
@@ -80,3 +82,32 @@ describe('這一輪天氣查哪裡', () => {
         expect(resolveWeatherPlaces({ id: 'c1', locationCity: 'Tokyo' }, {}, '')).toMatchObject({ user: null, split: true });
     });
 });
+
+describe('上雲（fire_pack 的 weatherPlaces）', () => {
+    it('兩邊都沒填：不帶，資料包跟以前一樣', () => {
+        expect(firePackWeatherPlaces({ id: 'c1' }, {})).toBeUndefined();
+    });
+
+    it('帶的是各自原樣的那一份，不含設置裡的城市；worker 照同一個順序算出來的跟瀏覽器一樣', () => {
+        setWorldRegistry([{ id: 'w1', locationCity: 'London', locationName: '霧都' }]);
+        const char = { id: 'c1', groupId: 'w1' };
+        const pack = firePackWeatherPlaces(char, {})!;
+        expect(pack).toEqual({ char: { city: 'London', name: '霧都', named: true }, user: null });
+        expect(weatherPlacesFrom(pack.char, pack.user, 'Taipei')).toEqual(resolveWeatherPlaces(char, {}, 'Taipei'));
+        // 設置的城市之後改了，不用重打包：worker 拿新的城市去算
+        expect(weatherPlacesFrom(pack.char, pack.user, 'Osaka').user!.city).toBe('Osaka');
+        const withCard = firePackWeatherPlaces({ id: 'c2' }, { locationCity: 'Tokyo' })!;
+        expect(withCard).toEqual({ char: null, user: { city: 'Tokyo', name: 'Tokyo', named: false } });
+    });
+
+    it('資料包驗形狀：可以不帶；帶了壞的整包打回', () => {
+        const base = { v: FIRE_PACK_VERSION, template: 't', lastUserMessageAt: null, tzId: 'Asia/Tokyo', userTzId: 'Asia/Taipei', targetName: '我', builtAt: 1, pendingTasks: [], scene: null, selfScheduleEnabled: true };
+        expect(parseFirePack(JSON.stringify(base))).not.toBeNull();
+        const ok = { ...base, weatherPlaces: { char: { city: 'London', name: '霧都', named: true }, user: null } };
+        expect(parseFirePack(JSON.stringify(ok))!.weatherPlaces).toEqual(ok.weatherPlaces);
+        expect(parseFirePack(JSON.stringify({ ...base, weatherPlaces: { char: { city: '', name: '霧都', named: true }, user: null } }))).toBeNull();
+        expect(parseFirePack(JSON.stringify({ ...base, weatherPlaces: { char: 'London', user: null } }))).toBeNull();
+        expect(parseFirePack(JSON.stringify({ ...base, weatherPlaces: { char: null } }))).toBeNull();
+    });
+});
+

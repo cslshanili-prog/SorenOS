@@ -427,6 +427,79 @@ export const pickRandomNews = (news: NewsItem[], n: number): NewsItem[] => {
 /** 一輪注入幾條熱點。 */
 export const REALTIME_NEWS_PICK_COUNT = 5;
 
+// ==================== 所在地（plans/location-weather.md） ====================
+//
+// 一個地方有兩個名字：city 查天氣用的真實城市；name 給角色看的地名（沒另外取就等於 city）。
+// 型別和「這一輪查哪裡」放在這個零依賴的檔，瀏覽器（utils/location.ts）和 worker 用同一份。
+
+export interface WeatherPlace {
+    /** 查天氣用的真實城市 */
+    city: string;
+    /** 給角色看的地名（沒另外取就等於 city） */
+    name: string;
+    /** 這個地名是另外取的（要蓋掉天氣來源回的城市名，不透露對到哪個真實城市） */
+    named: boolean;
+}
+
+export interface WeatherPlaces {
+    /** 用戶那邊（提示詞裡是「對方那邊」）；null＝沒有城市可查 */
+    user: WeatherPlace | null;
+    /** 角色那邊（提示詞裡是「你那邊」）；null＝跟用戶在同一個地方 */
+    char: WeatherPlace | null;
+    /** 兩邊不在同一個地方，天氣要分兩段寫 */
+    split: boolean;
+}
+
+/** 城市＋地名 → 一個地方；沒有城市就不算（查不了天氣）。 */
+export const weatherPlaceOf = (city?: string | null, name?: string | null): WeatherPlace | null => {
+    const c = (city || '').trim();
+    if (!c) return null;
+    const n = (name || '').trim();
+    return { city: c, name: n || c, named: !!n && n !== c };
+};
+
+/** 是不是同一個地方：給角色看的地名一樣就算（不分大小寫）。 */
+export const sameWeatherPlace = (a: WeatherPlace | null, b: WeatherPlace | null): boolean =>
+    !!a && !!b && a.name.toLowerCase() === b.name.toLowerCase();
+
+/**
+ * 這一輪天氣查哪裡。
+ * charPlace：角色那邊（null＝沒另外設，跟用戶同一個地方）；userOwn：用戶自己填的（身份卡的）；
+ * globalCity：設置裡那個城市，是用戶那邊的退路。
+ */
+export const weatherPlacesFrom = (charPlace: WeatherPlace | null, userOwn: WeatherPlace | null, globalCity?: string): WeatherPlaces => {
+    const user = userOwn || weatherPlaceOf(globalCity);
+    const split = !!charPlace && !sameWeatherPlace(charPlace, user);
+    return { user, char: split ? charPlace : null, split };
+};
+
+/**
+ * 照「查哪裡」把天氣取回來，組成渲染要的那三樣。取數交給呼叫方（瀏覽器和 worker 各有各的快取）：
+ * fetchCity 查某個城市；fetchDefault 查設置裡那個城市（沒給 places、或用戶那邊沒有城市時走它，
+ * 也就是原本那條路）。標題上的地名：另外取了名字的用名字，不然用來源回的城市名。
+ */
+export const loadWeatherForPlaces = async (
+    places: WeatherPlaces | undefined,
+    fetchCity: (city: string) => Promise<WeatherData | null>,
+    fetchDefault: () => Promise<WeatherData | null>,
+): Promise<Pick<RealtimeWorldRenderInput, 'weather' | 'weatherLabel' | 'weatherSplit'>> => {
+    if (places?.split && places.char) {
+        const [mine, theirs] = await Promise.all([
+            fetchCity(places.char.city),
+            places.user ? fetchCity(places.user.city) : Promise.resolve(null),
+        ]);
+        return {
+            weatherSplit: {
+                mine: { label: places.char.named || !mine ? places.char.name : mine.city, weather: mine },
+                theirs: { label: places.user ? (places.user.named || !theirs ? places.user.name : theirs.city) : '', weather: theirs },
+            },
+        };
+    }
+    const here = places?.user || null;
+    if (!here) return { weather: await fetchDefault() };
+    return { weather: await fetchCity(here.city), ...(here.named ? { weatherLabel: here.name } : {}) };
+};
+
 // ==================== 成段渲染 ====================
 
 export interface RealtimeWorldRenderInput {

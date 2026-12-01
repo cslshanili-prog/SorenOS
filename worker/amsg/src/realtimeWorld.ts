@@ -18,11 +18,14 @@ import {
   getHotNewsSlot,
   pickRandomNews,
   renderRealtimeWorldBlock,
+  loadWeatherForPlaces,
+  weatherPlacesFrom,
   DEFAULT_HOTNEWS_PLATFORMS,
   sameHotNewsPlatforms,
   REALTIME_NEWS_PICK_COUNT,
   type NewsItem,
   type WeatherData,
+  type WeatherPlace,
 } from '../../../utils/realtimeWorldCore';
 import type { AmsgToolConfig } from '../../../utils/amsgToolPack';
 import { getUserHolidayReminder } from '../../../utils/userHolidays';
@@ -30,6 +33,14 @@ import { fetchNewsFeeds, interleaveNews, newsSelectionIds, resolveNewsSelection 
 
 /** 兩份快照都放全局命名空間：天氣按城市、熱榜按時段，本來就是所有角色共用一份。 */
 export const AMSG_WEATHER_SNAPSHOT_KEY = 'world_weather';
+/**
+ * 天氣快照的 key：設置裡那個城市用原本那一把（舊資料直接接得上）；別的城市（角色那邊、身份卡另外填的，
+ * plans/location-weather.md）各用各的，互相不洗掉。
+ */
+export const weatherSnapshotKey = (city: string, globalCity?: string): string => {
+  const c = city.trim().toLowerCase();
+  return c === (globalCity || '').trim().toLowerCase() ? AMSG_WEATHER_SNAPSHOT_KEY : `${AMSG_WEATHER_SNAPSHOT_KEY}:${c}`;
+};
 export const AMSG_HOTNEWS_SNAPSHOT_KEY = 'world_hotnews';
 
 /** 天氣快照的保鮮期，與前台默認的緩存時長一致。 */
@@ -115,17 +126,20 @@ const withBudget = async <T>(job: Promise<T>, ms: number, fallback: T, label: st
   }
 };
 
-/** 天氣：同城半小時內複用快照，過期或換城市才真去拉。 */
+/** 天氣：同城半小時內複用快照，過期才真去拉。每個城市一份快照（key 見 weatherSnapshotKey）。 */
 const loadWeather = async (
   cfg: AmsgToolConfig,
   nowMs: number,
   globalRows: StateRow[],
   pendingWrites: Array<{ key: string; value: string }>,
+  /** 查哪個城市；不給就是設置裡那一個 */
+  cityOverride?: string,
 ): Promise<WeatherData | null> => {
-  const city = cfg.weatherCity?.trim();
+  const city = (cityOverride ?? cfg.weatherCity)?.trim();
   if (!city) return null;
+  const key = weatherSnapshotKey(city, cfg.weatherCity);
 
-  const snap = parseSnapshot<WeatherSnapshot>(globalRows, AMSG_WEATHER_SNAPSHOT_KEY,
+  const snap = parseSnapshot<WeatherSnapshot>(globalRows, key,
     (v) => v && typeof v.city === 'string' && v.data && typeof v.fetchedAt === 'number');
   if (snap && snap.city === city && nowMs - snap.fetchedAt < WEATHER_TTL_MS) {
     console.log('[amsg:world] 天氣命中快照', { city, ageMin: Math.round((nowMs - snap.fetchedAt) / 60000) });
@@ -135,7 +149,7 @@ const loadWeather = async (
   const fresh = await fetchWeatherWithFallback(city, cfg.weatherApiKey);
   if (fresh) {
     pendingWrites.push({
-      key: AMSG_WEATHER_SNAPSHOT_KEY,
+      key,
       value: JSON.stringify({ city, data: fresh, fetchedAt: nowMs } satisfies WeatherSnapshot),
     });
     return fresh;
@@ -209,6 +223,11 @@ export type RealtimeWorldArgs = {
   timeAwarenessEnabled: boolean;
   /** 角色的時區，判「今天幾號」用。 */
   tzId: string;
+  /**
+   * 兩邊各自在哪（fire_pack 的 weatherPlaces，plans/location-weather.md）。不給＝舊資料包，照設置裡那一個城市寫一段。
+   * 用戶那邊沒自己填的，在這裡用設置裡的城市補（跟瀏覽器同一個順序）。
+   */
+  weatherPlaces?: { char: WeatherPlace | null; user: WeatherPlace | null };
   nowMs: number;
   /** onBeforeFire 已經讀過的 amsg:global 行，直接複用，不再多查一次。 */
   globalRows: StateRow[];
@@ -242,15 +261,25 @@ export const buildRealtimeWorldBlock = async (args: RealtimeWorldArgs): Promise<
   }
 
   const pendingWrites: Array<{ key: string; value: string }> = [];
-  const [weather, news] = await withBudget(
+  // 天氣查哪裡：資料包帶了兩邊就照它算（不在同一個地方各查各的、分兩段），沒帶照舊查設置裡那一個
+  const places = args.weatherPlaces ? weatherPlacesFrom(args.weatherPlaces.char, args.weatherPlaces.user, cfg.weatherCity) : undefined;
+  type WeatherParts = Awaited<ReturnType<typeof loadWeatherForPlaces>>;
+  const [weatherParts, news] = await withBudget(
     Promise.all([
-      cfg.weatherEnabled ? loadWeather(cfg, nowMs, globalRows, pendingWrites) : Promise.resolve(null),
+      cfg.weatherEnabled
+        ? loadWeatherForPlaces(
+          places,
+          city => loadWeather(cfg, nowMs, globalRows, pendingWrites, city),
+          () => loadWeather(cfg, nowMs, globalRows, pendingWrites),
+        )
+        : Promise.resolve({} as WeatherParts),
       cfg.newsEnabled ? loadHotNews(cfg, nowMs, globalRows, pendingWrites) : Promise.resolve([] as NewsItem[]),
     ]),
     FETCH_BUDGET_MS,
-    [null, [] as NewsItem[]] as [WeatherData | null, NewsItem[]],
+    [{}, [] as NewsItem[]] as [WeatherParts, NewsItem[]],
     '實時世界',
   );
+  const weather = weatherParts.weather ?? null;
 
   // 快照寫回是 best-effort：寫不進去只是下次還得重拉，不能連累這次觸發。
   if (pendingWrites.length > 0 && typeof args.writeState === 'function') {
@@ -263,12 +292,13 @@ export const buildRealtimeWorldBlock = async (args: RealtimeWorldArgs): Promise<
 
   const block = renderRealtimeWorldBlock({
     specialDates,
-    weather,
+    ...weatherParts,
     news: pickRandomNews(news, REALTIME_NEWS_PICK_COUNT),
   });
+  const split = weatherParts.weatherSplit;
   console.log('[amsg:world] 本次注入', {
     節日: specialDates.length,
-    天氣: weather ? weather.city : '無',
+    天氣: split ? `兩邊（你那邊 ${split.mine.weather ? '有' : '無'}／對方那邊 ${split.theirs.weather ? '有' : '無'}）` : weather ? weather.city : '無',
     熱點池: news.length,
     整段字數: block.length,
   });
