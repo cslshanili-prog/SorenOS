@@ -89,6 +89,25 @@ export const charsWithOwnTzUnderWorldTz = <C extends Pick<CharacterProfile, 'cus
     });
 };
 
+/** 這個時區此刻比 UTC 快幾分鐘（讀不出來回 NaN） */
+const tzOffsetMinutes = (tz: string, at: Date): number => {
+    try {
+        return Math.round((nowInTimeZone(tz, at).getTime() - nowInTimeZone('UTC', at).getTime()) / 60000);
+    } catch { return NaN; }
+};
+
+/**
+ * 查城市得到的時區（任何 IANA id）對到選單裡的哪一個：選單裡有就是它；沒有就找此刻時間一樣的第一個
+ * （例如 Asia/Taipei → 北京 / 上海）。對不上回 undefined。
+ */
+export const listedTimezoneFor = (ianaId: string | undefined, at: Date = new Date()): string | undefined => {
+    if (!ianaId) return undefined;
+    if (COMMON_TIMEZONES.some(t => t.id === ianaId)) return ianaId;
+    const offset = tzOffsetMinutes(ianaId, at);
+    if (!Number.isFinite(offset)) return undefined;
+    return COMMON_TIMEZONES.find(t => tzOffsetMinutes(t.id, at) === offset)?.id;
+};
+
 /** 時區 id → 友好標籤；不在清單裡就原樣返回 id。 */
 export const tzLabel = (tz: string): string =>
     COMMON_TIMEZONES.find(t => t.id === tz)?.label || tz;

@@ -37,7 +37,8 @@ import { VOICE_ACTING_GUIDE } from './minimaxTts';
 import { FISH_VOICE_ACTING_GUIDE } from './fishAudioTts';
 import { getElevenLabsModel, getTtsProvider, getVoicePromptOverride } from './ttsProvider';
 import { getElevenLabsVoiceActingGuide } from './elevenLabsTts';
-import { resolveCharTimeZone, nowInTimeZone, resolveCharBaseTimeZone } from './timezone';
+import { resolveCharTimeZone, nowInTimeZone } from './timezone';
+import { resolveWeatherPlaces } from './location';
 import { coarseGapDays, dateStamp, hasTimeAwareness, resolveTimeAwareness } from './timeAwareness';
 import { chatHistoryTimeOptions, describeClockNote, makeChatClock } from './dateStoryTime';
 import { calendarStamp, resolveCharCalendar } from './worldCalendar';
@@ -48,7 +49,7 @@ import { anniversaryView, charParticipant, loadCalendarEvents, openTodos } from 
 import { buildCharTodoInjection } from './calendarInjection';
 import { isWorkerReachableUrl } from './amsgToolPack';
 import { isAmsg2EnabledForChar } from './amsg2Tasks';
-import { getCharNameById, getCharRefs, getRegisteredCharacters, getActiveTrip, getCharRelations, getRegisteredCharacter } from './charNameRegistry';
+import { getCharNameById, getCharRefs, getRegisteredCharacters, getCharRelations, getRegisteredCharacter } from './charNameRegistry';
 import { buildAltSelfRevealPrompt, buildOwnerAltPrompt } from './altFriend';
 import { buildSideMessagePrompt, sideTargets } from './sideMessage';
 import { isPersonaLinesEnabled } from './devDebug';
@@ -498,11 +499,10 @@ export const ChatPrompts = {
         // 原來是 7 段串行 await，總耗時 = 各段之和；現在取 max。
         // 自定義時區：日曆日、當前日程與實時上下文全部按角色所在地折算。
         const charTz = resolveCharTimeZone(char);
-        // 旅行中（plans/calendar.md 第 4 批）：天氣跟目的地查
-        const tripNow = getActiveTrip({ kind: 'char', id: char.id }, getLocalDateKey(nowInTimeZone(resolveCharBaseTimeZone(char))));
-        const config = tripNow?.destination && (realtimeConfig || defaultRealtimeConfig).weatherEnabled
-            ? { ...(realtimeConfig || defaultRealtimeConfig), weatherCity: tripNow.destination }
-            : (realtimeConfig || defaultRealtimeConfig);
+        const config = realtimeConfig || defaultRealtimeConfig;
+        // 天氣查哪裡（plans/location-weather.md）：你那邊、角色那邊各自的城市；角色旅行中是目的地。
+        // 角色沒另外設＝跟你同一個地方，只查一次、寫一段（跟以前一樣）；不在同一個地方就分兩段
+        const weatherPlaces = resolveWeatherPlaces(char, userProfile, config.weatherCity);
         // 日程照真實的今天讀（日程是按真實日子生成的）；「現在是哪個時段」照私聊的時鐘
         const today = getLocalDateKey(nowInTimeZone(charTz));
         const charNow = nowInTimeZone(charTz, new Date(chatClock ? chatClock.now : Date.now()));
@@ -532,6 +532,7 @@ export const ChatPrompts = {
                     const realtimeContext = await RealtimeContextManager.buildFullContext(config, charTz, {
                         includeTime: hasTimeAwareness(char) && !chatClock && !charTimeline,
                         coarseTime: resolveTimeAwareness(char) === 'coarse',
+                        places: weatherPlaces,
                     });
                     return `\n${realtimeContext}\n`;
                 }

@@ -48,7 +48,31 @@ const readJson = async (res: Response): Promise<any> => {
 // ==================== 天氣 ====================
 
 // Open-Meteo 地名解析緩存：城市名 → 座標，避免每次取天氣都多打一次 geocoding
-const geocodeCache = new Map<string, { latitude: number; longitude: number; name: string }>();
+export interface GeocodedCity { latitude: number; longitude: number; name: string; /** IANA 時區 id（角色頁「試查」用來提示時區） */ timezone?: string; country?: string }
+const geocodeCache = new Map<string, GeocodedCity>();
+
+/** 城市名 → 座標與所在時區（Open-Meteo 的地名解析，免 key、認得中文）。找不到拋錯。 */
+export const geocodeCity = async (city: string): Promise<GeocodedCity> => {
+    const cached = geocodeCache.get(city);
+    if (cached) return cached;
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`;
+    const geoRes = await fetch(geoUrl);
+    if (!geoRes.ok) {
+        throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
+    }
+    const geoData = await readJson(geoRes);
+    const hit = geoData.results?.[0];
+    if (!hit) {
+        throw new Error(`Open-Meteo 找不到城市: ${city}`);
+    }
+    const geo: GeocodedCity = {
+        latitude: hit.latitude, longitude: hit.longitude, name: hit.name,
+        ...(typeof hit.timezone === 'string' ? { timezone: hit.timezone } : {}),
+        ...(typeof hit.country === 'string' ? { country: hit.country } : {}),
+    };
+    geocodeCache.set(city, geo);
+    return geo;
+};
 
 // WMO weather code（Open-Meteo 返回的 weather_code）→ 中文描述 + 近似 OWM icon 碼
 // 完整碼表見 https://open-meteo.com/en/docs（WMO Weather interpretation codes）
@@ -107,21 +131,7 @@ export const fetchOwmWeather = async (city: string, apiKey: string): Promise<Wea
  * Open-Meteo 源（免費、免 key、CORS 友好）。城市名先過官方 geocoding（支持中文），失敗時拋錯。
  */
 export const fetchOpenMeteoWeather = async (city: string): Promise<WeatherData> => {
-    let geo = geocodeCache.get(city);
-    if (!geo) {
-        const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`;
-        const geoRes = await fetch(geoUrl);
-        if (!geoRes.ok) {
-            throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
-        }
-        const geoData = await readJson(geoRes);
-        const hit = geoData.results?.[0];
-        if (!hit) {
-            throw new Error(`Open-Meteo 找不到城市: ${city}`);
-        }
-        geo = { latitude: hit.latitude, longitude: hit.longitude, name: hit.name };
-        geocodeCache.set(city, geo);
-    }
+    const geo = await geocodeCity(city);
 
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${geo.latitude}&longitude=${geo.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&timezone=auto`;
     const response = await fetch(url);
@@ -430,6 +440,19 @@ export interface RealtimeWorldRenderInput {
     specialDates?: string[];
     /** 天氣讀數；沒拉到傳 null，天氣那段連同它的用法提示一起消失。 */
     weather?: WeatherData | null;
+    /**
+     * 天氣那段標題上的地名，蓋掉來源回的城市名（plans/location-weather.md：另外取了地名的，
+     * 不透露它對到哪個真實城市）。不傳就照來源回的城市名寫，跟以前一樣。
+     */
+    weatherLabel?: string;
+    /**
+     * 兩邊不在同一個地方：你那邊（角色）、對方那邊（用戶）各一段。有這個就不看上面的 `weather`。
+     * 哪一邊沒拉到傳 null，那一段就沒有；「你的建議」照對方那邊的天氣寫（是拿來關心對方的）。
+     */
+    weatherSplit?: {
+        mine: { label: string; weather: WeatherData | null };
+        theirs: { label: string; weather: WeatherData | null };
+    };
     /** 本輪要注入的熱點（抽樣交給調用方，渲染保持純淨好測）。 */
     news?: NewsItem[];
 }
@@ -442,10 +465,11 @@ export interface RealtimeWorldRenderInput {
 export const renderRealtimeWorldBlock = (input: RealtimeWorldRenderInput): string => {
     const timeLine = input.timeLine?.trim();
     const specialDates = input.specialDates?.filter(Boolean) ?? [];
-    const weather = input.weather ?? null;
+    const split = input.weatherSplit && (input.weatherSplit.mine.weather || input.weatherSplit.theirs.weather) ? input.weatherSplit : null;
+    const weather = split ? null : input.weather ?? null;
     const news = input.news ?? [];
 
-    if (!timeLine && specialDates.length === 0 && !weather && news.length === 0) {
+    if (!timeLine && specialDates.length === 0 && !weather && !split && news.length === 0) {
         return '';
     }
 
@@ -470,9 +494,24 @@ export const renderRealtimeWorldBlock = (input: RealtimeWorldRenderInput): strin
     // 3. 天氣信息
     if (weather) {
         parts.push('');
-        parts.push(`🌤️ 【${weather.city}實時天氣】`);
+        parts.push(`🌤️ 【${input.weatherLabel?.trim() || weather.city}實時天氣】`);
         parts.push(`現在外面: ${weather.description}，氣溫 ${weather.temp}°C（體感 ${weather.feelsLike}°C），溼度 ${weather.humidity}%`);
         parts.push(`你的建議: ${generateWeatherAdvice(weather)}`);
+    }
+    // 兩邊不在同一個地方：你窗外的、對方那邊的分開寫，免得把對方那邊的天氣當成自己的
+    if (split) {
+        const { mine, theirs } = split;
+        if (mine.weather) {
+            parts.push('');
+            parts.push(`🌤️ 【你那邊 · ${mine.label}實時天氣】`);
+            parts.push(`現在外面: ${mine.weather.description}，氣溫 ${mine.weather.temp}°C（體感 ${mine.weather.feelsLike}°C），溼度 ${mine.weather.humidity}%`);
+        }
+        if (theirs.weather) {
+            parts.push('');
+            parts.push(`🌤️ 【對方那邊 · ${theirs.label}實時天氣】`);
+            parts.push(`那邊現在: ${theirs.weather.description}，氣溫 ${theirs.weather.temp}°C（體感 ${theirs.weather.feelsLike}°C），溼度 ${theirs.weather.humidity}%`);
+            parts.push(`你的建議: ${generateWeatherAdvice(theirs.weather)}`);
+        }
     }
 
     // 4. 新聞熱點（背景認知）
@@ -501,6 +540,13 @@ export const renderRealtimeWorldBlock = (input: RealtimeWorldRenderInput): strin
     tips.push(`這些信息都是真實的，可以直接引用；如果對方問"你怎麼知道的"，就說你剛刷到 / 剛看到的。`);
     if (weather) {
         tips.push(`天氣是真實的，可以自然地關心對方（"外面在下雨，帶傘了嗎？"）。`);
+    }
+    if (split) {
+        tips.push(split.mine.weather && split.theirs.weather
+            ? `兩邊的天氣都是真實的：你窗外的是「你那邊」，對方那邊是另一個地方，別弄混。可以自然地關心對方（"你那邊在下雨，帶傘了嗎？"），也可以聊你這邊的。`
+            : split.theirs.weather
+                ? `對方那邊的天氣是真實的，可以自然地關心對方（"你那邊在下雨，帶傘了嗎？"）。那不是你窗外的天氣，你這邊的這次沒查到，別自己編。`
+                : `你那邊的天氣是真實的，可以自然地聊起。對方那邊的這次沒查到，別自己編。`);
     }
     tips.push(`別假裝不知道這些，這是你真能感知到的外部世界。`);
     tips.forEach((t, i) => parts.push(`${i + 1}. ${t}`));

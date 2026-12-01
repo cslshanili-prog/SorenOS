@@ -35,7 +35,9 @@ import {
     REALTIME_NEWS_PICK_COUNT,
     type WeatherData,
     type NewsItem,
+    type RealtimeWorldRenderInput,
 } from './realtimeWorldCore';
+import type { WeatherPlaces } from './location';
 import { getLocalDateKey } from './localDate';
 import { browserHolidayCache, deviceTimeZone, getUserHolidayReminder, type UserHolidayConfig } from './userHolidays';
 import { lookupAnyScript } from './scriptKey';
@@ -126,7 +128,8 @@ export const defaultRealtimeConfig: RealtimeConfig = {
 };
 
 // 緩存
-let weatherCache: { data: WeatherData | null; timestamp: number; city?: string } = { data: null, timestamp: 0 };
+// 照城市存：你那邊、角色那邊可以是不同的城市（plans/location-weather.md），互相不洗掉
+const weatherCache = new Map<string, { data: WeatherData; timestamp: number }>();
 let newsCache: { data: NewsItem[]; timestamp: number } = { data: [], timestamp: 0 };
 
 
@@ -135,27 +138,31 @@ export const RealtimeContextManager = {
     /**
      * 獲取天氣信息。填了 OpenWeatherMap key 優先走 OWM，失敗或沒填 key 時回落免費的 Open-Meteo。
      */
-    fetchWeather: async (config: RealtimeConfig): Promise<WeatherData | null> => {
-        if (!config.weatherEnabled || !config.weatherCity) {
+    fetchWeather: async (config: RealtimeConfig): Promise<WeatherData | null> =>
+        RealtimeContextManager.fetchWeatherForCity(config.weatherCity, config),
+
+    /** 查某個城市的天氣（快取照城市分）。天氣沒開、沒給城市、查不到都回 null。 */
+    fetchWeatherForCity: async (city: string | undefined, config: RealtimeConfig): Promise<WeatherData | null> => {
+        const target = (city || '').trim();
+        if (!config.weatherEnabled || !target) {
             return null;
         }
 
         const now = Date.now();
         const cacheMs = config.cacheMinutes * 60 * 1000;
+        const key = target.toLowerCase();
 
-        // 檢查緩存
-        // 快取照城市分：角色旅行中天氣跟目的地（plans/calendar.md 第 4 批），換了城市不能拿上一個城市的
-        if (weatherCache.data && weatherCache.city === config.weatherCity && (now - weatherCache.timestamp) < cacheMs) {
-            return weatherCache.data;
+        const cached = weatherCache.get(key);
+        if (cached && (now - cached.timestamp) < cacheMs) {
+            return cached.data;
         }
 
-        const weather = await fetchWeatherWithFallback(config.weatherCity, config.weatherApiKey);
+        const weather = await fetchWeatherWithFallback(target, config.weatherApiKey);
         if (!weather) {
             return null;
         }
 
-        // 更新緩存
-        weatherCache = { data: weather, timestamp: now, city: config.weatherCity };
+        weatherCache.set(key, { data: weather, timestamp: now });
 
         return weather;
     },
@@ -448,7 +455,8 @@ export const RealtimeContextManager = {
         // includeTime=false：角色關掉了「時間感知」。天氣/新聞還要，但當前時間和今日節日
         // 屬於時間感知的範疇，這個開關關著就不該從這一段裡漏出去。
         // coarseTime=true：角色的時間感知是「粗略」，時間那行只有日期和早中晚，不報幾點幾分
-        opts: { includeTime: boolean; coarseTime?: boolean },
+        // places：這一輪天氣查哪裡（utils/location.ts 的 resolveWeatherPlaces）。不給就照舊查設置裡那一個城市
+        opts: { includeTime: boolean; coarseTime?: boolean; places?: WeatherPlaces },
     ): Promise<string> => {
         const includeTime = opts.includeTime;
 
@@ -460,14 +468,34 @@ export const RealtimeContextManager = {
         const specialDates = includeTime ? RealtimeContextManager.checkSpecialDates(tz) : [];
 
         // 2. 天氣（有沒有 OWM key 都能取：無 key 走 Open-Meteo）
-        const weather = config.weatherEnabled ? await RealtimeContextManager.fetchWeather(config) : null;
+        //    兩邊不在同一個地方就各查各的，分兩段寫；在同一個地方只查一次、一段（跟以前一樣）
+        const places = opts.places;
+        let weather: WeatherData | null = null;
+        let weatherLabel: string | undefined;
+        let weatherSplit: RealtimeWorldRenderInput['weatherSplit'];
+        if (config.weatherEnabled && places?.split && places.char) {
+            const [mine, theirs] = await Promise.all([
+                RealtimeContextManager.fetchWeatherForCity(places.char.city, config),
+                places.user ? RealtimeContextManager.fetchWeatherForCity(places.user.city, config) : Promise.resolve(null),
+            ]);
+            weatherSplit = {
+                mine: { label: places.char.named || !mine ? places.char.name : mine.city, weather: mine },
+                theirs: { label: places.user ? (places.user.named || !theirs ? places.user.name : theirs.city) : '', weather: theirs },
+            };
+        } else if (config.weatherEnabled) {
+            // 在同一個地方：查你這邊的城市。就是設置裡那個城市時照舊走 fetchWeather（沒填新欄位的人走的是原本那條路）
+            const here = places ? places.user : null;
+            const isGlobalCity = !here || here.city === (config.weatherCity || '').trim();
+            weather = isGlobalCity ? await RealtimeContextManager.fetchWeather(config) : await RealtimeContextManager.fetchWeatherForCity(here?.city, config);
+            if (here?.named) weatherLabel = here.name;
+        }
 
         // 3. 新聞熱點（背景認知）
         //    完整快照存 IndexedDB 給「熱點」App；這裡每輪隨機抽幾條打散注入，控 token + 保持新鮮感。
         const newsPool = config.newsEnabled ? await RealtimeContextManager.fetchNews(config) : [];
         const picks = pickRandomNews(newsPool, REALTIME_NEWS_PICK_COUNT);
 
-        const fullContext = renderRealtimeWorldBlock({ timeLine, specialDates, weather, news: picks });
+        const fullContext = renderRealtimeWorldBlock({ timeLine, specialDates, weather, weatherLabel, weatherSplit, news: picks });
 
         // ── F12 探針：本輪真正注入 prompt 的熱點 + 文本量（評估 token 用）──
         try {
@@ -496,7 +524,7 @@ export const RealtimeContextManager = {
      * 清除緩存
      */
     clearCache: () => {
-        weatherCache = { data: null, timestamp: 0 };
+        weatherCache.clear();
         newsCache = { data: [], timestamp: 0 };
         clearGeocodeCache();
     },

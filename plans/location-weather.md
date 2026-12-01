@@ -1,6 +1,6 @@
 # 所在地與天氣：角色、世界、身份卡各自在哪
 
-> 狀態：**定案（Liora 2026-12-01）**，照建議做。分三批：**第 1 批做完**（時區順序倒過來），第 2 批（所在城市與兩邊的天氣）、第 3 批（雲端）還沒做。
+> 狀態：**定案（Liora 2026-12-01）**，照建議做。分三批：**第 1、2 批做完**（時區順序倒過來；所在城市與兩邊的天氣，本機私聊），第 3 批（雲端：即時對話、主動消息）還沒做——**開了即時對話的角色，在第 3 批之前天氣還是原本那一段**。
 
 ## 1. 起因
 
@@ -119,7 +119,7 @@
 | 批 | 做什麼 |
 |---|---|
 | **1（做完）** | 時區順序倒過來；世界頁、角色頁寫清楚照哪一層；雲端重傳一次 |
-| **2** | `locationCity`／`locationName` 三處欄位與介面；`utils/location.ts`；本機私聊的天氣分兩邊；試查天氣與時區提示 |
+| **2（做完）** | `locationCity`／`locationName` 三處欄位與介面；`utils/location.ts`；本機私聊的天氣分兩邊；試查天氣與時區提示 |
 | **3** | 雲端：`fire_pack` 帶兩邊、worker 各查各的、快照照城市存、打髒 |
 
 ## 9. 不在這次範圍
@@ -139,3 +139,18 @@
 - **介面**：世界頁的時區選了之後，下面一行「這是這個世界的預設。成員自己開了自定義時區的照自己的，沒開的才跟這裡」；角色頁自定義時區那塊多一行寫現在照哪一層（跟著哪個世界的預設／照這裡選的不跟世界／所在世界是架空曆法）。
 - 測試：`utils/worldCalendar.test.ts`（順序、照哪一層、會變的名單）、`utils/trips.test.ts`（旅行 ＞ 角色 ＞ 世界）。
 - 更新說明要寫一句：世界和角色都設了時區的，現在照角色自己的。
+
+### 第 2 批（2026-12-01）：所在城市、兩邊的天氣（本機私聊）
+
+- **欄位**：`locationCity`／`locationName` 加在 `CharacterProfile`、`CharacterGroup`、`UserProfile`、`UserPersona`。世界登記表（`charNameRegistry.ts` 的 `WorldRegistryEntry`）帶上世界的兩格。身份卡的跟著卡走（`userPersona.ts` 兩處套用都帶）；身份卡旅行中城市換成目的地（`withTripTimezone`，旅行沒選時區也換）。
+- **解析**只在 `utils/location.ts`：`placeOf`（沒城市不算一個地方）、`resolveUserPlace`、`resolveCharPlaceWithSource`（旅行／自己的／世界的／跟你同一個地方）、`samePlace`（照給角色看的地名比）、`resolveWeatherPlaces`（這一輪查哪裡、要不要分兩段）。
+- **取數**：`RealtimeContextManager.fetchWeatherForCity(city, config)`，快取改成照城市存（以前是一份、換城市就作廢）。`fetchWeather(config)` 留著＝查設置裡那個城市（彼方釣魚照舊用它）。
+- **渲染**（`realtimeWorldCore.ts` 的 `renderRealtimeWorldBlock`，本機和 worker 共用）：多 `weatherLabel`（單段時用地名蓋掉來源回的城市名）和 `weatherSplit`（你那邊、對方那邊各一段；建議照對方那邊算；哪邊沒查到就不寫那邊，並在用法提示裡說別自己編）。不帶這兩樣時輸出跟以前一字不差。
+- **私聊**（`chatPrompts.ts`）：原本「角色旅行中把城市換成目的地」那幾行拿掉，改成 `resolveWeatherPlaces(char, userProfile, config.weatherCity)` 交給 `buildFullContext` 的 `places`。沒填新欄位、也沒旅行的人走的是原本那條路（`fetchWeather`），提示詞一樣。
+- **介面**：共用 `components/common/LocationFields.tsx`（兩格＋試查天氣＋時區提示；離開輸入框才交出去）。角色頁「時間感知 & 時區」那塊第 3 小節、世界頁每個世界的曆法下面（架空曆法也能填）、身份卡「所在地」下面。角色頁多一行寫現在照哪一層。設置的城市那格改叫「你所在的城市」並說明退路。
+- **時區提示**：試查時順便用 Open-Meteo 的地名解析拿那個城市的時區（`geocodeCity`），對到選單裡的哪一個（`listedTimezoneFor`：選單裡有就是它，沒有就找此刻時間一樣的，例如 Asia/Taipei → 北京 / 上海）。跟現在的不一樣才提示，按了才改。
+- **順手修了一個原本就有的 bug**：世界頁改時區、改名、改畫風、改分組，是在 `setState` 的回呼裡把結果帶出來再存庫；React 不保證回呼當下就跑，沒跑的那次就不會存、也不會刷雲端（畫面上變了，重開又還原）。實測世界頁改時區沒存進資料庫。改成 `commitCharacterGroup`：照 `characterGroupsRef` 手上最新的那份算好再交給 React。
+- **實測**（無頭瀏覽器，天氣來源換成假的）：沒填 → 一段、跟以前一樣；角色填 Tokyo → 你那邊東京都、對方那邊臺北市兩段；城市 London＋地名霧都 → 只出現「霧都」；世界設倫敦／霧都、角色自己沒填 → 照世界的；身份卡填 Tokyo、角色沒另外設 → 一段東京。三處的試查、時區提示、套用、存檔都點過。
+- 測試：`utils/location.test.ts`、`utils/realtimeWorldCore.test.ts`（地名、兩段、缺一邊）、`utils/realtimeContext.weather.test.ts`（照兩邊查、照城市快取、沒給 places 時字面不變）。
+- **還沒做的**：雲端（第 3 批）。真的天氣來源沒打過（這裡連不到，用假的回應測的）。
+

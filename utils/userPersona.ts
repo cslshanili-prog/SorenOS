@@ -11,7 +11,13 @@ import { nowInTimeZone } from './timezone';
  */
 const withTripTimezone = (profile: UserProfile, personaKey: string): UserProfile => {
     const trip = getActiveTrip({ kind: 'persona', id: personaKey }, getLocalDateKey(nowInTimeZone(profile.timezone)));
-    return trip?.timezone && trip.timezone !== profile.timezone ? { ...profile, timezone: trip.timezone } : profile;
+    if (!trip) return profile;
+    const timezone = trip.timezone || profile.timezone;
+    // 人在目的地：天氣也跟著那邊（plans/location-weather.md）。旅行沒選時區也換城市
+    const city = trip.destination?.trim();
+    const moved = !!city && (profile.locationCity !== city || !!profile.locationName);
+    if (timezone === profile.timezone && !moved) return profile;
+    return { ...profile, timezone, ...(moved ? { locationCity: city, locationName: undefined } : {}) };
 };
 
 /**
@@ -58,6 +64,9 @@ export function applyActivePersona(profile: UserProfile): UserProfile {
         voiceProfile: persona.voiceProfile,
         // 所在地也跟著卡走（plans/time-system.md 第 2c 節）：卡沒設就是跟設備，不借真實身份的
         timezone: persona.timezone,
+        // 城市同理（plans/location-weather.md）：卡沒填就用設置裡的那個城市，不借真實身份的
+        locationCity: persona.locationCity,
+        locationName: persona.locationName,
     }, profile), persona.id);
 }
 
@@ -95,6 +104,8 @@ function applyPersonaOverride(
                 imageGenConfig: persona.imageGenConfig,
                 voiceProfile: persona.voiceProfile,
                 timezone: persona.timezone,
+                locationCity: persona.locationCity,
+                locationName: persona.locationName,
             }, profileBase), persona.id),
             matchedPersona: true,
         };
