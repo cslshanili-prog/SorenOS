@@ -3,7 +3,7 @@
  * 左上角直排三個分頁（照上游的樣子，2026-12-01 票選後改）：
  * 「現在」看心聲、此刻在做什麼、還沒褪掉的情緒；「今天」看今天的日程；
  * 「設定」把角色頁的設定直接嵌進來改（apps/Character.tsx 的 embedded 模式），不跳頁。
- * 底下沒有按鈕列了。
+ * 底下沒有按鈕列了；群聊的名片在名字下面多一顆「去私聊」。
  *
  * 掛到 body：聊天的白框 CSS 不會蓋到它（跟 #207 同一個理由）。樣式鉤子都是 sully-char-card-* 開頭。
  *
@@ -13,7 +13,7 @@
  */
 import React, { Suspense, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CaretRight, X } from '@phosphor-icons/react';
+import { CaretRight, ChatCircleDots, X } from '@phosphor-icons/react';
 import { AppID, type CharacterProfile, type DailySchedule } from '../../types';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
@@ -40,6 +40,8 @@ export interface CharacterCardProps {
     /** 從哪裡打開的（只用在統計） */
     from: 'private' | 'group';
     onClose: () => void;
+    /** 群聊：跳去跟他的私聊（「現在」分頁名字下面那顆） */
+    onPrivateChat?: () => void;
     /** 跳去別的 App 之後按返回要回來這裡（私聊／群聊各自知道怎麼回來） */
     returnHere: () => void;
 }
@@ -52,7 +54,7 @@ const fmtClock = (timeZone?: string) => {
     }
 };
 
-const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, returnHere }) => {
+const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere }) => {
     const { characterGroups, openApp, setActiveCharacterId } = useOS();
     const [tab, setTab] = useState<Tab>('now');
     const [now, setNow] = useState(() => Date.now());
@@ -147,6 +149,13 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, retu
                                         {world && <span className="rounded-full bg-white/80 border border-slate-200/70 px-2 py-0.5 text-[10px] font-bold text-slate-500">{world.name}{section ? ` · ${section.name}` : ''}</span>}
                                         {char.castRole === 'supporting' && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">配角</span>}
                                     </div>
+                                )}
+                                {/* 群聊才有：去跟他的私聊，按返回回到這個群 */}
+                                {from === 'group' && onPrivateChat && (
+                                    <button type="button" onClick={() => { onClose(); onPrivateChat(); }} data-char-card-action="private"
+                                        className="mt-3 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/85 px-3.5 py-1.5 text-[12px] font-bold text-slate-600 shadow-sm active:bg-slate-100">
+                                        <ChatCircleDots size={14} weight="bold" />去私聊
+                                    </button>
                                 )}
                             </div>
 
