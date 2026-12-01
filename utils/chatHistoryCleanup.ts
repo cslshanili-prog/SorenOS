@@ -5,8 +5,12 @@ import { preserveContentFavoritesBeforeMessageDeletion } from './contentFavorite
 
 export const CHAT_CLEANUP_CONFIRMATION = '我確定永久刪除我選中的內容';
 export type ChatCleanupSelection = { fromId: number; toId: number } | { keepRecent: number };
+/** 清哪一條線：只給 charId（字串）＝主線；非主線帶 personaKey（關係線，見 utils/chatLine.ts） */
+export type ChatCleanupLine = string | { charId: string; personaKey?: string };
 export interface ChatCleanupPlan {
     charId: string;
+    /** 非主線的卡鍵；沒有＝主線。只清這條線上的訊息，別張身份卡的聊天不會被算進來 */
+    personaKey?: string;
     ids: number[];
     fingerprints: number[];
     firstTimestamp: number;
@@ -22,9 +26,14 @@ const fingerprint = (message: Message): number => {
     return hash >>> 0;
 };
 const validId = (id: number): boolean => Number.isSafeInteger(id) && id > 0;
+/** 這則是不是這條線上的私聊（主線的訊息不寫 personaKey），跟 DB 讀私聊同一個判斷 */
+const onCleanupLine = (message: Message, personaKey: string | undefined): boolean =>
+    !message.groupId && (personaKey ? message.personaKey === personaKey : !message.personaKey);
 
 /** 預覽固定當前選區；確認期間新增消息不會被帶入刪除。 */
-export async function prepareChatHistoryCleanup(charId: string, selection: ChatCleanupSelection, signal?: AbortSignal): Promise<ChatCleanupPlan> {
+export async function prepareChatHistoryCleanup(lineArg: ChatCleanupLine, selection: ChatCleanupSelection, signal?: AbortSignal): Promise<ChatCleanupPlan> {
+    const charId = typeof lineArg === 'string' ? lineArg : lineArg.charId;
+    const personaKey = typeof lineArg === 'string' ? undefined : (lineArg.personaKey || undefined);
     if (!charId) throw new Error('請選擇角色');
     if ('keepRecent' in selection ? !Number.isSafeInteger(selection.keepRecent) || selection.keepRecent < 1 : !validId(selection.fromId) || !validId(selection.toId)) {
         throw new Error('請選擇有效的起止消息，或輸入至少 1 條保留記錄');
@@ -40,7 +49,7 @@ export async function prepareChatHistoryCleanup(charId: string, selection: ChatC
         const store = tx.objectStore('messages');
         // 先取輕量主鍵，再分批讀取；不在重複 charId 索引上逐條移動游標。
         const request = store.index('charId').getAllKeys(IDBKeyRange.only(charId));
-        const plan: ChatCleanupPlan = { charId, ids: [], fingerprints: [], firstTimestamp: 0, lastTimestamp: 0, afterWaterlineCount: 0 };
+        const plan: ChatCleanupPlan = { charId, ...(personaKey ? { personaKey } : {}), ids: [], fingerprints: [], firstTimestamp: 0, lastTimestamp: 0, afterWaterlineCount: 0 };
         let retained = 0;
         const abort = () => { try { tx.abort(); } catch {} };
         signal?.addEventListener('abort', abort, { once: true });
@@ -57,7 +66,7 @@ export async function prepareChatHistoryCleanup(charId: string, selection: ChatC
                     const read = store.get(key);
                     read.onsuccess = () => {
                         const message = read.result as Message;
-                        if (!message.groupId) {
+                        if (onCleanupLine(message, personaKey)) {
                             if (retained < keep) retained++;
                             else {
                                 if (plan.ids.length === 0) plan.lastTimestamp = message.timestamp;
@@ -127,7 +136,7 @@ export async function deleteChatHistoryCleanup(plan: ChatCleanupPlan, confirmati
                 read.onsuccess = () => {
                     if (failure) return;
                     const message = read.result as Message | undefined;
-                    if (!message || message.charId !== plan.charId || message.groupId || expected.get(id) !== fingerprint(message)) { fail(); return; }
+                    if (!message || message.charId !== plan.charId || !onCleanupLine(message, plan.personaKey) || expected.get(id) !== fingerprint(message)) { fail(); return; }
                     // 清理角色的劇情副本時，只解除中央正文對這個副本的引用。
                     // 中央劇情和其他角色副本保留，避免後續重寫因懸空鏡像 ID 失敗。
                     const centralId = Number(message.metadata?.theaterCentralId);

@@ -3,6 +3,14 @@ import { DB, openDB } from '../db';
 import { loadRangeMessageContents, loadRangeMessagePage } from './rangeMessagePage';
 
 describe('手動總結按頁讀取', () => {
+    it('帶 line 只列那一條線，不帶照舊列全部私聊（關係線）', async () => {
+        const main = await DB.saveMessage({ charId: 'range-line', role: 'user', type: 'text', content: '主線', timestamp: 1 });
+        const other = await DB.saveMessage({ charId: 'range-line', personaKey: 'pB', role: 'user', type: 'text', content: 'B 線', timestamp: 2 });
+        expect((await loadRangeMessagePage('range-line')).messages.map(m => m.id)).toEqual([main, other]);
+        expect((await loadRangeMessagePage('range-line', { line: {} })).messages.map(m => m.id)).toEqual([main]);
+        expect((await loadRangeMessagePage('range-line', { line: { personaKey: 'pB' } })).messages.map(m => m.id)).toEqual([other]);
+    });
+
     it('十萬條記錄只返回一頁短預覽，前後翻頁沒有重複或遺漏', async () => {
         const db = await openDB();
         await new Promise<void>((resolve, reject) => {

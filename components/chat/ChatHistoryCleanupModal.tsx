@@ -3,8 +3,10 @@ import type { CharacterProfile, Message } from '../../types';
 import Modal from '../os/Modal';
 import { formatRangeTimestamp, loadRangeMessagePage } from '../../utils/memoryPalace/rangeMessagePage';
 import { CHAT_CLEANUP_CONFIRMATION, deleteChatHistoryCleanup, prepareChatHistoryCleanup, type ChatCleanupPlan } from '../../utils/chatHistoryCleanup';
+import { lineMsgFields } from '../../utils/chatLine';
 
 interface Props {
+    /** 這條線的角色（聊天頁拿到的線視圖）：只列、只清這張身份卡跟 TA 的私聊 */
     character: Pick<CharacterProfile, 'id' | 'name'>;
     onClose: () => void;
     onDeleted: (plan: ChatCleanupPlan) => void | Promise<void>;
@@ -15,6 +17,8 @@ const sourceLabel = (message: Message) => sourceLabels[String(message.metadata?.
 
 /** 獨立清理入口；不調用總結 API，也不更改 AI 可見範圍和記憶水位線。 */
 export default function ChatHistoryCleanupModal({ character, onClose, onDeleted }: Props) {
+    const line = lineMsgFields(character);
+    const linePersona = line.personaKey;
     const [mode, setMode] = useState<'range' | 'keep'>('range');
     const [phase, setPhase] = useState<Phase>('select');
     const [query, setQuery] = useState('');
@@ -44,7 +48,7 @@ export default function ChatHistoryCleanupModal({ character, onClose, onDeleted 
         const controller = new AbortController();
         setLoading(true);
         const timer = setTimeout(() => {
-            void loadRangeMessagePage(character.id, { ...cursor, query, includeEmpty: true, signal: controller.signal })
+            void loadRangeMessagePage(character.id, { ...cursor, query, includeEmpty: true, signal: controller.signal, line: { personaKey: linePersona } })
                 .then(page => {
                     if (controller.signal.aborted) return;
                     setRows(page.messages);
@@ -57,7 +61,7 @@ export default function ChatHistoryCleanupModal({ character, onClose, onDeleted 
                 }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
         }, query ? 250 : 0);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [character.id, cursor, query, phase, mode]);
+    }, [character.id, linePersona, cursor, query, phase, mode]);
 
     const close = () => { if (!deleting.current) { prepareController.current?.abort(); onClose(); } };
     const backToSelection = () => {
@@ -66,7 +70,7 @@ export default function ChatHistoryCleanupModal({ character, onClose, onDeleted 
     const selectEdge = async (edge: 'start' | 'end') => {
         setLoading(true); setError('');
         try {
-            const page = await loadRangeMessagePage(character.id, { ...(edge === 'start' ? { afterId: 0 } : {}), limit: 1, includeEmpty: true });
+            const page = await loadRangeMessagePage(character.id, { ...(edge === 'start' ? { afterId: 0 } : {}), limit: 1, includeEmpty: true, line: { personaKey: linePersona } });
             if (mounted.current) {
                 if (!page.messages.length) setError('這個角色還沒有聊天記錄');
                 else (edge === 'start' ? setStart : setEnd)(page.messages[0]);
@@ -81,7 +85,7 @@ export default function ChatHistoryCleanupModal({ character, onClose, onDeleted 
         setPreparing(true); setError(''); setReviewed(false); setConfirmation(''); setPlan(null);
         try {
             const selection = mode === 'keep' ? { keepRecent: Number(keep) } : { fromId: start!.id, toId: end!.id };
-            const result = await prepareChatHistoryCleanup(character.id, selection, controller.signal);
+            const result = await prepareChatHistoryCleanup(line, selection, controller.signal);
             if (controller.signal.aborted || !mounted.current) return;
             if (!result.ids.length) { setError('沒有需要清理的記錄；當前記錄會全部保留。'); return; }
             setPlan(result); setPhase('review');
