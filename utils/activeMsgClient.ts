@@ -128,6 +128,7 @@ import { collectMcpFireServers, getMcpUseNativeTools } from './mcpClient';
 import { safeResponseJson } from './safeApi';
 import { ActiveMsgStore } from './activeMsgStore';
 import { KeepAlive } from './keepAlive';
+import { firePackWeatherPlaces } from './location';
 import {
   bytesToB64u,
   describePushCapabilityGap,
@@ -940,6 +941,8 @@ export const buildFirePack = async (
     `（開口前回到你自己：這條得是 ${char.name} 會發的那一條——語氣、用詞、節奏都只屬於你。哪怕只是隨口一句，也要是你。）`,
   ].join('\n');
 
+  const placesForCloud = firePackWeatherPlaces(char, userProfile);
+
   return {
     // 版本號只有 amsgFirePack 那一份說了算：寫死數字的話，升版時 worker 側的 parseFirePack
     // 已經在按新號校驗，而這裡還發著舊號，表現是每條任務到點都硬失敗。
@@ -962,6 +965,9 @@ export const buildFirePack = async (
     // 私聊拉黑中（不管誰拉黑誰，見 utils/chatBlock.ts）：Soren Worker 到點直接跳過，不花 token、不推播。
     // 舊 Worker 不認這個欄位，客戶端收件時還有一道（activeMsgRuntime 的 chat-blocked 吞掉）。
     ...(char.chatBlock ? { chatBlocked: true } : {}),
+    // 兩邊各自在哪（plans/location-weather.md）：角色那邊、用戶這張卡自己填的。worker 到點照它們查天氣，
+    // 不在同一個地方就分兩段。兩邊都沒填不帶（資料包跟以前一樣）；設置裡的城市跟著工具設定走，不放這裡
+    ...(placesForCloud ? { weatherPlaces: placesForCloud } : {}),
     // 到點時角色要知道自己還掛著什麼，才不會把同一件事再排一遍。這裡帶原始記錄，
     // 渲染成人話由 worker 現場做（時間要按 tzId 換算，且得摘掉正在發的那條）。
     pendingTasks: getPendingTasks(char.activeMsg2Config, Date.now()),

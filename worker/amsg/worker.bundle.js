@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-11-30";
+var AMSG_BUNDLE_VERSION = "2026-12-01";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8561,10 +8561,12 @@ var chatFieldOk = (chat) => {
   const { messages, builtAt } = chat;
   return typeof builtAt === "number" && Array.isArray(messages) && messages.length > 0 && messages.every((m) => !!m && typeof m === "object" && typeof m.role === "string" && chatContentOk(m.content));
 };
+var weatherPlaceOk = (p) => p === null || !!p && typeof p === "object" && typeof p.city === "string" && p.city.trim().length > 0 && typeof p.name === "string" && p.name.trim().length > 0 && typeof p.named === "boolean";
+var weatherPlacesOk = (v) => v === void 0 || !!v && typeof v === "object" && weatherPlaceOk(v.char) && weatherPlaceOk(v.user);
 var parseFirePack = (value) => {
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object")) {
+    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
       return parsed;
     }
   } catch {
@@ -9870,6 +9872,29 @@ var readJson = async (res) => {
   }
 };
 var geocodeCache = /* @__PURE__ */ new Map();
+var geocodeCity = async (city) => {
+  const cached = geocodeCache.get(city);
+  if (cached) return cached;
+  const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`;
+  const geoRes = await fetch(geoUrl);
+  if (!geoRes.ok) {
+    throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
+  }
+  const geoData = await readJson(geoRes);
+  const hit = geoData.results?.[0];
+  if (!hit) {
+    throw new Error(`Open-Meteo \u627E\u4E0D\u5230\u57CE\u5E02: ${city}`);
+  }
+  const geo = {
+    latitude: hit.latitude,
+    longitude: hit.longitude,
+    name: hit.name,
+    ...typeof hit.timezone === "string" ? { timezone: hit.timezone } : {},
+    ...typeof hit.country === "string" ? { country: hit.country } : {}
+  };
+  geocodeCache.set(city, geo);
+  return geo;
+};
 var WMO_WEATHER_CODES = {
   0: { description: "\u6674", icon: "01d" },
   1: { description: "\u5927\u81F4\u6674\u6717", icon: "02d" },
@@ -9917,21 +9942,7 @@ var fetchOwmWeather = async (city, apiKey) => {
   };
 };
 var fetchOpenMeteoWeather = async (city) => {
-  let geo = geocodeCache.get(city);
-  if (!geo) {
-    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`;
-    const geoRes = await fetch(geoUrl);
-    if (!geoRes.ok) {
-      throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
-    }
-    const geoData = await readJson(geoRes);
-    const hit = geoData.results?.[0];
-    if (!hit) {
-      throw new Error(`Open-Meteo \u627E\u4E0D\u5230\u57CE\u5E02: ${city}`);
-    }
-    geo = { latitude: hit.latitude, longitude: hit.longitude, name: hit.name };
-    geocodeCache.set(city, geo);
-  }
+  const geo = await geocodeCity(city);
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${geo.latitude}&longitude=${geo.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&timezone=auto`;
   const response = await fetch(url);
   if (!response.ok) {
@@ -10185,12 +10196,42 @@ var pickRandomNews = (news, n) => {
   return pool.slice(0, n);
 };
 var REALTIME_NEWS_PICK_COUNT = 5;
+var weatherPlaceOf = (city, name) => {
+  const c = (city || "").trim();
+  if (!c) return null;
+  const n = (name || "").trim();
+  return { city: c, name: n || c, named: !!n && n !== c };
+};
+var sameWeatherPlace = (a, b) => !!a && !!b && a.name.toLowerCase() === b.name.toLowerCase();
+var weatherPlacesFrom = (charPlace, userOwn, globalCity) => {
+  const user = userOwn || weatherPlaceOf(globalCity);
+  const split = !!charPlace && !sameWeatherPlace(charPlace, user);
+  return { user, char: split ? charPlace : null, split };
+};
+var loadWeatherForPlaces = async (places, fetchCity, fetchDefault) => {
+  if (places?.split && places.char) {
+    const [mine, theirs] = await Promise.all([
+      fetchCity(places.char.city),
+      places.user ? fetchCity(places.user.city) : Promise.resolve(null)
+    ]);
+    return {
+      weatherSplit: {
+        mine: { label: places.char.named || !mine ? places.char.name : mine.city, weather: mine },
+        theirs: { label: places.user ? places.user.named || !theirs ? places.user.name : theirs.city : "", weather: theirs }
+      }
+    };
+  }
+  const here = places?.user || null;
+  if (!here) return { weather: await fetchDefault() };
+  return { weather: await fetchCity(here.city), ...here.named ? { weatherLabel: here.name } : {} };
+};
 var renderRealtimeWorldBlock = (input) => {
   const timeLine = input.timeLine?.trim();
   const specialDates = input.specialDates?.filter(Boolean) ?? [];
-  const weather = input.weather ?? null;
+  const split = input.weatherSplit && (input.weatherSplit.mine.weather || input.weatherSplit.theirs.weather) ? input.weatherSplit : null;
+  const weather = split ? null : input.weather ?? null;
   const news = input.news ?? [];
-  if (!timeLine && specialDates.length === 0 && !weather && news.length === 0) {
+  if (!timeLine && specialDates.length === 0 && !weather && !split && news.length === 0) {
     return "";
   }
   const parts = [];
@@ -10205,9 +10246,23 @@ var renderRealtimeWorldBlock = (input) => {
   }
   if (weather) {
     parts.push("");
-    parts.push(`\u{1F324}\uFE0F \u3010${weather.city}\u5BE6\u6642\u5929\u6C23\u3011`);
+    parts.push(`\u{1F324}\uFE0F \u3010${input.weatherLabel?.trim() || weather.city}\u5BE6\u6642\u5929\u6C23\u3011`);
     parts.push(`\u73FE\u5728\u5916\u9762: ${weather.description}\uFF0C\u6C23\u6EAB ${weather.temp}\xB0C\uFF08\u9AD4\u611F ${weather.feelsLike}\xB0C\uFF09\uFF0C\u6EBC\u5EA6 ${weather.humidity}%`);
     parts.push(`\u4F60\u7684\u5EFA\u8B70: ${generateWeatherAdvice(weather)}`);
+  }
+  if (split) {
+    const { mine, theirs } = split;
+    if (mine.weather) {
+      parts.push("");
+      parts.push(`\u{1F324}\uFE0F \u3010\u4F60\u90A3\u908A \xB7 ${mine.label}\u5BE6\u6642\u5929\u6C23\u3011`);
+      parts.push(`\u73FE\u5728\u5916\u9762: ${mine.weather.description}\uFF0C\u6C23\u6EAB ${mine.weather.temp}\xB0C\uFF08\u9AD4\u611F ${mine.weather.feelsLike}\xB0C\uFF09\uFF0C\u6EBC\u5EA6 ${mine.weather.humidity}%`);
+    }
+    if (theirs.weather) {
+      parts.push("");
+      parts.push(`\u{1F324}\uFE0F \u3010\u5C0D\u65B9\u90A3\u908A \xB7 ${theirs.label}\u5BE6\u6642\u5929\u6C23\u3011`);
+      parts.push(`\u90A3\u908A\u73FE\u5728: ${theirs.weather.description}\uFF0C\u6C23\u6EAB ${theirs.weather.temp}\xB0C\uFF08\u9AD4\u611F ${theirs.weather.feelsLike}\xB0C\uFF09\uFF0C\u6EBC\u5EA6 ${theirs.weather.humidity}%`);
+      parts.push(`\u4F60\u7684\u5EFA\u8B70: ${generateWeatherAdvice(theirs.weather)}`);
+    }
   }
   if (news.length > 0) {
     parts.push("");
@@ -10232,6 +10287,9 @@ var renderRealtimeWorldBlock = (input) => {
   tips.push(`\u9019\u4E9B\u4FE1\u606F\u90FD\u662F\u771F\u5BE6\u7684\uFF0C\u53EF\u4EE5\u76F4\u63A5\u5F15\u7528\uFF1B\u5982\u679C\u5C0D\u65B9\u554F"\u4F60\u600E\u9EBC\u77E5\u9053\u7684"\uFF0C\u5C31\u8AAA\u4F60\u525B\u5237\u5230 / \u525B\u770B\u5230\u7684\u3002`);
   if (weather) {
     tips.push(`\u5929\u6C23\u662F\u771F\u5BE6\u7684\uFF0C\u53EF\u4EE5\u81EA\u7136\u5730\u95DC\u5FC3\u5C0D\u65B9\uFF08"\u5916\u9762\u5728\u4E0B\u96E8\uFF0C\u5E36\u5098\u4E86\u55CE\uFF1F"\uFF09\u3002`);
+  }
+  if (split) {
+    tips.push(split.mine.weather && split.theirs.weather ? `\u5169\u908A\u7684\u5929\u6C23\u90FD\u662F\u771F\u5BE6\u7684\uFF1A\u4F60\u7A97\u5916\u7684\u662F\u300C\u4F60\u90A3\u908A\u300D\uFF0C\u5C0D\u65B9\u90A3\u908A\u662F\u53E6\u4E00\u500B\u5730\u65B9\uFF0C\u5225\u5F04\u6DF7\u3002\u53EF\u4EE5\u81EA\u7136\u5730\u95DC\u5FC3\u5C0D\u65B9\uFF08"\u4F60\u90A3\u908A\u5728\u4E0B\u96E8\uFF0C\u5E36\u5098\u4E86\u55CE\uFF1F"\uFF09\uFF0C\u4E5F\u53EF\u4EE5\u804A\u4F60\u9019\u908A\u7684\u3002` : split.theirs.weather ? `\u5C0D\u65B9\u90A3\u908A\u7684\u5929\u6C23\u662F\u771F\u5BE6\u7684\uFF0C\u53EF\u4EE5\u81EA\u7136\u5730\u95DC\u5FC3\u5C0D\u65B9\uFF08"\u4F60\u90A3\u908A\u5728\u4E0B\u96E8\uFF0C\u5E36\u5098\u4E86\u55CE\uFF1F"\uFF09\u3002\u90A3\u4E0D\u662F\u4F60\u7A97\u5916\u7684\u5929\u6C23\uFF0C\u4F60\u9019\u908A\u7684\u9019\u6B21\u6C92\u67E5\u5230\uFF0C\u5225\u81EA\u5DF1\u7DE8\u3002` : `\u4F60\u90A3\u908A\u7684\u5929\u6C23\u662F\u771F\u5BE6\u7684\uFF0C\u53EF\u4EE5\u81EA\u7136\u5730\u804A\u8D77\u3002\u5C0D\u65B9\u90A3\u908A\u7684\u9019\u6B21\u6C92\u67E5\u5230\uFF0C\u5225\u81EA\u5DF1\u7DE8\u3002`);
   }
   tips.push(`\u5225\u5047\u88DD\u4E0D\u77E5\u9053\u9019\u4E9B\uFF0C\u9019\u662F\u4F60\u771F\u80FD\u611F\u77E5\u5230\u7684\u5916\u90E8\u4E16\u754C\u3002`);
   tips.forEach((t, i) => parts.push(`${i + 1}. ${t}`));
@@ -10806,6 +10864,10 @@ function interleaveNews(groups) {
 
 // worker/amsg/src/realtimeWorld.ts
 var AMSG_WEATHER_SNAPSHOT_KEY = "world_weather";
+var weatherSnapshotKey = (city, globalCity) => {
+  const c = city.trim().toLowerCase();
+  return c === (globalCity || "").trim().toLowerCase() ? AMSG_WEATHER_SNAPSHOT_KEY : `${AMSG_WEATHER_SNAPSHOT_KEY}:${c}`;
+};
 var AMSG_HOTNEWS_SNAPSHOT_KEY = "world_hotnews";
 var WEATHER_TTL_MS = 30 * 60 * 1e3;
 var WEATHER_FALLBACK_MAX_AGE_MS = 3 * 60 * 60 * 1e3;
@@ -10841,12 +10903,13 @@ var withBudget = async (job, ms, fallback, label) => {
     if (timer !== void 0) clearTimeout(timer);
   }
 };
-var loadWeather = async (cfg, nowMs, globalRows, pendingWrites) => {
-  const city = cfg.weatherCity?.trim();
+var loadWeather = async (cfg, nowMs, globalRows, pendingWrites, cityOverride) => {
+  const city = (cityOverride ?? cfg.weatherCity)?.trim();
   if (!city) return null;
+  const key = weatherSnapshotKey(city, cfg.weatherCity);
   const snap = parseSnapshot(
     globalRows,
-    AMSG_WEATHER_SNAPSHOT_KEY,
+    key,
     (v) => v && typeof v.city === "string" && v.data && typeof v.fetchedAt === "number"
   );
   if (snap && snap.city === city && nowMs - snap.fetchedAt < WEATHER_TTL_MS) {
@@ -10856,7 +10919,7 @@ var loadWeather = async (cfg, nowMs, globalRows, pendingWrites) => {
   const fresh = await fetchWeatherWithFallback(city, cfg.weatherApiKey);
   if (fresh) {
     pendingWrites.push({
-      key: AMSG_WEATHER_SNAPSHOT_KEY,
+      key,
       value: JSON.stringify({ city, data: fresh, fetchedAt: nowMs })
     });
     return fresh;
@@ -10921,15 +10984,21 @@ var buildRealtimeWorldBlock = async (args) => {
     return renderRealtimeWorldBlock({ specialDates });
   }
   const pendingWrites = [];
-  const [weather, news] = await withBudget(
+  const places = args.weatherPlaces ? weatherPlacesFrom(args.weatherPlaces.char, args.weatherPlaces.user, cfg.weatherCity) : void 0;
+  const [weatherParts, news] = await withBudget(
     Promise.all([
-      cfg.weatherEnabled ? loadWeather(cfg, nowMs, globalRows, pendingWrites) : Promise.resolve(null),
+      cfg.weatherEnabled ? loadWeatherForPlaces(
+        places,
+        (city) => loadWeather(cfg, nowMs, globalRows, pendingWrites, city),
+        () => loadWeather(cfg, nowMs, globalRows, pendingWrites)
+      ) : Promise.resolve({}),
       cfg.newsEnabled ? loadHotNews(cfg, nowMs, globalRows, pendingWrites) : Promise.resolve([])
     ]),
     FETCH_BUDGET_MS,
-    [null, []],
+    [{}, []],
     "\u5BE6\u6642\u4E16\u754C"
   );
+  const weather = weatherParts.weather ?? null;
   if (pendingWrites.length > 0 && typeof args.writeState === "function") {
     try {
       await args.writeState(args.globalNamespace, pendingWrites);
@@ -10939,12 +11008,13 @@ var buildRealtimeWorldBlock = async (args) => {
   }
   const block = renderRealtimeWorldBlock({
     specialDates,
-    weather,
+    ...weatherParts,
     news: pickRandomNews(news, REALTIME_NEWS_PICK_COUNT)
   });
+  const split = weatherParts.weatherSplit;
   console.log("[amsg:world] \u672C\u6B21\u6CE8\u5165", {
     \u7BC0\u65E5: specialDates.length,
-    \u5929\u6C23: weather ? weather.city : "\u7121",
+    \u5929\u6C23: split ? `\u5169\u908A\uFF08\u4F60\u90A3\u908A ${split.mine.weather ? "\u6709" : "\u7121"}\uFF0F\u5C0D\u65B9\u90A3\u908A ${split.theirs.weather ? "\u6709" : "\u7121"}\uFF09` : weather ? weather.city : "\u7121",
     \u71B1\u9EDE\u6C60: news.length,
     \u6574\u6BB5\u5B57\u6578: block.length
   });
@@ -16252,6 +16322,8 @@ var amsgHooks = {
       userName: pack.targetName,
       timeAwarenessEnabled: toolPack.timeAwarenessEnabled && fireClockIsReal(pack),
       tzId: pack.tzId,
+      // 兩邊各自在哪（plans/location-weather.md）：舊資料包沒帶就照設置裡那一個城市
+      ...pack.weatherPlaces ? { weatherPlaces: pack.weatherPlaces } : {},
       nowMs: ctx.now.getTime(),
       globalRows,
       globalNamespace: AMSG_GLOBAL_NAMESPACE,
