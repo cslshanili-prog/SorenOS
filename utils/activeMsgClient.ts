@@ -767,6 +767,10 @@ export const buildFirePack = async (
   // 用戶設備自己的鐘。跟 tzId 分開存：角色排消息時得知道「對方那邊現在幾點」，
   // 不然異國戀角色會把「晚上聊兩句」排到用戶的凌晨三點，而且沒有任何線索能讓它避開。
   const userTzId = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // 這張身份卡的「所在地」（旅行中是目的地的）：給角色看的「對方那邊現在幾點」照它算。
+  // 人在台北、身份卡設在洛杉磯，角色就該以為你在洛杉磯；以前這一行只拿手機的時區，
+  // 即時對話裡角色會一直被告知你在別的時區（2026-12-01 用戶回報）。跟手機同一個時區就不帶。
+  const userClockTzId = userProfile.timezone && userProfile.timezone !== userTzId ? userProfile.timezone : undefined;
   // 時間相關的行整塊跟著角色的「時間感知」開關走：關掉的角色在前台連今天幾號都讀不到
   // （buildTimeAwarenessBlock 直接返回空串），主動消息這邊卻精確報出年月日 + 星期，
   // 是同一個開關的兩套行為。關掉時這幾行連槽位一起不進模板。
@@ -953,6 +957,7 @@ export const buildFirePack = async (
     // worker 渲染時兩者各管各的一行，絕不混用。
     tzId,
     userTzId,
+    ...(userClockTzId ? { userClockTzId } : {}),
     targetName: userProfile.name || '對方',
     // 這份模板的身份戳：worker 用它判斷雲端自述日誌裡哪些正文已經進了新轉寫、
     // 自排任務備帳還配不配得上當前清單（見 amsgFirePack 的 reconcileSelfLogWithPack）。

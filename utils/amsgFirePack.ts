@@ -430,6 +430,15 @@ export interface AmsgFirePack {
    * 這兩個絕不能混著用。必填：缺了整包按格式不對打回（跟 tzId 同一條規矩）。
    */
   userTzId: string;
+  /**
+   * 用戶這張身份卡的「所在地」（`UserPersona.timezone`，旅行中是目的地的；plans/time-system.md 第 2c 節）。
+   * 給角色看的「對方那邊現在幾點」照它算；沒帶就照 userTzId（手機的時區）。
+   *
+   * 跟 userTzId 分開：userTzId 是用戶真實過日子的那個鐘（每日上限的「一天」照它切），
+   * 這個是故事裡用戶住在哪。人在台北、身份卡設在洛杉磯時兩個不一樣，只有給角色看的那一行換。
+   * 可選：身份卡沒設所在地、或跟手機同一個時區就不帶；舊 worker 不認它，照手機的時區報。
+   */
+  userClockTzId?: string;
   /** 用戶稱呼（userProfile.name || '對方'），awayHint 文案用。 */
   targetName: string;
   /**
@@ -569,6 +578,10 @@ export const formatFireTimeShort = (nowMs: number, tz: AmsgTzRef): string => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.month}月${p.day}日 ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
+
+/** 給角色看的「對方那邊」是哪個時區：身份卡的所在地（有帶的話）＞手機的時區。 */
+export const fireUserClockTzId = (pack: Pick<AmsgFirePack, 'userTzId' | 'userClockTzId'>): string =>
+  pack.userClockTzId || pack.userTzId;
 
 /**
  * 「對方那邊現在幾點」那一行（填進 AMSG_SLOT_USER_CLOCK）。
@@ -910,7 +923,7 @@ export const renderFirePack = (
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
   // 對方那邊的鐘：跟上面那行是兩個主體各自的時間，文案裡各自寫清主語（見 buildUserClockHint）。
-  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: pack.userTzId }, pack.targetName));
+  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: fireUserClockTzId(pack) }, pack.targetName));
   out = fillSlot(out, AMSG_SLOT_TIME_SINCE_USER, timeSinceUser);
   out = fillSlot(out, AMSG_SLOT_AWAY_HINT, awayHint);
   out = fillSlot(out, AMSG_SLOT_TASK_INSTRUCTION, taskInstruction);
@@ -1015,6 +1028,7 @@ export const parseFirePack = (value: string): AmsgFirePack | null => {
       (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === 'number') &&
       typeof parsed.tzId === 'string' && parsed.tzId.length > 0 &&
       typeof parsed.userTzId === 'string' && parsed.userTzId.length > 0 &&
+      (parsed.userClockTzId === undefined || (typeof parsed.userClockTzId === 'string' && parsed.userClockTzId.length > 0)) &&
       typeof parsed.targetName === 'string' &&
       typeof parsed.builtAt === 'number' &&
       Array.isArray(parsed.pendingTasks) &&

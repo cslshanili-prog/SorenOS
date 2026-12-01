@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-01";
+var AMSG_BUNDLE_VERSION = "2026-12-01.2";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8386,6 +8386,7 @@ var formatFireTimeShort = (nowMs, tz) => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.month}\u6708${p.day}\u65E5 ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
+var fireUserClockTzId = (pack) => pack.userClockTzId || pack.userTzId;
 var buildUserClockHint = (nowMs, charTz, userTz, targetName) => {
   if (!userTz.tzId || userTz.tzId === charTz.tzId) return "";
   const p = wallClockPartsInZone(nowMs, userTz);
@@ -8511,7 +8512,7 @@ var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   const awayHint = buildAwayHint(pack.targetName, timeSinceUser);
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
-  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: pack.userTzId }, pack.targetName));
+  out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: fireUserClockTzId(pack) }, pack.targetName));
   out = fillSlot(out, AMSG_SLOT_TIME_SINCE_USER, timeSinceUser);
   out = fillSlot(out, AMSG_SLOT_AWAY_HINT, awayHint);
   out = fillSlot(out, AMSG_SLOT_TASK_INSTRUCTION, taskInstruction);
@@ -8566,7 +8567,7 @@ var weatherPlacesOk = (v) => v === void 0 || !!v && typeof v === "object" && wea
 var parseFirePack = (value) => {
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
+    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && (parsed.userClockTzId === void 0 || typeof parsed.userClockTzId === "string" && parsed.userClockTzId.length > 0) && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
       return parsed;
     }
   } catch {
@@ -16365,7 +16366,8 @@ var amsgHooks = {
         clockNote: pack.clock?.note,
         timeline: pack.timeline,
         tz,
-        userTzId: pack.userTzId,
+        // 給角色看的「對方那邊」：身份卡的所在地（有帶的話），不然是手機的時區
+        userTzId: fireUserClockTzId(pack),
         targetName: pack.targetName,
         timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
         blocks: [

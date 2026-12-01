@@ -1002,6 +1002,20 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
 
   // 迴歸守衛：用戶設備的時區以前一個字都沒上雲。角色只看得到自己那邊的鐘，
   // 「晚上九點跟他說一聲」在異國戀角色手裡就是排到用戶的凌晨三點，而且它無從察覺。
+  // 用戶回報（2026-12-01）：身份卡的所在地設了洛杉磯，即時對話裡角色還是被告知你在手機那個時區。
+  it('身份卡設了所在地：另外帶上 userClockTzId；沒設或跟手機同一個時區就不帶', async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const elsewhere = device === 'America/Los_Angeles' ? 'Asia/Tokyo' : 'America/Los_Angeles';
+    const build = (profile: any) => buildFirePack(baseChar(), profile, [], undefined, { all: [], categories: [] });
+    const plain = await build(user);
+    expect(plain).not.toHaveProperty('userClockTzId');
+    expect(await build({ ...user, timezone: device })).not.toHaveProperty('userClockTzId');
+    const moved = await build({ ...user, timezone: elsewhere });
+    expect(moved.userClockTzId).toBe(elsewhere);
+    // 手機的時區照舊帶著（每日上限的「一天」照它切）
+    expect(moved.userTzId).toBe(device);
+  });
+
   it('隨包帶上用戶設備時區，並在當前時間後面留「對方那邊幾點」的槽位', async () => {
     const out = await pack(baseChar({ customTimezoneEnabled: true, customTimezone: 'America/New_York' }));
     expect(out.userTzId).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);

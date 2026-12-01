@@ -73,6 +73,7 @@ import {
   fireClockIsReal,
   renderSelfLogBlock,
   unpackStateValue,
+  fireUserClockTzId,
 } from '../../../utils/amsgFirePack';
 import {
   AMSG_DAILY_SENDS_KEY,
@@ -2233,7 +2234,8 @@ export const amsgHooks = {
         clockNote: pack.clock?.note,
         timeline: pack.timeline,
         tz,
-        userTzId: pack.userTzId,
+        // 給角色看的「對方那邊」：身份卡的所在地（有帶的話），不然是手機的時區
+        userTzId: fireUserClockTzId(pack),
         targetName: pack.targetName,
         timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
         blocks: [
