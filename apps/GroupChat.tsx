@@ -58,7 +58,6 @@ import ChatInputSettings from '../components/chat/ChatInputSettings';
 import { useChatAutoReply } from '../hooks/useChatAutoReply';
 import TokenImg from '../components/os/TokenImg';
 import CharacterCard from '../components/chat/CharacterCard';
-import { appReturn } from '../utils/appLaunch';
 import { useBlobRefUrl, isBlobRef, getBlobForRef, migrateDataUrlToRef } from '../utils/blobRef';
 import { buildReplySnapshotContent } from '../utils/applyAssistantPostProcessing';
 import { GroupChromeCssPage, GroupSoundPage } from '../components/chat/GroupWhiteboxPages';
@@ -2201,13 +2200,6 @@ const GroupChat: React.FC = () => {
                     char={cardChar}
                     from="group"
                     onClose={() => setCardCharId(null)}
-                    onPrivateChat={() => {
-                        // 跟他的私聊，按返回回到這個群（utils/appLaunch.ts）
-                        const gid = activeGroup.id;
-                        setActiveCharacterId(cardChar.id);
-                        appReturn.set(AppID.Chat, () => openGroupChat(gid));
-                        openApp(AppID.Chat);
-                    }}
                     returnHere={() => openGroupChat(activeGroup.id)}
                 />
             )}

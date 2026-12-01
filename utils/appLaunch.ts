@@ -1,5 +1,6 @@
 /**
- * 從角色名片（components/chat/CharacterCard.tsx，plans/character-card.md）跳去別的 App 用的一次性字條。
+ * 從一個頁面跳去別的 App 用的一次性字條（最早是角色名片 components/chat/CharacterCard.tsx 用的，
+ * 現在名片只剩行事曆和完整角色頁兩條路；記憶宮殿、羈絆那幾張是羈絆、聊天設定、角色頁在用）。
  * 跟 utils/characterLaunch.ts 同一個模式：不走 context，只有對方 App 打開那一刻要讀。
  *
  * - calendarLaunch：行事曆直接停在「TA 的」，看的人用 activeCharacterId（呼叫的人先設好）
