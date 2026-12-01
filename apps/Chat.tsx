@@ -73,6 +73,7 @@ import { blockNotes, charBlockPeriods, endChatBlock, isCharBlockingUser, isChatB
 import TempChatSheet from '../components/chat/TempChatSheet';
 import { isTempChatMessage, TEMP_CHAT_CHANGED_EVENT } from '../utils/tempChat';
 import { loadTempChatState } from '../utils/tempChatRuntime';
+import ChatRestartPage from '../components/chat/ChatRestartPage';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/PhoneChatImport';
 import ChatExportSheet from '../components/chat/ChatExportSheet';
@@ -341,6 +342,7 @@ const Chat: React.FC = () => {
     // --- Multi-Select State ---
     const [selectionMode, setSelectionMode] = useState(false);
     const [showHistoryCleanup, setShowHistoryCleanup] = useState(false);
+    const [showRestart, setShowRestart] = useState(false);
     useEffect(() => setShowHistoryCleanup(false), [activeCharacterId]);
     const [selectedMsgIds, setSelectedMsgIds] = useState<Set<number>>(new Set());
     // 思維鏈是 metadata.thinkingChain，沒有獨立 id，所以用宿主消息 id 作為鍵，
@@ -4370,6 +4372,8 @@ const Chat: React.FC = () => {
              }} />
              {showChatExport && <ChatExportSheet char={char} userName={chatUserProfile.name} emojis={emojis} onClose={() => setShowChatExport(false)} />}
              {showHistoryCleanup && <ChatHistoryCleanupModal key={char.id} character={char} onClose={() => setShowHistoryCleanup(false)} onDeleted={handleHistoryCleanupDone} />}
+             {showRestart && <ChatRestartPage key={char.id} char={char} userName={chatUserProfile.name} onClose={() => setShowRestart(false)}
+                onDone={ids => { setShowRestart(false); void handleHistoryCleanupDone({ charId: char.id, ids, fingerprints: [], firstTimestamp: 0, lastTimestamp: 0, afterWaterlineCount: 0 }); }} />}
              {emojiExport && <EmojiExportDialog {...emojiExport} onClose={() => setEmojiExport(null)} />}
             {showTempChat && char.chatBlock && (
                 <TempChatSheet
@@ -4457,6 +4461,7 @@ const Chat: React.FC = () => {
                 onSaveSettings={saveSettings}
                 chatUser={{ name: chatUserProfile.name, avatar: chatUserProfile.avatar }}
                 onOpenHistoryCleanup={() => { setModalType('none'); setShowHistoryCleanup(true); }}
+                onOpenRestart={() => { setModalType('none'); setShowRestart(true); }}
                 onOpenChatExport={() => setShowChatExport(true)}
                 onOpenChatImport={() => { const ln = lineOf(char); chatImportRef.current?.open({ kind: 'private', charId: char.id, ...(ln.personaKey ? { personaKey: ln.personaKey } : {}) }); }} onArchive={handleFullArchive}
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}

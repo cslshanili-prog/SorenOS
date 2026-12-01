@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CaretLeft, ChatsCircle } from '@phosphor-icons/react';
+import { CaretLeft, ChatsCircle, DotsThree } from '@phosphor-icons/react';
 import type { CharacterProfile, Message } from '../../types';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
@@ -11,6 +11,9 @@ import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPe
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch } from '../../utils/sideMessageRun';
+import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
+
+const LONG_PRESS_MS = 480;
 
 /**
  * 角色私聊（plans/persona-line-batch6.md 第 2 節）：兩個角色之間的那條線。你只能看、按「讓他們聊一輪」、
@@ -35,6 +38,14 @@ const PairChatPage: React.FC<{
     const [busy, setBusy] = useState(false);
     const [asId, setAsId] = useState<string>('');
     const [draft, setDraft] = useState('');
+    // 刪改（2026-12-01）：長按一則跳選單；多選刪除；右上「⋯」清空整段
+    const [menuFor, setMenuFor] = useState<Message | null>(null);
+    const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+    const [selecting, setSelecting] = useState(false);
+    const [picks, setPicks] = useState<Set<number>>(new Set());
+    const [headerMenu, setHeaderMenu] = useState(false);
+    const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => Promise<void> } | null>(null);
+    const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
 
     const ids = pairId ? parsePairLineId(pairId) : null;
     const left = ids ? characters.find(c => c.id === ids[0]) : undefined;
@@ -101,6 +112,52 @@ const PairChatPage: React.FC<{
 
     const candidates = useMemo(() => sortByCast(characters), [characters]);
 
+    /** 照計畫刪改線上的訊息，兩邊查手機的抄本跟著重寫 */
+    const applyPlan = async (plan: PairEditPlan | null, done: string, action: '编辑' | '删除' | '从这里重来' | '多选删除') => {
+        if (!plan || !left || !right || busy) return;
+        setBusy(true);
+        try {
+            setMsgs(await applyPairEdit({ a: left, b: right, plan, updateCharacter }));
+            addToast(done, 'success');
+            trackEvent('改角色私聊', { 动作: action });
+        } catch (e: any) {
+            console.error(e);
+            addToast(e?.message || '沒改成，再試一次', 'error');
+        } finally {
+            setBusy(false);
+        }
+    };
+    const viewerId = left?.id || '';
+    const exitSelect = () => { setSelecting(false); setPicks(new Set()); };
+    const cancelPress = () => { if (press.current) window.clearTimeout(press.current.timer); };
+    // 長按（或右鍵）一則訊息跳選單；挑選模式（收存、多選刪除）時是點一下勾選
+    const pressHandlers = (m: Message) => (collecting || selecting) ? {} : {
+        onPointerDown: (e: React.PointerEvent) => {
+            if (e.button !== 0) return;
+            press.current = {
+                x: e.clientX, y: e.clientY, fired: false,
+                timer: window.setTimeout(() => {
+                    if (press.current) press.current.fired = true;
+                    setMenuFor(m);
+                    try { navigator.vibrate?.(12); } catch { /* 不支援就算了 */ }
+                }, LONG_PRESS_MS),
+            };
+        },
+        onPointerMove: (e: React.PointerEvent) => {
+            const p = press.current;
+            if (p && !p.fired && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) cancelPress();
+        },
+        onPointerUp: cancelPress,
+        onPointerLeave: cancelPress,
+        onPointerCancel: cancelPress,
+        onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); cancelPress(); setMenuFor(m); },
+    };
+    const afterCount = (id: number) => {
+        const sorted = sortPairMessages(msgs);
+        const at = sorted.findIndex(x => x.id === id);
+        return at < 0 ? 0 : sorted.length - at;
+    };
+
     const header = (
         <div className="flex items-center gap-2 px-3 bg-white border-b border-slate-100 shrink-0" style={{ paddingTop: 'calc(0.6rem + var(--safe-top))', paddingBottom: '0.6rem' }}>
             <button onClick={onClose} aria-label="返回" className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:bg-slate-100">
@@ -118,7 +175,13 @@ const PairChatPage: React.FC<{
                     </div>
                 </div>
             ) : <div className="text-sm font-bold text-slate-800">讓兩個角色聊聊</div>}
-            {left && right && onCollect && msgs.length > 0 && (
+            {left && right && msgs.length > 0 && !collecting && (
+                <button type="button" onClick={() => setHeaderMenu(true)} aria-label="更多"
+                    className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100">
+                    <DotsThree size={22} weight="bold" />
+                </button>
+            )}
+            {left && right && onCollect && msgs.length > 0 && !selecting && (
                 <button type="button" onClick={() => { setCollecting(v => !v); setChosen(new Set()); }}
                     className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold border ${collecting ? 'bg-[#8c4a52] border-[#8c4a52] text-white' : 'bg-[#f6f1e9] border-[#e3d9cc] text-[#8c4a52]'}`}>
                     {collecting ? '取消' : '收存'}
@@ -168,8 +231,12 @@ const PairChatPage: React.FC<{
                     const who = charOf(speaker || '') || (isLeft ? left : right);
                     return (
                         <div key={m.id} id={`pair-msg-${m.id}`}
-                            onClick={collecting ? () => setChosen(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; }) : undefined}
-                            className={`flex items-end gap-2 rounded-2xl transition-colors ${isLeft ? '' : 'flex-row-reverse'} ${collecting ? 'cursor-pointer' : ''} ${chosen.has(m.id) || flashId === m.id ? 'bg-[#ecdcd8]/70' : ''}`}>
+                            {...pressHandlers(m)}
+                            onClick={collecting ? () => setChosen(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; })
+                                : selecting ? () => setPicks(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; })
+                                : undefined}
+                            style={{ WebkitTouchCallout: 'none' }}
+                            className={`flex items-end gap-2 rounded-2xl transition-colors select-none ${isLeft ? '' : 'flex-row-reverse'} ${collecting || selecting ? 'cursor-pointer' : ''} ${chosen.has(m.id) || flashId === m.id ? 'bg-[#ecdcd8]/70' : ''} ${picks.has(m.id) ? 'bg-rose-100/80' : ''}`}>
                             <TokenImg value={who.avatar} className="w-8 h-8 rounded-full object-cover bg-slate-100 shrink-0" alt={who.name} />
                             <div className={`max-w-[72%] ${isLeft ? '' : 'text-right'}`}>
                                 <div className="text-[10px] text-slate-400 mb-0.5">{who.name}{m.metadata?.impersonated ? ' · 你代說的' : ''}</div>
@@ -179,7 +246,20 @@ const PairChatPage: React.FC<{
                     );
                 })}
             </div>
-            {collecting ? (
+            {selecting ? (
+                <div className="shrink-0 bg-white border-t border-slate-100 px-4 pt-3" style={{ paddingBottom: 'calc(0.8rem + var(--safe-bottom))' }}>
+                    <div className="text-[11px] text-slate-400 mb-2">點訊息挑要刪的那幾則；兩人查手機裡的聊天也會跟著刪</div>
+                    <div className="flex gap-2">
+                        <button type="button" onClick={exitSelect} className="px-4 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold text-slate-500">取消</button>
+                        <button type="button" disabled={picks.size === 0 || busy}
+                            onClick={() => setConfirm({
+                                title: `刪掉這 ${picks.size} 則？`, message: '兩人查手機裡的這段聊天也會一起改掉，刪了不能復原。', label: '刪除',
+                                run: async () => { await applyPlan(planDeleteMessages(msgs, viewerId, [...picks]), `刪了 ${picks.size} 則`, '多选删除'); exitSelect(); },
+                            })}
+                            className="flex-1 py-2.5 rounded-2xl bg-rose-500 text-white text-sm font-bold disabled:opacity-50">刪除選中（{picks.size}）</button>
+                    </div>
+                </div>
+            ) : collecting ? (
                 <div className="shrink-0 bg-white border-t border-slate-100 px-4 pt-3" style={{ paddingBottom: 'calc(0.8rem + var(--safe-bottom))' }}>
                     <div className="text-[11px] text-slate-400 mb-2">點訊息挑要收存的那幾則</div>
                     <button type="button" disabled={chosen.size === 0}
@@ -212,6 +292,97 @@ const PairChatPage: React.FC<{
                 )}
                 {asId && <p className="text-[9px] text-slate-400 leading-tight">你代說的會記成「{charOf(asId)?.name}」說的，TA 之後也會記得自己說過。</p>}
             </div>
+            )}
+
+            {/* 長按一則的選單（置中小卡） */}
+            {menuFor && (
+                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-8 animate-fade-in" onClick={() => setMenuFor(null)}>
+                    <div role="menu" className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="px-5 pb-2 pt-4 text-center text-[12px] text-slate-400 line-clamp-2">{String(menuFor.content || '')}</div>
+                        <div className="divide-y divide-slate-100 border-t border-slate-100 text-[14px]">
+                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
+                                onClick={() => { setEditing({ id: menuFor.id, text: String(menuFor.content || '') }); setMenuFor(null); }}>編輯</button>
+                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
+                                onClick={() => { const id = menuFor.id; setMenuFor(null); void applyPlan(planDeleteMessages(msgs, viewerId, [id]), '刪了這則', '删除'); }}>刪除這則</button>
+                            <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
+                                onClick={() => {
+                                    const id = menuFor.id; const n = afterCount(id); setMenuFor(null);
+                                    setConfirm({
+                                        title: `從這則開始刪掉 ${n} 則？`, message: '這則和它後面的全部刪掉，退回到這之前重來。兩人查手機裡的聊天也會跟著改，刪了不能復原。', label: '刪掉重來',
+                                        run: () => applyPlan(planRewindFrom(msgs, viewerId, id), `刪了 ${n} 則，可以重新讓他們聊`, '从这里重来'),
+                                    });
+                                }}>從這則開始刪掉後面全部</button>
+                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
+                                onClick={() => { setPicks(new Set([menuFor.id])); setSelecting(true); setCollecting(false); setMenuFor(null); }}>多選刪除</button>
+                            <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setMenuFor(null)}>取消</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 右上「⋯」 */}
+            {headerMenu && (
+                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-8 animate-fade-in" onClick={() => setHeaderMenu(false)}>
+                    <div role="menu" className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="divide-y divide-slate-100 text-[14px]">
+                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
+                                onClick={() => { setHeaderMenu(false); setCollecting(false); setSelecting(true); setPicks(new Set()); }}>多選刪除</button>
+                            <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
+                                onClick={() => {
+                                    setHeaderMenu(false);
+                                    setConfirm({
+                                        title: '清空這段角色私聊？', label: '清空',
+                                        message: `${left.name} 和 ${right.name} 私下聊過的 ${msgs.length} 則全部刪掉，兩人查手機裡的這段聊天、從這段整理出來的話題記憶也一起清，這個視窗會從訊息列表消失。好感度、記憶宮殿和羈絆的拾光不動。刪了不能復原。`,
+                                        run: async () => {
+                                            setBusy(true);
+                                            try {
+                                                await clearPairLine({ a: left, b: right, updateCharacter });
+                                                addToast('已清空這段角色私聊', 'success');
+                                                trackEvent('改角色私聊', { 动作: '清空' });
+                                                onClose();
+                                            } catch (e: any) {
+                                                addToast(e?.message || '沒清成，再試一次', 'error');
+                                            } finally { setBusy(false); }
+                                        },
+                                    });
+                                }}>清空這段私聊</button>
+                            <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setHeaderMenu(false)}>取消</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 編輯一則 */}
+            {editing && (
+                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-6 animate-fade-in" onClick={() => setEditing(null)}>
+                    <div className="w-full max-w-[360px] rounded-3xl bg-white p-4 shadow-2xl space-y-3" onClick={e => e.stopPropagation()}>
+                        <div className="text-sm font-bold text-slate-700">編輯這則</div>
+                        <textarea value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value.slice(0, 2000) })} rows={6} autoFocus
+                            className="w-full bg-slate-50 rounded-2xl p-3 text-sm leading-relaxed outline-none border border-slate-100 focus:border-violet-300 resize-none" />
+                        <p className="text-[10px] text-slate-400">說話的人不變；兩人查手機裡的聊天也會跟著改。</p>
+                        <div className="flex gap-2">
+                            <button type="button" onClick={() => setEditing(null)} className="flex-1 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold text-slate-500">取消</button>
+                            <button type="button" disabled={!editing.text.trim() || busy}
+                                onClick={() => { const ed = editing; setEditing(null); void applyPlan(planEditMessage(msgs, viewerId, ed.id, ed.text), '改好了', '编辑'); }}
+                                className="flex-1 py-2.5 rounded-2xl bg-violet-500 text-white text-sm font-bold disabled:opacity-50">存</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 二次確認 */}
+            {confirm && (
+                <div className="fixed inset-0 z-[310] flex items-center justify-center bg-black/40 px-8 animate-fade-in" onClick={() => setConfirm(null)}>
+                    <div className="w-full max-w-[300px] rounded-3xl bg-white p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="text-[15px] font-bold text-slate-800">{confirm.title}</div>
+                        <p className="mt-2 text-[12px] leading-relaxed text-slate-500">{confirm.message}</p>
+                        <div className="mt-4 flex gap-2">
+                            <button type="button" onClick={() => setConfirm(null)} className="flex-1 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold text-slate-500">取消</button>
+                            <button type="button" onClick={() => { const c = confirm; setConfirm(null); void c.run(); }}
+                                className="flex-1 py-2.5 rounded-2xl bg-rose-500 text-white text-sm font-bold">{confirm.label}</button>
+                        </div>
+                    </div>
+                </div>
             )}
         </div>,
         document.body,

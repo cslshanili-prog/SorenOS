@@ -10,6 +10,7 @@ import ReadNoReplySettingsPanel from './ReadNoReplySettings';
 import DelayedReplySettingsPanel from './DelayedReplySettings';
 import ChatLanguageSettings from './ChatLanguageSettings';
 import ChatTimeSettings from './ChatTimeSettings';
+import SettingsGroup from './SettingsGroup';
 import { cleanChatLanguage } from '../../utils/chatLanguage';
 import { normalizeDelayedReply } from '../../utils/delayedReply';
 import { DB } from '../../utils/db';
@@ -169,6 +170,27 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
     const sceneDefaultLabel = presetChoice ? '' : `（跟著預設 App：目前是「${sceneDefaultName('chat')}」）`;
     const callSceneDefaultLabel = callPresetChoice ? '' : `（跟著預設 App：目前是「${sceneDefaultName('call')}」）`;
 
+    // 各段收起時那一行（SettingsGroup）
+    const presetLabel = (choice: string, scene: 'chat' | 'call') => !choice ? `跟著預設 App（${sceneDefaultName(scene)}）`
+        : choice === BUILTIN_PRESET ? '內建' : (allPresets.find(p => p.id === choice)?.name || '內建');
+    const presetSummary = `私聊：${presetLabel(presetChoice, 'chat')}　電話：${presetLabel(callPresetChoice, 'call')}`;
+    const relationSummary = [
+        nickname.trim() ? `暱稱「${nickname.trim()}」` : '',
+        `你認為：${userView.trim() || '未設定'}`,
+        `TA 認為：${charView.trim() || '未設定'}`,
+    ].filter(Boolean).join('　');
+    const scenarioOn = [
+        readNoReply.enabled && '已讀不回',
+        delayedReply.enabled && '延遲自動回覆',
+        charCall && '主動打電話',
+        dateInvite && '線下邀請',
+        onlineActions && '動作描寫',
+        replyDrafts && 'AI 幫我回覆',
+        isPersonaLinesEnabled() && sideOn && '私下找別人',
+        allowBlock && '可以拉黑你',
+    ].filter(Boolean) as string[];
+    const scenarioSummary = scenarioOn.length ? `開著：${scenarioOn.join('、')}` : '都沒開';
+
     const handleDone = () => {
         onSave({
             chatNickname: clean(nickname),
@@ -282,8 +304,7 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                     <KnownPersonasSection char={char} />
 
                     {/* Relationship */}
-                    <section>
-                        <h2 className="px-2 pb-2 text-[11px] font-bold tracking-widest text-slate-400">關係 (RELATIONSHIP)</h2>
+                    <SettingsGroup id="relationship" title="關係" summary={relationSummary}>
                         <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
                             <Row label="暱稱" hint="你給 TA 取的名字，聊天頂部會顯示這個">
                                 <TextValue value={nickname} placeholder={char.name} onChange={setNickname} label="暱稱" />
@@ -304,7 +325,7 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                         <p className="px-3 pt-2 text-[11px] leading-relaxed text-slate-400">
                             這裡是你們現在算什麼關係，只在這條線、會隨劇情變。不會變的身份（妹妹、表哥、青梅竹馬）寫在神經鏈接角色頁的「關係」，那邊可以給 TA 認識的每一張身份卡各寫一條，每條線都看得到。
                         </p>
-                    </section>
+                    </SettingsGroup>
 
                     {/* 聊天語言：說話語言、夾雜第二語言、翻譯成（plans/chat-language.md） */}
                     <ChatLanguageSettings value={chatLanguage} onChange={setChatLanguage} />
@@ -312,11 +333,10 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                     {/* 時間：這條線現在幾點（plans/time-system.md 第 2b 節） */}
                     <ChatTimeSettings char={char} value={chatTime} onChange={setChatTime} />
 
-                    {/* Scenario：已讀不回、延遲自動回覆、主動通話、線下邀請、動作描寫、允許角色拉黑你 */}
-                    <section>
-                        <h2 className="px-2 pb-2 text-[11px] font-bold tracking-widest text-slate-400">場景與玩法 (SCENARIO)</h2>
+                    {/* 預設：私聊、電話各照哪份（plans/preset-library.md） */}
+                    <SettingsGroup id="presets" title="預設" summary={presetSummary}>
                         <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
-                            <Row label="預設" hint={`TA 私聊時照哪份預設說話。預設在桌面的「預設」App 管理，匯入的 ST 預設文風照它的，表情包、轉帳這些功能照常。${sceneDefaultLabel}`}>
+                            <Row label="私聊預設" hint={`TA 私聊時照哪份預設說話。預設在桌面的「預設」App 管理，匯入的 ST 預設文風照它的，表情包、轉帳這些功能照常。${sceneDefaultLabel}`}>
                                 <select aria-label="私聊預設" value={presetChoice} onChange={e => setPresetChoice(e.target.value)}
                                     className="max-w-[45%] min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-[13px] text-slate-700">
                                     <option value="">跟著預設 App</option>
@@ -332,6 +352,12 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                                     {callPresets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                                 </select>
                             </Row>
+                        </div>
+                    </SettingsGroup>
+
+                    {/* Scenario：已讀不回、延遲自動回覆、主動通話、線下邀請、動作描寫、允許角色拉黑你 */}
+                    <SettingsGroup id="scenario" title="場景與玩法" summary={scenarioSummary}>
+                        <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
                             <ReadNoReplySettingsPanel value={readNoReply} onChange={setReadNoReply} charTimeZone={resolveCharTimeZone(char)} />
                             <DelayedReplySettingsPanel value={delayedReply} onChange={setDelayedReply} />
                             <Row label="允許角色主動打電話／視訊" hint="開啟後，角色偶爾會自己打給你（語音或視訊，由角色決定）。你開著 App 時會跳出來電畫面，沒開著就記成未接來電，可以回撥。打過一次後一小時內不會再打">
@@ -393,7 +419,7 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                                 )}
                             </div>
                         </div>
-                    </section>
+                    </SettingsGroup>
 
                     {/* 原有的設定分組 */}
                     <section>

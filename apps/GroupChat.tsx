@@ -18,7 +18,7 @@ import { AppID, Message, GroupProfile, CharacterProfile, MessageType, ChatTheme,
 import { safeResponseJson } from '../utils/safeApi';
 import { generateGroupGuestLine, groupGuestCandidates } from '../utils/groupGuestLine';
 import Modal from '../components/os/Modal';
-import { deleteGroupMemoriesByGroupId } from '../utils/memoryPalace/groupPipeline';
+import { cleanupBeforeGroupDissolve } from '../utils/groupDissolve';
 import { processImage } from '../utils/file';
 import { stickerNameFromUrl } from '../utils/messageFormat';
 import { PRESET_THEMES } from '../components/chat/ChatConstants';
@@ -1108,24 +1108,9 @@ const GroupChat: React.FC = () => {
     };
 
     const handleDeleteGroup = async (id: string) => {
-        // 清理舊版本可能留下的群記憶副本，以及公共話題盒投遞到成員私聊的卡片。
-        try {
-            const result = await deleteGroupMemoriesByGroupId(id);
-            if (result.deleted > 0) {
-                console.log(`🗑️ [GroupChat] 解散群同時清理群記憶 ${result.deleted} 條`);
-            }
-        } catch (err) {
-            console.warn('🗑️ [GroupChat] 清理群記憶失敗（不影響解散）:', err);
-        }
-        const targetGroup = groups.find(g => g.id === id);
-        if (targetGroup) {
-            // 掃全部角色而非只掃當前成員：已經退群的人也可能留有早期成盒卡片。
-            await Promise.all(characters.map(async ({ id: memberId }) => {
-                const msgs = await DB.getPrivateMessagesAllLines(memberId);
-                const ids = msgs.filter(m => m.type === 'group_topic_card' && m.metadata?.groupTopicBox?.groupId === id).map(m => m.id);
-                if (ids.length) await DB.deleteMessages(ids);
-            }));
-        }
+        // 清理舊版本可能留下的群記憶副本，以及公共話題盒投遞到成員私聊的卡片（訊息列表長按解散也走這套）
+        if (groups.some(g => g.id === id)) await cleanupBeforeGroupDissolve(id, characters.map(c => c.id));
+        else await cleanupBeforeGroupDissolve(id, []);
         await deleteGroup(id);
         if (activeGroup?.id === id) { setView('list'); setGroupChatBackTarget(null); }
         addToast('群聊已解散', 'success');

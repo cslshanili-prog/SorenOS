@@ -4,6 +4,7 @@ import { clockFromTime, formatStoryClock } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
+import SettingsGroup from './SettingsGroup';
 
 /**
  * 聊天設定的「時間」（plans/time-system.md 第 2b 節）：這條私聊線現在幾點。
@@ -23,10 +24,12 @@ const ChatTimeSettings: React.FC<{
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
     // 預覽：還沒存的草稿沒有起算點，就當現在起算；存過的照存的
     const preview = isDefault ? null : clockFromTime(current, tz, Date.now(), undefined, timeline);
+    const summary = isDefault ? '跟著現實時間'
+        : current.source === 'real' ? '現實時間，停在按「完成」的那一刻'
+        : `自定義${current.flow === 'frozen' ? '，停住' : '，往前走'}${preview ? `：現在是 ${formatStoryClock(preview, tz, timeline)}` : ''}`;
 
     return (
-        <section>
-            <h2 className="px-2 pb-2 text-[11px] font-bold tracking-widest text-slate-400">時間 (TIME)</h2>
+        <SettingsGroup id="chat-time" title="時間" summary={summary}>
             <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] px-4 py-4 space-y-3">
                 <p className="text-[11px] text-slate-400 leading-relaxed">這條聊天裡現在幾點。自定義的時間是{char.name}那邊的時間；見面沒另外設就跟著這裡。角色要完全沒時間概念，去神經鏈接把「時間感知」調成「不知道」。</p>
                 <TimeModeFields value={current} onChange={next => onChange(next.source === 'real' && next.flow === 'flowing' ? undefined : next)} tz={tz} timeline={timeline} />
@@ -39,7 +42,7 @@ const ChatTimeSettings: React.FC<{
                 </p>
                 <p className="text-[10px] text-slate-400 leading-relaxed">主動消息、即時對話也照這裡報時（Worker 要更新到 2026-11-30 以後的版本）；排程發送的時間照現實。</p>
             </div>
-        </section>
+        </SettingsGroup>
     );
 };
 

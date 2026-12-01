@@ -2,6 +2,7 @@ import React from 'react';
 import { Check } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
+import SettingsGroup from './SettingsGroup';
 import { personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
 import { altKnowledgeOf } from '../../utils/personaLinks';
 import { revealAltToChar } from '../../utils/personaRevealActions';
@@ -49,8 +50,8 @@ const KnownPersonasSection: React.FC<{ char: CharacterProfile }> = ({ char }) =>
     };
 
     return (
-        <section>
-            <h2 className="px-2 pb-2 text-[11px] font-bold tracking-widest text-slate-400">認識的你</h2>
+        <SettingsGroup id="known-personas" title="認識的你"
+            summary={`${cards.filter(c => known.includes(c.key)).map(c => c.name).join('、')}（${known.length} 張）`}>
             <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
                 {cards.map(card => {
                     const on = known.includes(card.key);
@@ -112,7 +113,7 @@ const KnownPersonasSection: React.FC<{ char: CharacterProfile }> = ({ char }) =>
                     </p>
                 </div>
             )}
-        </section>
+        </SettingsGroup>
     );
 };
 

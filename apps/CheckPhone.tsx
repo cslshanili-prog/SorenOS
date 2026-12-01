@@ -17,7 +17,8 @@ import {
     clampAffinity, normName, flipTranscript, parseTranscript, serializeTurns, appendLearned,
     topicText, summarizeConversation, applyRealConversationToPhoneState, cleanTranscriptLeaks,
 } from '../utils/relationshipChat';
-import { archivePairIfNeeded, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
+import { archivePairIfNeeded, loadPairMessages, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
+import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
 import PersonaSim, { LifeLog, generatePersonaScript } from './PersonaSim';
 import { usePersonaSim, personaSimStore } from '../utils/personaSimStore';
 import { getLastInnerState } from '../utils/emotionApply';
@@ -638,8 +639,23 @@ const CheckPhone: React.FC = () => {
         },
     });
 
+    /** 這筆聊天紀錄是不是某個真角色聯繫人的（＝角色私聊那條線的抄本） */
+    const pairContactOfRecord = (record: PhoneEvidence): PhoneContact | undefined => {
+        if (record.type !== 'chat' || !targetChar) return undefined;
+        const contact = (targetChar.phoneState?.contacts || []).find(c => (record.contactId && c.id === record.contactId) || normName(c.name) === normName(record.title));
+        return contact && pairPartnerOf(contact) ? contact : undefined;
+    };
+
     const handleDeleteRecord = async (record: PhoneEvidence) => {
         if (!targetChar) return;
+        // 真角色的聊天：刪的是角色私聊那條線（不然下一輪一聊又整份回來）
+        const pairContact = pairContactOfRecord(record);
+        if (pairContact) {
+            await handleClearContactConversation(pairContact, true);
+            if (selectedChatRecord?.id === record.id) { setActiveAppId('chat'); setSelectedChatRecord(null); }
+            addToast('已刪除（角色私聊裡的這段也一起清了）', 'success');
+            return;
+        }
 
         const newRecords = (targetChar.phoneState?.records || []).filter(r => r.id !== record.id);
         updateCharacter(targetChar.id, {
@@ -663,6 +679,8 @@ const CheckPhone: React.FC = () => {
     };
 
     const openEditRecord = (record: PhoneEvidence) => {
+        // 真角色的聊天是角色私聊的抄本：整段當文字改會對不回訊息，請去聯繫人裡長按某一條改（或到角色私聊改）
+        if (pairContactOfRecord(record)) { addToast('這段是角色私聊的對話，請到「聯繫人」裡長按那一條改，或到 Chat 的角色私聊裡改', 'info'); return; }
         setEvidenceEdit({ record, title: record.title, detail: record.detail, value: record.value || '' });
         setEvidenceMenu(null);
     };
@@ -694,12 +712,18 @@ const CheckPhone: React.FC = () => {
         if (!targetChar) return;
         const all = targetChar.phoneState?.records || [];
         const chats = all.filter(r => r.type === 'chat');
+        // 真角色的那幾段：連角色私聊那條線一起清（不然下一輪一聊又回來）
+        for (const r of chats) {
+            const pairContact = pairContactOfRecord(r);
+            if (pairContact) await handleClearContactConversation(pairContact, true);
+        }
         for (const r of chats) {
             if (r.systemMessageId) await DB.deleteMessage(r.systemMessageId);
         }
-        updateCharacter(targetChar.id, {
-            phoneState: { ...targetChar.phoneState, records: all.filter(r => r.type !== 'chat') },
-        });
+        // 用當下最新的那份改（上面清角色私聊時已經動過聯繫人的話題盒，別拿舊的蓋回去）
+        updateCharacter(targetChar.id, cur => ({
+            phoneState: { ...cur.phoneState, records: (cur.phoneState?.records || []).filter(r => r.type !== 'chat') },
+        }));
         setSelectedChatRecord(null);
         setActiveAppId('chat');
         addToast('已清空全部聊天記錄', 'success');
@@ -1983,8 +2007,47 @@ ${olderText}
 
     // 清空某聯繫人的這段對話（生成錯位/不滿意時一鍵抹掉重來）。
     // 真人聯繫人連對方手機裡的鏡像記錄一起清，保持兩邊一致。
+    /**
+     * 真角色聯繫人的聊天是「角色私聊」那條線的抄本（utils/pairLine.ts）：刪改一律改線，再照線重寫兩邊抄本
+     * （utils/pairLineEdit.ts）。不然下一輪一聊又照線整份重寫，刪掉的全回來。回 null＝不是真角色、照舊改抄本。
+     */
+    const pairPartnerOf = (contact: PhoneContact): CharacterProfile | null => {
+        if (!targetChar || contact.kind !== 'real' || !contact.linkedCharId) return null;
+        return characters.find(c => c.id === contact.linkedCharId) || null;
+    };
+    const ownerProfile = (): CharacterProfile | null => (targetChar ? characters.find(c => c.id === targetChar.id) || targetChar : null);
+    /** 線上的訊息跟這份抄本一行一行對得上才照下標改線；對不上（以前只改了抄本）先照線把抄本重新整理，請用戶再選一次 */
+    const editPairLine = async (contact: PhoneContact, recordDetail: string, plan: (msgs: any[], ownerId: string) => PairEditPlan | null, done: string): Promise<'done' | 'resynced' | 'not-pair'> => {
+        const partner = pairPartnerOf(contact);
+        const owner = ownerProfile();
+        if (!partner || !owner) return 'not-pair';
+        const msgs = await loadPairMessages(owner.id, partner.id);
+        if (!msgs.length) return 'not-pair';
+        const refs = pairTurnRefs(msgs, owner.id);
+        const turns = parseTranscript(recordDetail);
+        const aligned = refs.length === turns.length && refs.every((r, i) => r.isMe === turns[i].isMe && r.text === turns[i].text);
+        if (!aligned) {
+            await syncPairPhones({ a: owner, b: partner, msgs, updateCharacter });
+            addToast('這段跟角色私聊裡的不一樣（以前只改了這邊），已經照角色私聊重新整理，請再選一次', 'info');
+            return 'resynced';
+        }
+        const p = plan(msgs, owner.id);
+        if (!p) return 'done';
+        await applyPairEdit({ a: owner, b: partner, plan: p, updateCharacter });
+        addToast(done, 'success');
+        return 'done';
+    };
+
     const handleClearContactConversation = async (contact: PhoneContact, silent = false) => {
         if (!targetChar) return;
+        // 真角色：清的是角色私聊那條線本身（兩邊抄本、話題盒、水位線、卡片一起清）
+        const pairPartner = pairPartnerOf(contact);
+        const pairOwner = ownerProfile();
+        if (pairPartner && pairOwner) {
+            await clearPairLine({ a: pairOwner, b: pairPartner, updateCharacter });
+            if (!silent) addToast('已清空這段對話（角色私聊裡的也一起清了）', 'success');
+            return;
+        }
         const isChatWith = (r: PhoneEvidence, cId: string | undefined, nm: string) =>
             r.type === 'chat' && (r.contactId === cId || normName(r.title) === normName(nm));
         // 機主側：刪聊天記錄 + 清這段對話派生的話題盒記憶/水位線（刪了重來＝乾淨起點）
@@ -2079,6 +2142,9 @@ ${olderText}
         const c = selectedContact;
         const rec = (targetChar.phoneState?.records || []).find(r => r.type === 'chat' && (r.contactId === c.id || normName(r.title) === normName(c.name)));
         if (!rec) { exitMsgSelect(); return; }
+        // 真角色：刪的是角色私聊那條線
+        const pairResult = await editPairLine(c, rec.detail, (msgs, ownerId) => planDeleteTurns(msgs, ownerId, selectedMsgIdx), `已刪除 ${selectedMsgIdx.length} 條`);
+        if (pairResult !== 'not-pair') { exitMsgSelect(); return; }
         const turns = parseTranscript(rec.detail);
         const sel = new Set(selectedMsgIdx);
         const deletedInArchived = [...sel].filter(i => i < (c.archivedThru ?? 0)).length;
@@ -2100,6 +2166,15 @@ ${olderText}
         if (!turns[msgEdit.index]) { setMsgEdit(null); return; }
         const trimmed = msgEdit.text.trim();
         if (!trimmed) { addToast('內容不能為空，刪除請用「刪除選中」', 'error'); return; }
+        // 真角色：改的是角色私聊那條線（一行對回那則訊息的那一行）
+        const editIdx = msgEdit.index;
+        const pairResult = await editPairLine(c, rec.detail, (msgs, ownerId) => planEditTurn(msgs, ownerId, editIdx, trimmed), '消息已更新');
+        if (pairResult !== 'not-pair') {
+            setMsgEdit(null);
+            exitMsgSelect();
+            if (pairResult === 'done') trackEvent('编辑联系人聊天记录');
+            return;
+        }
         turns[msgEdit.index] = { ...turns[msgEdit.index], text: trimmed };
         await saveEditedConversation(c, serializeTurns(turns), c.archivedThru ?? 0);
         setMsgEdit(null);
@@ -2288,7 +2363,7 @@ ${olderText}
                 <TermHeader title="Messages" sub="已歸檔 · 只讀" accent={accent} onBack={() => setActiveAppId('home')}
                     right={list.length > 0 ? (
                         <button onClick={() => askConfirm({
-                            title: '清空全部聊天記錄？', desc: `將刪除這台手機裡歸檔的全部 ${list.length} 段聊天記錄，且無法恢復。`,
+                            title: '清空全部聊天記錄？', desc: `將刪除這台手機裡歸檔的全部 ${list.length} 段聊天記錄，且無法恢復。跟真角色的那幾段，Chat 裡的角色私聊也會一起清空。`,
                             confirmLabel: '清空', danger: true, onConfirm: handleClearAllChats,
                         })} className="text-rose-300/80 active:scale-90 transition"><Trash size={18} weight="bold" /></button>
                     ) : undefined} />

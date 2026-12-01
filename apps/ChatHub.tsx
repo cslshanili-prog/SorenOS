@@ -16,6 +16,11 @@ import { trackEvent } from '../utils/analytics';
 import { knowsPersona, lineArgOf, lineFor, lineKey, lineView } from '../utils/chatLine';
 import AddFriendPage from '../components/chat/AddFriendPage';
 import PairChatPage from '../components/chat/PairChatPage';
+import ChatRestartPage from '../components/chat/ChatRestartPage';
+import { clearPairLine } from '../utils/pairLineEdit';
+import { cleanupBeforeGroupDissolve } from '../utils/groupDissolve';
+import { markAmsgStateDirty } from '../utils/amsgStateSync';
+import { resolveUserProfileForChar } from '../utils/userPersona';
 import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/PhoneChatImport';
 import { knowPersonaDirectly, strangerAction } from '../utils/friendRequest';
 import AltRequestsBlock from '../components/chat/AltRequestsBlock';
@@ -73,6 +78,7 @@ const ChatHub: React.FC = () => {
         closeApp, openApp, characters, groups, unreadMessages,
         setActiveCharacterId, openGroupChat,
         userProfileBase, personaLinesEnabled, setActivePersonaId, addToast, updateCharacter,
+        deleteGroup, realtimeConfig,
     } = useOS();
     const chatImportRef = useRef<PhoneChatImportHandle>(null);
 
@@ -189,6 +195,78 @@ const ChatHub: React.FC = () => {
         return list;
     }, [rows, msgFilter, msgQuery]);
 
+    // 長按（或右鍵）一列跳選單：私聊清空重來、角色私聊清空、群聊解散（2026-12-01）
+    const [rowMenu, setRowMenu] = useState<ChatRow | null>(null);
+    const [restartFor, setRestartFor] = useState<{ view: any; userName: string } | null>(null);
+    const [rowConfirm, setRowConfirm] = useState<{ title: string; message: string; label: string; run: () => Promise<void> } | null>(null);
+    const rowPress = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
+    const cancelRowPress = () => { if (rowPress.current) window.clearTimeout(rowPress.current.timer); };
+    const rowPressHandlers = (row: ChatRow) => ({
+        onPointerDown: (e: React.PointerEvent) => {
+            if (e.button !== 0) return;
+            rowPress.current = {
+                x: e.clientX, y: e.clientY, fired: false,
+                timer: window.setTimeout(() => {
+                    if (rowPress.current) rowPress.current.fired = true;
+                    setRowMenu(row);
+                    try { navigator.vibrate?.(12); } catch { /* 不支援就算了 */ }
+                }, 480),
+            };
+        },
+        onPointerMove: (e: React.PointerEvent) => {
+            const p = rowPress.current;
+            if (p && !p.fired && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) cancelRowPress();
+        },
+        onPointerUp: cancelRowPress,
+        onPointerLeave: cancelRowPress,
+        onPointerCancel: cancelRowPress,
+        onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); cancelRowPress(); setRowMenu(row); },
+    });
+    /** 長按跳了選單，放開那一下不算點進去 */
+    const consumeLongPress = () => {
+        if (rowPress.current?.fired) { rowPress.current = null; return true; }
+        return false;
+    };
+    const askRowAction = (row: ChatRow) => {
+        setRowMenu(null);
+        if (row.kind === 'private') {
+            const c = characters.find(x => x.id === row.id);
+            if (!c || !row.line) return;
+            const view = lineView(c, row.line);
+            setRestartFor({ view, userName: personaNameForKey(userProfileBase, row.personaKey || globalPersonaKey(userProfileBase)) });
+            return;
+        }
+        if (row.kind === 'pair') {
+            const pair = parsePairLineId(row.id);
+            const a = pair && characters.find(c => c.id === pair[0]);
+            const b = pair && characters.find(c => c.id === pair[1]);
+            if (!a || !b) return;
+            setRowConfirm({
+                title: '清空這段角色私聊？', label: '清空',
+                message: `${a.name} 和 ${b.name} 私下聊過的全部刪掉，兩人查手機裡的這段聊天、從這段整理出來的話題記憶也一起清。好感度、記憶宮殿和羈絆的拾光不動。刪了不能復原。`,
+                run: async () => {
+                    await clearPairLine({ a, b, updateCharacter });
+                    trackEvent('改角色私聊', { 动作: '清空' });
+                    addToast('已清空這段角色私聊', 'success');
+                    setRowsVersion(v => v + 1);
+                },
+            });
+            return;
+        }
+        const g = groups.find(x => x.id === row.id);
+        if (!g) return;
+        setRowConfirm({
+            title: `解散「${g.name}」？`, label: '解散',
+            message: '群聊和群裡的聊天記錄會刪掉，投遞到成員私聊的話題盒卡片也一起清。刪了不能復原。',
+            run: async () => {
+                await cleanupBeforeGroupDissolve(g.id, characters.map(c => c.id));
+                await deleteGroup(g.id);
+                addToast('群聊已解散', 'success');
+                setRowsVersion(v => v + 1);
+            },
+        });
+    };
+
     const openRow = async (row: ChatRow) => {
         if (row.kind === 'pair') { setPairOpen(row.id); trackEvent('Chat 主页打开对话', { kind: 'pair' }); return; }
         if (row.kind === 'private') {
@@ -259,6 +337,49 @@ const ChatHub: React.FC = () => {
                         setActiveCharacterId(charId);
                         chatReturnTarget.set(AppID.ChatHub);
                         openApp(AppID.Chat);
+                    }}
+                />
+            )}
+            {rowMenu && (
+                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-8 animate-fade-in" onClick={() => setRowMenu(null)}>
+                    <div role="menu" aria-label={`${rowMenu.name} 的選單`} className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="px-5 pb-2 pt-4 text-center text-[15px] font-bold text-slate-800 truncate">{rowMenu.name}</div>
+                        <div className="divide-y divide-slate-100 border-t border-slate-100 text-[14px]">
+                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50" onClick={() => { const r = rowMenu; setRowMenu(null); void openRow(r); }}>打開</button>
+                            <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50" onClick={() => askRowAction(rowMenu)}>
+                                {rowMenu.kind === 'private' ? '清空聊天、重新開始…' : rowMenu.kind === 'pair' ? '清空這段私聊…' : '解散群聊…'}
+                            </button>
+                            <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setRowMenu(null)}>取消</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {rowConfirm && (
+                <div className="fixed inset-0 z-[310] flex items-center justify-center bg-black/40 px-8 animate-fade-in" onClick={() => setRowConfirm(null)}>
+                    <div className="w-full max-w-[300px] rounded-3xl bg-white p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <div className="text-[15px] font-bold text-slate-800">{rowConfirm.title}</div>
+                        <p className="mt-2 text-[12px] leading-relaxed text-slate-500">{rowConfirm.message}</p>
+                        <div className="mt-4 flex gap-2">
+                            <button type="button" onClick={() => setRowConfirm(null)} className="flex-1 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold text-slate-500">取消</button>
+                            <button type="button" onClick={() => {
+                                const c = rowConfirm; setRowConfirm(null);
+                                c.run().catch((e: any) => addToast(e?.message || '沒做成，再試一次', 'error'));
+                            }} className="flex-1 py-2.5 rounded-2xl bg-rose-500 text-white text-sm font-bold">{rowConfirm.label}</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {restartFor && (
+                <ChatRestartPage
+                    char={restartFor.view}
+                    userName={restartFor.userName}
+                    onClose={() => setRestartFor(null)}
+                    onDone={() => {
+                        const view = restartFor.view;
+                        setRestartFor(null);
+                        // 雲端 fire_pack 裡存著最近的對話原文：invalidate 讓它重傳（跟聊天設定清空同一個理由）
+                        markAmsgStateDirty({ char: view, userProfile: resolveUserProfileForChar(userProfileBase, view), groups, realtimeConfig }, 'invalidate');
+                        setRowsVersion(v => v + 1);
                     }}
                 />
             )}
@@ -378,8 +499,10 @@ const ChatHub: React.FC = () => {
                                 {filteredRows.map(row => (
                                     <button
                                         key={`${row.kind}-${row.id}-${row.line?.personaKey || ''}`}
-                                        onClick={() => openRow(row)}
-                                        className="w-full flex items-center gap-3 px-2 py-2.5 rounded-2xl hover:bg-white active:bg-slate-100 transition-colors text-left"
+                                        {...rowPressHandlers(row)}
+                                        onClick={() => { if (!consumeLongPress()) void openRow(row); }}
+                                        style={{ WebkitTouchCallout: 'none' }}
+                                        className="w-full flex items-center gap-3 px-2 py-2.5 rounded-2xl hover:bg-white active:bg-slate-100 transition-colors text-left select-none"
                                     >
                                         <div className="relative shrink-0">
                                             <TokenImg value={row.avatar} className="w-[52px] h-[52px] rounded-2xl object-cover bg-slate-100" alt="" />

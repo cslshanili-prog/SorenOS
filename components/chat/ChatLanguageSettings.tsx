@@ -3,6 +3,7 @@ import type { ChatLanguageConfig } from '../../types';
 import { CHAT_LANGUAGES, MIX_LEVELS, isPresetLanguage, languageLabel, normalizeLanguage, resolveChatLanguage } from '../../utils/chatLanguage';
 import { TRANSLATION_LANG_MAX_LENGTH } from '../../utils/translationLang';
 import { Row, Toggle } from './ChatSettingsControls';
+import SettingsGroup from './SettingsGroup';
 
 /**
  * 一排語言膠囊：最前面是「沒選」那顆（跟著人設／不夾雜／不翻譯），最後一顆「自訂」展開輸入框。
@@ -79,8 +80,8 @@ const ChatLanguageSettings: React.FC<{ value: ChatLanguageConfig; onChange: (nex
     const cantonese = [r.speak, r.mix, r.translateTo].some(v => v && /粵|粤|廣東話|cantonese/i.test(v));
 
     return (
-        <section data-chat-language>
-            <h2 className="px-2 pb-2 text-[11px] font-bold tracking-widest text-slate-400">聊天語言 (LANGUAGE)</h2>
+        <SettingsGroup id="chat-language" title="聊天語言" summary={summary}>
+            <div data-chat-language>
             <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
                 <div className="px-5 py-3 text-[12px] leading-relaxed text-slate-500 bg-slate-50/60 rounded-t-[1.75rem]" data-chat-language-summary>{summary}</div>
                 <LanguagePicker
@@ -152,7 +153,8 @@ const ChatLanguageSettings: React.FC<{ value: ChatLanguageConfig; onChange: (nex
                     </div>
                 )}
             </div>
-        </section>
+            </div>
+        </SettingsGroup>
     );
 };
 
