@@ -26,6 +26,8 @@ import { trackEvent } from '../utils/analytics';
 import { buildPhoneEvidenceChatCard, normalizePhoneEvidence, phoneFieldToText } from '../utils/phoneEvidence';
 import { resolveCustomAppRecordHtml, composeCustomAppCardHtml, buildCustomAppHtmlCardNote, buildCustomAppAntiRepeatNote } from '../utils/phoneCustomAppCard';
 import HtmlCard from '../components/chat/HtmlCard';
+import PhoneAppTargetsPage from '../components/phone/PhoneAppTargetsPage';
+import { appInstallTargets, installCustomAppPatch } from '../utils/phoneCustomAppInstall';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 import { getCheckPhoneApi, resolveCheckPhoneApi, setCheckPhoneApi } from '../utils/checkPhoneApi';
 import { personaAvatarForKey, personaKeyForChar, personaNameForKey, resolveUserProfileForChar } from '../utils/userPersona';
@@ -390,6 +392,11 @@ const CheckPhone: React.FC = () => {
     const [newAppCss, setNewAppCss] = useState('');
     // 自定義 App 圖標 · 長按動作菜單（編輯 / 卸載），跟 aiMenu 同一套交互
     const [customAppMenu, setCustomAppMenu] = useState<string | null>(null);
+    // 一次裝到好幾個角色（utils/phoneCustomAppInstall.ts）。
+    // installExtraIds：安裝彈窗裡選的「也裝給這些角色」，null＝還沒開過選人頁（只裝現在這位）
+    const [installExtraIds, setInstallExtraIds] = useState<string[] | null>(null);
+    // 選人頁開給誰：'draft'＝安裝彈窗裡正在填的這個；App id＝長按已安裝的那個
+    const [appTargetsFor, setAppTargetsFor] = useState<string | null>(null);
 
     // 智能體 App State（「TA 的小手機」偷看）
     const [aiService, setAiService] = useState<AiServiceKind>('assistant'); // 智能體首頁當前選中的服務 tab
@@ -441,6 +448,8 @@ const CheckPhone: React.FC = () => {
     // Derived state for evidence records
     const records = (targetChar?.phoneState?.records || []).map(normalizePhoneEvidence);
     const customApps = targetChar?.phoneState?.customApps || [];
+    // 除了現在這位，查手機還選得到幾位（0 就不顯示「裝到其他角色」）
+    const otherPhoneCharCount = useMemo(() => appInstallTargets(characters, targetChar?.id, { id: '', name: '' }).length, [characters, targetChar?.id]);
     const contacts = targetChar?.phoneState?.contacts || [];
     const allowFictional = targetChar?.phoneState?.allowFictionalContacts !== false;
 
@@ -797,6 +806,14 @@ const CheckPhone: React.FC = () => {
         setNewAppHtmlPrompt('');
         setNewAppCssEnabled(false);
         setNewAppCss('');
+        setInstallExtraIds(null);
+    };
+
+    /** 把 App 裝到別的角色：照每張卡最新的樣子寫（別拿畫面上的舊快照），回實際寫了幾位 */
+    const installAppToOthers = (app: PhoneCustomApp, charIds: string[]): number => {
+        const ids = charIds.filter(id => id !== targetChar?.id && characters.some(c => c.id === id));
+        for (const id of ids) updateCharacter(id, prev => installCustomAppPatch(prev, app));
+        return ids.length;
     };
 
     // 長按已安裝的 App 圖標 → "編輯"：把彈窗字段填成這個 App 現在的配置，走 handleSaveCustomApp 的編輯分支
@@ -831,18 +848,22 @@ const CheckPhone: React.FC = () => {
         };
 
         const currentApps = targetChar.phoneState?.customApps || [];
+        const created: PhoneCustomApp = { id: `app-${Date.now()}`, ...patch };
         const nextApps = editingAppId
             ? currentApps.map(a => a.id === editingAppId ? { ...a, ...patch } : a)
-            : [...currentApps, { id: `app-${Date.now()}`, ...patch }];
+            : [...currentApps, created];
         updateCharacter(targetChar.id, {
             phoneState: { records: targetChar.phoneState?.records || [], ...targetChar.phoneState, customApps: nextApps }
         });
 
         const wasEditing = !!editingAppId;
+        // 新安裝時一起裝到選好的其他角色（同一個 id，之後再裝一次認得出來）
+        const others = wasEditing ? 0 : installAppToOthers(created, installExtraIds || []);
         closeCreateAppModal();
         if (!wasEditing) setPage(1);
-        addToast(wasEditing ? `已保存 ${newAppName} 的設置` : `已安裝 ${newAppName}`, 'success');
+        addToast(wasEditing ? `已保存 ${newAppName} 的設置` : others ? `已安裝 ${newAppName}，另外裝到 ${others} 位角色` : `已安裝 ${newAppName}`, 'success');
         trackEvent(wasEditing ? '编辑自定义 App' : '安装自定义 App', { layout: newAppLayout, htmlCard: newAppHtmlEnabled });
+        if (others) trackEvent('把自定义 App 装到其他角色', { from: 'install' });
     };
 
     // --- Core Generation Logic ---
@@ -4300,6 +4321,8 @@ ${olderText}
                                 <div className="px-4 py-2.5 text-[12px] text-white/50 border-b border-white/10 truncate">{app.icon} {app.name}</div>
                                 <button onClick={() => openEditCustomApp(app)}
                                     className="w-full px-4 py-3.5 text-left text-[14px] text-white active:bg-white/5 transition flex items-center gap-3"><PencilSimple size={17} /> 編輯設置</button>
+                                <button onClick={() => { setCustomAppMenu(null); setAppTargetsFor(app.id); }} data-app-menu="install-others"
+                                    className="w-full px-4 py-3.5 text-left text-[14px] text-white active:bg-white/5 transition flex items-center gap-3 border-t border-white/10"><UsersThree size={17} /> 裝到其他角色</button>
                                 <button onClick={() => {
                                     setCustomAppMenu(null);
                                     askConfirm({
@@ -4446,6 +4469,30 @@ ${olderText}
             })()}
 
             {/* Create App Modal */}
+            {/* 裝到其他角色：全螢幕選人頁（安裝彈窗裡只記下選了誰；長按已安裝的 App 進來的，按確定就寫） */}
+            {appTargetsFor && targetChar && (() => {
+                const isDraft = appTargetsFor === 'draft';
+                const app = isDraft
+                    ? { id: 'draft', name: newAppName, icon: newAppIcon, color: newAppColor }
+                    : customApps.find(a => a.id === appTargetsFor);
+                if (!app) return null;
+                return (
+                    <PhoneAppTargetsPage
+                        app={app} characters={characters} groups={characterGroups} currentChar={targetChar}
+                        initialSelected={isDraft ? installExtraIds ?? undefined : undefined}
+                        confirmVerb={isDraft ? '確定' : '裝到這些角色'}
+                        onClose={() => setAppTargetsFor(null)}
+                        onConfirm={ids => {
+                            setAppTargetsFor(null);
+                            if (isDraft) { setInstallExtraIds(ids); return; }
+                            const count = installAppToOthers(app as PhoneCustomApp, ids);
+                            if (!count) return;
+                            addToast(`已把 ${app.name} 裝到 ${count} 位角色`, 'success');
+                            trackEvent('把自定义 App 装到其他角色', { from: 'menu' });
+                        }}
+                    />
+                );
+            })()}
             <Modal isOpen={showCreateModal} title={editingAppId ? '編輯自定義 App' : '安裝自定義 App'} onClose={closeCreateAppModal}
                 footer={<button onClick={handleSaveCustomApp} className="w-full py-3 bg-violet-500 text-white font-bold rounded-2xl">{editingAppId ? '保存修改' : '安裝到桌面'}</button>}>
                 <div className="space-y-4">
@@ -4462,6 +4509,19 @@ ${olderText}
                             </div>
                         </div>
                     </div>
+                    {/* 一次裝給好幾個角色：選好之後按「安裝到桌面」才一起寫 */}
+                    {!editingAppId && targetChar && otherPhoneCharCount > 0 && (
+                        <button type="button" onClick={() => setAppTargetsFor('draft')} data-install-others
+                            className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left active:bg-slate-100">
+                            <span className="min-w-0">
+                                <span className="block text-[12px] font-bold text-slate-700">裝給誰</span>
+                                <span className="block truncate text-[10px] text-slate-400">
+                                    {installExtraIds?.length ? `${targetChar.name}，還有另外 ${installExtraIds.length} 位角色` : `只裝在${targetChar.name}的手機`}
+                                </span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-0.5 text-[12px] font-bold text-violet-500">{installExtraIds?.length ? '改' : '也裝到其他角色'}<CaretRight size={12} weight="bold" /></span>
+                        </button>
+                    )}
                     <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">功能指令 (AI Prompt)</label>
                         <ExpandableTextarea title="App 生成指令"
