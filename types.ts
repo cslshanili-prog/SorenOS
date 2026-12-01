@@ -3635,6 +3635,9 @@ export interface CharacterProfile {
   // 讓 ta 活在自己的本地時間裡，並知道與用戶之間存在時差。
   customTimezoneEnabled?: boolean;
   customTimezone?: string; // IANA 時區 id，如 'Asia/Tokyo'
+  /** 所在地（plans/location-weather.md）：locationCity 是查天氣用的真實城市，locationName 是給角色看的地名（選填，沒填就用城市；架空世界用）。沒填＝跟所在世界的；世界也沒填＝跟你在同一個地方。不跟關係線走 */
+  locationCity?: string;
+  locationName?: string;
 
   /**
    * 這條私聊線的時鐘（plans/time-system.md 第 2b 節）：真實／自定義 × 流動／靜止，跟見面同一個型別。
@@ -3952,6 +3955,9 @@ export interface CharacterGroup {
     imageStyleId?: string;
     /** 現實曆法的世界：預設在哪個時區（IANA id）。是預設值：成員自己開了 customTimezone 的照自己的（同一個世界的人可能四散各地），沒開的才跟這裡。沒設＝各看各的 */
     timezone?: string;
+    /** 所在地（plans/location-weather.md）：locationCity 是查天氣用的真實城市，locationName 是給角色看的地名（選填，沒填就用城市；架空世界用）。世界的是預設值：成員自己填了的照自己的 */
+    locationCity?: string;
+    locationName?: string;
     /** 架空曆法（utils/worldCalendar.ts）；有的話時區不看 */
     timeline?: WorldTimeline;
     /** 排序權重（暫未在 UI 暴露，缺省按 createdAt 先後） */
@@ -4203,6 +4209,9 @@ export interface UserProfile {
     voiceProfile?: CharacterProfile['voiceProfile'];
     /** 真實身份的所在地（IANA 時區 id，plans/time-system.md 第 2c 節）；身份卡各有各的；沒設＝跟設備 */
     timezone?: string;
+    /** 所在地（plans/location-weather.md）：locationCity 是查天氣用的真實城市，locationName 是給角色看的地名（選填，沒填就用城市；架空世界用）。真實身份自己的；都沒填就用設置 → 實時感知的城市 */
+    locationCity?: string;
+    locationName?: string;
     /** 真實身份的行程提示詞（plans/calendar.md 第 3 批） */
     schedulePrompt?: string;
     /** 真實身份的自動生成（plans/calendar.md 第 5 批） */
@@ -4640,6 +4649,9 @@ export interface UserPersona {
     voiceProfile?: CharacterProfile['voiceProfile'];
     /** 這張身份卡的所在地（IANA 時區 id，plans/time-system.md 第 2c 節）：算你跟角色的時差用；沒設＝跟設備 */
     timezone?: string;
+    /** 所在地（plans/location-weather.md）：locationCity 是查天氣用的真實城市，locationName 是給角色看的地名（選填，沒填就用城市；架空世界用）。跟著卡走，不借真實身份的 */
+    locationCity?: string;
+    locationName?: string;
     /** 行程提示詞（plans/calendar.md 第 3 批）：AI 照這張卡生成你的日程時多帶的一段 */
     schedulePrompt?: string;
     /** 自動生成（plans/calendar.md 第 5 批）；身份卡只有本機那條路 */

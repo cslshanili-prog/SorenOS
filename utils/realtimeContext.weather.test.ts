@@ -151,3 +151,68 @@ describe('RealtimeContextManager.fetchWeather 雙源策略', () => {
         expect(weather).toBeNull();
     });
 });
+
+// 所在地（plans/location-weather.md）：你那邊、角色那邊各自的城市
+describe('buildFullContext：天氣照兩邊的城市', () => {
+    const tokyo = { temp: 2, feelsLike: 0, humidity: 41, description: '晴', icon: '01d', city: '東京都' };
+    const taipei = { temp: 24, feelsLike: 25, humidity: 78, description: '陰', icon: '04d', city: '臺北市' };
+    const config = makeConfig({ weatherCity: 'Taipei', newsEnabled: false });
+    const place = (city: string, name?: string) => ({ city, name: name || city, named: !!name });
+
+    it('沒給 places、或兩邊在同一個地方又是設置裡那個城市：跟以前一字不差', async () => {
+        const spy = vi.spyOn(RealtimeContextManager, 'fetchWeather').mockResolvedValue(taipei as any);
+        const before = await RealtimeContextManager.buildFullContext(config, undefined, { includeTime: false });
+        const same = await RealtimeContextManager.buildFullContext(config, undefined, { includeTime: false, places: { user: place('Taipei'), char: null, split: false } });
+        expect(same).toBe(before);
+        expect(before).toContain('🌤️ 【臺北市實時天氣】');
+        expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('身份卡另外填了城市：查那個城市；取了地名就寫地名', async () => {
+        const spy = vi.spyOn(RealtimeContextManager, 'fetchWeatherForCity').mockResolvedValue(tokyo as any);
+        const out = await RealtimeContextManager.buildFullContext(config, undefined, { includeTime: false, places: { user: place('Tokyo', '東之都'), char: null, split: false } });
+        expect(spy).toHaveBeenCalledWith('Tokyo', config);
+        expect(out).toContain('🌤️ 【東之都實時天氣】');
+        expect(out).not.toContain('東京都');
+    });
+
+    it('不在同一個地方：兩邊各查一次，分兩段；沒取地名的用來源回的城市名', async () => {
+        const spy = vi.spyOn(RealtimeContextManager, 'fetchWeatherForCity')
+            .mockImplementation(async (city) => (city === 'Tokyo' ? tokyo : taipei) as any);
+        const out = await RealtimeContextManager.buildFullContext(config, undefined, { includeTime: false, places: { user: place('Taipei'), char: place('Tokyo'), split: true } });
+        expect(spy.mock.calls.map(c => c[0]).sort()).toEqual(['Taipei', 'Tokyo']);
+        expect(out).toContain('🌤️ 【你那邊 · 東京都實時天氣】');
+        expect(out).toContain('🌤️ 【對方那邊 · 臺北市實時天氣】');
+    });
+
+    it('角色那邊取了地名：只寫地名，不透露對到哪個城市；查不到的那一邊不寫', async () => {
+        vi.spyOn(RealtimeContextManager, 'fetchWeatherForCity')
+            .mockImplementation(async (city) => (city === 'London' ? tokyo : null) as any);
+        const out = await RealtimeContextManager.buildFullContext(config, undefined, { includeTime: false, places: { user: place('Taipei'), char: place('London', '霧都'), split: true } });
+        expect(out).toContain('🌤️ 【你那邊 · 霧都實時天氣】');
+        expect(out).not.toContain('London');
+        expect(out).not.toContain('東京都');
+        expect(out).not.toContain('對方那邊 ·');
+    });
+
+    it('快取照城市分：兩個城市互相不洗掉，同一個城市第二次不重查', async () => {
+        global.fetch = vi.fn(async (url: any) => {
+            const u = String(url);
+            if (u.includes('geocoding')) return jsonResponse({ results: [{ latitude: 1, longitude: 2, name: u.includes('Tokyo') ? '東京都' : '臺北市' }] });
+            return jsonResponse(METEO_CURRENT);
+        }) as any;
+        const a1 = await RealtimeContextManager.fetchWeatherForCity('Tokyo', config);
+        const b1 = await RealtimeContextManager.fetchWeatherForCity('Taipei', config);
+        const calls = (global.fetch as any).mock.calls.length;
+        const a2 = await RealtimeContextManager.fetchWeatherForCity(' tokyo ', config);
+        const b2 = await RealtimeContextManager.fetchWeatherForCity('Taipei', config);
+        expect((global.fetch as any).mock.calls.length).toBe(calls);
+        expect(a1!.city).toBe('東京都');
+        expect(b1!.city).toBe('臺北市');
+        expect(a2).toBe(a1);
+        expect(b2).toBe(b1);
+        expect(await RealtimeContextManager.fetchWeatherForCity('', config)).toBeNull();
+        expect(await RealtimeContextManager.fetchWeatherForCity('Tokyo', { ...config, weatherEnabled: false })).toBeNull();
+    });
+});
+

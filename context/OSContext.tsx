@@ -491,7 +491,7 @@ interface OSContextType {
   /** 世界的畫風（畫風庫 id，'none'＝不套，undefined＝跟全域） */
   setCharacterGroupStyle: (id: string, imageStyleId: string | undefined) => Promise<void>;
   /** 世界的時區／架空時間線（plans/time-system.md） */
-  updateCharacterGroup: (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline'>>) => Promise<void>;
+  updateCharacterGroup: (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName'>>) => Promise<void>;
   /** 換掉一個世界的分組清單；被拿掉的分組，裡面的角色回到沒分組 */
   setCharacterGroupSections: (id: string, sections: WorldSection[]) => Promise<void>;
   deleteCharacterGroup: (id: string) => Promise<void>;
@@ -2585,6 +2585,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   // Refs to avoid stale closures in proactive callback
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
+  // 世界（角色分組）手上最新的那份：改世界時照它算好再交給 React，見 commitCharacterGroups
+  const characterGroupsRef = useRef(characterGroups);
+  characterGroupsRef.current = characterGroups;
 
   // 同步 charId → 角色名 註冊表，讓 utils 層（群聊背景注入等）能標出真實發言人名。
   // 舊 NPC 說過的話：搬成配角時 id 照舊，照角色就找得到名字
@@ -4634,29 +4637,30 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       return newGroup;
   };
 
+  /**
+   * 改一個世界：照手上最新的那份算好，再交給 React，回傳改完的那一筆（沒這個世界回 undefined）。
+   * 以前是在 setState 的回呼裡把結果帶出來再存庫，但 React 不保證回呼當下就跑；沒跑的那次拿不到結果，
+   * 就不會存、也不會刷雲端——畫面上變了，重開又還原（世界頁改時區實測踩到）。
+   */
+  const commitCharacterGroup = (id: string, change: (group: CharacterGroup) => CharacterGroup): { target?: CharacterGroup; all: CharacterGroup[] } => {
+      const all = characterGroupsRef.current.map(g => g.id === id ? change(g) : g);
+      characterGroupsRef.current = all;
+      setCharacterGroups(all);
+      return { target: all.find(g => g.id === id), all };
+  };
+
   const setCharacterGroupStyle = async (id: string, imageStyleId: string | undefined) => {
-      let target: CharacterGroup | undefined;
-      setCharacterGroups(prev => {
-          const updated = prev.map(g => g.id === id ? { ...g, imageStyleId } : g);
-          target = updated.find(g => g.id === id);
-          return updated;
-      });
+      const { target } = commitCharacterGroup(id, g => ({ ...g, imageStyleId }));
       if (target) await DB.saveCharacterGroup(target);
   };
 
   /** 世界的其它欄位（時區、架空時間線，plans/time-system.md）：合併後存 */
-  const updateCharacterGroup = async (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline'>>) => {
-      let target: CharacterGroup | undefined;
-      let nextWorlds: CharacterGroup[] | undefined;
-      setCharacterGroups(prev => {
-          const updated = prev.map(g => g.id === id ? { ...g, ...patch } : g);
-          target = updated.find(g => g.id === id);
-          nextWorlds = updated;
-          return updated;
-      });
-      if (target) await DB.saveCharacterGroup(target);
+  const updateCharacterGroup = async (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName'>>) => {
+      const { target, all: nextWorlds } = commitCharacterGroup(id, g => ({ ...g, ...patch }));
+      if (!target) return;
+      await DB.saveCharacterGroup(target);
       // 下面刷雲端要照新的時區算（resolveCharTimeZone 讀登記表），別等下一次渲染
-      if (nextWorlds) setWorldRegistry(nextWorlds);
+      setWorldRegistry(nextWorlds);
       // 世界的時區、曆法也在雲端的 fire_pack 裡（tzId、timeline）：同一個世界的人一起打髒；
       // 時區還凍在遠端任務行上（循環任務照它推下次觸發），變了也一起刷
       const members = charactersRef.current.filter(c => c.groupId === id);
@@ -4679,12 +4683,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const setCharacterGroupSections = async (id: string, sections: WorldSection[]) => {
       const clean = sections.map(s => ({ id: s.id, name: s.name.trim() })).filter(s => s.name);
       const keep = new Set(clean.map(s => s.id));
-      let target: CharacterGroup | undefined;
-      setCharacterGroups(prev => {
-          const updated = prev.map(g => g.id === id ? { ...g, sections: clean.length ? clean : undefined } : g);
-          target = updated.find(g => g.id === id);
-          return updated;
-      });
+      const { target } = commitCharacterGroup(id, g => ({ ...g, sections: clean.length ? clean : undefined }));
       if (target) await DB.saveCharacterGroup(target);
       setCharacters(prev => prev.map(c => {
           if (c.groupId !== id || !c.worldSectionId || keep.has(c.worldSectionId)) return c;
@@ -4697,12 +4696,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const renameCharacterGroup = async (id: string, name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
-      let target: CharacterGroup | undefined;
-      setCharacterGroups(prev => {
-          const updated = prev.map(g => g.id === id ? { ...g, name: trimmed } : g);
-          target = updated.find(g => g.id === id);
-          return updated;
-      });
+      const { target } = commitCharacterGroup(id, g => ({ ...g, name: trimmed }));
       if (target) await DB.saveCharacterGroup(target);
   };
 

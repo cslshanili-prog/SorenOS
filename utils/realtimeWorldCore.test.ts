@@ -49,6 +49,44 @@ describe('renderRealtimeWorldBlock', () => {
         expect(out).not.toContain('最近真實發生的熱點');
     });
 
+    it('另外取了地名：標題寫地名，不寫來源回的城市名', () => {
+        const out = renderRealtimeWorldBlock({ weather, weatherLabel: '霧都' });
+        expect(out).toContain('🌤️ 【霧都實時天氣】');
+        expect(out).not.toContain('上海');
+        // 不給地名就跟以前一字不差
+        expect(renderRealtimeWorldBlock({ weather, weatherLabel: '  ' })).toBe(renderRealtimeWorldBlock({ weather }));
+    });
+
+    it('兩邊不在同一個地方：你那邊、對方那邊各一段，建議照對方那邊的天氣', () => {
+        const tokyo: WeatherData = { temp: 2, feelsLike: 0, humidity: 41, description: '晴', icon: '01d', city: '東京都' };
+        const out = renderRealtimeWorldBlock({ weatherSplit: { mine: { label: '東京', weather: tokyo }, theirs: { label: '上海', weather } } });
+        const mineAt = out.indexOf('🌤️ 【你那邊 · 東京實時天氣】');
+        const theirsAt = out.indexOf('🌤️ 【對方那邊 · 上海實時天氣】');
+        expect(mineAt).toBeGreaterThan(-1);
+        expect(theirsAt).toBeGreaterThan(mineAt);
+        expect(out).toContain('現在外面: 晴，氣溫 2°C（體感 0°C），溼度 41%');
+        expect(out).toContain('那邊現在: 小雨，氣溫 31°C（體感 35°C），溼度 60%');
+        // 建議只有一句，寫在對方那邊底下，照對方那邊（31°C 小雨）算，不是照你那邊（2°C）
+        expect(out.match(/你的建議: /g)).toHaveLength(1);
+        expect(out.slice(theirsAt)).toContain('你的建議: ');
+        expect(out.slice(out.indexOf('你的建議: '))).not.toContain('天氣很冷');
+        expect(out).toContain('別弄混');
+        // 分兩段時不看單段的那個
+        expect(renderRealtimeWorldBlock({ weather, weatherSplit: { mine: { label: '東京', weather: tokyo }, theirs: { label: '上海', weather } } })).toBe(out);
+    });
+
+    it('兩段裡有一邊沒查到：只寫查到的那一邊，並說另一邊別自己編；兩邊都沒查到就整段沒有', () => {
+        const onlyTheirs = renderRealtimeWorldBlock({ weatherSplit: { mine: { label: '東京', weather: null }, theirs: { label: '上海', weather } } });
+        expect(onlyTheirs).not.toContain('你那邊 ·');
+        expect(onlyTheirs).toContain('🌤️ 【對方那邊 · 上海實時天氣】');
+        expect(onlyTheirs).toContain('你這邊的這次沒查到');
+        const onlyMine = renderRealtimeWorldBlock({ weatherSplit: { mine: { label: '東京', weather }, theirs: { label: '', weather: null } } });
+        expect(onlyMine).toContain('🌤️ 【你那邊 · 東京實時天氣】');
+        expect(onlyMine).not.toContain('對方那邊 ·');
+        expect(onlyMine).not.toContain('你的建議: ');
+        expect(renderRealtimeWorldBlock({ weatherSplit: { mine: { label: '東京', weather: null }, theirs: { label: '上海', weather: null } } })).toBe('');
+    });
+
     it('天氣沒拉到 → 連帶撤掉「天氣是真實的」那條用法提示', () => {
         // 留著的話等於在教角色聊一個它手上根本沒有的讀數。
         const withWeather = renderRealtimeWorldBlock({ weather });

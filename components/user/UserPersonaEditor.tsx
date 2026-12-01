@@ -14,6 +14,7 @@ import PersonaLinksSection from './PersonaLinksSection';
 import VoiceProfileFields from '../voice/VoiceProfileFields';
 import { REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
 import { COMMON_TIMEZONES } from '../../utils/timezone';
+import LocationFields from '../common/LocationFields';
 import { personaExtraSetting } from '../../utils/personaSetting';
 
 /** 有填任何一家的音色才存；全空就不留一個空殼 */
@@ -49,14 +50,19 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
     const [draftVoice, setDraftVoice] = useState<CharacterProfile['voiceProfile']>(undefined);
     // 所在地（時區，plans/time-system.md 第 2c 節）：算你跟角色的時差用；空＝跟設備
     const [draftTimezone, setDraftTimezone] = useState('');
+    // 所在城市（plans/location-weather.md）：你這邊的天氣照它查；空＝用設置 → 實時感知的城市
+    const [draftLocationCity, setDraftLocationCity] = useState('');
+    const [draftLocationName, setDraftLocationName] = useState('');
     const [draftBirthday, setDraftBirthday] = useState('');
     const [draftNationality, setDraftNationality] = useState('');
     const uploadRef = useRef<HTMLInputElement>(null);
 
-    const loadDraft = (source: { name: string; avatar: string; bio: string; aliases?: string[]; gender?: UserGender; birthday?: string; nationality?: string; customSetting?: string; otherDetails?: string; imageGenConfig?: CharacterProfile['imageGenCharConfig']; voiceProfile?: CharacterProfile['voiceProfile']; timezone?: string }) => {
+    const loadDraft = (source: { name: string; avatar: string; bio: string; aliases?: string[]; gender?: UserGender; birthday?: string; nationality?: string; customSetting?: string; otherDetails?: string; imageGenConfig?: CharacterProfile['imageGenCharConfig']; voiceProfile?: CharacterProfile['voiceProfile']; timezone?: string; locationCity?: string; locationName?: string }) => {
         setDraftImageGen(source.imageGenConfig);
         setDraftVoice(source.voiceProfile);
         setDraftTimezone(source.timezone || '');
+        setDraftLocationCity(source.locationCity || '');
+        setDraftLocationName(source.locationName || '');
         setDraftName(source.name);
         setDraftBio(source.bio);
         setDraftAliases(formatAliasInput(source.aliases));
@@ -126,6 +132,8 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
             imageGenConfig: draftImageGen && (draftImageGen.referenceImage || draftImageGen.characterPrompt?.trim()) ? draftImageGen : undefined,
             voiceProfile: hasAnyVoice(draftVoice) ? draftVoice : undefined,
             timezone: draftTimezone || undefined,
+            locationCity: draftLocationCity.trim() || undefined,
+            locationName: draftLocationCity.trim() ? draftLocationName.trim() || undefined : undefined,
         };
         if (editingId === 'real') {
             updateUserProfile(fields);
@@ -231,6 +239,21 @@ const UserPersonaEditor: React.FC<{ target: UserPersonaEditTarget; onClose: () =
                             {COMMON_TIMEZONES.map(tz => <option key={tz.id} value={tz.id}>{tz.label}</option>)}
                         </select>
                         <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">這個身份住在哪：角色有自己的時區時，會知道你那邊現在幾點、你們差幾小時。架空世界用不上。</p>
+                    </div>
+
+                    {/* 所在城市（plans/location-weather.md）：你這邊的天氣照它查，跟著這張卡走 */}
+                    <div data-persona-location>
+                        <LocationFields
+                            city={draftLocationCity} name={draftLocationName}
+                            cityPlaceholder="沒填就用設置裡的城市"
+                            onChange={patch => {
+                                if ('locationCity' in patch) setDraftLocationCity(patch.locationCity || '');
+                                if ('locationName' in patch) setDraftLocationName(patch.locationName || '');
+                            }}
+                            timezone={draftTimezone || undefined}
+                            onApplyTimezone={tz => setDraftTimezone(tz)}
+                        />
+                        <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">你這邊的天氣照這個城市查（角色可以拿來關心你）。沒填就用「設置 → 實時感知」的城市。角色在別的城市時，兩邊的天氣會分開給。</p>
                     </div>
 
                     <div>

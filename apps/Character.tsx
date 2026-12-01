@@ -41,7 +41,9 @@ import { CharRelationsField, PrimaryPersonaField } from '../components/character
 import { normalizeUserImpression } from '../utils/impression';
 import { parseGeneratedImpression } from '../utils/impressionGeneration';
 import { injectMemoryPalace } from '../utils/memoryPalace/pipeline';
-import { charTimeZoneSource, COMMON_TIMEZONES, tzLabel } from '../utils/timezone';
+import { charTimeZoneSource, COMMON_TIMEZONES, resolveCharBaseTimeZone, tzLabel } from '../utils/timezone';
+import { resolveCharPlaceWithSource } from '../utils/location';
+import LocationFields from '../components/common/LocationFields';
 import { toMountedWorldbook } from '../utils/worldbook';
 import { stripSensitiveCardFields } from '../utils/characterCard';
 import { shareOrDownloadFile } from '../utils/shareExport';
@@ -1772,6 +1774,27 @@ ${isInitialGeneration ? `
                                            ))}
                                        </select>
                                    )}
+                               </div>
+
+                               {/* 3. 所在城市（plans/location-weather.md）：天氣照這個城市查；沒填＝跟世界的，世界也沒填＝跟你同一個地方 */}
+                               <div className="border-t border-slate-100 pt-3" data-char-location>
+                                   <p className="text-xs font-bold text-slate-700">所在城市</p>
+                                   <p className="text-[10px] text-slate-400 mt-0.5 mb-2 leading-relaxed">這個角色人在哪：天氣照這個城市查，你那邊的天氣另外給，角色分得清哪個是自己窗外的。只填城市、不開上面的時區，就是天氣照那邊、時間跟你同步。</p>
+                                   <LocationFields
+                                       city={formData.locationCity} name={formData.locationName}
+                                       onChange={patch => setFormData(prev => prev && prev.id === formData.id ? { ...prev, ...patch } : prev)}
+                                       timezone={resolveCharBaseTimeZone(formData)}
+                                       onApplyTimezone={charTimeZoneSource(formData) === 'fictional' ? undefined : tz => setFormData(prev => prev && prev.id === formData.id ? { ...prev, customTimezoneEnabled: true, customTimezone: tz } : prev)}
+                                   />
+                                   {(() => {
+                                       const world = characterGroups.find(g => g.id === formData.groupId);
+                                       const { place, source } = resolveCharPlaceWithSource(formData);
+                                       const line = source === 'trip' && place ? `旅行中，這段期間天氣照目的地「${place.name}」查。`
+                                           : source === 'world' && place ? `現在跟著「${world?.name || '所在世界'}」的：${place.name}。這個角色不在那裡的話，上面另外填。`
+                                           : source === 'same' ? '現在沒另外設：當作跟你在同一個地方，天氣只給一份。'
+                                           : '';
+                                       return line ? <p className="mt-2 rounded-xl bg-indigo-50/70 px-3 py-2 text-[10.5px] leading-relaxed text-indigo-600" data-char-place-source={source}>{line}</p> : null;
+                                   })()}
                                </div>
 
                            </div>

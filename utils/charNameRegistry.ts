@@ -43,10 +43,10 @@ export const getRegisteredCharacter = <T = any>(id: string | undefined | null): 
  * 每個世界（神經鏈接分組）的設定：畫風（plans/image-style-presets.md）、時區與架空時間線（plans/time-system.md）。
  * OSProvider 在分組變化時登記；utils 層照 groupId 讀。
  */
-export interface WorldRegistryEntry { id: string; imageStyleId?: string; timezone?: string; timeline?: { epochLabel: string; anchorReal: string; anchorWorld: string; showWeekday?: boolean } }
+export interface WorldRegistryEntry { id: string; imageStyleId?: string; timezone?: string; timeline?: { epochLabel: string; anchorReal: string; anchorWorld: string; showWeekday?: boolean }; locationCity?: string; locationName?: string }
 let __worlds = new Map<string, WorldRegistryEntry>();
 export const setWorldRegistry = (groups: Array<WorldRegistryEntry & { name?: string }>): void => {
-    __worlds = new Map(groups.filter(g => g?.id).map(g => [g.id, { id: g.id, imageStyleId: g.imageStyleId, timezone: g.timezone, timeline: g.timeline }]));
+    __worlds = new Map(groups.filter(g => g?.id).map(g => [g.id, { id: g.id, imageStyleId: g.imageStyleId, timezone: g.timezone, timeline: g.timeline, locationCity: g.locationCity, locationName: g.locationName }]));
 };
 /** 舊名字留著：畫風那邊還在叫 */
 export const setWorldStyleRegistry = setWorldRegistry;

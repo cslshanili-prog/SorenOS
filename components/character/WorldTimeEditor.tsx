@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CharacterGroup, WorldTimeline } from '../../types';
 import { COMMON_TIMEZONES } from '../../utils/timezone';
+import LocationFields from '../common/LocationFields';
 import { DEFAULT_EPOCH_LABEL, formatCalendarText, worldCalendar } from '../../utils/worldCalendar';
 
 /**
@@ -8,7 +9,9 @@ import { DEFAULT_EPOCH_LABEL, formatCalendarText, worldCalendar } from '../../ut
  * - 現實曆法：選這個世界預設在哪個時區。是預設值：成員自己開了自定義時區的照自己的（同一個世界的人可能四散各地），
  *   沒開的才跟這裡；沒設＝各看各的
  * - 架空曆法：年份寫法（{年} 換成數字）＋對應點（現實的某天＝時間線裡的某天）＋要不要寫星期；時區不看
- * 存在 CharacterGroup.timezone / CharacterGroup.timeline（utils/worldCalendar.ts 讀）。
+ * - 所在城市（plans/location-weather.md）：這個世界預設在哪座城，成員的天氣照它查；成員自己填了的照自己的。架空曆法也能填
+ *   （城市填倫敦、地名填霧都，角色只看得到霧都）
+ * 存在 CharacterGroup.timezone / CharacterGroup.timeline（utils/worldCalendar.ts 讀）、locationCity / locationName（utils/location.ts 讀）。
  */
 const today = () => {
     const d = new Date();
@@ -17,7 +20,7 @@ const today = () => {
 
 const WorldTimeEditor: React.FC<{
     world: CharacterGroup;
-    onChange: (patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline'>>) => void;
+    onChange: (patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName'>>) => void;
 }> = ({ world, onChange }) => {
     const fictional = !!world.timeline;
     const tl: WorldTimeline = world.timeline || { epochLabel: DEFAULT_EPOCH_LABEL, anchorReal: today(), anchorWorld: '' };
@@ -89,6 +92,16 @@ const WorldTimeEditor: React.FC<{
                     </p>
                 </div>
             )}
+            <div className="pt-1" data-world-location>
+                <LocationFields compact labelPrefix={`${world.name}的`}
+                    city={world.locationCity} name={world.locationName}
+                    cityPlaceholder="沒設（成員各看各的）"
+                    onChange={patch => onChange(patch)}
+                    timezone={fictional ? undefined : world.timezone}
+                    onApplyTimezone={fictional ? undefined : tz => onChange({ timezone: tz })}
+                />
+                {world.locationCity && <p className="mt-1 text-[10px] leading-relaxed text-slate-400">這是這個世界的預設：成員的天氣照這座城查。成員自己填了「所在城市」的照自己的。</p>}
+            </div>
         </div>
     );
 };
