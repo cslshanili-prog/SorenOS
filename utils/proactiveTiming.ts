@@ -9,6 +9,8 @@
  * 計時本身在 utils/proactiveChat.ts，這裡只放能單測的純邏輯。
  */
 
+import { nowInTimeZone } from './timezone';
+
 const MINUTE = 60_000;
 
 /**
@@ -160,3 +162,17 @@ export function resolveManualTriggerMode(messages: NudgeMessage[]): {
     }
     return { mode: lastRole === 'user' ? 'reply' : 'nudge', lastCharMessageAt, lastUserMessageAt };
 }
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** 「12/3 07:04」：跟今天（同一個鐘面）不同天才寫日期 */
+const clockText = (d: Date, today: Date) =>
+    `${d.toDateString() !== today.toDateString() ? `${d.getMonth() + 1}/${d.getDate()} ` : ''}${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+/** 下一次主動消息：你這邊（手機）幾點；角色那邊鐘面不同就補「（TA 那邊 …）」 */
+export const proactiveDueLabel = (dueAt: number, charTz: string | undefined, now = Date.now()): string => {
+    const mine = clockText(new Date(dueAt), new Date(now));
+    if (!charTz) return mine;
+    // 時區不合法時 nowInTimeZone 原樣回本機時間，兩邊一樣就不補
+    const theirs = clockText(nowInTimeZone(charTz, new Date(dueAt)), nowInTimeZone(charTz, new Date(now)));
+    return theirs === mine ? mine : `${mine}（TA 那邊 ${theirs}）`;
+};
