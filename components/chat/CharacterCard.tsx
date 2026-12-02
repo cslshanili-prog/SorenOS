@@ -23,7 +23,8 @@ import { buffRemaining, liveBuffs } from '../../utils/emotionDecay';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { getDailyScheduleForChar } from '../../utils/dailySchedule';
 import { getCurrentScheduleSlotIndex } from '../../utils/scheduleTime';
-import { resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
+import { nowInTimeZone, resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
+import { incidentsSoFar } from '../../utils/scheduleIncident';
 import { sectionOf } from '../../utils/worldSections';
 import { characterLaunch } from '../../utils/characterLaunch';
 import { appReturn, calendarLaunch } from '../../utils/appLaunch';
@@ -137,6 +138,8 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     const buffs = liveBuffs(char.activeBuffs, now);
     const emotionOn = !!char.emotionConfig?.enabled;
     const shownThought = thought || currentSlot?.innerThought || '';
+    const todayIncidents = scheduleOn && schedule?.charId === char.id ? schedule.incidents || [] : [];
+    const happenedIncidents = incidentsSoFar(todayIncidents, nowInTimeZone(timeZone, new Date(now)));
 
     const world = characterGroups.find(w => w.id === char.groupId);
     const section = sectionOf(char, characterGroups);
@@ -353,6 +356,23 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                                     <p className="py-10 text-center text-[12px] leading-relaxed text-slate-400">{scheduleOn ? '今天的日程還沒排，到行事曆可以排。' : '這個角色沒開日程。'}</p>
                                 )}
                             </section>
+                            {/* 突發事件（plans/schedule-incidents.md）：發生過的列出來，沒到點的只說有幾件 */}
+                            {todayIncidents.length > 0 && (
+                                <section className="sully-char-card-incidents mt-3 space-y-1.5" aria-label="今天的突發事件">
+                                    <div className="px-1 text-[10px] font-bold tracking-widest text-slate-400">突發事件</div>
+                                    {happenedIncidents.map(inc => (
+                                        <div key={inc.id} className={`rounded-2xl border px-3 py-2.5 ${inc.level === 'major' ? 'border-rose-100 bg-rose-50/80' : 'border-amber-100 bg-amber-50/80'}`}>
+                                            <div className="flex items-center gap-2 text-[13px] font-bold text-slate-700">
+                                                <time className="text-[12px] tabular-nums text-slate-400">{inc.time}</time>{inc.emoji || '⚡'} {inc.title}
+                                            </div>
+                                            <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">{inc.narration}</p>
+                                        </div>
+                                    ))}
+                                    {todayIncidents.length > happenedIncidents.length && (
+                                        <p className="px-1 text-[11.5px] text-amber-500">⚡ 今天稍後還有 {todayIncidents.length - happenedIncidents.length} 件意外，到時間才知道。</p>
+                                    )}
+                                </section>
+                            )}
                         </div>
                     </>}
 

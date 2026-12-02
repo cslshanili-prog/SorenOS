@@ -10,6 +10,7 @@
  */
 
 import type { DailySchedule, ScheduleSlot } from '../types';
+import { renderIncidentsForPrompt } from './scheduleIncident';
 
 /**
  * 渲染真正會讀到的那部分日程。
@@ -18,7 +19,7 @@ import type { DailySchedule, ScheduleSlot } from '../types';
  * 還掛著每個時段緩存的小劇場（整段演出台詞）和 coverImage（可能是 base64 看板圖），
  * 那些渲染一個字都用不到，帶上去就是白佔幾十上百 KB 的雲端狀態。
  */
-export type RenderableSchedule = Pick<DailySchedule, 'slots' | 'flowNarrative'>;
+export type RenderableSchedule = Pick<DailySchedule, 'slots' | 'flowNarrative'> & Partial<Pick<DailySchedule, 'incidents'>>;
 
 export interface ScheduleInjectionOptions {
     /** ChatApp 主請求需要讓角色看到今天的整張表；主動消息到點場景仍只看當前與下一條。 */
@@ -154,6 +155,8 @@ export const buildScheduleInjection = (
         out += `你今天的完整日程：\n${rows.join('\n')}\n`;
     }
     out += slotHeader;
+    // 突發事件（plans/schedule-incidents.md）：只帶已經發生的；沒有就一字不差
+    out += renderIncidentsForPrompt(schedule.incidents, now, withClock);
     if (narrative) {
         out += preamble + narrative + footnote;
     }
