@@ -14,6 +14,7 @@
  * 調用方照常刪本地記錄，只是多彈一條提示。
  */
 
+import { createAmsgGlobalDisabledError, isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { CharacterProfile } from '../types';
 import { allCloudIdsOf, cloudCharId } from './amsgCloudLine';
 import { ActiveMsgClient } from './activeMsgClient';
@@ -145,6 +146,8 @@ export const purgeCloudCharById = async (
   try {
     const globalConfig = await ActiveMsgStore.getGlobalConfig();
     if (!globalConfig.workerUrl?.trim()) return { status: 'skipped' };
+    // 總開關關著：清不了雲端，但不能當沒有——雲端的任務還在，照失敗回讓刪除那頭問一聲
+    if (!isAmsg2GloballyEnabled(globalConfig)) return { status: 'failed', error: createAmsgGlobalDisabledError() };
   } catch {
     // 連本地配置都讀不到，等於無從判斷有沒有云端；按沒有處理，別為它彈錯誤。
     return { status: 'skipped' };

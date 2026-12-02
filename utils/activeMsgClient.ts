@@ -1,3 +1,4 @@
+import { createAmsgGlobalDisabledError, isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { hasTimeAwareness } from './timeAwareness';
 import { isOnlinePaused } from './dateOffline';
 import { loadCharacterContextMessages } from './chatContextRange';
@@ -451,10 +452,14 @@ const ensureGlobalReady = async (): Promise<ActiveMsg2GlobalConfig> => {
   return { ...config, userId };
 };
 
-const ensureWorkerReady = async () => {
+const ensureWorkerReady = async (opts: { allowWhilePaused?: boolean } = {}) => {
   const config = await ensureGlobalReady();
   if (!config.workerUrl.trim()) {
     throw withFailKind(new Error('請先在系統設置裡填寫「主動消息 2.0」的 Worker 地址。'), '地址沒填');
+  }
+  // 總開關關著：主動消息相關的請求一律不發（只有開關自己要動雲端定時觸發時放行）
+  if (!opts.allowWhilePaused && !isAmsg2GloballyEnabled(config)) {
+    throw withFailKind(createAmsgGlobalDisabledError(), '總開關暫停');
   }
   return config;
 };
@@ -3476,7 +3481,7 @@ export const ActiveMsgClient = {
    */
   async getCronTriggerState(): Promise<AmsgCronTriggerState | null> {
     try {
-      const config = await ensureWorkerReady();
+      const config = await ensureWorkerReady({ allowWhilePaused: true });
       const { status, body } = await fetchWithAuthRaw('cron-trigger', config, { method: 'GET' }, '後台任務狀態');
       // 舊 worker 沒有這個端點：可能回 404，也可能被上游當成未知路由回一段自己的 JSON。
       if (status === 404 || body?.error?.code === 'NOT_FOUND') return null;
@@ -3509,7 +3514,7 @@ export const ActiveMsgClient = {
    * 面板據此露出補鑰匙那一塊。網絡層面的失敗照常拋（跟 selfUpdateWorker 一樣），調用方兜。
    */
   async setCronTriggerEnabled(enabled: boolean): Promise<{ ok: boolean; message: string; code?: string }> {
-    const config = await ensureWorkerReady();
+    const config = await ensureWorkerReady({ allowWhilePaused: true });
     const { status, body } = await fetchWithAuthRaw(
       'cron-trigger',
       config,

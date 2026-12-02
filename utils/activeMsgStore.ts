@@ -1,3 +1,4 @@
+import { isAmsg2GloballyEnabled, mirrorMasterEnabled } from './amsgGlobalGate';
 import {
   ActiveMsg2GlobalConfig,
   ActiveMsg2InboxMessage,
@@ -230,6 +231,7 @@ export const ActiveMsgStore = {
     if (!config.workerUrl?.trim() && capacitorDefaultWorkerUrl) {
       config.workerUrl = capacitorDefaultWorkerUrl;
     }
+    mirrorMasterEnabled(isAmsg2GloballyEnabled(config));
     return config;
   },
 
@@ -241,6 +243,7 @@ export const ActiveMsgStore = {
       updatedAt: Date.now(),
     };
     await setKv(GLOBAL_CONFIG_KEY, next);
+    mirrorMasterEnabled(isAmsg2GloballyEnabled(next));
     return next;
   },
 

@@ -41,6 +41,7 @@ import AmsgPendingTasksPage, { usePendingTaskGroups } from '../components/settin
 import { countPendingTasks } from '../utils/amsgPendingOverview';
 import PushSubscriptionPanel from '../components/settings/PushSubscriptionPanel';
 import ActiveMsgGlobalSettingsModal from '../components/settings/ActiveMsgGlobalSettingsModal';
+import AmsgMasterSwitch from '../components/settings/AmsgMasterSwitch';
 import { syncAmsgLlmCredentials, syncAmsgToolConfig, syncAmsgToolConfigAndPrompts } from '../utils/amsgStateSync';
 import { ActiveMsgClient } from '../utils/activeMsgClient';
 import VersionInfo from '../components/settings/VersionInfo';
@@ -3301,6 +3302,7 @@ const Settings: React.FC = () => {
                 <p className="text-xs text-slate-500 leading-relaxed">
                 角色到點自動給你發消息，App 關著也能收。需要你自己部署一個 Cloudflare Worker（自帶 D1 數據庫 + 定時觸發），在配置裡填地址即可。聊天上雲（即時對話）與定時主動消息都由它承擔。
             </p>
+                <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2.5"><AmsgMasterSwitch addToast={addToast} compact /></div>
             </> : pushTab === 'vapid' ? <>
             <p className="text-xs text-slate-500 mb-3 leading-relaxed">
                 主動消息 2.0 的 Worker 用這對密鑰籤推送：一鍵部署會自動沿用，手動部署時把它們填進 Worker 的環境變量。重新生成之後要重新部署 Worker 才能生效。

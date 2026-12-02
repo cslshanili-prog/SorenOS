@@ -4,6 +4,7 @@
  * 角色排了雲端任務的，本機只補今天的（明天交給雲端）；順手每天刷一次雲端的 standing job。
  */
 
+import { isAmsgMasterPausedSync } from './amsgGlobalGate';
 import type { CharacterProfile, GroupProfile, RealtimeConfig, ScheduleAutoConfig, UserProfile } from '../types';
 import { DB } from './db';
 import { isAltChar } from './charAlt';
@@ -83,7 +84,8 @@ export const runScheduleAutoTick = async (scope: ScheduleAutoScope, now = new Da
 
         const attempts = readAttempts();
         for (const entry of people) {
-            const cloud = !!entry.char?.scheduleAuto?.cloud;
+            // 主動消息 2.0 總開關關著：雲端那條不會跑，明天的也由本機排
+            const cloud = !!entry.char?.scheduleAuto?.cloud && !isAmsgMasterPausedSync();
             const target = decideAutoTarget(entry.person, entry.auto, now, cloud);
             if (!target) continue;
             const key = attemptKey(entry.person, target.dateKey, target.mode);
@@ -111,7 +113,7 @@ export const runScheduleAutoTick = async (scope: ScheduleAutoScope, now = new Da
         }
 
         // 雲端的 standing job：每天刷一次（約定、待辦、出行會變）
-        await refreshCloudJobsDaily(scope, people.filter(p => p.char?.scheduleAuto?.cloud).map(p => p.char!), now);
+        if (!isAmsgMasterPausedSync()) await refreshCloudJobsDaily(scope, people.filter(p => p.char?.scheduleAuto?.cloud).map(p => p.char!), now);
     } finally {
         running = false;
     }

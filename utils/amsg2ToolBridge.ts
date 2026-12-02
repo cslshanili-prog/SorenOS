@@ -10,6 +10,7 @@
  * 同名同參的第二次直接打回。口徑與 worker 的 fire 循環共用，見 utils/agenticToolFeedback.ts。
  */
 
+import { isAmsg2WorkerActive } from './amsgGlobalGate';
 import {
   ActiveMsg2CharacterConfig,
   ActiveMsg2TaskRecord,
@@ -457,7 +458,8 @@ async function handleList(deps: Amsg2ToolDeps): Promise<string> {
 export const isAmsg2GlobalReady = async (): Promise<boolean> => {
   try {
     const config = await ActiveMsgStore.getGlobalConfig();
-    return !!config.workerUrl?.trim();
+    // 總開關關著也算沒接好：角色不排、日程和羈絆的雲端排程都退回本機
+    return isAmsg2WorkerActive(config);
   } catch {
     return false;
   }

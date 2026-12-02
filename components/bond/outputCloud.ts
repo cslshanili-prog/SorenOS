@@ -12,6 +12,7 @@
  * - 結果回來（applyBondOutputResult，由 utils/amsgResults.ts 分派）：這一種在 job 快照之後本機寫過就丟掉，
  *   不然照本機那套收下（applyOutput），記起點、跳提示、打未讀。
  */
+import { isAmsgMasterPausedSync } from '../../utils/amsgGlobalGate';
 import type { APIConfig, BondOutputKind, CharacterProfile, UserProfile } from '../../types';
 import { resolveSpace } from './space';
 import { announceOutputDone, applyOutput, KIND_ANALYTICS, outputCandidates, prepareOutput } from './outputRun';
@@ -99,6 +100,8 @@ let syncing = false;
  */
 export async function syncBondOutputCloud(scope: { characters: CharacterProfile[]; userProfileBase: UserProfile; apiConfig: APIConfig }, opts: { leaving?: boolean } = {}): Promise<void> {
     if (syncing) return;
+    // 主動消息 2.0 總開關關著：雲端的任務不動（排著的留著、不取消），打開後下一輪再對帳
+    if (isAmsgMasterPausedSync()) return;
     syncing = true;
     try {
         const now = Date.now();
