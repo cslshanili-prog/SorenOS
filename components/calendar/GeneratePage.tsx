@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
-import { ArrowClockwise, CaretLeft, CheckCircle, Sparkle, XCircle } from '@phosphor-icons/react';
+import { ArrowClockwise, CaretLeft, CheckCircle, Lightning, Sparkle, XCircle } from '@phosphor-icons/react';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import TokenImg from '../os/TokenImg';
-import type { ScheduleAutoConfig, UserProfile } from '../../types';
+import SchedulePreviewPage from './SchedulePreviewPage';
+import type { CharScheduleIncidentConfig, ScheduleAutoConfig, ScheduleIncidentSettings, ScheduleIncidentStyle, UserProfile } from '../../types';
 import type { SchedulePerson } from '../../utils/schedulePerson';
 import { DB } from '../../utils/db';
-import { generateScheduleFor, generateWeekFor, personTodayKey } from '../../utils/scheduleGenerator';
+import {
+    applyScheduleDraft, generateScheduleDayDraft, generateScheduleFor, generateWeekDraft, personTodayKey, type ScheduleDraft,
+} from '../../utils/scheduleGenerator';
+import { DEFAULT_INCIDENT_SETTINGS, INCIDENT_DISPLAY_LABELS, INCIDENT_FREQUENCY_LABELS, INCIDENT_STYLE_LABELS } from '../../utils/scheduleIncident';
+import { trackEvent } from '../../utils/analytics';
 
 /**
  * 行事曆的「生成」全螢幕頁（plans/calendar.md 第 3 批）：行程提示詞、生成今天／這週、所有人今天。
@@ -30,12 +35,22 @@ export interface GeneratePageProps {
     onSaveAuto: (auto: ScheduleAutoConfig) => void;
     /** 雲端那條（只有角色）：開／關；回新的 cloud 記錄或錯誤訊息 */
     onCloudToggle?: (enabled: boolean) => Promise<string | null>;
+    /** 突發事件的全局設定（只有角色頁顯示這區；plans/schedule-incidents.md） */
+    incidentSettings?: ScheduleIncidentSettings;
+    onSaveIncidentSettings?: (s: ScheduleIncidentSettings) => void;
+    /** 這位角色自己的：參不參與、單獨的文風 */
+    charIncident?: CharScheduleIncidentConfig;
+    onSaveCharIncident?: (c: CharScheduleIncidentConfig) => void;
     onClose: () => void;
 }
 
-type Row = { label: string; state: 'running' | 'ok' | 'fail' | 'skip' };
+type PreviewKind = { kind: 'today'; force: boolean } | { kind: 'week'; force: boolean };
 
-const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, hasToday, batch, onSavePrompt, onGenerated, auto, onSaveAuto, onCloudToggle, onClose }) => {
+const STYLES: ScheduleIncidentStyle[] = ['daily', 'drama', 'humor', 'custom'];
+
+type Row = { label: string; state: 'running' | 'ok' | 'fail' | 'skip' | 'info' };
+
+const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, hasToday, batch, onSavePrompt, onGenerated, auto, onSaveAuto, onCloudToggle, incidentSettings, onSaveIncidentSettings, charIncident, onSaveCharIncident, onClose }) => {
     const [cloudBusy, setCloudBusy] = useState(false);
     const [cloudNote, setCloudNote] = useState<string | null>(null);
     const setAuto = (patch: Partial<ScheduleAutoConfig>) => onSaveAuto({ enabled: auto?.enabled ?? false, every: auto?.every ?? 'day', ahead: auto?.ahead ?? 1, cloud: auto?.cloud, ...patch });
@@ -47,15 +62,45 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
 
     const savePrompt = () => { onSavePrompt(prompt.trim()); };
 
+    // 手動生成先出草稿進預覽頁（plans/schedule-incidents.md 第 2 節），看過改過按「確定套用」才寫
+    const [draft, setDraft] = useState<ScheduleDraft | null>(null);
+    const [previewOf, setPreviewOf] = useState<PreviewKind | null>(null);
+    const incidents = incidentSettings || DEFAULT_INCIDENT_SETTINGS;
+    const draftOpts = { incidentSettings: incidents };
+
+    const makeToday = async (): Promise<ScheduleDraft> => {
+        const dateKey = personTodayKey(person);
+        const { day, doneTodos } = await generateScheduleDayDraft(withPrompt(), userProfile, api, { dateKey, force: true, ...draftOpts });
+        return { days: [day], newTodos: [], doneTodos, keptDays: [], calls: 1 };
+    };
+    const makeWeek = async (force: boolean): Promise<ScheduleDraft> => {
+        const p = withPrompt();
+        const start = personTodayKey(p);
+        setRows([{ label: '一次排好這週', state: 'running' }]);
+        const d = await generateWeekDraft(p, userProfile, api, {
+            force, ...draftOpts,
+            onProgress: (call, dates, okCount) => setRows(prev => {
+                const next = [...prev];
+                const ok: Row['state'] = okCount === dates.length ? 'ok' : okCount > 0 ? 'ok' : 'fail';
+                const label = call === 1 ? `一次排好這週（${okCount}/${dates.length} 天）` : `補排 ${dates.map(x => x === start ? '今天' : x.slice(5)).join('、')}（${okCount}/${dates.length} 天）`;
+                if (call === 1) next[0] = { label, state: ok };
+                else next.push({ label, state: ok });
+                return next;
+            }),
+        });
+        return d;
+    };
+
     const runToday = async (force: boolean) => {
         if (busy) return;
         setBusy('today');
         setRows([{ label: `${person.name} · 今天`, state: 'running' }]);
         if (dirty) savePrompt();
         try {
-            const s = await generateScheduleFor(withPrompt(), userProfile, api, { force });
-            setRows([{ label: `${person.name} · 今天`, state: s ? 'ok' : 'fail' }]);
-            if (s) onGenerated(person);
+            const d = await makeToday();
+            const ok = !d.days[0]?.failed;
+            setRows([{ label: `${person.name} · 今天`, state: ok ? 'ok' : 'fail' }]);
+            if (ok) { setDraft(d); setPreviewOf({ kind: 'today', force }); }
         } finally { setBusy(null); }
     };
 
@@ -63,21 +108,39 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
         if (busy) return;
         setBusy('week');
         if (dirty) savePrompt();
-        setRows([{ label: '一週大綱', state: 'running' }]);
         try {
-            const p = withPrompt();
-            const start = personTodayKey(p);
-            await generateWeekFor(p, userProfile, api, {
-                force,
-                onProgress: (done, _total, dateKey, ok) => setRows(prev => {
-                    const next = [...prev];
-                    if (done === 0) next[0] = { label: '一週大綱', state: ok ? 'ok' : 'fail' };
-                    else next.push({ label: `${dateKey === start ? '今天' : dateKey}`, state: ok ? 'ok' : 'fail' });
-                    return next;
-                }),
-            });
-            onGenerated(person);
+            const d = await makeWeek(force);
+            if (!d.days.length) {
+                setRows([{ label: '這週都排好了（要重排按「這週全部重生」）', state: 'info' }]);
+                return;
+            }
+            if (d.days.some(x => !x.failed)) { setDraft(d); setPreviewOf({ kind: 'week', force }); }
+            trackEvent('生成一周日程', { calls: d.calls <= 1 ? 'one' : d.calls === 2 ? 'two' : 'three' });
         } finally { setBusy(null); }
+    };
+
+    const retry = async () => {
+        if (!previewOf) return;
+        const d = previewOf.kind === 'today' ? await makeToday() : await makeWeek(previewOf.force);
+        if (d.days.length) setDraft(d);
+    };
+    const redoDay = async (date: string) => {
+        if (!draft) return;
+        const { day, doneTodos } = await generateScheduleDayDraft(withPrompt(), userProfile, api, { dateKey: date, force: true, purpose: '重寫一天日程', ...draftOpts });
+        if (day.failed) throw new Error('這天還是沒排出來，等一下再試');
+        setDraft(prev => prev && ({
+            ...prev,
+            days: prev.days.map(x => (x.date === date ? day : x)),
+            doneTodos: [...prev.doneTodos, ...doneTodos.filter(t => !prev.doneTodos.some(e => e.id === t.id))],
+        }));
+    };
+    const applyDraft = async (final: ScheduleDraft) => {
+        const saved = await applyScheduleDraft(withPrompt(), final, { seenAt: Date.now() });
+        onGenerated(person);
+        setRows([{ label: `已套用 ${saved.length} 天${final.days.some(d => d.incidents?.length) ? '（含突發事件）' : ''}`, state: saved.length ? 'ok' : 'fail' }]);
+        setDraft(null);
+        setPreviewOf(null);
+        trackEvent('套用日程预览', { scope: final.days.length > 1 ? 'week' : 'day' });
     };
 
     const runBatch = async () => {
@@ -100,7 +163,7 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
     };
 
     const btn = 'w-full rounded-2xl py-3 text-[13px] font-bold shadow-sm disabled:opacity-40';
-    const icon = (s: Row['state']) => s === 'running' ? <ArrowClockwise size={16} className="animate-spin text-pink-400" /> : s === 'ok' ? <CheckCircle size={16} weight="fill" className="text-emerald-400" /> : s === 'fail' ? <XCircle size={16} weight="fill" className="text-rose-400" /> : <span className="text-[10px] text-slate-400">已有</span>;
+    const icon = (s: Row['state']) => s === 'running' ? <ArrowClockwise size={16} className="animate-spin text-pink-400" /> : s === 'ok' ? <CheckCircle size={16} weight="fill" className="text-emerald-400" /> : s === 'fail' ? <XCircle size={16} weight="fill" className="text-rose-400" /> : s === 'info' ? null : <span className="text-[10px] text-slate-400">已有</span>;
 
     return (
         <div className="absolute inset-0 z-30 flex flex-col bg-gradient-to-b from-pink-50 via-rose-50 to-sky-50 text-slate-800 animate-fade-in" role="dialog" aria-label="生成日程">
@@ -133,8 +196,78 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
                     </button>
                     <button onClick={() => void runWeek(false)} disabled={!!busy} className={`${btn} bg-white text-pink-500 border border-pink-100`}>生成這週（今天起 7 天，已有的不動）</button>
                     <button onClick={() => void runWeek(true)} disabled={!!busy} className={`${btn} bg-white text-slate-500 border border-slate-100`}>這週全部重生</button>
-                    <div className="text-[11px] text-slate-400 leading-relaxed">一週是先出 7 天大綱、再每天分開補時段，會叫 8 次 API。約好的事和沒做完的待辦會一起餵進去；模型說做完的待辦會自動勾掉（標「AI 勾的」，你能取消）。</div>
+                    <div className="text-[11px] text-slate-400 leading-relaxed">生成好先到預覽頁，看過、改過按「確定套用」才存。一週是一次請求排完 7 天；偶爾沒排齊，沒排到的那幾天會再分批補（一批最多 4 天，最多 3 次）。約好的事和沒做完的待辦會一起餵進去；模型說做完的待辦、這週想做的事都在預覽頁讓你勾。</div>
                 </section>
+
+                {person.kind === 'char' && onSaveIncidentSettings && (
+                    <section className="rounded-[1.75rem] bg-amber-50/70 border border-amber-100 p-4 space-y-3 shadow-sm" aria-label="突發事件">
+                        <label className="flex items-start justify-between gap-3 text-[13px] font-bold text-slate-700">
+                            <span><Lightning size={14} weight="fill" className="inline -mt-0.5 mr-1 text-amber-500" />突發事件
+                                <span className="block text-[11px] font-normal leading-relaxed text-slate-500">角色的日子偶爾會被意料之外的事打亂。跟著日程同一次生成，不多花 API；角色聊天時只知道已經發生的。這區是所有角色共用的（下面「這位角色」那兩格只管{person.name}）。</span>
+                            </span>
+                            <input type="checkbox" checked={incidents.enabled} onChange={e => onSaveIncidentSettings({ ...incidents, enabled: e.target.checked })} className="mt-0.5 h-5 w-5 shrink-0 accent-amber-500" />
+                        </label>
+                        {incidents.enabled && (
+                            <>
+                                <div className="space-y-1.5">
+                                    <div className="text-[12px] font-bold text-slate-600">多常發生</div>
+                                    <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="多常發生">
+                                        {(Object.keys(INCIDENT_FREQUENCY_LABELS) as ScheduleIncidentSettings['frequency'][]).map(f => (
+                                            <button key={f} role="radio" aria-checked={incidents.frequency === f} onClick={() => onSaveIncidentSettings({ ...incidents, frequency: f })}
+                                                className={`rounded-xl py-2 text-[12px] font-bold border ${incidents.frequency === f ? 'bg-amber-400 border-amber-400 text-white' : 'bg-white border-amber-100 text-slate-500'}`}>{INCIDENT_FREQUENCY_LABELS[f]}</button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div className="space-y-1.5">
+                                    <div className="text-[12px] font-bold text-slate-600">事件文風 <span className="font-normal text-slate-400">· 標題、旁白、小劇場用哪種筆調</span></div>
+                                    <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="事件文風">
+                                        {STYLES.map(st => (
+                                            <button key={st} role="radio" aria-checked={incidents.style === st} onClick={() => onSaveIncidentSettings({ ...incidents, style: st })}
+                                                className={`rounded-xl py-2 text-[12px] font-bold border ${incidents.style === st ? 'bg-amber-400 border-amber-400 text-white' : 'bg-white border-amber-100 text-slate-500'}`}>{INCIDENT_STYLE_LABELS[st]}</button>
+                                        ))}
+                                    </div>
+                                    {incidents.style === 'custom' && (
+                                        <ExpandableTextarea value={incidents.customStyle || ''} onChange={v => onSaveIncidentSettings({ ...incidents, customStyle: v })} title="自定義事件文風" rows={2} maxLength={400}
+                                            placeholder="例如：像日劇的生活片段，淡淡的、帶一點遺憾" className="w-full rounded-xl bg-white border border-amber-100 px-3 py-2 text-[13px] outline-none" />
+                                    )}
+                                </div>
+                                <div className="space-y-1.5">
+                                    <div className="text-[12px] font-bold text-slate-600">呈現方式 <span className="font-normal text-slate-400">· 時間到了怎麼出現</span></div>
+                                    <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="呈現方式">
+                                        {(Object.keys(INCIDENT_DISPLAY_LABELS) as ScheduleIncidentSettings['display'][]).map(d => (
+                                            <button key={d} role="radio" aria-checked={incidents.display === d} onClick={() => onSaveIncidentSettings({ ...incidents, display: d })}
+                                                className={`rounded-xl px-1 py-2 text-[11.5px] font-bold border ${incidents.display === d ? 'bg-amber-400 border-amber-400 text-white' : 'bg-white border-amber-100 text-slate-500'}`}>{INCIDENT_DISPLAY_LABELS[d]}</button>
+                                        ))}
+                                    </div>
+                                    <div className="text-[11px] leading-relaxed text-slate-400">重大事件全螢幕：大事跳一張卡（帶小劇場），小插曲跳橫幅；最多橫幅：都只跳橫幅；只進行事曆：不跳，在行事曆裡看。時間到跳出來的那部分下一版加上，現在先排進日程、行事曆看得到、角色知道。</div>
+                                </div>
+                                {onSaveCharIncident && (
+                                    <div className="space-y-2 rounded-xl bg-white/80 p-3">
+                                        <label className="flex items-center justify-between text-[13px] font-bold text-slate-700">
+                                            <span>{person.name} 參與</span>
+                                            <input type="checkbox" checked={!charIncident?.off} onChange={e => onSaveCharIncident({ ...(charIncident || {}), off: e.target.checked ? undefined : true })} className="h-5 w-5 accent-amber-500" />
+                                        </label>
+                                        {!charIncident?.off && (
+                                            <>
+                                                <div className="text-[12px] text-slate-500">{person.name} 單獨用另一種文風</div>
+                                                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="這位角色的文風">
+                                                    {([undefined, ...STYLES] as Array<ScheduleIncidentStyle | undefined>).map(st => (
+                                                        <button key={st || 'follow'} role="radio" aria-checked={charIncident?.style === st} onClick={() => onSaveCharIncident({ ...(charIncident || {}), style: st })}
+                                                            className={`rounded-xl py-2 text-[12px] font-bold border ${charIncident?.style === st ? 'bg-amber-400 border-amber-400 text-white' : 'bg-white border-amber-100 text-slate-500'}`}>{st ? INCIDENT_STYLE_LABELS[st] : '跟隨全局'}</button>
+                                                    ))}
+                                                </div>
+                                                {charIncident?.style === 'custom' && (
+                                                    <ExpandableTextarea value={charIncident.customStyle || ''} onChange={v => onSaveCharIncident({ ...charIncident, customStyle: v })} title={`${person.name}的事件文風`} rows={2} maxLength={400}
+                                                        placeholder="這位角色的事件用什麼筆調" className="w-full rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-[13px] outline-none" />
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </section>
+                )}
 
                 <section className="rounded-[1.75rem] bg-white/85 border border-white p-4 space-y-3 shadow-sm">
                     <label className="flex items-center justify-between text-[13px] font-bold text-slate-700">
@@ -185,6 +318,18 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
                     </section>
                 )}
             </div>
+            {draft && previewOf && (
+                <SchedulePreviewPage
+                    name={person.name}
+                    draft={draft}
+                    onChange={setDraft}
+                    onRetry={retry}
+                    onRedoDay={redoDay}
+                    onApply={applyDraft}
+                    onCancel={() => { setDraft(null); setPreviewOf(null); setRows([{ label: '沒套用，這次排的丟掉了', state: 'info' }]); }}
+                    withNarrative={person.kind === 'char'}
+                />
+            )}
         </div>
     );
 };

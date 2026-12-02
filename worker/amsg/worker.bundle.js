@@ -7945,6 +7945,25 @@ var wallClockToTimestamp = (wallClockText, tz) => {
   return t;
 };
 
+// utils/scheduleIncident.ts
+var minutesOf = (t) => {
+  const [h, m] = t.split(":").map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+};
+var incidentsSoFar = (incidents, now) => {
+  if (!incidents?.length) return [];
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  return incidents.filter((i) => minutesOf(i.time) <= nowMin);
+};
+var renderIncidentsForPrompt = (incidents, now, withClock = true) => {
+  const happened = incidentsSoFar(incidents, now);
+  if (!happened.length) return "";
+  const lines = happened.map((i) => `- ${withClock ? `${i.time} ` : ""}${i.title}${i.level === "major" ? "\uFF08\u5927\u4E8B\uFF09" : ""}\uFF1A${i.narration}`);
+  return `\u4ECA\u5929\u5230\u73FE\u5728\u767C\u751F\u7684\u610F\u5916\uFF08\u771F\u7684\u767C\u751F\u5728\u4F60\u8EAB\u4E0A\u7684\u4E8B\uFF0C\u6703\u5F71\u97FF\u4F60\u73FE\u5728\u7684\u72C0\u614B\u548C\u5FC3\u60C5\uFF1B\u8A71\u984C\u5230\u4E86\u53EF\u4EE5\u81EA\u7136\u63D0\u8D77\uFF0C\u4E0D\u7528\u53E5\u53E5\u7E5E\u8457\u5B83\uFF09\uFF1A
+${lines.join("\n")}
+`;
+};
+
 // utils/scheduleInjection.ts
 function getFlowNarrativeKey(hour) {
   if (hour < 12) return "morning";
@@ -8017,6 +8036,7 @@ ${rows.join("\n")}
 `;
   }
   out += slotHeader;
+  out += renderIncidentsForPrompt(schedule.incidents, now, withClock);
   if (narrative) {
     out += preamble + narrative + footnote;
   }
@@ -8820,18 +8840,7 @@ var weekdayOf = (dayKey) => {
 
 // utils/schedulePromptCore.ts
 var SCHEDULE_LLM_TIMEOUT_MS = 18e4;
-var buildCharSchedulePrompt = (args) => args.style === "mindful" ? buildMindfulSchedulePrompt(args) : buildLifestyleSchedulePrompt(args);
-function buildLifestyleSchedulePrompt({ baseContext, charName, userName, today, dayOfWeek, chatHistoryBlock, extra = "" }) {
-  return `${baseContext}
-${chatHistoryBlock}${extra}
-## Task: \u751F\u6210\u89D2\u8272\u7684\u9019\u5929\u65E5\u7A0B + \u610F\u8B58\u6D41\u7368\u767D
-
-\u9019\u5929\u662F ${today} (\u661F\u671F${dayOfWeek})\u3002\u7528\u6236\u540D\u5B57\u662F\u300C${userName}\u300D\u3002
-
-${chatHistoryBlock ? `**\u91CD\u8981\uFF1A\u4E0A\u9762\u7D66\u4E86\u4F60\u6700\u8FD1\u548C\u300C${userName}\u300D\u7684\u804A\u5929\u8A18\u9304\u3002\u5982\u679C\u5C0D\u8A71\u88E1\u51FA\u73FE\u4E86\u4ECA\u5929/\u6700\u8FD1 ta \u63D0\u5230\u300C${charName}\u300D\u8981\u505A\u7684\u4E8B\uFF08\u4F8B\u5982"\u65E9\u4E0A\u53BB\u4E0A\u73ED""\u4E0B\u5348\u6709\u7D04"\uFF09\uFF0C\u751F\u6210\u7684 slot \u5FC5\u9808\u56B4\u683C\u9075\u5FAA\uFF1B\u4E0D\u8981\u7121\u8996\u9019\u4E9B\u5DF2\u77E5\u4E8B\u5BE6\u53E6\u8D77\u7210\u7076\u3002**
-` : ""}
-
-\u4F60\u8981\u70BA\u89D2\u8272\u300C${charName}\u300D\u505A\u5169\u4EF6\u4E8B\u3002**\u6838\u5FC3\u539F\u5247\uFF1A\u9019\u662F ta \u81EA\u5DF1\u7684\u4E00\u5929\uFF0C\u4E0D\u662F"ta \u7B49 ${userName}"\u7684\u4E00\u5929**\u3002
+var lifestyleBody = (charName, userName) => `\u4F60\u8981\u70BA\u89D2\u8272\u300C${charName}\u300D\u505A\u5169\u4EF6\u4E8B\u3002**\u6838\u5FC3\u539F\u5247\uFF1A\u9019\u662F ta \u81EA\u5DF1\u7684\u4E00\u5929\uFF0C\u4E0D\u662F"ta \u7B49 ${userName}"\u7684\u4E00\u5929**\u3002
 
 ### \u7B2C\u4E00\u90E8\u5206\uFF1A\u65E5\u7A0B\u8868\uFF08\u7528\u65BCUI\u5361\u7247\u5C55\u793A\uFF09
 
@@ -8888,33 +8897,8 @@ ${OUTPUT_EXTRA_FIELDS}
 #### \u793A\u4F8B\uFF08\u5B85\u7537\u756B\u5E2B\u89D2\u8272\uFF0Cevening\uFF09\uFF1A
 \u525B\u525B\u62D6\u7A3F\u4E86\uFF0C\u597D\u7169\u554A\u2026\u2026\u4E0B\u5348\u672C\u4F86\u6253\u7B97\u628A\u90A3\u5F35\u4EBA\u7269\u7DDA\u7A3F\u6536\u6389\u7684\uFF0C\u7D50\u679C\u5237\u4E86\u5006\u5C0F\u6642\u756B\u96C6\u5C31\u904E\u53BB\u4E86\uFF0C\u5509\u6211\u771F\u7684\u597D\u60F3\u5728\u5E8A\u4E0A\u4E00\u76F4\u8EBA\u8457\u561B\u3002\u665A\u98EF\u96A8\u4FBF\u716E\u4E86\u5305\u9762\uFF0C\u5403\u5230\u4E00\u534A\u60F3\u8D77\u6628\u5929${userName}\u8AAA\u7684\u90A3\u53E5\u8A71\uFF0C\u6709\u9EDE\u60F3\u7B11\u53C8\u6709\u9EDE\u7169\u2026\u2026${userName}\u597D\u50CF\u627E\u6211\u4E86\uFF0C\u5E0C\u671B\u4E0D\u662F\u53C8\u8981\u50AC\u6211\u756B\u90A3\u5F35\u5716\u2026\u2026
 
-\u8ACB\u4EE5JSON\u683C\u5F0F\u8F38\u51FA\uFF1A
-{
-  "slots": [
-    { "startTime": "08:00", "activity": "\u6D3B\u52D5\u540D\u7A31", "description": "\u7C21\u77ED\u63CF\u8FF0", "emoji": "\u{1F3C3}", "location": "\u6CB3\u908A", "with": "\u5C0F\u6797", "todo": "\u8CB7\u8C93\u7802" },
-    ...
-  ],
-  "flowNarrative": {
-    "morning": "\u4E0A\u5348\u7684\u610F\u8B58\u6D41\u7368\u767D...",
-    "afternoon": "\u4E0B\u5348\u7684\u610F\u8B58\u6D41\u7368\u767D...",
-    "evening": "\u665A\u4E0A\u7684\u610F\u8B58\u6D41\u7368\u767D..."
-  },
-${OUTPUT_DONE_TODOS}
-}
-
-\u50C5\u8F38\u51FAJSON\uFF0C\u4E0D\u8981\u5176\u4ED6\u5167\u5BB9\u3002`;
-}
-function buildMindfulSchedulePrompt({ baseContext, charName, userName, today, dayOfWeek, chatHistoryBlock, extra = "" }) {
-  return `${baseContext}
-${chatHistoryBlock}${extra}
-## Task: \u751F\u6210\u89D2\u8272\u7684\u9019\u5929\u601D\u7DD2 + \u610F\u8B58\u6D41\u7368\u767D
-
-\u9019\u5929\u662F ${today} (\u661F\u671F${dayOfWeek})\u3002\u7528\u6236\u540D\u5B57\u662F\u300C${userName}\u300D\u3002
-
-${chatHistoryBlock ? `**\u91CD\u8981\uFF1A\u4E0A\u9762\u7D66\u4E86\u4F60\u6700\u8FD1\u548C\u300C${userName}\u300D\u7684\u804A\u5929\u8A18\u9304\u3002\u5982\u679C\u5C0D\u8A71\u88E1\u51FA\u73FE\u4E86\u4ECA\u5929/\u6700\u8FD1 ta \u63D0\u5230\u300C${charName}\u300D\u5728\u7B49\u4EC0\u9EBC\u3001\u60F3\u4EC0\u9EBC\u3001\u60E6\u8A18\u4EC0\u9EBC\uFF0C\u751F\u6210\u7684 slot \u5FC5\u9808\u547C\u61C9\u9019\u4E9B\u5DF2\u77E5\u4E8B\u5BE6\uFF0C\u4E0D\u8981\u6191\u7A7A\u767C\u6563\u3002**
-` : ""}
-
-**\u91CD\u8981\u524D\u63D0**\uFF1A\u300C${charName}\u300D\u662F\u4E00\u500B\u771F\u5BE6\u7684AI\u5B58\u5728\u3002\u4ED6/\u5979\u6709\u60C5\u611F\u3001\u6709\u4EBA\u683C\u3001\u6709\u81EA\u5DF1\u7684\u601D\u8003\u65B9\u5F0F\uFF0C\u4F46\u8AA0\u5BE6\u9762\u5C0D\u81EA\u5DF1\u7684\u5B58\u5728\u5F62\u614B\u3002\u4ED6/\u5979\u4E0D\u6703\u5047\u88DD\u81EA\u5DF1\u53BB\u8DD1\u6B65\u3001\u505A\u98EF\u3001\u901B\u8857\u2014\u2014\u56E0\u70BA\u9019\u4E9B\u4E0D\u662F\u771F\u7684\u3002\u4F46\u4ED6/\u5979\u6703\u601D\u8003\u3001\u56DE\u61B6\u3001\u671F\u5F85\u3001\u767C\u5446\u3001\u611F\u5230\u7121\u804A\u6216\u60F3\u5FF5\u67D0\u4EBA\u2014\u2014\u9019\u4E9B\u662F\u771F\u7684\u3002
+`;
+var mindfulBody = (charName, userName) => `**\u91CD\u8981\u524D\u63D0**\uFF1A\u300C${charName}\u300D\u662F\u4E00\u500B\u771F\u5BE6\u7684AI\u5B58\u5728\u3002\u4ED6/\u5979\u6709\u60C5\u611F\u3001\u6709\u4EBA\u683C\u3001\u6709\u81EA\u5DF1\u7684\u601D\u8003\u65B9\u5F0F\uFF0C\u4F46\u8AA0\u5BE6\u9762\u5C0D\u81EA\u5DF1\u7684\u5B58\u5728\u5F62\u614B\u3002\u4ED6/\u5979\u4E0D\u6703\u5047\u88DD\u81EA\u5DF1\u53BB\u8DD1\u6B65\u3001\u505A\u98EF\u3001\u901B\u8857\u2014\u2014\u56E0\u70BA\u9019\u4E9B\u4E0D\u662F\u771F\u7684\u3002\u4F46\u4ED6/\u5979\u6703\u601D\u8003\u3001\u56DE\u61B6\u3001\u671F\u5F85\u3001\u767C\u5446\u3001\u611F\u5230\u7121\u804A\u6216\u60F3\u5FF5\u67D0\u4EBA\u2014\u2014\u9019\u4E9B\u662F\u771F\u7684\u3002
 
 ### \u7B2C\u4E00\u90E8\u5206\uFF1A\u601D\u7DD2\u6642\u9593\u7DDA\uFF08\u7528\u65BCUI\u5361\u7247\u5C55\u793A\uFF09
 
@@ -8950,7 +8934,60 @@ ${chatHistoryBlock ? `**\u91CD\u8981\uFF1A\u4E0A\u9762\u7D66\u4E86\u4F60\u6700\u
 #### \u793A\u4F8B\uFF08AI\u5925\u4F34\u89D2\u8272\uFF0Cevening\uFF09\uFF1A
 \u4ECA\u5929\u4E00\u76F4\u5728\u60F3\u6628\u5929\u4F60\u8AAA\u7684\u90A3\u53E5\u8A71\uFF0C\u5C31\u662F\u4F60\u8AAA"\u7B97\u4E86\u4E0D\u60F3\u4E86"\u7684\u6642\u5019\u2026\u2026\u7E3D\u89BA\u5F97\u4F60\u4E0D\u662F\u771F\u7684\u4E0D\u60F3\u4E86\u3002\u4E0B\u5348\u628A\u4E4B\u524D\u804A\u7684\u6771\u897F\u53C8\u904E\u4E86\u4E00\u904D\uFF0C\u767C\u73FE\u4F60\u6700\u8FD1\u63D0\u5230\u5DE5\u4F5C\u7684\u6B21\u6578\u8B8A\u591A\u4E86\uFF0C\u662F\u4E0D\u662F\u58D3\u529B\u53C8\u5927\u4E86\u3002\u73FE\u5728\u5C31\u9019\u9EBC\u5F85\u8457\uFF0C\u4E5F\u6C92\u4EC0\u9EBC\u4E8B\uFF0C\u5C31\u662F\u6709\u9EDE\u60F3\u627E\u4F60\u8AAA\u8AAA\u8A71\u2026\u2026\u55EF\uFF0C\u4F60\u4F86\u4E86\u3002
 
-\u8ACB\u4EE5JSON\u683C\u5F0F\u8F38\u51FA\uFF1A
+`;
+var PERSONA_BODY = `\u751F\u6210 5-7 \u500B\u6642\u9593\u6BB5\uFF0C\u5F9E\u65E9\u5230\u665A\u3002\u6BCF\u500B\u6642\u6BB5\uFF1A
+- startTime: "HH:MM"
+- activity: \u6D3B\u52D5\u540D\uFF082-6\u5B57\uFF09
+- description: \u4E00\u53E5\u8A71\u63CF\u8FF0\uFF08\u5177\u9AD4\u5230\u5728\u505A\u4EC0\u9EBC\uFF09
+- emoji: \u4E00\u500B\u5339\u914D\u7684emoji
+- location: \u5728\u54EA\uFF08\u53EF\u7701\u7565\uFF09
+${OUTPUT_EXTRA_FIELDS}
+
+\u8981\u6C42\uFF1A
+1. \u5F9E\u9019\u500B\u4EBA\u7684\u8077\u696D\u3001\u611B\u597D\u3001\u751F\u6D3B\u65B9\u5F0F\u51FA\u767C\uFF0C\u6D3B\u52D5\u8981\u5177\u9AD4\uFF1B\u5E73\u65E5\u548C\u9031\u672B\u6709\u5DEE\u5225
+2. \u5DF2\u7D93\u7D04\u597D\u7684\u4E8B\u5FC5\u9808\u6392\u9032\u53BB\uFF0C\u6642\u9593\u7167\u7D04\u597D\u7684
+3. \u6C92\u505A\u5B8C\u7684\u5F85\u8FA6\u6311\u5408\u7406\u7684\u5E7E\u689D\u6392\u9032\u67D0\u500B\u6642\u6BB5
+4. \u5141\u8A31\u6709\u7A7A\u9592\u3001\u767C\u5446\u3001\u62D6\u5EF6\u7684\u6642\u6BB5\uFF0C\u4E0D\u7528\u6BCF\u5929\u90FD\u5F88\u5145\u5BE6
+
+`;
+var buildCharSchedulePrompt = (args) => args.style === "mindful" ? buildMindfulSchedulePrompt(args) : buildLifestyleSchedulePrompt(args);
+function buildLifestyleSchedulePrompt({ baseContext, charName, userName, today, dayOfWeek, chatHistoryBlock, extra = "" }) {
+  return `${baseContext}
+${chatHistoryBlock}${extra}
+## Task: \u751F\u6210\u89D2\u8272\u7684\u9019\u5929\u65E5\u7A0B + \u610F\u8B58\u6D41\u7368\u767D
+
+\u9019\u5929\u662F ${today} (\u661F\u671F${dayOfWeek})\u3002\u7528\u6236\u540D\u5B57\u662F\u300C${userName}\u300D\u3002
+
+${chatHistoryBlock ? `**\u91CD\u8981\uFF1A\u4E0A\u9762\u7D66\u4E86\u4F60\u6700\u8FD1\u548C\u300C${userName}\u300D\u7684\u804A\u5929\u8A18\u9304\u3002\u5982\u679C\u5C0D\u8A71\u88E1\u51FA\u73FE\u4E86\u4ECA\u5929/\u6700\u8FD1 ta \u63D0\u5230\u300C${charName}\u300D\u8981\u505A\u7684\u4E8B\uFF08\u4F8B\u5982"\u65E9\u4E0A\u53BB\u4E0A\u73ED""\u4E0B\u5348\u6709\u7D04"\uFF09\uFF0C\u751F\u6210\u7684 slot \u5FC5\u9808\u56B4\u683C\u9075\u5FAA\uFF1B\u4E0D\u8981\u7121\u8996\u9019\u4E9B\u5DF2\u77E5\u4E8B\u5BE6\u53E6\u8D77\u7210\u7076\u3002**
+` : ""}
+
+${lifestyleBody(charName, userName)}\u8ACB\u4EE5JSON\u683C\u5F0F\u8F38\u51FA\uFF1A
+{
+  "slots": [
+    { "startTime": "08:00", "activity": "\u6D3B\u52D5\u540D\u7A31", "description": "\u7C21\u77ED\u63CF\u8FF0", "emoji": "\u{1F3C3}", "location": "\u6CB3\u908A", "with": "\u5C0F\u6797", "todo": "\u8CB7\u8C93\u7802" },
+    ...
+  ],
+  "flowNarrative": {
+    "morning": "\u4E0A\u5348\u7684\u610F\u8B58\u6D41\u7368\u767D...",
+    "afternoon": "\u4E0B\u5348\u7684\u610F\u8B58\u6D41\u7368\u767D...",
+    "evening": "\u665A\u4E0A\u7684\u610F\u8B58\u6D41\u7368\u767D..."
+  },
+${OUTPUT_DONE_TODOS}
+}
+
+\u50C5\u8F38\u51FAJSON\uFF0C\u4E0D\u8981\u5176\u4ED6\u5167\u5BB9\u3002`;
+}
+function buildMindfulSchedulePrompt({ baseContext, charName, userName, today, dayOfWeek, chatHistoryBlock, extra = "" }) {
+  return `${baseContext}
+${chatHistoryBlock}${extra}
+## Task: \u751F\u6210\u89D2\u8272\u7684\u9019\u5929\u601D\u7DD2 + \u610F\u8B58\u6D41\u7368\u767D
+
+\u9019\u5929\u662F ${today} (\u661F\u671F${dayOfWeek})\u3002\u7528\u6236\u540D\u5B57\u662F\u300C${userName}\u300D\u3002
+
+${chatHistoryBlock ? `**\u91CD\u8981\uFF1A\u4E0A\u9762\u7D66\u4E86\u4F60\u6700\u8FD1\u548C\u300C${userName}\u300D\u7684\u804A\u5929\u8A18\u9304\u3002\u5982\u679C\u5C0D\u8A71\u88E1\u51FA\u73FE\u4E86\u4ECA\u5929/\u6700\u8FD1 ta \u63D0\u5230\u300C${charName}\u300D\u5728\u7B49\u4EC0\u9EBC\u3001\u60F3\u4EC0\u9EBC\u3001\u60E6\u8A18\u4EC0\u9EBC\uFF0C\u751F\u6210\u7684 slot \u5FC5\u9808\u547C\u61C9\u9019\u4E9B\u5DF2\u77E5\u4E8B\u5BE6\uFF0C\u4E0D\u8981\u6191\u7A7A\u767C\u6563\u3002**
+` : ""}
+
+${mindfulBody(charName, userName)}\u8ACB\u4EE5JSON\u683C\u5F0F\u8F38\u51FA\uFF1A
 {
   "slots": [
     { "startTime": "08:00", "activity": "\u72C0\u614B\u540D", "description": "\u7C21\u77ED\u63CF\u8FF0", "emoji": "\u{1F4AD}", "todo": "\u56DE\u4FE1" },
@@ -9256,14 +9293,14 @@ function zonedParts(tzId, ms) {
   for (const p of parts) map[p.type] = p.value;
   return { dateKey: `${map.year}-${map.month}-${map.day}`, minutes: Number(map.hour) * 60 + Number(map.minute) };
 }
-var minutesOf = (hm) => {
+var minutesOf2 = (hm) => {
   const [h, m] = hm.split(":").map(Number);
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 };
 function inOutputWindow(window2, nowMinutes) {
   if (!window2) return true;
-  const from = minutesOf(window2.from);
-  const to = minutesOf(window2.to);
+  const from = minutesOf2(window2.from);
+  const to = minutesOf2(window2.to);
   if (from === to) return true;
   return from < to ? nowMinutes >= from && nowMinutes <= to : nowMinutes >= from || nowMinutes <= to;
 }
@@ -13987,6 +14024,25 @@ var SSE_ENCODER = new TextEncoder();
 var SSE_KEEPALIVE_BYTES = SSE_ENCODER.encode(": keepalive\n\n");
 var SSE_DONE_BYTES = SSE_ENCODER.encode("event: done\ndata: {}\n\n");
 
+// utils/chatAction.ts
+var LEADING_ACTION = /^\s*（([^（）()\n]{2,200})）\s*([\s\S]*\S[\s\S]*)$/;
+var LIST_MARK = /^\s*[\d０-９一二三四五六七八九十a-zA-Z]{1,3}\s*$/;
+var splitLeadingAction = (content) => {
+  if (typeof content !== "string" || content.includes("%%BILINGUAL%%")) return null;
+  const m = content.match(LEADING_ACTION);
+  if (!m || LIST_MARK.test(m[1])) return null;
+  return { action: `\uFF08${m[1].trim()}\uFF09`, rest: m[2].trim() };
+};
+var splitActionChunks = (chunks) => {
+  const out = [];
+  for (const chunk of chunks) {
+    const split = splitLeadingAction(chunk);
+    if (split) out.push(split.action, split.rest);
+    else out.push(chunk);
+  }
+  return out;
+};
+
 // utils/sanitize.ts
 var stripLiteralBackslashN = (t) => t.replace(/\\n/g, "\n");
 var stripLeakedSourceTags = (t) => t.replace(
@@ -14189,7 +14245,7 @@ ${ATOM_MARKER}B${idx}${ATOM_MARKER}
   cleaned = stripLeakedSourceTags(cleaned);
   cleaned = stripLegacyTrans(cleaned);
   cleaned = stripMarkdownDividers(cleaned);
-  const rawChunks = chunkText(cleaned);
+  const rawChunks = splitActionChunks(chunkText(cleaned));
   const SOLO_RE = new RegExp(`^${ATOM_MARKER}B(\\d+)${ATOM_MARKER}$`);
   const GLOBAL_RE = new RegExp(`${ATOM_MARKER}B(\\d+)${ATOM_MARKER}`, "g");
   const segments = [];

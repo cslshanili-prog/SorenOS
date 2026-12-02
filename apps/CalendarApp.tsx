@@ -1,21 +1,21 @@
-import { appReturn, calendarLaunch } from '../utils/appLaunch';
+import { appReturn, calendarLaunch, CALENDAR_LAUNCH_EVENT } from '../utils/appLaunch';
 import { characterLaunch } from '../utils/characterLaunch';
 import { birthdayEventOwner, birthdayEvents, isBirthdayEvent } from '../utils/calendarBirthdays';
 import { ageOn } from '../utils/birthday';
 import UserPersonaEditor from '../components/user/UserPersonaEditor';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarBlank, CaretLeft, CaretRight, CheckCircle, Circle, DotsThree, Plus, Sparkle, Trash, User as UserIcon, UsersThree } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarBlank, CaretLeft, CaretRight, CheckCircle, Circle, DotsThree, Lightning, Plus, Sparkle, Trash, User as UserIcon, UsersThree } from '@phosphor-icons/react';
 import { useOS } from '../context/OSContext';
 import TokenImg from '../components/os/TokenImg';
 import { AppID } from '../types';
-import type { CalendarEvent, CharacterProfile, DailySchedule, Participant, ScheduleSlot, Trip } from '../types';
+import type { CalendarEvent, CharacterProfile, CharScheduleIncidentConfig, DailySchedule, Participant, ScheduleIncident, ScheduleIncidentSettings, ScheduleSlot, Trip } from '../types';
 import { DB } from '../utils/db';
 import { isAltChar } from '../utils/charAlt';
 import { isSupporting } from '../utils/castRole';
 import { isScheduleFeatureOn } from '../utils/scheduleGenerator';
 import { charSchedulePerson, personaScheduleId, personaSchedulePerson, type SchedulePerson } from '../utils/schedulePerson';
 import { REAL_IDENTITY_PERSONA_ID, personaNameForKey } from '../utils/userPersona';
-import { cancelScheduleAutoTask, scheduleAutoCloudGate, submitScheduleAutoTask } from '../utils/scheduleAutoCloud';
+import { cancelScheduleAutoTask, refreshScheduleJobInput, scheduleAutoCloudGate, submitScheduleAutoTask } from '../utils/scheduleAutoCloud';
 import type { ScheduleAutoConfig } from '../types';
 import { resolveCharacterMeterApi } from '../utils/characterApi';
 import { resolveUserProfileForChar } from '../utils/userPersona';
@@ -28,7 +28,7 @@ import {
 import { TODO_CHANGED_EVENT } from '../utils/todoTag';
 import {
     addDays, addMonths, currentActivity, dayTitle, dualTime, monthGrid, monthKeyOf, monthRange,
-    overlapRows, personaOptions, personaTodayKey, rangeState, slotRanges, type DualTime, type PersonaOption,
+    overlapRows, personaOptions, personaTodayKey, rangeState, slotRanges, wallToMs, type DualTime, type PersonaOption,
 } from '../utils/calendarView';
 import AddEventPage, { type ParticipantView } from '../components/calendar/AddEventPage';
 import DayPickerPage from '../components/calendar/DayPickerPage';
@@ -91,7 +91,8 @@ const CalendarApp: React.FC = () => {
     const me: Participant = personaParticipant(persona.key);
     const yourTz = persona.timezone;
     const todayKey = personaTodayKey(yourTz);
-    const [dayKey, setDayKey] = useState(todayKey);
+    // 突發事件跳出來後「去行事曆」：停在那件事那天（utils/appLaunch.ts）
+    const [dayKey, setDayKey] = useState(() => calendarLaunch.peek()?.dateKey || todayKey);
     const [monthKey, setMonthKey] = useState(monthKeyOf(todayKey));
 
     // 角色（小號藏起來）；有日程功能的那些月曆要撈日程
@@ -101,7 +102,8 @@ const CalendarApp: React.FC = () => {
     const [recent, setRecent] = useState<Participant[]>(readRecent);
     const exists = useCallback((p: Participant) => p.kind !== 'persona' && visibleChars.some(c => c.id === p.id), [visibleChars]);
     const [who, setWhoRaw] = useState<Participant | null>(() => {
-        if (activeCharacterId && visibleChars.some(c => c.id === activeCharacterId)) return charParticipant(activeCharacterId);
+        const launchChar = calendarLaunch.peek()?.charId || activeCharacterId;
+        if (launchChar && visibleChars.some(c => c.id === launchChar)) return charParticipant(launchChar);
         const r = readRecent().find(exists);
         return r || (visibleChars[0] ? charParticipant(visibleChars[0].id) : null);
     });
@@ -238,6 +240,28 @@ const CalendarApp: React.FC = () => {
             return `排不上：${e?.message || '未知錯誤'}`;
         }
     };
+    // 突發事件設定（plans/schedule-incidents.md）：全局存在 UserProfile、角色自己的存在角色卡；
+    // 雲端排著的角色，standing job 裡帶著那段提示詞，改了就刷新（打字時等停手一下再刷）
+    const cloudRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const refreshCloudJobs = (targets: CharacterProfile[], profileBase = userProfileBase) => {
+        const list = targets.filter(c => c.scheduleAuto?.cloud);
+        if (!list.length) return;
+        if (cloudRefreshTimer.current) clearTimeout(cloudRefreshTimer.current);
+        cloudRefreshTimer.current = setTimeout(() => {
+            const scope = { userProfileBase: profileBase, apiConfig, groups, realtimeConfig };
+            for (const c of list) void refreshScheduleJobInput(c, scope).catch(e => console.warn('[Calendar] 刷新雲端日程輸入失敗', e));
+        }, 1500);
+    };
+    const saveIncidentSettings = (scheduleIncidents: ScheduleIncidentSettings) => {
+        updateUserProfile({ scheduleIncidents });
+        refreshCloudJobs(characters, { ...userProfileBase, scheduleIncidents });
+    };
+    const saveCharIncident = (p: SchedulePerson, scheduleIncident: CharScheduleIncidentConfig) => {
+        if (p.kind !== 'char') return;
+        updateCharacter(p.scheduleId, { scheduleIncident });
+        const c = characters.find(x => x.id === p.scheduleId);
+        if (c) refreshCloudJobs([{ ...c, scheduleIncident }]);
+    };
     const afterGenerated = (p: SchedulePerson) => {
         if (p.char) markAmsgStateDirty({ char: p.char, userProfile: resolveUserProfileForChar(userProfileBase, p.char), groups, realtimeConfig });
         setSchedulesVersion(v => v + 1);
@@ -315,43 +339,112 @@ const CalendarApp: React.FC = () => {
     // ── 共用：某天的時間軸（角色或身份卡的 DailySchedule）──
     const slotPeople = (slot: ScheduleSlot) => (slot.participants || []).map(viewOf);
     const todoTitle = (id: string | undefined) => (id ? events.find(e => e.id === id)?.title : undefined);
+    // 突發事件（plans/schedule-incidents.md）：插在時間軸上；還沒發生的先收著（點了才偷看），保留驚喜
+    const [peekIncident, setPeekIncident] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    const [openIncidentScene, setOpenIncidentScene] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    // 從突發事件跳過來：捲到那件事；行事曆本來就開著時，由 CALENDAR_LAUNCH_EVENT 叫它重讀字條
+    const [scrollIncident, setScrollIncident] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    useEffect(() => {
+        const onLaunch = () => {
+            const l = calendarLaunch.consume();
+            if (!l) return;
+            setTab(l.tab);
+            if (l.charId && visibleChars.some(c => c.id === l.charId)) setWho(charParticipant(l.charId));
+            if (l.dateKey) setDayKey(l.dateKey);
+            if (l.incidentId) { setPeekIncident(l.incidentId); setOpenIncidentScene(l.incidentId); setScrollIncident(l.incidentId); }
+        };
+        window.addEventListener(CALENDAR_LAUNCH_EVENT, onLaunch);
+        return () => window.removeEventListener(CALENDAR_LAUNCH_EVENT, onLaunch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleChars]);
+    useEffect(() => {
+        if (!scrollIncident) return;
+        let tries = 0;
+        const timer = window.setInterval(() => {
+            const el = document.querySelector(`[data-incident="${CSS.escape(scrollIncident)}"]`);
+            if (el || ++tries > 20) {
+                window.clearInterval(timer);
+                el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                setScrollIncident(null);
+            }
+        }, 150);
+        return () => window.clearInterval(timer);
+    }, [scrollIncident]);
+    const renderIncident = (inc: ScheduleIncident, tz: string | undefined) => {
+        const happened = nowMs >= wallToMs(dayKey, inc.time, tz);
+        const time = dualTime(dayKey, inc.time, tz, yourTz);
+        const hidden = !happened && peekIncident !== inc.id;
+        return (
+            <div key={inc.id} className="relative" data-incident={inc.id}>
+                <div className="absolute -left-16 top-2"><TimeCell time={time} dim={false} /></div>
+                <div className="absolute -left-[1.05rem] top-3 grid h-3 w-3 place-items-center rounded-full bg-amber-400 text-white"><Lightning size={8} weight="fill" /></div>
+                {hidden ? (
+                    <button onClick={() => setPeekIncident(inc.id)} className="w-full rounded-[1.5rem] border border-dashed border-amber-200 bg-amber-50/60 px-4 py-3 text-left text-[12px] text-amber-600">
+                        ⚡ 這個時候會有一件意外（還沒發生）<span className="ml-1 text-amber-400 underline">偷看</span>
+                    </button>
+                ) : (
+                    <div className={`rounded-[1.5rem] border p-4 shadow-sm ${inc.level === 'major' ? 'bg-rose-50/90 border-rose-100' : 'bg-amber-50/90 border-amber-100'}`}>
+                        <div className="flex items-start justify-between gap-2">
+                            <div className="text-[15px] font-black text-slate-800 leading-snug">{inc.emoji || '⚡'} {inc.title}</div>
+                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${inc.level === 'major' ? 'bg-rose-500 text-white' : 'bg-amber-400 text-white'}`}>{inc.level === 'major' ? '突發 · 大事' : '突發'}</span>
+                        </div>
+                        <div className="mt-1 text-[13px] leading-relaxed text-slate-600">{inc.narration}</div>
+                        {inc.scene && (
+                            <>
+                                <button onClick={() => setOpenIncidentScene(openIncidentScene === inc.id ? null : inc.id)} aria-expanded={openIncidentScene === inc.id}
+                                    className="mt-1.5 text-[12px] font-bold text-amber-600">{openIncidentScene === inc.id ? '收起小劇場' : '看小劇場'}</button>
+                                {openIncidentScene === inc.id && <div className="mt-1.5 whitespace-pre-wrap border-t border-amber-100 pt-2 text-[12.5px] leading-relaxed text-slate-600">{inc.scene}</div>}
+                            </>
+                        )}
+                        {!happened && <div className="mt-1.5 text-[11px] text-amber-500">還沒發生，TA 現在還不知道</div>}
+                    </div>
+                )}
+            </div>
+        );
+    };
+    const renderRange = (r: ReturnType<typeof slotRanges>[number], tz: string | undefined) => {
+        const state = rangeState(dayKey, r, tz, nowMs);
+        const time = dualTime(dayKey, r.start, tz, yourTz);
+        const endTime = r.end ? dualTime(dayKey, r.end, tz, yourTz) : undefined;
+        const people = slotPeople(r.slot);
+        const todo = todoTitle(r.slot.todoId);
+        return (
+            <div key={r.index} className="relative">
+                <div className="absolute -left-16 top-2"><TimeCell time={time} dim={state === 'past'} /></div>
+                <div className={`absolute -left-[1.05rem] top-3 h-3 w-3 rounded-full border-2 ${state === 'now' ? 'bg-pink-500 border-pink-500' : 'bg-white border-pink-300'}`} />
+                <div className={`rounded-[1.5rem] bg-white/85 border border-white p-4 shadow-sm ${state === 'past' ? 'opacity-60' : ''}`}>
+                    <div className="flex items-start justify-between gap-2">
+                        <div className="text-[15px] font-black text-slate-800 leading-snug">{r.slot.emoji} {r.slot.activity}</div>
+                        {stateBadge(state)}
+                    </div>
+                    {r.slot.location && <div className="text-[12px] text-slate-500 mt-0.5">{r.slot.location}</div>}
+                    <div className="text-[12px] text-sky-500 font-bold mt-1 tabular-nums">
+                        {r.start}{r.end ? ` - ${r.end}` : ' 起'}
+                        {time.yours && <span className="text-slate-400 font-normal"> · 你 {time.yours}{endTime?.yours ? ` - ${endTime.yours}` : ''}</span>}
+                    </div>
+                    {(r.slot.with || todo) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                            {r.slot.with && <span className="flex items-center gap-1">{people.map(p => <Avatar key={`${p.participant.kind}_${p.participant.id}`} src={p.avatar} size={16} />)}跟 {r.slot.with} 一起</span>}
+                            {todo && <span className="rounded-full bg-amber-50 px-1.5 text-amber-600">☐ {todo}</span>}
+                        </div>
+                    )}
+                    {r.slot.description && <div className="mt-2 border-t border-slate-100 pt-2 text-right text-[11px] italic text-slate-400">{r.slot.description}</div>}
+                </div>
+            </div>
+        );
+    };
     const renderTimeline = (schedule: DailySchedule, tz: string | undefined, onDelete: () => void) => {
         const ranges = slotRanges(schedule.slots);
+        // 時段和突發事件照時間排一起（同一分鐘時段在前）
+        const items: Array<{ t: string; r?: typeof ranges[number]; inc?: ScheduleIncident }> = [
+            ...ranges.map(r => ({ t: `${r.start}0`, r })),
+            ...(schedule.incidents || []).map(inc => ({ t: `${inc.time}1`, inc })),
+        ].sort((a, b) => a.t.localeCompare(b.t));
         return (
             <div className="relative pl-16">
                 <div className="absolute left-[3.2rem] top-2 bottom-2 w-0.5 bg-pink-200" />
                 <div className="space-y-3">
-                    {ranges.map(r => {
-                        const state = rangeState(dayKey, r, tz, nowMs);
-                        const time = dualTime(dayKey, r.start, tz, yourTz);
-                        const endTime = r.end ? dualTime(dayKey, r.end, tz, yourTz) : undefined;
-                        const people = slotPeople(r.slot);
-                        const todo = todoTitle(r.slot.todoId);
-                        return (
-                            <div key={r.index} className="relative">
-                                <div className="absolute -left-16 top-2"><TimeCell time={time} dim={state === 'past'} /></div>
-                                <div className={`absolute -left-[1.05rem] top-3 h-3 w-3 rounded-full border-2 ${state === 'now' ? 'bg-pink-500 border-pink-500' : 'bg-white border-pink-300'}`} />
-                                <div className={`rounded-[1.5rem] bg-white/85 border border-white p-4 shadow-sm ${state === 'past' ? 'opacity-60' : ''}`}>
-                                    <div className="flex items-start justify-between gap-2">
-                                        <div className="text-[15px] font-black text-slate-800 leading-snug">{r.slot.emoji} {r.slot.activity}</div>
-                                        {stateBadge(state)}
-                                    </div>
-                                    {r.slot.location && <div className="text-[12px] text-slate-500 mt-0.5">{r.slot.location}</div>}
-                                    <div className="text-[12px] text-sky-500 font-bold mt-1 tabular-nums">
-                                        {r.start}{r.end ? ` - ${r.end}` : ' 起'}
-                                        {time.yours && <span className="text-slate-400 font-normal"> · 你 {time.yours}{endTime?.yours ? ` - ${endTime.yours}` : ''}</span>}
-                                    </div>
-                                    {(r.slot.with || todo) && (
-                                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
-                                            {r.slot.with && <span className="flex items-center gap-1">{people.map(p => <Avatar key={`${p.participant.kind}_${p.participant.id}`} src={p.avatar} size={16} />)}跟 {r.slot.with} 一起</span>}
-                                            {todo && <span className="rounded-full bg-amber-50 px-1.5 text-amber-600">☐ {todo}</span>}
-                                        </div>
-                                    )}
-                                    {r.slot.description && <div className="mt-2 border-t border-slate-100 pt-2 text-right text-[11px] italic text-slate-400">{r.slot.description}</div>}
-                                </div>
-                            </div>
-                        );
-                    })}
+                    {items.map(item => item.inc ? renderIncident(item.inc, tz) : item.r ? renderRange(item.r, tz) : null)}
                     <div className="flex items-center justify-between pt-1">
                         <div className="text-[12px] text-slate-400">💤 一日結束</div>
                         <button onClick={onDelete} aria-label="刪掉這天的日程" className="flex items-center gap-1 text-[11px] text-rose-400"><Trash size={14} />刪掉這天</button>
@@ -671,6 +764,10 @@ const CalendarApp: React.FC = () => {
                     auto={autoOf(generating)}
                     onSaveAuto={a => saveAutoFor(generating, a)}
                     onCloudToggle={generating.kind === 'char' ? enabled => toggleCloudFor(generating, enabled) : undefined}
+                    incidentSettings={userProfileBase.scheduleIncidents}
+                    onSaveIncidentSettings={generating.kind === 'char' ? saveIncidentSettings : undefined}
+                    charIncident={generating.kind === 'char' ? characters.find(c => c.id === generating.scheduleId)?.scheduleIncident : undefined}
+                    onSaveCharIncident={generating.kind === 'char' ? c => saveCharIncident(generating, c) : undefined}
                     onClose={() => setGenerating(null)}
                 />
             )}

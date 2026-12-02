@@ -4397,6 +4397,15 @@ const Chat: React.FC = () => {
                     from="private"
                     onClose={() => setCharacterCardOpen(false)}
                     returnHere={() => { setActiveCharacterId(char.id); openApp(AppID.Chat); }}
+                    meters={{
+                        // 跟聊天設定「心聲／好感度」那兩區同一套生成與存法（這條線的人、這條線的好感度）
+                        generate: (kind, entry) => kind === 'text'
+                            ? generateInnerVoiceContent(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
+                                .then(content => content === null ? null : { content })
+                            : generateAffinityValue(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
+                                .then(result => result === null ? null : { value: result.value, statusNote: result.note }),
+                        save: (kind, entries) => updateCharacter(char.id, kind === 'text' ? { innerVoices: entries } : { affinities: entries }),
+                    }}
                 />
             )}
             {switcherOpen && char && (

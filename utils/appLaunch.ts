@@ -22,7 +22,12 @@ const oneShot = <T>() => {
     };
 };
 
-export const calendarLaunch = oneShot<{ tab: 'theirs' }>();
+/**
+ * dateKey／incidentId：突發事件跳出來後「去行事曆」（plans/schedule-incidents.md 第 4 節）——停在那天、打開那件事。
+ * 行事曆已經開著時再要一次，呼叫端另外發 CALENDAR_LAUNCH_EVENT 讓它重讀字條。
+ */
+export const calendarLaunch = oneShot<{ tab: 'theirs'; charId?: string; dateKey?: string; incidentId?: string }>();
+export const CALENDAR_LAUNCH_EVENT = 'soren-calendar-launch';
 export const memoryPalaceLaunch = oneShot<{ charId: string }>();
 /**
  * 購物中心（桌面那個）：從羈絆的「打算送」按「去買」（plans/bond-batch5.md 2.3）——

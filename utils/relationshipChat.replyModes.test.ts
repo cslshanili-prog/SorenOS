@@ -57,6 +57,62 @@ describe('runRealConversation · 以對方身份回 TA（aReplyTo）', () => {
     });
 });
 
+describe('runRealConversation · 角色私聊代說連發後讓對方回（aReplyOnly）、劇情方向', () => {
+    it('代說的幾條已經在對話裡：只跑 A 回一次，B 不出聲', async () => {
+        replyWith(['怎麼突然問這個？\n[[Δ:0]]']);
+        const r = await runRealConversation({
+            a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0,
+            existingDetail: '我: 在嗎\n對方: 你還記得那天嗎\n對方: 我一直想問你',
+            aReplyOnly: true,
+        });
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain('回覆「Sully」剛說的話');
+        expect(prompts[0]).toContain('Sully: 我一直想問你');
+        expect(r.aDetail.split('\n').slice(-1)).toEqual(['我: 怎麼突然問這個？']);
+        expect(r.bDelta).toBe(0);
+    });
+
+    it('還沒有任何對話時 aReplyOnly 當成 A 起頭', async () => {
+        replyWith(['嗨\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, aReplyOnly: true });
+        expect(prompts[0]).toContain('這條消息是**你主動發的**');
+    });
+
+    it('劇情方向兩邊都帶、說明是幕後的；拿掉那段就跟沒給時一字不差', async () => {
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, plotDirection: '不小心說漏嘴' });
+        expect(prompts).toHaveLength(2);
+        for (const p of prompts) {
+            expect(p).toContain('【劇情方向（幕後給的，這一輪往這個方向推）】\n不小心說漏嘴');
+            expect(p).toContain('不知道有人在指揮');
+        }
+        const withDir = [...prompts];
+        prompts = [];
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0 });
+        expect(prompts[0]).not.toContain('劇情方向');
+        const strip = (p: string) => p.replace(/\n\n【劇情方向[\s\S]*?「導演」。/, '');
+        expect(strip(withDir[0])).toBe(prompts[0]);
+        expect(strip(withDir[1])).toBe(prompts[1]);
+    });
+});
+
+describe('runRealConversation · 動作描寫（角色私聊這一對的設定）', () => {
+    it('開了兩邊都教括號神態；沒開時提示詞跟以前一字不差', async () => {
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, onlineActions: true });
+        const on = [...prompts];
+        for (const p of on) expect(p).toContain('可以偶爾帶一點你此刻的神態或小動作：**單獨寫一行，整行用全形括號包起來**');
+        prompts = [];
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0 });
+        expect(prompts[0]).not.toContain('全形括號');
+        const strip = (p: string) => p.replace(/\n可以偶爾帶一點你此刻的神態[^\n]*/, '');
+        expect(strip(on[0])).toBe(prompts[0]);
+        expect(strip(on[1])).toBe(prompts[1]);
+    });
+});
+
 describe('runNpcConversation', () => {
     it('預設一次一輪，並且跟真角色一樣讀記憶宮殿（query＝NPC 名字）和最近私聊', async () => {
         replyWith(['我: 你那邊下雨了嗎\n對方: 剛停']);

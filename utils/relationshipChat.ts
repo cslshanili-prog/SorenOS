@@ -1,3 +1,4 @@
+import { PAIR_ONLINE_ACTIONS_NOTE } from './pairSettings';
 import { matchPerson } from './personMatch';
 import { stripLeakedReasoning } from './reasoningLeak';
 import { extractSideMessages, type SideMessages } from './sideMessage';
@@ -409,7 +410,28 @@ interface RunRealConversationParams {
      * 然後只跑 A 回這一句（1 次 LLM），B 那一步不跑。
      */
     aReplyTo?: string;
+    /**
+     * 只讓 A 回已經發生的對話（角色私聊：你代 B 連發了好幾條、已經存進線上，現在讓 A 回）。
+     * 跟 aReplyTo 一樣只跑 A 一次；沒有任何對話時當成 A 起頭。
+     */
+    aReplyOnly?: boolean;
+    /** 幕後的劇情方向（角色私聊旁觀時你給的，只管這一輪）；兩邊都看得到、但不知道有人在指揮 */
+    plotDirection?: string;
+    /** 動作描寫（角色私聊這一對的設定）：兩邊都可以用括號帶一點神態；沒開時提示詞一字不差 */
+    onlineActions?: boolean;
 }
+
+/** 角色私聊的劇情方向那段（跟群聊旁觀的 buildPlotDirectionNote 同一個口徑）；沒給是空字串 */
+export const pairPlotDirectionNote = (direction: string | undefined, otherName: string): string => {
+    const text = direction?.trim();
+    if (!text) return '';
+    return `
+
+【劇情方向（幕後給的，這一輪往這個方向推）】
+${text}
+- 讓對話自然地往這裡走，可以只是開個頭、埋個伏筆，不必一次走完。
+- 這是幕後的方向，你和「${otherName}」都不知道有人在指揮：不要照抄這段話，也不要提到「劇情」「方向」「導演」。`;
+};
 
 /**
  * 雙 LLM 私下對話：A 用 A 自己的人設/記憶/上下文發消息，B 用 B 自己的人設/記憶/上下文回。
@@ -425,7 +447,6 @@ export async function runRealConversation(
     const noteForB = distinct ? `\n${crossPersonaNote(userB.name, a.name, user.name)}` : '';
     // 默認 1 個往返 = A 發一次 + B 回一次 = 正好 2 次 LLM 調用（好感變化折進各自回覆，不再額外調用）
     const replyTo = p.aReplyTo?.trim() || '';
-    const rounds = replyTo ? 1 : Math.max(1, Math.min(8, p.rounds ?? 1));
 
     const ctxA = await buildSpeakerContext(a, user, b.name, b.id);
     const ctxB = await buildSpeakerContext(b, userB, a.name, a.id);
@@ -445,6 +466,9 @@ export async function runRealConversation(
 
     // 用戶冒充 B 剛說的那句：先記成 B 的話，A 接著回
     if (replyTo) turns.push({ speaker: 'B', text: replyTo });
+    // 只讓 A 回：你冒充 B 說的已經在對話裡了（沒有對話就照常由 A 起頭）
+    const replyMode = !!replyTo || (!!p.aReplyOnly && turns.length > 0);
+    const rounds = replyMode ? 1 : Math.max(1, Math.min(8, p.rounds ?? 1));
 
     const labeled = () =>
         turns.length
@@ -512,9 +536,9 @@ ${p.aSummary ? '最近的對話' : '已經發生的對話'}（"${a.name}:" 是�
 """
 ${labeled() || '（還沒開始，由你起頭）'}
 """
-
+${pairPlotDirectionNote(p.plotDirection, b.name)}
 要求：
-${replyTo ? `- 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。「${b.name}」剛發來最後那段話，你要**回覆 TA**：基於你自己的處境與態度去回應，別一味迎合、也別無故敵對，回應裡可以帶上你自己的目的（反問、打聽、提條件、迴避…）。
+${replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。「${b.name}」剛發來最後那段話，你要**回覆 TA**：基於你自己的處境與態度去回應，別一味迎合、也別無故敵對，回應裡可以帶上你自己的目的（反問、打聽、提條件、迴避…）。
 - 行為要前後一致、合乎動機，別莫名其妙地自我矛盾或忽冷忽熱。
 ` : `- 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。這條消息是**你主動發的**，一定**事出有因**。先想清楚這次的動機——可以是其中一種或幾種，也可以是別的：
   · 好奇「怎麼會有 ${b.name} 這麼個聯繫人」、想弄明白你倆是什麼關係；
@@ -528,8 +552,8 @@ ${replyTo ? `- 你是一個**完整、獨立的人格**，有自己的生活、�
 - 依據你們的真實關係（見上方備註）和好感度自然地聊；**不要憑空製造敵意、陰陽怪氣、攻擊或狗血衝突**——除非你的人設、備註或明顯的負好感確實如此。好感為正或中性時就正常、友好地交流。
 - 緊扣已有對話的話題往下接，別跳戲、別把對方當成別人。
 
-任務：以「${a.name}」的身份，${replyTo ? `回覆「${b.name}」剛說的話` : `發給「${b.name}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。
+任務：以「${a.name}」的身份，${replyMode ? `回覆「${b.name}」剛說的話` : `發給「${b.name}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
+只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
 然後另起一行，用 [[Δ:+N]] 標註說完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
 如果這次交流讓你對「${b.name}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNoteA || ''}`;
         let aRaw = '';
@@ -543,7 +567,7 @@ ${replyTo ? `- 你是一個**完整、獨立的人格**，有自己的生活、�
         if (aParsed.learned) aLearnedNew = appendLearned(aLearnedNew, aParsed.learned);
         if (aParsed.text) turns.push({ speaker: 'A', text: aParsed.text });
         // 用戶冒充 B 的那一輪：B 已經「說過」了，只要 A 回這一句
-        if (replyTo) break;
+        if (replyMode) break;
 
         // ---- B 回 ----
         const bPrompt = `${ctxB}
@@ -575,7 +599,7 @@ ${p.bSummary ? '最近的對話' : '對話記錄'}（"${b.name}:" 是你，"${a.
 """
 ${labeled()}
 """
-
+${pairPlotDirectionNote(p.plotDirection, a.name)}
 要求：
 - 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。基於你自己的處境與態度去回應對方，**別一味迎合、也別無故敵對**——你怎麼接這話，取決於你的人設、你們的關係和此刻的動機。回應裡也可以帶上你自己的目的（反問、打聽、提條件、迴避…）。
 - 行為要前後一致、合乎動機，別莫名其妙地自我矛盾或忽冷忽熱。
@@ -584,7 +608,7 @@ ${labeled()}
 - 緊扣對方剛說的話回應，別跳戲、別認錯人。
 
 任務：以「${b.name}」的身份回覆「${a.name}」（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出回覆正文，不要前綴，不要解釋、不要旁白。
+只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
 然後另起一行，用 [[Δ:+N]] 標註回完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
 如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}`;
         let bRaw = '';

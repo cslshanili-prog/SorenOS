@@ -9,7 +9,9 @@ import {
     applyRealConversationToPhoneState, flipTranscript, normName, parseTranscript, runRealConversation,
     serializeTurns, summarizeConversation, topicText, type MiniApiConfig, type RealConversationResult,
 } from './relationshipChat';
-import { newPairMessages, pairLineId, pairSpeakerOf, pairTranscript } from './pairLine';
+import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript } from './pairLine';
+import { syncPairPhones } from './pairLineEdit';
+import { pairSettingsFor } from './pairSettings';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
@@ -60,6 +62,10 @@ export async function runPairRound(args: {
     /** 私下找人那段（只在你按「讓他們聊一輪」時給；被私訊後回的那句不給＝不連鎖） */
     sideNoteA?: string;
     sideNoteB?: string;
+    /** 只讓 A 回線上已經有的對話（你代 B 連發了幾條之後按「讓 A 回」）；B 不說話 */
+    aReplyOnly?: boolean;
+    /** 幕後劇情方向（只管這一輪） */
+    plotDirection?: string;
     now?: number;
 }): Promise<PairRoundResult> {
     const { a, b } = args;
@@ -78,8 +84,12 @@ export async function runPairRound(args: {
         bLearned: aToB?.learned, aLearned: bToA?.learned,
         aSummary: topicText(aToB?.topicBox), bSummary: topicText(bToA?.topicBox),
         aReplyTo: args.asB,
+        aReplyOnly: args.aReplyOnly,
+        plotDirection: args.plotDirection,
+        // 動作描寫照這一對自己的設定（角色私聊頁、查手機、群聊裡私訊過去回的那句都一樣）
+        onlineActions: !!pairSettingsFor(a, b).onlineActions,
         sideNoteA: args.sideNoteA,
-        sideNoteB: args.sideNoteB,
+        sideNoteB: args.aReplyOnly ? undefined : args.sideNoteB,
     });
     const now = args.now ?? Date.now();
     const fresh = newPairMessages({ pairId, aId: a.id, bId: b.id, aDetail: result.aDetail, existingLines: recent.length, now });
@@ -98,6 +108,21 @@ export async function runPairRound(args: {
         result, aFull, bFull: flipTranscript(aFull), added: fresh.length,
         aReplied: parseTranscript(result.aDetail).slice(-1)[0]?.isMe === true,
     };
+}
+
+/**
+ * 你代某個角色說一句（2026-12-02，Liora：想一次發好幾條再讓對方回）：只存進線、不叫 AI，
+ * 標成你代說的；兩邊查手機的抄本照線重寫。之後按「讓 TA 回」才跑 runPairRound 的 aReplyOnly。
+ */
+export async function addImpersonatedPairMessage(args: {
+    a: CharacterProfile; b: CharacterProfile; speakerId: string; text: string; updateCharacter: Updater; now?: number;
+}): Promise<void> {
+    const { a, b } = args;
+    const text = args.text.trim();
+    if (!text) return;
+    const pairId = pairLineId(a.id, b.id);
+    await DB.saveMessage(pairMessage(pairId, args.speakerId, text, args.now ?? Date.now(), { impersonated: true }) as any);
+    await syncPairPhones({ a, b, msgs: await loadPairMessages(a.id, b.id), updateCharacter: args.updateCharacter });
 }
 
 /** 角色私聊頁用：好感、瞭解、紀錄寫回兩邊手機（不落卡片到你的私聊、不播報加刪友）。 */

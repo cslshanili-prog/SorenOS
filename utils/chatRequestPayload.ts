@@ -397,6 +397,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     // 語音消息開著時，順便翻的規矩要講清楚語音條怎麼包（不然模型把語音寫在 <翻譯> 外面，那則就沒有譯文）
     const languagePrompt = buildChatLanguagePrompt(language, {
         sarEnvelopeActive,
+        actions: !!char.onlineActions,
         voice: char.chatVoiceEnabled ? (char.chatVoiceLang ? 'subtitled' : 'plain') : undefined,
     });
     if (languagePrompt) addMode(languagePrompt);

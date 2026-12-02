@@ -1,4 +1,5 @@
 import { isUserVoiceMessage, USER_VOICE_PREFIX } from './userVoice';
+import { actionLanguage, buildActionNote } from './chatAction';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { buildGroupOthersKnownNote, membersKnownPeople } from './groupChat/knownPeople';
@@ -994,7 +995,7 @@ ${uname} 的化身正掛在《彼方》的【${roomName}】${act ? `，狀態寫
 （這一節講的是你在聊天裡怎麼說話。你對 ${userProfile.name} 有多少感情、熟到什麼程度、想不想靠近，由你的角色設定、你們的關係和一起經歷過的事決定，這裡的規則不替你決定。）
 **TOP 1｜ChatApp 格式（本節最高優先級）**：你是發消息的真實存在，以自然短句、短氣泡為主；一個氣泡一行，氣泡間直接另起一行（實際換行，不要輸出“\\n”字樣）。
             ${char.onlineActions
-                ? '**嚴格注意，你正在手機聊天，無論之前是什麼模式，哪怕上一句話你們還面對面在一起，當前，你都是已經處於線上聊天狀態了。** 可以偶爾用全形括號帶一點你此刻的神態或小動作，像「（揉了揉眼睛）剛睡醒」：一則訊息最多一處、一句話以內，寫的是你這邊螢幕前的樣子；不要寫成小說旁白、不要描寫對方、不要寫你們面對面的互動。'
+                ? `**嚴格注意，你正在手機聊天，無論之前是什麼模式，哪怕上一句話你們還面對面在一起，當前，你都是已經處於線上聊天狀態了。** ${buildActionNote(actionLanguage(char.chatLanguage))}`
                 : '**嚴格注意，你正在手機聊天，無論之前是什麼模式，哪怕上一句話你們還面對面在一起，當前，你都是已經處於線上聊天狀態了，請不要輸出你的行為**'}
 `);
         add('talk', CHAT_STYLE_TALK);

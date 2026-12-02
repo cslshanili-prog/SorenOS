@@ -46,7 +46,7 @@ async function callCustomMeterApi(apiConfig: ApiConfig, char: CharacterProfile, 
         model: apiConfig.model,
         messages: [{ role: 'user', content: prompt }],
         temperature: 0.85,
-        max_tokens: 800,
+        max_tokens: 1200,
       }),
       __sullyMeta: { appName: '日程/情緒', charId: char.id, charName: char.name, purpose },
     } as RequestInit);
@@ -78,7 +78,7 @@ export async function generateInnerVoiceContent(
   const prompt = `${contextBlock}
 ## Task: 生成一段心聲——「${entry.title}」
 
-以${char.name}第一人稱寫一段內心獨白短文（3-6 句話，不要分點、不要加標題、不要用引號包起來），主題和角度按下面這條用戶給的提示詞來：
+以${char.name}第一人稱寫一段內心獨白短文（不要加標題、不要用引號包起來；篇幅和寫法照提示詞，提示詞沒說就寫 3-6 句話、不要分點），主題和角度按下面這條用戶給的提示詞來：
 
 ${entry.prompt}
 ${previous ? `\n${previous}\n` : ''}

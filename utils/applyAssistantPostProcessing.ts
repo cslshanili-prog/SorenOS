@@ -70,6 +70,7 @@ import { getReadNoReplyDecision } from './readNoReplyRuntime';
 import { isBlobRef } from './blobRef';
 import { consumeSARChatSurfaceChunk, type SARModuleSurfaceMeta } from './vrWorld/sarModuleRuntime';
 import { stripLeakedSourceTags } from './sanitize';
+import { splitActionChunks } from './chatAction';
 import { includesAnyScript } from './scriptKey';
 
 import { relationshipChangeBlocked } from './bond/guard';
@@ -1115,7 +1116,7 @@ export async function applyAssistantPostProcessing(
                     }
                     const cleaned = ChatParser.sanitize(part.content);
                     if (!cleaned || !ChatParser.hasDisplayContent(cleaned)) continue;
-                    const chunks = ChatParser.chunkText(cleaned);
+                    const chunks = splitActionChunks(ChatParser.chunkText(cleaned));
                     for (const chunk of chunks) {
                         if (!chunk) continue;
                         const replyData = globalMsgIndex === 0 ? aiReplyTarget : undefined;
@@ -1175,7 +1176,7 @@ export async function applyAssistantPostProcessing(
                     const rawBlocks = part.content.split(/^\s*---\s*$/m).filter(b => b.trim());
                     const allChunks: string[] = [];
                     for (const block of rawBlocks) {
-                        allChunks.push(...ChatParser.chunkText(block.trim()));
+                        allChunks.push(...splitActionChunks(ChatParser.chunkText(block.trim())));
                     }
                     if (allChunks.length === 0 && part.content.trim()) allChunks.push(part.content.trim());
 

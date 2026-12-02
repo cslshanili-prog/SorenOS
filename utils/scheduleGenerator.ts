@@ -1,6 +1,6 @@
 
 import { charAliases } from './charIdentity';
-import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, Message, Emoji, CalendarEvent, Participant, Trip } from '../types';
+import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, Message, Emoji, CalendarEvent, Participant, Trip, ScheduleIncident, ScheduleIncidentSettings } from '../types';
 import { ContextBuilder, type CoreContextSections } from './context';
 import { DB } from './db';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
@@ -19,12 +19,18 @@ import { loadCalendarEvents, newEvent } from './calendarEvents';
 import { ownBirthdayEvents } from './calendarBirthdays';
 import { charSchedulePerson, type SchedulePerson } from './schedulePerson';
 import {
-    buildAgreementsBlock, buildOutlineBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, buildWeekOutlinePrompt, openTodosOf,
-    parseWeekOutline, resolveDoneTodos, toScheduleSlot, weekdayOf, type NamedParticipant,
+    buildAgreementsBlock, buildOutlineBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, chunkDays, openTodosOf,
+    parseMultiDayResult, parseScheduleDay, resolveDoneTodos, resolveSlotPeople, summarizeScheduleDay, weekdayOf, type NamedParticipant, type ParsedScheduleDay,
 } from './scheduleGenParts';
+import { markPastIncidentsSeen } from './incidentAlert';
+import { buildIncidentDayBlock, buildIncidentWeekBlock, resolveIncidentPlan } from './scheduleIncident';
+import { TODO_CHANGED_EVENT } from './todoTag';
 import { REAL_IDENTITY_PERSONA_ID, personaAliasesForKey, personaNameForKey } from './userPersona';
 import { personaExtraSetting } from './personaSetting';
-import { buildCharSchedulePrompt, buildPersonaSchedulePrompt, SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE, SCHEDULE_LLM_TIMEOUT_MS } from './schedulePromptCore';
+import {
+    buildCharMultiDaySchedulePrompt, buildCharSchedulePrompt, buildPersonaMultiDaySchedulePrompt, buildPersonaSchedulePrompt,
+    SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE, SCHEDULE_LLM_TIMEOUT_MS, SCHEDULE_WEEK_MAX_TOKENS,
+} from './schedulePromptCore';
 
 /** 身份卡的「這個人」幾行（名字、簡介、補充設定） */
 const personaLines = (person: SchedulePerson): string => {
@@ -108,6 +114,8 @@ export interface GenerateScheduleOptions {
     trips?: Trip[];
     /** API 記錄上的用途 */
     purpose?: string;
+    /** 突發事件的全局設定；沒給就讀 userProfile／DB */
+    incidentSettings?: ScheduleIncidentSettings;
 }
 
 /** 這個人那邊的今天 */
@@ -210,6 +218,8 @@ export interface SchedulePromptBuild {
     extra: string;
     /** 角色才有 */
     charContext?: CharScheduleContext;
+    /** 這次有沒有帶突發事件那段 */
+    withIncidents: boolean;
 }
 
 /** 組某個人某一天的日程提示詞（生成和角色頁的統計共用同一條路） */
@@ -226,25 +236,142 @@ export async function buildSchedulePrompt(
     const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
     const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
     const todos = openTodosOf(events, person.participant);
+    // 突發事件（plans/schedule-incidents.md）：只有角色；沒開時提示詞一字不差
+    const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
+    const withIncidents = !!plan;
     const extra = buildSchedulePromptBlock(person.schedulePrompt)
         + buildTripBlock(tripOn(trips, person.participant, dateKey), dateKey)
         + buildAgreementsBlock(events, person.participant, dateKey, nameOf)
         + buildTodosBlock(events, person.participant, dateKey)
-        + buildOutlineBlock(opts.outline);
+        + buildOutlineBlock(opts.outline)
+        + buildIncidentDayBlock(plan);
     const dayOfWeek = weekdayOf(dateKey);
 
     if (person.kind === 'char' && person.char) {
         const charContext = await buildCharContext(person.char, userProfile, { inspect: build.inspect });
         const prompt = buildCharSchedulePrompt({ style: person.style, baseContext: charContext.baseContext, charName: person.char.name, userName: userProfile.name, today: dateKey, dayOfWeek, chatHistoryBlock: charContext.chatHistoryBlock, extra });
-        return { prompt, dateKey, people, todos, extra, charContext };
+        return { prompt, dateKey, people, todos, extra, charContext, withIncidents };
     }
     const prompt = buildPersonaSchedulePrompt({ name: person.name, lines: personaLines(person), today: dateKey, dayOfWeek, extra });
-    return { prompt, dateKey, people, todos, extra };
+    return { prompt, dateKey, people, todos, extra, withIncidents };
+}
+
+/** 突發事件的全局設定：先看傳進來的、再看 userProfile 上的，都沒有就讀 DB（身份卡套用後的 profile 也帶著，保險起見） */
+const loadIncidentSettings = async (userProfile: UserProfile, given?: ScheduleIncidentSettings): Promise<ScheduleIncidentSettings | undefined> => {
+    if (given) return given;
+    if (userProfile.scheduleIncidents) return userProfile.scheduleIncidents;
+    return (await DB.getUserProfile().catch(() => null))?.scheduleIncidents;
+};
+
+/** 這個人這次要不要排突發事件（只有角色） */
+const incidentPlanFor = async (person: SchedulePerson, userProfile: UserProfile, given?: ScheduleIncidentSettings) =>
+    person.kind === 'char' ? resolveIncidentPlan(await loadIncidentSettings(userProfile, given), person.char?.scheduleIncident) : null;
+
+/** 預覽頁上的一天（plans/schedule-incidents.md）：還沒存，你看過、改過按「套用」才寫進去 */
+export interface ScheduleDayDraft {
+    date: string;
+    slots: ScheduleSlot[];
+    flowNarrative?: Record<string, string>;
+    incidents?: ScheduleIncident[];
+    /** 這天沒排出來（預覽頁可以「重寫這天」） */
+    failed?: boolean;
+}
+
+export interface ScheduleDraft {
+    days: ScheduleDayDraft[];
+    /** AI 這週想做的事：套用時落成待辦（AI 加的，截止最後一天） */
+    newTodos: string[];
+    /** 模型說做完的待辦：套用時勾掉（標 AI 勾的） */
+    doneTodos: CalendarEvent[];
+    /** 已經有、這次沒動的日子 */
+    keptDays: string[];
+    /** 這次一共叫了幾次 API */
+    calls: number;
+}
+
+/** 某一天的草稿（單日提示詞）；不落庫 */
+export async function generateScheduleDayDraft(
+    person: SchedulePerson,
+    userProfile: UserProfile,
+    apiConfig: ApiConfig,
+    opts: GenerateScheduleOptions & { dateKey: string },
+): Promise<{ day: ScheduleDayDraft; doneTodos: CalendarEvent[] }> {
+    const { prompt, people, todos, withIncidents } = await buildSchedulePrompt(person, userProfile, opts);
+    try {
+        const parsed = await callJson(apiConfig, prompt, { charId: person.scheduleId, charName: person.name, purpose: opts.purpose || (opts.outline ? '生成一週日程' : '生成當日日程') }, SCHEDULE_LLM_MAX_TOKENS);
+        const day = parsed ? parseScheduleDay(parsed, opts.dateKey, people, person.participant, todos, withIncidents) : null;
+        if (!day) return { day: { date: opts.dateKey, slots: [], failed: true }, doneTodos: [] };
+        return { day: { date: opts.dateKey, ...day }, doneTodos: resolveDoneTodos(parsed?.doneTodos, todos) };
+    } catch (e) {
+        console.error('[Schedule] Generation failed:', e);
+        return { day: { date: opts.dateKey, slots: [], failed: true }, doneTodos: [] };
+    }
 }
 
 /**
- * 生成某個人某一天的日程（角色或身份卡）。角色要開了日程功能；身份卡不用。
- * 多帶：行程提示詞、這天的約定、沒做完的待辦、一週大綱那句；落庫時名字對回 id、待辦對回 todoId、doneTodos 自動勾掉。
+ * 把草稿寫進去：每天的日程（看板圖沿用）、做完的待辦勾掉、這週想做的事落成待辦。
+ * 回存好的日程（沒排出來的那幾天不算）。
+ */
+/**
+ * opts.seenAt：預覽頁套用時帶「現在」——時間已經過了的突發事件你在預覽頁看過了，記成呈現過，
+ * 不然一套用就跳「你不在的時候」（plans/schedule-incidents.md 第 4 節）。自動生成不帶，錯過的照樣補一張彙整。
+ */
+export async function applyScheduleDraft(person: SchedulePerson, draft: ScheduleDraft, opts: { seenAt?: number } = {}): Promise<DailySchedule[]> {
+    let coverImage: string | undefined;
+    if (person.kind === 'char') {
+        try { coverImage = (await DB.getScheduleCoverImage(person.scheduleId)) || undefined; } catch { /* 沒有就沒有 */ }
+    }
+    const out: DailySchedule[] = [];
+    const now = Date.now();
+    // 預覽頁改過「跟誰」的時段：participants 被清掉了，照名字重新對回 id
+    const needPeople = draft.days.some(d => d.slots.some(sl => sl.with?.trim() && !sl.participants));
+    const people = needPeople ? await loadNamedParticipants().catch(() => [] as NamedParticipant[]) : [];
+    const fixPeople = (sl: ScheduleSlot): ScheduleSlot => {
+        if (!sl.with?.trim()) { const { participants: _p, with: _w, ...rest } = sl; return rest; }
+        if (sl.participants) return sl;
+        return { ...sl, ...resolveSlotPeople(sl.with, people, person.participant) };
+    };
+    for (const day of draft.days) {
+        if (day.failed || !day.slots.length) continue;
+        const slots = day.slots.filter(sl => sl.activity.trim()).map(fixPeople).sort((a, b) => a.startTime.localeCompare(b.startTime));
+        if (!slots.length) continue;
+        const sortedIncidents = day.incidents?.length ? [...day.incidents].sort((a, b) => a.time.localeCompare(b.time)) : undefined;
+        const incidents = opts.seenAt ? markPastIncidentsSeen(sortedIncidents, day.date, person.timezone, opts.seenAt) : sortedIncidents;
+        const schedule: DailySchedule = {
+            id: `${person.scheduleId}_${day.date}`,
+            charId: person.scheduleId,
+            date: day.date,
+            slots,
+            generatedAt: now,
+            coverImage,
+            ...(day.flowNarrative && Object.keys(day.flowNarrative).length ? { flowNarrative: day.flowNarrative } : {}),
+            ...(incidents ? { incidents } : {}),
+        };
+        await DB.saveDailySchedule(schedule);
+        out.push(schedule);
+    }
+    // 模型說做完的待辦：勾掉，記 AI 勾的（你隨時能取消）
+    for (const t of draft.doneTodos) {
+        await DB.saveCalendarEvent({ ...t, done: true, doneBy: 'ai', completedAt: now, updatedAt: now }).catch(() => {});
+    }
+    // 這週想做的事 → 待辦（AI 加的，截止排的最後一天）
+    if (draft.newTodos.length) {
+        const lastDay = [...draft.days.map(d => d.date), ...draft.keptDays].sort().at(-1) || personTodayKey(person);
+        const existing = openTodosOf(await loadCalendarEvents().catch(() => [] as CalendarEvent[]), person.participant);
+        for (const title of draft.newTodos) {
+            if (existing.some(e => e.title === title)) continue;
+            await DB.saveCalendarEvent(newEvent({ owner: person.participant, kind: 'todo', title, start: lastDay, allDay: true, source: 'ai' })).catch(() => {});
+        }
+    }
+    if (draft.doneTodos.length || draft.newTodos.length) {
+        try { window.dispatchEvent(new CustomEvent(TODO_CHANGED_EVENT, { detail: { owner: person.participant } })); } catch { /* 沒有 window */ }
+    }
+    return out;
+}
+
+/**
+ * 生成某個人某一天的日程並直接存（角色或身份卡）。自動生成、一鍵全部生成走這裡；手動生成先出草稿進預覽頁。
+ * 多帶：行程提示詞、這天的約定、沒做完的待辦、突發事件；落庫時名字對回 id、待辦對回 todoId、doneTodos 自動勾掉。
  */
 export async function generateScheduleFor(
     person: SchedulePerson,
@@ -261,52 +388,10 @@ export async function generateScheduleFor(
             : await DB.getDailySchedule(person.scheduleId, dateKey);
         if (existing) return existing;
     }
-
-    // 角色的看板圖跟著舊日程走
-    let coverImage: string | undefined;
-    if (person.kind === 'char') {
-        try { coverImage = (await DB.getScheduleCoverImage(person.scheduleId)) || undefined; } catch { /* 沒有就沒有 */ }
-    }
-
-    const { prompt, people, todos } = await buildSchedulePrompt(person, userProfile, { ...opts, dateKey });
-
-    try {
-        const parsed = await callJson(apiConfig, prompt, { charId: person.scheduleId, charName: person.name, purpose: opts.purpose || (opts.outline ? '生成一週日程' : '生成當日日程') }, SCHEDULE_LLM_MAX_TOKENS);
-        if (!parsed) return null;
-        const slots = ((parsed.slots || []) as any[]).map(s => toScheduleSlot(s, people, person.participant, todos)).filter((s): s is ScheduleSlot => !!s);
-        if (slots.length === 0) return null;
-        slots.sort((a, b) => a.startTime.localeCompare(b.startTime));
-
-        let flowNarrative: Record<string, string> | undefined;
-        if (parsed.flowNarrative && typeof parsed.flowNarrative === 'object') {
-            flowNarrative = {};
-            for (const key of ['morning', 'afternoon', 'evening']) {
-                if (typeof parsed.flowNarrative[key] === 'string' && parsed.flowNarrative[key].trim()) flowNarrative[key] = parsed.flowNarrative[key].trim();
-            }
-            if (Object.keys(flowNarrative).length === 0) flowNarrative = undefined;
-        }
-
-        const schedule: DailySchedule = {
-            id: `${person.scheduleId}_${dateKey}`,
-            charId: person.scheduleId,
-            date: dateKey,
-            slots,
-            generatedAt: Date.now(),
-            coverImage,
-            flowNarrative,
-        };
-        await DB.saveDailySchedule(schedule);
-
-        // 模型說做完的待辦：勾掉，記 AI 勾的（你隨時能取消）
-        const now = Date.now();
-        for (const t of resolveDoneTodos(parsed.doneTodos, todos)) {
-            await DB.saveCalendarEvent({ ...t, done: true, doneBy: 'ai', completedAt: now, updatedAt: now }).catch(() => {});
-        }
-        return schedule;
-    } catch (e) {
-        console.error('[Schedule] Generation failed:', e);
-        return null;
-    }
+    const { day, doneTodos } = await generateScheduleDayDraft(person, userProfile, apiConfig, { ...opts, dateKey });
+    if (day.failed) return null;
+    const [saved] = await applyScheduleDraft(person, { days: [day], newTodos: [], doneTodos, keptDays: [], calls: 1 });
+    return saved || null;
 }
 
 export interface GenerateWeekOptions {
@@ -317,8 +402,9 @@ export interface GenerateWeekOptions {
     people?: NamedParticipant[];
     events?: CalendarEvent[];
     trips?: Trip[];
-    /** 每做完一天叫一次（index 從 0 起，第 -1 次是大綱） */
-    onProgress?: (done: number, total: number, dateKey: string, ok: boolean) => void;
+    incidentSettings?: ScheduleIncidentSettings;
+    /** 每打完一次請求叫一次：第幾次、這次排的日子、排出來幾天 */
+    onProgress?: (call: number, dates: string[], okCount: number) => void;
 }
 
 const addDaysKey = (key: string, days: number): string => {
@@ -328,70 +414,108 @@ const addDaysKey = (key: string, days: number): string => {
 };
 
 /**
- * 一週：一次請求出 7 天大綱＋「這週想做的事」（落成待辦，source 'ai'），再每天分開補時段。
- * 回做出來的日程（已經有、沒 force 的那幾天不算）。
+ * 一週的草稿：一次請求排完所有要排的日子（＋這週想做的事、突發事件）；沒排出來的那幾天再分批補（一批最多 4 天），
+ * 平常 1 次、最壞 3 次。已經有、沒 force 的那幾天不動，但會濃縮成一行給模型接續。不落庫。
  */
+export async function generateWeekDraft(
+    person: SchedulePerson,
+    userProfile: UserProfile,
+    apiConfig: ApiConfig,
+    opts: GenerateWeekOptions = {},
+): Promise<ScheduleDraft> {
+    const empty: ScheduleDraft = { days: [], newTodos: [], doneTodos: [], keptDays: [], calls: 0 };
+    if (person.kind === 'char' && !isScheduleFeatureOn(person.char)) return empty;
+    const start = opts.startKey || personTodayKey(person);
+    const allDays = Array.from({ length: 7 }, (_, i) => addDaysKey(start, i));
+
+    const kept = new Map<string, DailySchedule>();
+    if (!opts.force) {
+        for (const d of allDays) {
+            const had = await DB.getDailySchedule(person.scheduleId, d).catch(() => null);
+            if (had?.slots?.length) kept.set(d, had);
+        }
+    }
+    const toGen = allDays.filter(d => !kept.has(d));
+    if (!toGen.length) return { ...empty, keptDays: [...kept.keys()] };
+
+    const events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
+    const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
+    const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
+    const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
+    const todos = openTodosOf(events, person.participant);
+    const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
+    const withIncidents = !!plan;
+    const commonExtra = buildSchedulePromptBlock(person.schedulePrompt)
+        + buildTodosBlock(events, person.participant, start, 12)
+        + buildIncidentWeekBlock(plan);
+    const dayOf = (d: string) => ({
+        date: d,
+        dayOfWeek: weekdayOf(d),
+        extra: buildTripBlock(tripOn(trips, person.participant, d), d)
+            + buildAgreementsBlock(events, person.participant, d, nameOf),
+    });
+    const charCtx = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile) : null;
+
+    const got = new Map<string, ParsedScheduleDay>();
+    let newTodos: string[] = [];
+    let doneTodos: CalendarEvent[] = [];
+    let calls = 0;
+
+    const runBatch = async (dates: string[], first: boolean): Promise<void> => {
+        const contextDays = allDays
+            .filter(d => !dates.includes(d))
+            .map(d => {
+                const k = kept.get(d);
+                if (k) return summarizeScheduleDay(d, k.slots, k.incidents);
+                const g = got.get(d);
+                return g ? summarizeScheduleDay(d, g.slots, g.incidents) : '';
+            })
+            .filter(Boolean).join('\n');
+        const promptArgs = { days: dates.map(dayOf), commonExtra, contextDays, askTodos: first, withIncidents };
+        const prompt = charCtx && person.char
+            ? buildCharMultiDaySchedulePrompt({ ...promptArgs, style: person.style, baseContext: charCtx.baseContext, chatHistoryBlock: charCtx.chatHistoryBlock, charName: person.char.name, userName: userProfile.name })
+            : buildPersonaMultiDaySchedulePrompt({ ...promptArgs, name: person.name, lines: personaLines(person) });
+        calls++;
+        let parsed: any = null;
+        try {
+            parsed = await callJson(apiConfig, prompt, { charId: person.scheduleId, charName: person.name, purpose: first ? '生成一週日程' : '補排一週日程' }, first ? SCHEDULE_WEEK_MAX_TOKENS : SCHEDULE_LLM_MAX_TOKENS + 2000);
+        } catch (e) {
+            console.error('[Schedule] week batch failed:', e);
+        }
+        const result = parseMultiDayResult(parsed, dates, people, person.participant, todos, withIncidents);
+        for (const [d, day] of result.days) got.set(d, day);
+        if (first) newTodos = result.todos;
+        for (const t of resolveDoneTodos(result.doneTodos, todos)) if (!doneTodos.includes(t)) doneTodos.push(t);
+        opts.onProgress?.(calls, dates, result.days.size);
+    };
+
+    await runBatch(toGen, true);
+    const missing = toGen.filter(d => !got.has(d));
+    // 沒排出來的（截斷、模型漏了幾天、這家 API 不收那麼大的輸出）分批補，一批最多 4 天
+    for (const batch of chunkDays(missing, 4)) await runBatch(batch, false);
+
+    return {
+        days: toGen.map(d => {
+            const day = got.get(d);
+            return day ? { date: d, ...day } : { date: d, slots: [], failed: true };
+        }),
+        newTodos,
+        doneTodos,
+        keptDays: [...kept.keys()],
+        calls,
+    };
+}
+
+/** 一週直接存（自動生成「每週排一週」走這裡）：草稿＋套用 */
 export async function generateWeekFor(
     person: SchedulePerson,
     userProfile: UserProfile,
     apiConfig: ApiConfig,
     opts: GenerateWeekOptions = {},
 ): Promise<DailySchedule[]> {
-    if (person.kind === 'char' && !isScheduleFeatureOn(person.char)) return [];
-    const start = opts.startKey || personTodayKey(person);
-    const days = Array.from({ length: 7 }, (_, i) => addDaysKey(start, i));
-    let events = [...(opts.events || await loadCalendarEvents().catch(() => [] as CalendarEvent[])), ...ownBirthdayEvents(person)];
-    const trips = opts.trips || await DB.getAllTrips().catch(() => [] as Trip[]);
-    const people = opts.people || await loadNamedParticipants(person.kind === 'persona' ? undefined : userProfile);
-    const nameOf = (p: Participant) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
-
-    // 大綱（哪幾天在旅行也寫上）
-    const agreements = days.map(d => buildTripBlock(tripOn(trips, person.participant, d), d).replace('## 出行中', `## ${d}（週${weekdayOf(d)}）出行中`)
-        + buildAgreementsBlock(events, person.participant, d, nameOf).replace('## 這天已經約好的事（必須排進日程，時間照這裡的；紀念日要有所表示）', `## ${d}（週${weekdayOf(d)}）已經約好的事`)).join('');
-    const todosBlock = buildTodosBlock(events, person.participant, start, 12).replace(/（挑合理的幾條排進某個時段[^）]*）/, '');
-    let extra = '';
-    if (person.kind === 'char' && person.char) {
-        const { baseContext, chatHistoryBlock } = await buildCharContext(person.char, userProfile);
-        extra = `${baseContext}\n${chatHistoryBlock}`;
-    } else {
-        extra = `## 這個人\n${personaLines(person)}\n`;
-    }
-    const outlinePrompt = buildWeekOutlinePrompt(person.name, days, agreements, todosBlock, buildSchedulePromptBlock(person.schedulePrompt), '');
-    let outline: ReturnType<typeof parseWeekOutline> = null;
-    try {
-        const parsed = await callJson(apiConfig, `${extra}\n${outlinePrompt}`, { charId: person.scheduleId, charName: person.name, purpose: '生成一週大綱' }, 3000);
-        outline = parseWeekOutline(parsed, days);
-    } catch (e) {
-        console.error('[Schedule] week outline failed:', e);
-    }
-    opts.onProgress?.(0, days.length + 1, start, !!outline);
-
-    // 這週想做的事 → 待辦（AI 加的，截止這週最後一天）
-    if (outline?.todos.length) {
-        const existing = openTodosOf(events, person.participant);
-        for (const title of outline.todos) {
-            if (existing.some(e => e.title === title)) continue;
-            const todo = newEvent({ owner: person.participant, kind: 'todo', title, start: days[days.length - 1], allDay: true, source: 'ai' });
-            await DB.saveCalendarEvent(todo).catch(() => {});
-            events = [...events, todo];
-        }
-    }
-
-    const out: DailySchedule[] = [];
-    for (let i = 0; i < days.length; i++) {
-        const dateKey = days[i];
-        const had = !opts.force && await DB.getDailySchedule(person.scheduleId, dateKey).catch(() => null);
-        let ok = !!had;
-        if (!had) {
-            const s = await generateScheduleFor(person, userProfile, apiConfig, {
-                dateKey, force: true, people, events, trips, outline: outline?.days.find(d => d.date === dateKey)?.outline, purpose: '生成一週日程',
-            });
-            if (s) out.push(s);
-            ok = !!s;
-        }
-        opts.onProgress?.(i + 1, days.length + 1, dateKey, ok);
-    }
-    return out;
+    const draft = await generateWeekDraft(person, userProfile, apiConfig, opts);
+    if (!draft.days.length) return [];
+    return applyScheduleDraft(person, draft);
 }
 
 /** 舊簽名：角色今天的日程（Chat、家園都從這裡進） */
