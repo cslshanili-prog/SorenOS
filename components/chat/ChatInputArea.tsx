@@ -537,7 +537,7 @@ const ChatInputArea: React.FC<ChatInputAreaProps> = ({
     // 順序固定成三頁：第一頁 8 個常用操作，第二頁 8 個（含主動消息系兩個、HTML/思考展示、
     // 協同/記憶鏈接/收藏、裝扮），其餘擠第三頁。白框/提示音已並進"裝扮"（fine-tune 打開的
     // 同一個 ChatDecorationPanel，只是預選的 tab 不同），這裡不再重複擺一個入口。
-    // 「幫我回覆」開著時跟「記憶歸檔」對調：幫我回覆放第一頁第五格，記憶歸檔挪到第二頁第一格；
+    // 「幫我回覆」開著時跟「記憶歸檔」對調：幫我回覆放第一頁第七格，記憶歸檔挪到第二頁第一格；
     // 沒開就沒有這顆，記憶歸檔留在原位，第一頁不空格。
     const archiveTile = (
         <button key="archive" onClick={() => onPanelAction('archive')} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${acnh ? 'text-[#725d42]' : isDiscordStyle ? 'text-slate-200' : 'text-slate-600'}`}>
@@ -557,6 +557,14 @@ const ChatInputArea: React.FC<ChatInputAreaProps> = ({
         </button>
     );
     const actionTiles = [
+        // 重新生成放第一格（左上角）：以前挨著「日程/情緒」容易誤觸（2026-12-02 用戶反應）
+        <button key="reroll" onClick={onReroll} disabled={!canReroll} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${canReroll ? (isDiscordStyle ? 'text-slate-200' : 'text-slate-600') : 'text-slate-300 opacity-50'}`}>
+            {acnh ? <AcnhActionTile kind="regenerate" /> : (
+            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border ${canReroll ? (isDiscordStyle ? 'bg-slate-800 text-emerald-300 border-emerald-400/20' : 'bg-emerald-50 text-emerald-400 border-emerald-100') : (isDiscordStyle ? 'bg-slate-800 text-slate-600 border-white/10' : 'bg-slate-50 text-slate-300 border-slate-100')}`}>
+                <ArrowsClockwise className="w-6 h-6" weight="bold" />
+            </div>)}
+            <span className="text-xs font-bold">重新生成</span>
+        </button>,
         <button key="transfer" onClick={() => onPanelAction('transfer')} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${acnh ? 'text-[#725d42]' : isDiscordStyle ? 'text-slate-200' : 'text-slate-600'}`}>
             {acnh ? <AcnhActionTile kind="transfer" /> : (
             <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border ${isDiscordStyle ? 'bg-slate-800 text-orange-300 border-orange-400/20' : 'bg-orange-50 text-orange-400 border-orange-100'}`}>
@@ -591,13 +599,6 @@ const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             <span className="text-xs font-bold">購物中心</span>
         </button>,
         ...(replyDraftsEnabled ? [replyDraftsTile] : [archiveTile]),
-        <button key="reroll" onClick={onReroll} disabled={!canReroll} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${canReroll ? (isDiscordStyle ? 'text-slate-200' : 'text-slate-600') : 'text-slate-300 opacity-50'}`}>
-            {acnh ? <AcnhActionTile kind="regenerate" /> : (
-            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border ${canReroll ? (isDiscordStyle ? 'bg-slate-800 text-emerald-300 border-emerald-400/20' : 'bg-emerald-50 text-emerald-400 border-emerald-100') : (isDiscordStyle ? 'bg-slate-800 text-slate-600 border-white/10' : 'bg-slate-50 text-slate-300 border-slate-100')}`}>
-                <ArrowsClockwise className="w-6 h-6" weight="bold" />
-            </div>)}
-            <span className="text-xs font-bold">重新生成</span>
-        </button>,
         <button key="schedule" onClick={() => onPanelAction('schedule')} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${acnh ? 'text-[#725d42]' : isDiscordStyle ? 'text-slate-200' : 'text-slate-600'}`}>
             {acnh ? <AcnhActionTile kind="schedule" /> : (
             <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border ${isDiscordStyle ? 'bg-slate-800 text-cyan-300 border-cyan-400/20' : 'bg-cyan-50 text-cyan-500 border-cyan-100'}`}>
