@@ -22,6 +22,7 @@ import {
     buildAgreementsBlock, buildOutlineBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, chunkDays, openTodosOf,
     parseMultiDayResult, parseScheduleDay, resolveDoneTodos, resolveSlotPeople, summarizeScheduleDay, weekdayOf, type NamedParticipant, type ParsedScheduleDay,
 } from './scheduleGenParts';
+import { markPastIncidentsSeen } from './incidentAlert';
 import { buildIncidentDayBlock, buildIncidentWeekBlock, resolveIncidentPlan } from './scheduleIncident';
 import { TODO_CHANGED_EVENT } from './todoTag';
 import { REAL_IDENTITY_PERSONA_ID, personaAliasesForKey, personaNameForKey } from './userPersona';
@@ -311,7 +312,11 @@ export async function generateScheduleDayDraft(
  * 把草稿寫進去：每天的日程（看板圖沿用）、做完的待辦勾掉、這週想做的事落成待辦。
  * 回存好的日程（沒排出來的那幾天不算）。
  */
-export async function applyScheduleDraft(person: SchedulePerson, draft: ScheduleDraft): Promise<DailySchedule[]> {
+/**
+ * opts.seenAt：預覽頁套用時帶「現在」——時間已經過了的突發事件你在預覽頁看過了，記成呈現過，
+ * 不然一套用就跳「你不在的時候」（plans/schedule-incidents.md 第 4 節）。自動生成不帶，錯過的照樣補一張彙整。
+ */
+export async function applyScheduleDraft(person: SchedulePerson, draft: ScheduleDraft, opts: { seenAt?: number } = {}): Promise<DailySchedule[]> {
     let coverImage: string | undefined;
     if (person.kind === 'char') {
         try { coverImage = (await DB.getScheduleCoverImage(person.scheduleId)) || undefined; } catch { /* 沒有就沒有 */ }
@@ -330,7 +335,8 @@ export async function applyScheduleDraft(person: SchedulePerson, draft: Schedule
         if (day.failed || !day.slots.length) continue;
         const slots = day.slots.filter(sl => sl.activity.trim()).map(fixPeople).sort((a, b) => a.startTime.localeCompare(b.startTime));
         if (!slots.length) continue;
-        const incidents = day.incidents?.length ? [...day.incidents].sort((a, b) => a.time.localeCompare(b.time)) : undefined;
+        const sortedIncidents = day.incidents?.length ? [...day.incidents].sort((a, b) => a.time.localeCompare(b.time)) : undefined;
+        const incidents = opts.seenAt ? markPastIncidentsSeen(sortedIncidents, day.date, person.timezone, opts.seenAt) : sortedIncidents;
         const schedule: DailySchedule = {
             id: `${person.scheduleId}_${day.date}`,
             charId: person.scheduleId,

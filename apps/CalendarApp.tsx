@@ -1,4 +1,4 @@
-import { appReturn, calendarLaunch } from '../utils/appLaunch';
+import { appReturn, calendarLaunch, CALENDAR_LAUNCH_EVENT } from '../utils/appLaunch';
 import { characterLaunch } from '../utils/characterLaunch';
 import { birthdayEventOwner, birthdayEvents, isBirthdayEvent } from '../utils/calendarBirthdays';
 import { ageOn } from '../utils/birthday';
@@ -91,7 +91,8 @@ const CalendarApp: React.FC = () => {
     const me: Participant = personaParticipant(persona.key);
     const yourTz = persona.timezone;
     const todayKey = personaTodayKey(yourTz);
-    const [dayKey, setDayKey] = useState(todayKey);
+    // 突發事件跳出來後「去行事曆」：停在那件事那天（utils/appLaunch.ts）
+    const [dayKey, setDayKey] = useState(() => calendarLaunch.peek()?.dateKey || todayKey);
     const [monthKey, setMonthKey] = useState(monthKeyOf(todayKey));
 
     // 角色（小號藏起來）；有日程功能的那些月曆要撈日程
@@ -101,7 +102,8 @@ const CalendarApp: React.FC = () => {
     const [recent, setRecent] = useState<Participant[]>(readRecent);
     const exists = useCallback((p: Participant) => p.kind !== 'persona' && visibleChars.some(c => c.id === p.id), [visibleChars]);
     const [who, setWhoRaw] = useState<Participant | null>(() => {
-        if (activeCharacterId && visibleChars.some(c => c.id === activeCharacterId)) return charParticipant(activeCharacterId);
+        const launchChar = calendarLaunch.peek()?.charId || activeCharacterId;
+        if (launchChar && visibleChars.some(c => c.id === launchChar)) return charParticipant(launchChar);
         const r = readRecent().find(exists);
         return r || (visibleChars[0] ? charParticipant(visibleChars[0].id) : null);
     });
@@ -338,8 +340,36 @@ const CalendarApp: React.FC = () => {
     const slotPeople = (slot: ScheduleSlot) => (slot.participants || []).map(viewOf);
     const todoTitle = (id: string | undefined) => (id ? events.find(e => e.id === id)?.title : undefined);
     // 突發事件（plans/schedule-incidents.md）：插在時間軸上；還沒發生的先收著（點了才偷看），保留驚喜
-    const [peekIncident, setPeekIncident] = useState<string | null>(null);
-    const [openIncidentScene, setOpenIncidentScene] = useState<string | null>(null);
+    const [peekIncident, setPeekIncident] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    const [openIncidentScene, setOpenIncidentScene] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    // 從突發事件跳過來：捲到那件事；行事曆本來就開著時，由 CALENDAR_LAUNCH_EVENT 叫它重讀字條
+    const [scrollIncident, setScrollIncident] = useState<string | null>(() => calendarLaunch.peek()?.incidentId || null);
+    useEffect(() => {
+        const onLaunch = () => {
+            const l = calendarLaunch.consume();
+            if (!l) return;
+            setTab(l.tab);
+            if (l.charId && visibleChars.some(c => c.id === l.charId)) setWho(charParticipant(l.charId));
+            if (l.dateKey) setDayKey(l.dateKey);
+            if (l.incidentId) { setPeekIncident(l.incidentId); setOpenIncidentScene(l.incidentId); setScrollIncident(l.incidentId); }
+        };
+        window.addEventListener(CALENDAR_LAUNCH_EVENT, onLaunch);
+        return () => window.removeEventListener(CALENDAR_LAUNCH_EVENT, onLaunch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleChars]);
+    useEffect(() => {
+        if (!scrollIncident) return;
+        let tries = 0;
+        const timer = window.setInterval(() => {
+            const el = document.querySelector(`[data-incident="${CSS.escape(scrollIncident)}"]`);
+            if (el || ++tries > 20) {
+                window.clearInterval(timer);
+                el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                setScrollIncident(null);
+            }
+        }, 150);
+        return () => window.clearInterval(timer);
+    }, [scrollIncident]);
     const renderIncident = (inc: ScheduleIncident, tz: string | undefined) => {
         const happened = nowMs >= wallToMs(dayKey, inc.time, tz);
         const time = dualTime(dayKey, inc.time, tz, yourTz);
