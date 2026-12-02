@@ -1,3 +1,4 @@
+import { isAmsg2GloballyEnabled, isAmsgMasterPausedSync } from './amsgGlobalGate';
 import { cloudFeelingBondId } from './bond/feelingStore';
 import { parseLineScheduleId } from './chatLine';
 import { loadCharacterContextMessages } from './chatContextRange';
@@ -2303,6 +2304,7 @@ export const catchUpMissedPushes = async (
   try {
     const config = await ActiveMsgStore.getGlobalConfig();
     if (!config?.workerUrl?.trim()) return 'worker-unset';
+    if (!isAmsg2GloballyEnabled(config)) return 'worker-unset';
   } catch (e) {
     log.warn('讀不到主動消息配置，這趟補收先跳過', { error: e });
     return 'failed';
@@ -2432,6 +2434,8 @@ const scheduleNextInstantChatStatusCheck = () => {
  */
 export const runInstantChatStatusCheck = async (): Promise<void> => {
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+  // 總開關關著不點名（回覆照樣會從推送進來；打開後回前台再接上）
+  if (isAmsgMasterPausedSync()) return;
   const pendings = listInstantChatPendings();
   // 計數器只留還在等的輪次（銷帳走別的路時這裡順手清，別攢垃圾）。
   const activeUuids = new Set(pendings.map((p) => p.uuid));

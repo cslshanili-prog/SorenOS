@@ -515,6 +515,11 @@ export interface ActiveMsg2GlobalConfig {
    * 只在設置頁那一處開關（開關本身還有連接 / 通知權限 / worker 能力三道門），
    * 關掉就是現在的本地直連生成。
    */
+  /**
+   * 總開關（utils/amsgGlobalGate.ts）。false＝暫停：設定全部留著，本機不對 Worker 發主動消息相關請求、
+   * 即時對話退回本機、雲端定時觸發盡量一起停。沒有＝開著。
+   */
+  enabled?: boolean;
   instantChatEnabled?: boolean;
   /**
    * 上一次**明確探到**的「那台 Worker 真的跑得動即時對話嗎」

@@ -43,6 +43,8 @@ import {
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import PushSubscriptionPanel from './PushSubscriptionPanel';
 import AmsgCapabilityTable from './AmsgCapabilityTable';
+import AmsgMasterSwitch from './AmsgMasterSwitch';
+import { AMSG_GLOBAL_CONFIG_EVENT, isAmsg2GloballyEnabled } from '../../utils/amsgGlobalGate';
 import AmsgCharacterList from './AmsgCharacterList';
 import ActiveMsg2SettingsModal from '../chat/ActiveMsg2SettingsModal';
 
@@ -414,8 +416,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     savedWorkerUrlRef.current = nextConfig.workerUrl || '';
     setConfig(nextConfig);
     setPushStatus(nextPushStatus);
-    void probeWorkerCaps(Boolean(nextConfig.workerUrl?.trim()));
-    if (nextConfig.workerUrl?.trim()) {
+    // 總開關關著：不對 Worker 發任何探測（暫停就是不連雲端）
+    const masterOn = isAmsg2GloballyEnabled(nextConfig);
+    if (masterOn) void probeWorkerCaps(Boolean(nextConfig.workerUrl?.trim()));
+    if (nextConfig.workerUrl?.trim() && masterOn) {
       void ActiveMsgClient.probeWorkerVersion().then(setWorkerVersion);
       void ActiveMsgClient.probeInstantChatSupport().then((supported) => {
         setInstantChatSupported(supported);
@@ -461,6 +465,16 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     setAttachError('');
     setPauseConfirmOpen(false);
     void refresh();
+  }, [isOpen]);
+
+  // 總開關切了：重讀設定（能力表、後台任務開關跟著變）
+  useEffect(() => {
+    if (!isOpen) return;
+    const onChange = () => { void refresh(); };
+    window.addEventListener(AMSG_GLOBAL_CONFIG_EVENT, onChange);
+    return () => window.removeEventListener(AMSG_GLOBAL_CONFIG_EVENT, onChange);
+    // refresh 每次 render 都是新的，只認打開與否
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   // 打開時決定先看引導還是面板（只在 config 第一次讀到時決定一次）
@@ -1034,14 +1048,14 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   const instantChatBlockedReason = instantChatBlocker ? INSTANT_CHAT_BLOCKER_HINTS[instantChatBlocker] : '';
 
   // ── 功能總覽：能力表 ──
+  const masterOn = isAmsg2GloballyEnabled(config);
   const cronPaused = cronState?.kind === 'known' && !cronState.enabled;
   const workerCapability: 'checking' | 'ok' | 'unreachable' | 'outdated' = !config.workerUrl?.trim() || !isConnected ? 'unreachable'
     : !diagnosticsProbe ? 'checking'
       : diagnosticsProbe.reachable || diagnosticsProbe.unsupported ? (workerOutdated ? 'outdated' : 'ok')
         : 'unreachable';
   const capabilityRows = buildAmsgCapabilityRows({
-    // 總開關是第 2b 批；這一批沒連上時能力表照「Worker 連不上」說
-    enabled: true,
+    enabled: masterOn,
     worker: workerCapability,
     push: !pushStatus ? 'checking' : pushStatus.hasSubscription ? 'ok' : 'none',
     cronPaused,
@@ -1059,12 +1073,14 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   const selectCapability = ({ id, cause }: AmsgCapabilityRow) => {
     const target = cause ?? id;
     trackEvent('点主动消息能力表', { row: id, state: cause ? 'bad' : 'other' });
-    if (target === 'cron') { setTab('overview'); window.setTimeout(() => scrollTo(cronSwitchRef.current), 30); }
+    if (target === 'master') { setTab('overview'); window.setTimeout(() => scrollTo(document.getElementById('amsg-master')), 30); }
+    else if (target === 'cron') { setTab('overview'); window.setTimeout(() => scrollTo(cronSwitchRef.current), 30); }
     else if (target === 'worker') setTab('manage');
     else if (target === 'push') setTab('push');
     else if (target === 'instant') { setTab('overview'); window.setTimeout(() => scrollTo(instantRef.current), 30); }
   };
   const statusLine = !isConnected ? '還沒連上 Worker'
+    : !masterOn ? '總開關已暫停 · 設定都留著'
     : workerCapability === 'unreachable' ? '已連接過 · 這一刻連不上 Worker'
       : cronPaused ? '已連接 · 後台任務暫停中'
         : workerCapability === 'outdated' ? '已連接 · Worker 要更新'
@@ -1907,7 +1923,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
           <button type="button" onClick={onClose} className="h-9 w-9 grid place-items-center rounded-full text-slate-600 active:bg-slate-100" aria-label="返回"><CaretLeft size={20} /></button>
           <div className="min-w-0 flex-1">
             <div className="font-bold text-slate-800">主動消息 2.0</div>
-            <div className={`text-[11px] ${!isConnected || cronPaused || workerCapability === 'unreachable' || workerCapability === 'outdated' ? 'text-amber-600' : 'text-slate-400'}`}>{view === 'guide' ? `設定引導 · 第 ${guideStep} 步，共 4 步` : statusLine}</div>
+            <div className={`text-[11px] ${!isConnected || !masterOn || cronPaused || workerCapability === 'unreachable' || workerCapability === 'outdated' ? 'text-amber-600' : 'text-slate-400'}`}>{view === 'guide' ? `設定引導 · 第 ${guideStep} 步，共 4 步` : statusLine}</div>
           </div>
           {view === 'guide' ? (
             <button type="button" onClick={() => { setView('panel'); trackEvent('跳过主动消息引导', { step: String(guideStep) }); }} className="shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500 active:bg-slate-100">看全部設定</button>
@@ -2006,7 +2022,8 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
                   <button type="button" onClick={() => { setView('guide'); setGuideStep(1); }} className="w-full py-2.5 rounded-xl bg-amber-500 text-white font-bold active:scale-95 transition-transform">照步驟設定</button>
                 </div>
               ) : null}
-              {cronState ? (
+              <AmsgMasterSwitch addToast={addToast} id="amsg-master" />
+              {cronState && masterOn ? (
                 <div ref={cronSwitchRef} className={`rounded-2xl border p-4 space-y-2 ${cronPaused ? 'bg-amber-50 border-amber-200' : 'bg-white border-slate-200'}`}>
                   <div className="flex items-center justify-between gap-3">
                     <span className="font-bold text-slate-700">後台任務</span>

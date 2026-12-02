@@ -1,3 +1,4 @@
+import { isAmsg2WorkerActive } from './amsgGlobalGate';
 import type { APIConfig, CharacterProfile, GroupProfile, RealtimeConfig, UserProfile } from '../types';
 import { cloudCharId, findCloudChar } from './amsgCloudLine';
 import { ActiveMsgClient } from './activeMsgClient';
@@ -62,7 +63,7 @@ export async function handoffDelayedReplyToCloud(params: {
     if (!isAmsg2EnabledForChar(char) || !char.activeMsg2Config) return;
     const sendAt = entry.dueAt + CLOUD_HANDOFF_DELAY_MS;
     if (sendAt - Date.now() < CLOUD_MIN_LEAD_MS) return;
-    const workerUrl = await ActiveMsgStore.getGlobalConfig().then(c => c.workerUrl?.trim()).catch(() => '');
+    const workerUrl = await ActiveMsgStore.getGlobalConfig().then(c => (isAmsg2WorkerActive(c) ? c.workerUrl.trim() : '')).catch(() => '');
     if (!workerUrl) return;
     const decision = await getReadNoReplyDecision(char, new Date(entry.dueAt)).catch(() => null);
     if (decision) return;

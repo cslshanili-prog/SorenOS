@@ -43,3 +43,29 @@
 
 設置頁讀到 cron 狀態時記一筆 `utils/amsgCronPause.ts`（localStorage），聊天「＋」→ 主動消息 2.0 的消息排期先照這筆
 顯示「後台任務暫停中」與「後台已暫停」的標籤，再自己問一次 Worker 校正。只是提示，不擋任何發送。
+
+## 總開關（第 2b 批）
+
+照上游 476db8cdb／4255d0f7e。`ActiveMsg2GlobalConfig.enabled`：沒存過＝開著，只有明確的 `false` 才算關。
+判定在零依賴的 `utils/amsgGlobalGate.ts`，開關動作在 `utils/amsgGlobalSwitch.ts`，畫面 `components/settings/AmsgMasterSwitch.tsx`
+（系統設置「主動消息與推送」卡片裡一個、功能總覽最上面一個；關之前確認一次）。
+
+**關掉＝暫停，不是斷開**：Worker 地址、密鑰、各角色的 2.0 都留著。
+
+- 本機先停（先存 `enabled: false`）：請求層 `ensureWorkerReady` 一律丟 `AMSG_GLOBAL_DISABLED`（失敗類型「總開關暫停」），
+  只有開關自己問／改定時觸發時放行（`allowWhilePaused`）。
+- `isAmsg2GlobalReady` 回 false：角色不排、日程與羈絆的雲端排程退回本機（`scheduleAutoRun` 照同步讀的
+  `isAmsgMasterPausedSync` 把雲端那條當沒有、本機排明天的；`syncBondOutputCloud` 整個不動，排著的不取消）。
+- 即時對話這一輪回本機生成（`resolveInstantChatReadiness` 的 `master-paused`，靜默，不出提示條）。
+- 狀態同步（角色快照、工具憑據、API 憑據）不傳也**不清底帳**，打開後一起補送；在場心跳、即時對話點名、補收都停。
+- 刪角色時雲端清不了，照失敗回（刪除那頭會問「仍然刪除」），不悄悄留下孤兒任務。
+- 雲端：原本開著的定時觸發這一下摘掉，記「總開關停的」（`readMasterPausedCron`）；你自己在功能總覽停的不記。
+  Worker 連不上、沒配更新用的鑰匙時不擋本機關，回一句「雲端排好的可能還會送來」。
+
+**打開**：總開關停過定時觸發的，先叫 Worker 加回來，加不回來就維持關著並報錯；成了才存 `enabled: true`、
+補送暫停期間攢著的同步、補收一次。連點會排隊，不會兩個方向同時跑。
+
+DeepL 翻譯、新聞 RSS 也借這台 Worker 代抓，但它們是另外開的功能，**不受總開關管**（2026-12-02 定）。
+
+關著時：功能總覽的能力表整排紅叉（原因「總開關已暫停」，點了捲到開關）、後台任務開關收起、設置頁不對 Worker 做任何探測；
+聊天的消息排期出灰色提示、任務標「總開關暫停」。

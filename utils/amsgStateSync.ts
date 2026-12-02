@@ -28,6 +28,7 @@
  * 所以那一次傳丟了就得靠自己補。
  */
 
+import { isAmsg2GloballyEnabled, isAmsg2WorkerActive, isAmsgMasterPausedSync } from './amsgGlobalGate';
 import { APIConfig, CharacterProfile, GroupProfile, RealtimeConfig, UserProfile } from '../types';
 import { ActiveMsgClient, isLlmCredentialsReady, owesInstantChatReply } from './activeMsgClient';
 import { ActiveMsgStore } from './activeMsgStore';
@@ -196,8 +197,8 @@ export const markAmsgStateDirty = (
  */
 export const invalidateCharCloudState = async (charId: string): Promise<void> => {
   try {
-    const workerUrl = (await ActiveMsgStore.getGlobalConfig()).workerUrl?.trim();
-    if (!workerUrl) return;
+    const config = await ActiveMsgStore.getGlobalConfig();
+    if (!isAmsg2WorkerActive(config)) return;
     await ActiveMsgClient.clearCharClientState(charId);
   } catch (error) {
     console.warn(`${HEADER} 作廢雲端角色上下文失敗（本地刪除不受影響）`, charId, error);
@@ -279,6 +280,8 @@ export const flushAmsgState = async (reason: string): Promise<void> => {
   const batch = [...dirty.values()].filter((snapshot) => !deferredIds.has(cloudCharId(snapshot.char)));
   try {
     const globalConfig = await ActiveMsgStore.getGlobalConfig();
+    // 總開關關著：快照留在髒單和底帳裡，打開後一起補送（不清、不算失敗）
+    if (globalConfig.workerUrl?.trim() && !isAmsg2GloballyEnabled(globalConfig)) return;
     if (!globalConfig.workerUrl?.trim()) {
       // 沒配 worker = 這些快照沒有去處，不是「傳失敗」，清掉即可（連底帳一起，
       // 掛起的那些同樣沒有去處）。
@@ -472,6 +475,7 @@ const runToolConfigSync = async (reason: string): Promise<void> => {
   const snapshot = pendingToolConfig;
   try {
     const globalConfig = await ActiveMsgStore.getGlobalConfig();
+    if (globalConfig.workerUrl?.trim() && !isAmsg2GloballyEnabled(globalConfig)) return; // 總開關關著：留著底帳，打開後補送
     if (!globalConfig.workerUrl?.trim()) {
       // 沒配 worker = 這份憑據沒有去處，不是「傳失敗」，連底帳一起清掉。
       hasPendingToolConfig = false;
@@ -584,6 +588,7 @@ const runLlmCredentialSync = async (reason: string): Promise<void> => {
   const snapshot = pendingCredApiConfig;
   try {
     const globalConfig = await ActiveMsgStore.getGlobalConfig();
+    if (globalConfig.workerUrl?.trim() && !isAmsg2GloballyEnabled(globalConfig)) return; // 總開關關著：留著底帳，打開後補送
     // 沒配 worker、或這台 worker 還不認憑據表 = 這幾行沒有去處，不是「傳失敗」，連底帳一起清掉。
     if (!globalConfig.workerUrl?.trim() || !snapshot || !(await isLlmCredentialsReady())) {
       hasPendingCredSync = false;
@@ -795,6 +800,7 @@ export const wipeAmsgCloudDataForReset = async (): Promise<AmsgResetCloudWipe> =
 };
 
 const writeChatPresence = (charId: string, lastUserMessageAt: number | null) => {
+  if (isAmsgMasterPausedSync()) return; // 總開關關著：心跳照跳但不寫
   const presence: AmsgChatPresence = {
     v: 1,
     charId,
@@ -809,6 +815,7 @@ const writeChatPresence = (charId: string, lastUserMessageAt: number | null) => 
 
 /** 一輪真實用戶消息進入生成流程時啟動租約：立即寫一次，之後每 15s 續租。 */
 export const startAmsgChatPresence = (charId: string, lastUserMessageAt: number | null) => {
+  if (isAmsgMasterPausedSync()) return; // 總開關關著：不寫在場租約
   writeChatPresence(charId, lastUserMessageAt);
 
   const existing = chatPresenceLeases.get(charId);

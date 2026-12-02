@@ -21,6 +21,7 @@
 
 import { ActiveMsg2InboxMessage, CharacterProfile, GroupProfile, RealtimeConfig, UserProfile } from '../types';
 import { cloudCharId } from './amsgCloudLine';
+import { isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { ActiveMsgClient, type AmsgOutboxEntry, type InstantChatProbeOutcome } from './activeMsgClient';
 import { ActiveMsgStore } from './activeMsgStore';
 import { trackEvent } from './analytics';
@@ -237,7 +238,8 @@ export type InstantChatReadinessReason =
   | 'no-worker-url'
   | 'worker-outdated'
   | 'worker-unreachable'
-  | 'config-unreadable';
+  | 'config-unreadable'
+  | 'master-paused';
 
 export interface InstantChatReadiness {
   ready: boolean;
@@ -343,6 +345,8 @@ export const resolveInstantChatReadiness = async (
     console.warn(`${HEADER} 全局配置讀不出來，這一輪判斷不了即時對話開沒開（按走不通處理，但這不是「沒開」）`, error);
     return { ready: false, reason: 'config-unreadable' };
   }
+  // 總開關關著：這一輪回本機生成（設定都留著，打開就回到雲端）
+  if (!isAmsg2GloballyEnabled(config)) return { ready: false, reason: 'master-paused' };
   if (!config.instantChatEnabled) return { ready: false, reason: 'disabled' };
   // 地址排在能力前面：沒填地址時那份能力位多半是上一台 Worker 留下的存量，
   // 報「Worker 太舊」會把人指去點一個根本沒連上的東西。
