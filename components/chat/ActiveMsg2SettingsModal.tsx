@@ -34,6 +34,7 @@ import { isInstantChatReady } from '../../utils/amsgInstantChat';
 import { syncAmsgLlmCredentials } from '../../utils/amsgStateSync';
 import { disableScheduleCharPurge, purgeCharCloudState } from '../../utils/amsg2CharCleanup';
 import { cloudCharId } from '../../utils/amsgCloudLine';
+import { readCronPaused, rememberCronPaused } from '../../utils/amsgCronPause';
 import { buildUserCancelledNotices } from '../../utils/amsg2TaskContext';
 import { trackEvent } from '../../utils/analytics';
 import { testChatModel } from '../../utils/apiConnectionTest';
@@ -162,6 +163,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
   const [testingConnection, setTestingConnection] = useState(false);
   const [testConnectionResult, setTestConnectionResult] = useState<string | null>(null);
   const [globalReady, setGlobalReady] = useState(false);
+  /** 後台任務（Worker 定時觸發）暫停中：先照系統設置上次讀到的，再問 Worker 校正 */
+  const [cronPaused, setCronPaused] = useState(() => readCronPaused());
   const [pushSummary, setPushSummary] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   // 線下故事進行中關了線上功能：任務先停著，這段時間不讓改（utils/dateOffline.ts）
@@ -239,6 +242,15 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
       const globalConfig = await ActiveMsgClient.getGlobalConfig();
       const pushStatus = await ActiveMsgClient.getPushStatus();
       setGlobalReady(Boolean(globalConfig.workerUrl));
+      setCronPaused(readCronPaused());
+      if (globalConfig.workerUrl && globalConfig.initializedAt) {
+        void ActiveMsgClient.getCronTriggerState().then((state) => {
+          if (state?.supported && typeof state.enabled === 'boolean') {
+            rememberCronPaused(!state.enabled);
+            setCronPaused(!state.enabled);
+          }
+        }).catch(() => { /* 問不到就照上次的 */ });
+      }
       setPushSummary(pushStatus.supported
         ? `權限：${pushStatus.permission} / 訂閱：${pushStatus.hasSubscription ? '已就緒' : '未創建'}`
         : '當前環境不支持 Web Push');
@@ -777,6 +789,12 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
             <div className="font-bold text-slate-700">消息排期</div>
             <span className={`text-xs font-bold ${tasks.length ? 'text-fuchsia-600' : 'text-slate-400'}`}>{tasks.length} 項</span>
           </div>
+          {cronPaused && globalReady ? (
+            <div className="mb-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11.5px] leading-relaxed text-amber-700">
+              <span className="font-bold">後台任務暫停中</span>：排著的消息到點不會發。去系統設置 →「主動消息 2.0」→ 功能總覽把「後台任務」打開；
+              恢復後只補發晚到一小時以內的，更早的作廢，每天／每週重複的跳到下一次。
+            </div>
+          ) : null}
           {tasks.length === 0 ? (
             <div className="rounded-xl bg-slate-50 px-3 py-3 text-xs leading-relaxed text-slate-500">
               <div className="font-bold text-slate-600">現在沒有排著的消息，所以 TA 不會主動來找你。</div>
@@ -803,9 +821,13 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
               // 遠端記錄的「上一次沒發出去」——worker 只在失敗時寫、成功不清，
               // 文案裡帶時間就不會把老記錄讀成「現在還壞著」。
               const remoteErrorText = describeRemoteLastError(remoteInfo?.lastError, formatTaskTime);
-              const progress = describeTaskProgress(t, knownRemoteUuids, now, remoteInfo?.status);
+              const rawProgress = describeTaskProgress(t, knownRemoteUuids, now, remoteInfo?.status);
+              // 後台暫停中：還沒發的標出來，免得看著「待觸發」以為會照常響
+              const progress = cronPaused && globalReady && /^(待觸發|已到點)/.test(rawProgress)
+                ? (rawProgress === '待觸發' ? '後台已暫停' : '已到點·暫停中') : rawProgress;
               const progressTone = /失敗/.test(progress) ? 'bg-red-50 text-red-500'
-                : progress === '待觸發' ? 'bg-fuchsia-50 text-fuchsia-600' : 'bg-slate-100 text-slate-500';
+                : progress === '待觸發' ? 'bg-fuchsia-50 text-fuchsia-600'
+                  : /暫停/.test(progress) ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500';
               return (
                 <div key={t.taskUuid} className={`rounded-xl border px-3 py-3 text-xs ${editingTaskUuid === t.taskUuid ? 'border-fuchsia-400 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
                   {/* 按鈕只跟時間共用第一行，下面的標籤和內容佔滿整寬、不截斷。卡片不顯示短編號：

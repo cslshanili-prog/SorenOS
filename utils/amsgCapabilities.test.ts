@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { buildAmsgCapabilityRows, type AmsgCapabilityInput } from './amsgCapabilities';
+
+const base: AmsgCapabilityInput = {
+  enabled: true, worker: 'ok', push: 'ok', cronPaused: false, instantOn: true, instantBlocked: '',
+  scheduleChars: 2, scheduleGenChars: 1, bondOutputSpaces: 3,
+  scheduleJobSupport: 'supported', bondJobSupport: 'supported', mcpServers: 1,
+};
+const byId = (input: Partial<AmsgCapabilityInput>) =>
+  Object.fromEntries(buildAmsgCapabilityRows({ ...base, ...input }).map(r => [r.id, r]));
+
+describe('buildAmsgCapabilityRows', () => {
+  it('都正常：全部可用，寫幾位角色', () => {
+    const rows = byId({});
+    expect(Object.values(rows).every(r => r.state === 'ok')).toBe(true);
+    expect(rows.schedule.note).toBe('2 位角色開著');
+    expect(rows.bondOutput.note).toBe('3 段關係交給雲端');
+    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'scheduleGen', 'bondOutput', 'mcp']);
+  });
+
+  it('總開關關了：全紅、原因是總開關，即時對話寫回本機', () => {
+    const rows = buildAmsgCapabilityRows({ ...base, enabled: false });
+    expect(rows.every(r => r.state === 'bad' && r.cause === 'master')).toBe(true);
+    expect(rows.find(r => r.id === 'instant')!.note).toContain('本機');
+  });
+
+  it('沒開先於壞了：沒人開的不因為 Worker 連不上標紅', () => {
+    const rows = byId({ worker: 'unreachable', scheduleChars: 0, scheduleGenChars: 0, bondOutputSpaces: 0, instantOn: false, mcpServers: 0 });
+    expect(rows.worker.state).toBe('bad');
+    expect(rows.schedule.state).toBe('off');
+    expect(rows.instant.state).toBe('off');
+    expect(rows.scheduleGen.state).toBe('off');
+    expect(rows.mcp.state).toBe('off');
+  });
+
+  it('Worker 連不上：開著的標紅、原因去 Worker', () => {
+    const rows = byId({ worker: 'unreachable' });
+    expect(rows.schedule).toMatchObject({ state: 'bad', cause: 'worker' });
+    expect(rows.instant).toMatchObject({ state: 'bad', cause: 'worker' });
+  });
+
+  it('後台任務暫停：靠定時觸發的三項標紅，即時對話照常', () => {
+    const rows = byId({ cronPaused: true });
+    expect(rows.schedule).toMatchObject({ state: 'bad', cause: 'cron', note: '後台任務已暫停' });
+    expect(rows.scheduleGen).toMatchObject({ state: 'bad', cause: 'cron' });
+    expect(rows.bondOutput).toMatchObject({ state: 'bad', cause: 'cron' });
+    expect(rows.instant.state).toBe('ok');
+    expect(rows.mcp.state).toBe('ok');
+  });
+
+  it('通知沒開：定時主動消息和即時對話標紅，雲端生成不靠通知', () => {
+    const rows = byId({ push: 'none' });
+    expect(rows.push.state).toBe('off');
+    expect(rows.schedule).toMatchObject({ state: 'bad', cause: 'push' });
+    expect(rows.instant).toMatchObject({ state: 'bad', cause: 'push' });
+    expect(rows.scheduleGen.state).toBe('ok');
+  });
+
+  it('Worker 不認得後台任務：日程／羈絆標紅要更新', () => {
+    const rows = byId({ scheduleJobSupport: 'unsupported', bondJobSupport: 'checking' });
+    expect(rows.scheduleGen).toMatchObject({ state: 'bad', cause: 'worker' });
+    expect(rows.scheduleGen.note).toContain('更新');
+    expect(rows.bondOutput.state).toBe('checking');
+  });
+
+  it('即時對話被擋：寫擋的原因', () => {
+    expect(byId({ instantBlocked: 'Worker 太舊' }).instant).toMatchObject({ state: 'bad', note: 'Worker 太舊' });
+  });
+
+  it('還在探：顯示檢查中', () => {
+    const rows = byId({ worker: 'checking', push: 'checking' });
+    expect(rows.worker.state).toBe('checking');
+    expect(rows.schedule.state).toBe('checking');
+  });
+});
