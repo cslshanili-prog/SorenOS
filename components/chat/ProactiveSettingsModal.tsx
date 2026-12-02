@@ -7,8 +7,9 @@ import { extractModelIds } from '../../utils/modelList';
 import { safeResponseJson } from '../../utils/safeApi';
 import { testChatModel } from '../../utils/apiConnectionTest';
 import { ProactiveChat } from '../../utils/proactiveChat';
-import { formatProactiveRange, normalizeProactiveRange, proactiveStopIndex, PROACTIVE_INTERVAL_STOPS } from '../../utils/proactiveTiming';
+import { formatProactiveRange, normalizeProactiveRange, proactiveDueLabel, proactiveStopIndex, PROACTIVE_INTERVAL_STOPS } from '../../utils/proactiveTiming';
 import IntervalRangeSlider from './IntervalRangeSlider';
+import { resolveCharTimeZone } from '../../utils/timezone';
 
 interface ProactiveSettingsModalProps {
     isOpen: boolean;
@@ -95,12 +96,9 @@ const ProactiveSettingsModal: React.FC<ProactiveSettingsModalProps> = ({
     };
 
     const nextDueAt = isOpen && isProactiveActive ? ProactiveChat.getNextDueAt(lineScheduleId || char.id) : null;
-    const nextDueLabel = nextDueAt
-        ? new Date(nextDueAt).toLocaleString('zh-TW', {
-            ...(new Date(nextDueAt).toDateString() !== new Date().toDateString() ? { month: 'numeric', day: 'numeric' } : {}),
-            hour: '2-digit', minute: '2-digit', hour12: false,
-        })
-        : '';
+    // 顯示用手機的時間；角色那邊時區不同（自己的時區、世界的、旅行中）時，括號補一個 TA 那邊幾點。
+    // 間隔本身是真實經過的時間，跟時區無關，只是兩邊鐘面不同。
+    const nextDueLabel = nextDueAt ? proactiveDueLabel(nextDueAt, resolveCharTimeZone(char)) : '';
     const effectiveMax = Math.max(interval, maxInterval);
     const charLabel = char.chatNickname?.trim() || char.name;
     const rangeLabel = formatProactiveRange(interval, effectiveMax);

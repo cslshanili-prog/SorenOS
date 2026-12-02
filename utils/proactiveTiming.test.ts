@@ -104,3 +104,21 @@ describe('buildManualNudgeHint', () => {
         expect(buildManualNudgeHint(base)).toContain('自然地開個頭');
     });
 });
+
+describe('proactiveDueLabel（下一次主動消息：你這邊＋TA 那邊）', () => {
+    it('沒設角色時區、或兩邊鐘面一樣：只寫一個', async () => {
+        const { proactiveDueLabel } = await import('./proactiveTiming');
+        const now = new Date(2026, 11, 2, 12, 0).getTime();
+        const due = new Date(2026, 11, 2, 20, 4).getTime();
+        expect(proactiveDueLabel(due, undefined, now)).toBe('20:04');
+        expect(proactiveDueLabel(due, 'Not/AZone', now)).toBe('20:04');
+        expect(proactiveDueLabel(new Date(2026, 11, 3, 7, 4).getTime(), undefined, now)).toBe('12/3 07:04');
+    });
+    it('角色在別的時區：括號補 TA 那邊幾點，跨日也寫日期', async () => {
+        const { proactiveDueLabel } = await import('./proactiveTiming');
+        const now = Date.UTC(2026, 11, 2, 4, 0);
+        const due = Date.UTC(2026, 11, 2, 23, 4); // 東京是 12/3 08:04
+        const label = proactiveDueLabel(due, 'Asia/Tokyo', now);
+        expect(label).toMatch(/（TA 那邊 12\/3 08:04）$/);
+    });
+});
