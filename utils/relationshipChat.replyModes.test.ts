@@ -97,6 +97,22 @@ describe('runRealConversation · 角色私聊代說連發後讓對方回（aRepl
     });
 });
 
+describe('runRealConversation · 動作描寫（角色私聊這一對的設定）', () => {
+    it('開了兩邊都教括號神態；沒開時提示詞跟以前一字不差', async () => {
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, onlineActions: true });
+        const on = [...prompts];
+        for (const p of on) expect(p).toContain('可以偶爾用全形括號帶一點你此刻的神態或小動作');
+        prompts = [];
+        replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0 });
+        expect(prompts[0]).not.toContain('全形括號');
+        const strip = (p: string) => p.replace(/\n可以偶爾用全形括號[^\n]*/, '');
+        expect(strip(on[0])).toBe(prompts[0]);
+        expect(strip(on[1])).toBe(prompts[1]);
+    });
+});
+
 describe('runNpcConversation', () => {
     it('預設一次一輪，並且跟真角色一樣讀記憶宮殿（query＝NPC 名字）和最近私聊', async () => {
         replyWith(['我: 你那邊下雨了嗎\n對方: 剛停']);
