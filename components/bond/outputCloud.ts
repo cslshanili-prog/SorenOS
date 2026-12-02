@@ -65,6 +65,11 @@ export function bondOutputCloudKinds(bondId: string): BondOutputKind[] {
     return Object.keys(readStore()[bondId]?.tasks || {}) as BondOutputKind[];
 }
 
+/** 有幾段關係的主動產出交給雲端了（主動消息 2.0 能力表用） */
+export function bondOutputCloudSpaceCount(): number {
+    return Object.values(readStore()).filter(entry => Object.keys(entry?.tasks || {}).length > 0).length;
+}
+
 const dirty = new Set<string>();
 /** 這幾段關係改了：下一輪重傳 job（OSContext 聽 BOND_CHANGE_EVENT 時呼叫） */
 export function markBondOutputCloudDirty(ids: string[]): void {

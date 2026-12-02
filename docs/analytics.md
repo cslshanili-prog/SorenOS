@@ -594,6 +594,9 @@ Performance 标签页看：
 - 补装后端更新能力
 - 更新后端 Worker
 - 暂停后台任务
+- 点主动消息能力表
+- 跳过主动消息引导
+- 完成主动消息引导
 - 复制 2.0 Deno 代理代码
 - 复制 2.0 Worker 代码
 - 复制 VAPID 公钥
@@ -628,10 +631,15 @@ workers.dev 子域名）——分开报是为了看清有多少人卡在这两�
 「更新后端 Worker」是设置页那个让 Worker 自己取最新代码覆盖自己的按钮，报 `ok` / `failed` /
 `unsupported` 三态；`unsupported` 是这台 Worker 还是旧版、没有自更新端点。
 
-「暂停后台任务」是让 Worker 摘掉 / 加回自己的 cron trigger（暂停期间到点的主动消息和定时
-消息先攒着，恢复后一起补发）。`action` 报 `pause` / `resume`，`result` 报 `ok` / `failed`。
+「暂停后台任务」是让 Worker 摘掉 / 加回自己的 cron trigger（暂停期间到点的不发；恢复后只补发
+晚到一小时以内的，更早的作废，重复任务跳到下一次——amsg-server 的 STALE_AFTER_MS）。`action` 报 `pause` / `resume`，`result` 报 `ok` / `failed`。
 旧版 Worker 没有这个端点时按钮整个不显示，所以没有「不支持」这一格；Cloudflare 返回的
 报错原文只进界面，不进上报。
+
+「点主动消息能力表」是系统设置主动消息 2.0 页「功能总览」那张能力勾叉表被点了哪一行：`row` 是
+`worker` / `push` / `schedule` / `instant` / `scheduleGen` / `bondOutput` / `mcp`，`state` 是 `bad`（红叉，点了去修）
+或 `other`。「跳过主动消息引导」在没连上 Worker 时的四步引导里按「看全部设定」，`step` 报 `1`～`4`；
+「完成主动消息引导」是走到第四步按完成。
 
 主动消息 2.0 的「连接并启用」「开启通知与推送订阅」「重置推送订阅」「深度重置推送订阅」
 这几条报的不是成败两态，而是卡在哪一类：

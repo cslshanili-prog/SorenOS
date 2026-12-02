@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import Modal from '../os/Modal';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CaretLeft } from '@phosphor-icons/react';
 import ConfirmDialog from '../os/ConfirmDialog';
 import { ActiveMsg2GlobalConfig, RealtimeConfig } from '../../types';
 import {
@@ -13,7 +13,7 @@ import {
   type InstantChatGateInput,
 } from '../../utils/amsgDiagnostics';
 import { ActiveMsgStore, maskActiveMsgUserId } from '../../utils/activeMsgStore';
-import { formatTaskTime } from '../../utils/amsg2Tasks';
+import { formatTaskTime, isAmsg2EnabledForChar } from '../../utils/amsg2Tasks';
 import { isWorkerUrlCleared, wipeAmsgCloudData } from '../../utils/amsgStateSync';
 import { rememberDetachedWorker } from '../../utils/amsgDetachedWorkers';
 import { buildCloudflareDashboardUrl } from '../../utils/workerDeploy';
@@ -28,6 +28,31 @@ import {
 } from '../../utils/cfProvision';
 import { isAmsgServerVersionAtLeast } from '../../utils/amsgWorkerVersion';
 import { trackEvent } from '../../utils/analytics';
+import { useOS } from '../../context/OSContext';
+import { expandCloudLineViews, cloudCharId } from '../../utils/amsgCloudLine';
+import { isOnStage } from '../../utils/castRole';
+import { collectMcpFireServers } from '../../utils/mcpClient';
+import { SCHEDULE_GENERATE_KIND } from '../../utils/amsgScheduleJob';
+import { BOND_OUTPUT_KIND } from '../../utils/bond/outputCloudJob';
+import { bondOutputCloudSpaceCount } from '../bond/outputCloud';
+import { rememberCronPaused } from '../../utils/amsgCronPause';
+import {
+  buildAmsgCapabilityRows,
+  type AmsgCapabilityId, type AmsgCapabilityRow, type AmsgJobSupport,
+} from '../../utils/amsgCapabilities';
+import { resolveUserProfileForChar } from '../../utils/userPersona';
+import PushSubscriptionPanel from './PushSubscriptionPanel';
+import AmsgCapabilityTable from './AmsgCapabilityTable';
+import AmsgCharacterList from './AmsgCharacterList';
+import ActiveMsg2SettingsModal from '../chat/ActiveMsg2SettingsModal';
+
+type AmsgPanelTab = 'overview' | 'push' | 'manage';
+const PANEL_TABS: { id: AmsgPanelTab; label: string }[] = [
+  { id: 'overview', label: '功能總覽' },
+  { id: 'push', label: '通知與設備' },
+  { id: 'manage', label: '後台管理' },
+];
+const GUIDE_STEPS = ['裝後端', '開通知', '即時對話', '給角色開'] as const;
 
 // 滿血鏈路吃滿這些 worker 特性（amsg-server 2.6.0-next.4+）。探測不到端點（老部署
 // 404 → null）或缺任何一項，就亮「重新部署」提示——worker 跑在用戶自己的帳號裡，
@@ -273,6 +298,32 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   // 別處不做逐調用預檢——每發一條消息多探一次網絡，探失敗還分不清是舊版還是網抖。
   const [instantChatSupported, setInstantChatSupported] = useState(false);
 
+  // ── 全螢幕三分頁＋引導（照上游 9ef76b68b／8804b3f2b，plans/todo.md 第 2 批）──
+  const { characters, updateLine, apiConfig, userProfileBase, groups, apiPresets } = useOS();
+  /** 連上了看面板；沒連上先走引導，一步一屏：裝後端 → 開通知 → 即時對話 → 給角色開 */
+  const [view, setView] = useState<'guide' | 'panel'>('panel');
+  const [guideStep, setGuideStep] = useState<1 | 2 | 3 | 4>(1);
+  /** 分頁留著：去看排著的任務再回來時還在原本那頁 */
+  const [tab, setTab] = useState<AmsgPanelTab>('overview');
+  /** 能力表點了的那一行（開關不在這頁的，就地說去哪開） */
+  const [capabilityHint, setCapabilityHint] = useState<AmsgCapabilityId | null>(null);
+  /** 從角色清單點進去的那條線（雲端 id） */
+  const [configuringId, setConfiguringId] = useState<string | null>(null);
+  /** 這台 Worker 認不認得日程、羈絆兩種後台任務 */
+  const [scheduleJobSupport, setScheduleJobSupport] = useState<AmsgJobSupport>('checking');
+  const [bondJobSupport, setBondJobSupport] = useState<AmsgJobSupport>('checking');
+  const cronSwitchRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // 換分頁、換步驟都從頂端看起
+  useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [view, tab, guideStep]);
+  const instantRef = useRef<HTMLDivElement | null>(null);
+  /** 會上雲的線（跟「現在排著的任務」同一套：小號沒開過 2.0 的不列） */
+  const lineViews = useMemo(
+    () => expandCloudLineViews(characters.filter(c => isOnStage(c) && (!c.altOf || c.activeMsg2Config))),
+    [characters],
+  );
+  const configuringView = configuringId ? lineViews.find(v => cloudCharId(v) === configuringId) || null : null;
+
   // 特性探測：確認「過老」（端點 404 → null，或缺關鍵特性）才亮牌；
   // 探測本身失敗（斷網 / 密鑰不對 / 沒填地址）不亮，避免誤報。
   const probeWorkerCaps = async (workerConfigured: boolean) => {
@@ -327,6 +378,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     }
     if (state.supported && typeof state.enabled === 'boolean') {
       setCronState({ kind: 'known', enabled: state.enabled });
+      rememberCronPaused(!state.enabled);
       return;
     }
     if (state.code === 'CF_TOKEN_MISSING') {
@@ -410,6 +462,37 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     setPauseConfirmOpen(false);
     void refresh();
   }, [isOpen]);
+
+  // 打開時決定先看引導還是面板（只在 config 第一次讀到時決定一次）
+  const viewDecidedRef = useRef(false);
+  const prevInitializedRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!isOpen) { viewDecidedRef.current = false; return; }
+    if (!config || viewDecidedRef.current) return;
+    viewDecidedRef.current = true;
+    prevInitializedRef.current = config.initializedAt;
+    setView(config.initializedAt ? 'panel' : 'guide');
+    setGuideStep(1);
+    setCapabilityHint(null);
+  }, [isOpen, config]);
+  // 引導第一步裡連上了：自己走到第二步（只在「剛連上」那一下，回上一步不會被彈走）
+  useEffect(() => {
+    const was = prevInitializedRef.current;
+    prevInitializedRef.current = config?.initializedAt;
+    if (!was && config?.initializedAt && view === 'guide' && guideStep === 1) setGuideStep(2);
+  }, [config?.initializedAt, view, guideStep]);
+  // 日程、羈絆兩種後台任務這台 Worker 認不認得（能力表用；跟交任務時問的是同一份快取）
+  useEffect(() => {
+    if (!isOpen || !config?.initializedAt || !config.workerUrl?.trim()) return;
+    let live = true;
+    setScheduleJobSupport('checking');
+    setBondJobSupport('checking');
+    ActiveMsgClient.probeBackgroundJobKind(SCHEDULE_GENERATE_KIND)
+      .then(r => { if (live) setScheduleJobSupport(r); }).catch(() => { if (live) setScheduleJobSupport('unknown'); });
+    ActiveMsgClient.probeBackgroundJobKind(BOND_OUTPUT_KIND)
+      .then(r => { if (live) setBondJobSupport(r); }).catch(() => { if (live) setBondJobSupport('unknown'); });
+    return () => { live = false; };
+  }, [isOpen, config?.initializedAt, config?.workerUrl]);
 
   /**
    * 地址被清空時的收尾：把「那邊還留著東西」說清楚，把舊地址記一筆，**不動雲端數據**。
@@ -693,6 +776,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
       const result = await ActiveMsgClient.setCronTriggerEnabled(enabled);
       if (result.ok) {
         setCronState({ kind: 'known', enabled });
+        rememberCronPaused(!enabled);
         addToast(result.message, 'success');
       } else {
         addToast(result.message, 'error');
@@ -713,8 +797,9 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     if (!cronState) return;
     if (cronState.kind === 'token-missing') {
       // 鑰匙還沒裝，先把補裝那一塊露出來；裝好之後再點就能真的暫停了。
-      addToast(cronState.message || '這台 Worker 還沒配 CF_API_TOKEN，先在下面補一把鑰匙。', 'info');
+      addToast(cronState.message || '這台 Worker 還沒配 CF_API_TOKEN，先在「後台管理」補一把鑰匙。', 'info');
       setAttachOpen(true);
+      setTab('manage');
       return;
     }
     if (cronState.enabled) setPauseConfirmOpen(true);
@@ -948,29 +1033,45 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   });
   const instantChatBlockedReason = instantChatBlocker ? INSTANT_CHAT_BLOCKER_HINTS[instantChatBlocker] : '';
 
-  return (
-    <>
-    <Modal size="large"
-      isOpen={isOpen}
-      title="主動消息 2.0"
-      onClose={onClose}
-      footer={(
-        <button
-          onClick={onClose}
-          className="flex-1 py-3 bg-slate-100 text-slate-500 font-bold rounded-2xl active:scale-95 transition-transform"
-        >
-          關閉
-        </button>
-      )}
-    >
-      <div className="space-y-4 text-sm text-slate-600">
-        {/* 後台任務暫停著的時候常駐這一條：下面的按鈕在摺疊區裡，不然一眼看不出角色為什麼都不響。 */}
-        {cronState?.kind === 'known' && !cronState.enabled ? (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-xs leading-relaxed text-amber-700">
-            後台任務已暫停，到點的消息先攢著，恢復後一起補發。
-          </div>
-        ) : null}
+  // ── 功能總覽：能力表 ──
+  const cronPaused = cronState?.kind === 'known' && !cronState.enabled;
+  const workerCapability: 'checking' | 'ok' | 'unreachable' | 'outdated' = !config.workerUrl?.trim() || !isConnected ? 'unreachable'
+    : !diagnosticsProbe ? 'checking'
+      : diagnosticsProbe.reachable || diagnosticsProbe.unsupported ? (workerOutdated ? 'outdated' : 'ok')
+        : 'unreachable';
+  const capabilityRows = buildAmsgCapabilityRows({
+    // 總開關是第 2b 批；這一批沒連上時能力表照「Worker 連不上」說
+    enabled: true,
+    worker: workerCapability,
+    push: !pushStatus ? 'checking' : pushStatus.hasSubscription ? 'ok' : 'none',
+    cronPaused,
+    instantOn: Boolean(config.instantChatEnabled),
+    instantBlocked: instantChatBlocker === 'Worker太舊' ? 'Worker 版本太舊，要更新' : '',
+    scheduleChars: lineViews.filter(isAmsg2EnabledForChar).length,
+    scheduleGenChars: characters.filter(c => c.scheduleAuto?.enabled && c.scheduleAuto.cloud).length,
+    bondOutputSpaces: bondOutputCloudSpaceCount(),
+    scheduleJobSupport,
+    bondJobSupport,
+    mcpServers: collectMcpFireServers().length,
+  });
+  const scrollTo = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  /** 紅叉照原因去；其餘照這一行自己的位置 */
+  const selectCapability = ({ id, cause }: AmsgCapabilityRow) => {
+    const target = cause ?? id;
+    trackEvent('点主动消息能力表', { row: id, state: cause ? 'bad' : 'other' });
+    if (target === 'cron') { setTab('overview'); window.setTimeout(() => scrollTo(cronSwitchRef.current), 30); }
+    else if (target === 'worker') setTab('manage');
+    else if (target === 'push') setTab('push');
+    else if (target === 'instant') { setTab('overview'); window.setTimeout(() => scrollTo(instantRef.current), 30); }
+  };
+  const statusLine = !isConnected ? '還沒連上 Worker'
+    : workerCapability === 'unreachable' ? '已連接過 · 這一刻連不上 Worker'
+      : cronPaused ? '已連接 · 後台任務暫停中'
+        : workerCapability === 'outdated' ? '已連接 · Worker 要更新'
+          : '已連接';
 
+  const diagnosticsBlock = (
+    <>
         {/* 體檢。主動消息壞掉的那幾種方式在界面上全是隱形的：D1 沒綁、表結構是舊的、
             VAPID 沒配、雲端沒登記收件設備——任務照建、面板照常，就是一條都不發。
             Worker 的 /debug 一直算得出這些，這裡只是把它擺到看得見的地方。 */}
@@ -1052,7 +1153,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             )}
           </div>
         ) : null}
-
+    </>
+  );
+  const deployBlock = (
+    <>
         {/* 已經填了 Worker 地址就說明後端裝好了，這張卡收起來；重裝走「清掉地址再回來」這條路。 */}
         {config.workerUrl?.trim() ? null : (
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -1150,7 +1254,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
           </p>
         </div>
         )}
-
+    </>
+  );
+  const manualDeployBlock = (
+    <>
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <button
             type="button"
@@ -1340,7 +1447,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             </div>
           ) : null}
         </div>
-
+    </>
+  );
+  const connectionBlock = (
+    <>
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <span className="font-bold text-slate-700">當前狀態</span>
@@ -1525,29 +1635,6 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
                 </p>
               ) : null}
 
-              {/* 暫停 / 恢復後台任務：摘掉或加回 Worker 的 cron trigger。舊版 Worker 沒這個端點時整塊不顯示。 */}
-              {cronState ? (
-                <>
-                  <button
-                    onClick={handleCronTriggerClick}
-                    disabled={loading}
-                    className={`w-full py-2.5 font-bold rounded-2xl active:scale-95 transition-transform disabled:opacity-50 ${
-                      cronState.kind === 'known' && !cronState.enabled
-                        ? 'bg-amber-500 text-white border border-amber-500'
-                        : 'bg-white border border-slate-300 text-slate-700'
-                    }`}
-                  >
-                    {loading
-                      ? '處理中...'
-                      : cronState.kind === 'known' && !cronState.enabled
-                        ? '恢復後台任務'
-                        : '暫停後台任務'}
-                  </button>
-                  <p className="text-xs leading-relaxed text-slate-500">
-                    暫停會摘掉 Worker 的定時觸發，到點的主動消息和定時消息先攢在雲端，不會丟；恢復後一起補發。
-                  </p>
-                </>
-              ) : null}
 
               {attachOpen ? (
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
@@ -1625,7 +1712,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             </div>
           ) : null}
         </div>
-
+    </>
+  );
+  const pushBlock = (
+    <>
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <span className="font-bold text-slate-700">
@@ -1636,7 +1726,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             </span>
           </div>
           <p className="text-xs leading-relaxed text-slate-500">
-            這是第二步。只有你真的想讓角色在後台主動推送消息時，才需要點。
+            角色到點寫好的消息、即時對話的回覆，都靠通知送到這台設備。不開的話，只有打開 App 時才收得到。
           </p>
           {pushStatus?.transport === 'unified-push' ? (
             <p className="text-xs leading-relaxed text-slate-500">
@@ -1670,7 +1760,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             {loading ? '處理中...' : pushStatus?.transport === 'unified-push' ? '連接 ntfy 並開啟通知' : '開啟通知與推送'}
           </button>
         </div>
-
+    </>
+  );
+  const instantBlock = (
+    <>
         {/* 即時對話：聊天本身也交給雲端跑。四道門缺一不可，缺哪道就把哪道寫出來——
             置灰而不說原因的話，用戶只會反覆點它。 */}
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -1709,14 +1802,20 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             {config.instantChatEnabled ? '關閉即時對話' : '開啟即時對話'}
           </button>
         </div>
-
+    </>
+  );
+  const riskBlock = (
+    <>
         <div className="bg-amber-50 border border-amber-100 rounded-2xl p-4 text-xs leading-relaxed text-amber-700 space-y-2">
           <div className="font-bold text-amber-800">風險說明</div>
           <p>開了 2.0 以後，主動消息內容、提示詞、相關配置，都會進入你自己部署的 Worker 及其 D1 數據庫。</p>
           <p>這是你自己的 Worker、你自己的庫，項目不會額外接一個中心服務器。但只要數據進庫，能碰到這台 Worker / 數據庫的人（也就是你自己）就能看到這些內容。</p>
           <p>如果你不接受把私密提示詞、API Key 放進自己部署的服務，就不要開 2.0。</p>
         </div>
-
+    </>
+  );
+  const pendingBlock = (
+    <>
         {onOpenPendingTasks ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
@@ -1735,6 +1834,10 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             </button>
           </div>
         ) : null}
+    </>
+  );
+  const advancedBlock = (
+    <>
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <button
             type="button"
@@ -1793,13 +1896,198 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
             </div>
           ) : null}
         </div>
+    </>
+  );
+  return (
+    <>
+    {isOpen ? (
+    <div className="fixed inset-0 z-[70] flex flex-col bg-slate-50" data-amsg-page={view}>
+      <div className="shrink-0 border-b border-slate-200 bg-white" style={{ paddingTop: 'max(calc(var(--safe-top, 0px) + 12px), 34px)' }}>
+        <div className="flex items-center gap-2 px-3 pb-2">
+          <button type="button" onClick={onClose} className="h-9 w-9 grid place-items-center rounded-full text-slate-600 active:bg-slate-100" aria-label="返回"><CaretLeft size={20} /></button>
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-slate-800">主動消息 2.0</div>
+            <div className={`text-[11px] ${!isConnected || cronPaused || workerCapability === 'unreachable' || workerCapability === 'outdated' ? 'text-amber-600' : 'text-slate-400'}`}>{view === 'guide' ? `設定引導 · 第 ${guideStep} 步，共 4 步` : statusLine}</div>
+          </div>
+          {view === 'guide' ? (
+            <button type="button" onClick={() => { setView('panel'); trackEvent('跳过主动消息引导', { step: String(guideStep) }); }} className="shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold text-slate-500 active:bg-slate-100">看全部設定</button>
+          ) : null}
+        </div>
+        {view === 'panel' ? (
+          <div role="tablist" aria-label="主動消息 2.0 分區" className="flex gap-5 px-4 overflow-x-auto no-scrollbar">
+            {PANEL_TABS.map(t => {
+              const on = t.id === tab;
+              return (
+                <button key={t.id} type="button" role="tab" aria-selected={on} id={`amsg-tab-${t.id}`} aria-controls={`amsg-panel-${t.id}`}
+                  onClick={() => setTab(t.id)}
+                  className={`relative shrink-0 pb-2.5 pt-1 text-[13px] whitespace-nowrap ${on ? 'font-bold text-violet-700' : 'text-slate-400'}`}>
+                  {t.label}
+                  {t.id === 'overview' && isConnected && capabilityRows.some(r => r.state === 'bad') ? <span aria-hidden="true" className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-rose-400 align-middle" /> : null}
+                  {on && <span aria-hidden="true" className="absolute left-0 right-0 -bottom-px h-[3px] rounded-full bg-violet-500" />}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <ol className="flex gap-1.5 px-4 pb-3" aria-label="引導步驟">
+            {GUIDE_STEPS.map((label, i) => {
+              const n = (i + 1) as 1 | 2 | 3 | 4;
+              const done = n < guideStep;
+              const on = n === guideStep;
+              return (
+                <li key={label} className="flex-1 min-w-0">
+                  <button type="button" disabled={n > 1 && !isConnected} onClick={() => setGuideStep(n)} aria-current={on ? 'step' : undefined}
+                    className="w-full text-left disabled:opacity-50">
+                    <span className={`block h-1 rounded-full ${done || on ? 'bg-violet-500' : 'bg-slate-200'}`} />
+                    <span className={`mt-1 block truncate text-[10.5px] ${on ? 'font-bold text-violet-700' : 'text-slate-400'}`}>{n}. {label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
       </div>
-    </Modal>
-    {/* 擺在 Modal 外面：它自己是全屏 fixed 定位，放進面板裡會被面板的動畫容器框住。 */}
+
+      <div ref={scrollRef} className="flex-1 overflow-y-auto no-scrollbar px-4 py-4" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}>
+        <div className="space-y-4 text-sm text-slate-600">
+          {view === 'guide' ? (
+            <>
+              {guideStep === 1 ? (
+                <>
+                  <div className="rounded-2xl bg-violet-50 border border-violet-100 p-4 space-y-2 text-xs leading-relaxed text-violet-900">
+                    <div className="text-sm font-bold">讓 TA 在你不在的時候也能來找你</div>
+                    <p>2.0 會在你自己的 Cloudflare 帳號裡裝一個小後台（Worker）。App 關掉、手機鎖屏之後，到點的主動消息照樣由它生成、推送到你的手機。</p>
+                    <p>也可以把私聊交給它寫（即時對話）：發完就能切走，回來時回覆已經在那裡了。</p>
+                  </div>
+                  {riskBlock}
+                  {deployBlock}
+                  {manualDeployBlock}
+                  {connectionBlock}
+                </>
+              ) : guideStep === 2 ? (
+                <>
+                  <p className="text-xs leading-relaxed text-slate-500">後台寫好的消息要靠通知送到這台設備。不開的話，消息只有打開 App 時才收得到。</p>
+                  {pushBlock}
+                </>
+              ) : guideStep === 3 ? (
+                <>
+                  <p className="text-xs leading-relaxed text-slate-500">即時對話不是秒回：回覆照樣由模型現寫，變的只是在哪裡寫。關著時，App 被殺掉後台回覆就斷了；開著時照樣收得到。可以之後再開。</p>
+                  {instantBlock}
+                </>
+              ) : (
+                <>
+                  <p className="text-xs leading-relaxed text-slate-500">
+                    2.0 是照角色開的。點一位角色打開 TA 的設定，把「開啟」打開，就能安排消息、設主動頻率。
+                    之後在跟 TA 的聊天裡點「＋」→「主動消息 2.0」也是同一份。
+                  </p>
+                  <AmsgCharacterList views={lineViews} userProfileBase={userProfileBase} cronPaused={cronPaused} onConfigure={setConfiguringId} />
+                </>
+              )}
+              <div className="flex gap-2 pt-1">
+                {guideStep > 1 ? (
+                  <button type="button" onClick={() => setGuideStep((guideStep - 1) as 1 | 2 | 3)} className="flex-1 py-3 rounded-2xl bg-white border border-slate-200 font-bold text-slate-600 active:scale-95 transition-transform">上一步</button>
+                ) : null}
+                {guideStep < 4 ? (
+                  <button type="button" disabled={guideStep === 1 && !isConnected} onClick={() => setGuideStep((guideStep + 1) as 2 | 3 | 4)}
+                    className="flex-1 py-3 rounded-2xl bg-slate-900 text-white font-bold active:scale-95 transition-transform disabled:opacity-40">
+                    {guideStep === 1 && !isConnected ? '連上之後才能下一步' : guideStep === 1 ? '下一步' : '下一步（之後也能再設）'}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => { setView('panel'); setTab('overview'); trackEvent('完成主动消息引导'); }} className="flex-1 py-3 rounded-2xl bg-violet-500 text-white font-bold active:scale-95 transition-transform">完成，去功能總覽</button>
+                )}
+              </div>
+            </>
+          ) : tab === 'overview' ? (
+            <div id="amsg-panel-overview" role="tabpanel" aria-labelledby="amsg-tab-overview" className="space-y-4">
+              {!isConnected ? (
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 space-y-2 text-xs leading-relaxed text-amber-800">
+                  <div className="font-bold">還沒連上 Worker</div>
+                  <p>沒連上之前，角色不會主動來找你，私聊也都在本機生成。照步驟裝一次就好，手機上也走得完。</p>
+                  <button type="button" onClick={() => { setView('guide'); setGuideStep(1); }} className="w-full py-2.5 rounded-xl bg-amber-500 text-white font-bold active:scale-95 transition-transform">照步驟設定</button>
+                </div>
+              ) : null}
+              {cronState ? (
+                <div ref={cronSwitchRef} className={`rounded-2xl border p-4 space-y-2 ${cronPaused ? 'bg-amber-50 border-amber-200' : 'bg-white border-slate-200'}`}>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-bold text-slate-700">後台任務</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="後台任務"
+                      aria-checked={cronState.kind === 'known' && cronState.enabled}
+                      disabled={loading}
+                      onClick={handleCronTriggerClick}
+                      className={`relative w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${cronState.kind === 'known' && cronState.enabled ? 'bg-violet-500' : 'bg-slate-300'}`}
+                    >
+                      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${cronState.kind === 'known' && cronState.enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                    </button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-500">
+                    到點送出排好的主動消息，也負責日程自動生成、羈絆主動產出這些雲端後台任務。即時對話不靠它。
+                  </p>
+                  {cronPaused ? (
+                    <p className="text-xs leading-relaxed text-amber-700">
+                      暫停中：到點的不會發。恢復後只補發晚到一小時以內的，更早的作廢，每天／每週重複的跳到下一次。
+                    </p>
+                  ) : cronState.kind === 'token-missing' ? (
+                    <p className="text-xs leading-relaxed text-amber-700">這台 Worker 還沒配更新用的鑰匙，暫停前要先到「後台管理」補上。</p>
+                  ) : (
+                    <p className="text-[11px] leading-relaxed text-slate-400">只想要雲端生成、不想被主動找的時候，可以把它關掉。</p>
+                  )}
+                </div>
+              ) : null}
+              <div ref={instantRef}>{instantBlock}</div>
+              <AmsgCapabilityTable rows={capabilityRows} hint={capabilityHint} onHint={setCapabilityHint} onSelect={selectCapability} />
+              {pendingBlock}
+              <AmsgCharacterList views={lineViews} userProfileBase={userProfileBase} cronPaused={cronPaused} onConfigure={setConfiguringId} />
+            </div>
+          ) : tab === 'push' ? (
+            <div id="amsg-panel-push" role="tabpanel" aria-labelledby="amsg-tab-push" className="space-y-4">
+              {pushBlock}
+              <div className="rounded-2xl bg-white border border-slate-200 p-4">
+                <div className="font-bold text-slate-700 mb-2">這台設備的推送訂閱</div>
+                <PushSubscriptionPanel addToast={addToast} />
+              </div>
+              {onOpenVapid ? (
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-2">
+                  <div className="font-bold text-slate-700">推送憑據（VAPID）</div>
+                  <p className="text-xs leading-relaxed text-slate-500">Worker 用這對密鑰籤推送。一鍵部署會自動沿用；重新生成之後要重新部署 Worker 才生效。</p>
+                  <button type="button" onClick={onOpenVapid} className="w-full py-2.5 rounded-2xl bg-slate-100 font-bold text-slate-700 active:scale-95 transition-transform">查看推送憑據</button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div id="amsg-panel-manage" role="tabpanel" aria-labelledby="amsg-tab-manage" className="space-y-4">
+              {diagnosticsBlock}
+              {connectionBlock}
+              {deployBlock}
+              {manualDeployBlock}
+              {riskBlock}
+              {advancedBlock}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+    ) : null}
+    {isOpen && configuringView ? (
+      <ActiveMsg2SettingsModal
+        isOpen
+        onClose={() => setConfiguringId(null)}
+        char={configuringView}
+        apiConfig={apiConfig}
+        userProfile={resolveUserProfileForChar(userProfileBase, configuringView)}
+        groups={groups}
+        realtimeConfig={realtimeConfig}
+        apiPresets={apiPresets}
+        onSave={(updater) => updateLine(configuringView, (prev) => ({ activeMsg2Config: updater(prev.activeMsg2Config) }))}
+        addToast={addToast}
+      />
+    ) : null}
     <ConfirmDialog
       isOpen={pauseConfirmOpen}
       title="暫停後台任務"
-      message="暫停後，到點的主動消息和定時消息會先攢著，不會丟。點「恢復後台任務」之後，攢下的會一起補發。"
+      message="暫停期間到點的主動消息、日程和羈絆的雲端任務都不會跑。恢復後只補發晚到一小時以內的，更早的作廢，每天／每週重複的跳到下一次。即時對話不受影響。"
       confirmText="暫停"
       variant="warning"
       onConfirm={() => void applyCronTrigger(false)}
