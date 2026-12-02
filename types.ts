@@ -3853,6 +3853,11 @@ export interface CharacterProfile {
    * 用戶自定義「好感度」：0-100 數值條，標題 + 提示詞驅動生成/刷新出 value。
    */
   affinities?: CharacterCustomMeter[];
+  /**
+   * 心聲／好感度的預設模板放到第幾版了（utils/customMeterStarters.ts）；沒有＝還沒放。
+   * 放過就不再放，用戶刪掉的不會長回來。
+   */
+  meterStartersVersion?: number;
 
   // 記憶宮殿 (Memory Palace)
   memoryPalaceEnabled?: boolean;

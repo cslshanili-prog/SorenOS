@@ -85,6 +85,7 @@ import { getCheckPhoneApi, setCheckPhoneApi } from '../utils/checkPhoneApi';
 import { markBackupDone } from '../utils/backupReminder';
 import { collectSARLocalBackup, restoreSARLocalBackup } from '../utils/vrWorld/sarBackup';
 import { normalizeCharacterImpression, normalizeCharacterDefaults } from '../utils/impression';
+import { meterStarterPatch, withMeterStarters } from '../utils/customMeterStarters';
 import { normalizeModelIds } from '../utils/modelList';
 import {
   CONTEXT_RANGE_POLICY_VERSION,
@@ -1278,6 +1279,20 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       })();
   }, [isDataLoaded, characters]);
 
+  // 心聲／好感度的預設模板（utils/customMeterStarters.ts）：開 App 載入時已經放過一輪；
+  // 之後新建、匯入、還原進來的角色在這裡補上。放過就記版本號，刪掉的不會長回來。
+  const meterStarterPendingRef = useRef(new Set<string>());
+  useEffect(() => {
+      if (!isDataLoaded) return;
+      for (const c of characters) {
+          if (meterStarterPendingRef.current.has(c.id) || !meterStarterPatch(c)) continue;
+          meterStarterPendingRef.current.add(c.id);
+          void Promise.resolve(updateCharacter(c.id, prev => meterStarterPatch(prev) || {}))
+              .finally(() => meterStarterPendingRef.current.delete(c.id));
+      }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDataLoaded, characters]);
+
   // --- 使用統計：當前在用哪套外觀 / 角色級設置 ---
   // 報「現在用的是哪個」而不是「點過哪個」——後者只有折騰的人會出現，
   // 拿來決定砍哪個預設會砍反。取數和收斂都在 utils/analyticsSnapshot.ts 裡，
@@ -2021,8 +2036,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const migration = migrateCharacterContextRange(normalized);
           if (migration.migrated) migratedContextCount++;
           if (migration.resetAutoContext) resetAutoContextCount++;
-          const withLines = withLineFields(lineProfileBase, migration.character, { resync: !isPersonaLinesEnabled() });
-          if (withLines !== migration.character) migratedContextCount++;
+          const withLinesRaw = withLineFields(lineProfileBase, migration.character, { resync: !isPersonaLinesEnabled() });
+          if (withLinesRaw !== migration.character) migratedContextCount++;
+          // 心聲／好感度的預設模板：新舊角色都放一次，接在原有的後面（utils/customMeterStarters.ts）
+          const withLines = withMeterStarters(withLinesRaw);
+          if (withLines !== withLinesRaw) migratedContextCount++;
           // 聊天語言：舊版存在這台裝置的「消息翻譯」搬上角色卡（utils/chatLanguage.ts）
           const legacyKeys = legacyChatLanguageKeys(withLines.id).filter(k => localStorage.getItem(k) !== null);
           if (!legacyKeys.length) return withLines;
