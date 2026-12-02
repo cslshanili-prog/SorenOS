@@ -1,5 +1,5 @@
 import { isDateOfflinePaused } from '../../utils/dateOffline';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import Modal from '../os/Modal';
 import {
@@ -108,7 +108,7 @@ const describePacingSummary = (config: AmsgPacingSettings | undefined): string =
   const limits = resolveAmsgLimits(config);
   const gapMinutes = Math.round(limits.minSendGapMs / 60_000);
   return [
-    Number.isFinite(limits.maxUnansweredSends) ? `沒回最多連發 ${limits.maxUnansweredSends} 條` : '沒回也不限條數',
+    Number.isFinite(limits.maxUnansweredSends) ? `沒回最多聯繫 ${limits.maxUnansweredSends} 次` : '沒回也不限次數',
     gapMinutes > 0 ? `至少隔 ${describeMinutes(gapMinutes)}` : '間隔不限',
     Number.isFinite(limits.dailySendCap) ? `每天最多 ${limits.dailySendCap} 次` : '每天不限',
   ].join(' · ');
@@ -128,6 +128,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
 }) => {
   const saved = char.activeMsg2Config;
   const tasks = saved?.tasks ?? [];
+  // 「手動安排」那一塊：消息排期裡的「手動安排一條」「編輯」捲過去
+  const manualRef = useRef<HTMLDivElement | null>(null);
   // 任務列表的判定基準時刻：一次 render 只取一次，同屏卡片不會踩在不同的時刻上。
   const now = Date.now();
 
@@ -765,6 +767,97 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
           </p>
         ) : null}
 
+        {/* 消息排期（2026-12-02，照上游 SullyOS 的改版）：一直顯示、放在上面。以前沒任務時整塊消失，
+            用戶看不出「現在 0 條、所以永遠不會來」——有用戶回報「從沒觸發過」多半就是這樣。
+            空的時候照情況說清楚為什麼，並給一個去手動安排的捷徑。
+            關著 2.0 也照樣列出來：關閉時沒取消掉的任務還會響，藏起來的話用戶只能對著
+            一個空面板盲點「關閉 2.0」重試。關著時只給「取消」，不給編輯。 */}
+        <section aria-label="消息排期" className="rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex items-baseline justify-between mb-2">
+            <div className="font-bold text-slate-700">消息排期</div>
+            <span className={`text-xs font-bold ${tasks.length ? 'text-fuchsia-600' : 'text-slate-400'}`}>{tasks.length} 項</span>
+          </div>
+          {tasks.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 px-3 py-3 text-xs leading-relaxed text-slate-500">
+              <div className="font-bold text-slate-600">現在沒有排著的消息，所以 TA 不會主動來找你。</div>
+              <div className="mt-1">
+                {!enabled
+                  ? '這個角色的主動消息 2.0 還沒開：打開上面的開關，TA 才能在聊天裡給自己排，你也能手動排一條。'
+                  : !globalReady
+                    ? '系統設置的「主動消息 2.0」還沒接好（後台 Worker 或通知），排了也發不出去；先去那裡完成設定。'
+                    : 'TA 會在聊天時自己決定要不要給自己排一條；這要用的模型支援工具呼叫，有些模型或中轉不支援，TA 就一直排不了。想確定會來，在下面手動安排一條最穩。'}
+              </div>
+              {enabled && globalReady ? (
+                <button type="button" onClick={() => { setEditingTaskUuid(null); manualRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}
+                  className="mt-2 rounded-lg bg-fuchsia-50 px-3 py-1.5 font-bold text-fuchsia-600">手動安排一條 ↓</button>
+              ) : null}
+            </div>
+          ) : null}
+          {/* 一次 render 內所有任務用同一個 now，免得同屏卡片踩在不同的時刻上判定。 */}
+          <div className="space-y-2">
+            {tasks.map((t) => {
+              // 循環任務顯示的是「下一次」，不是創建時那個錨點（見 currentOccurrenceMs）。
+              const occurrenceMs = currentOccurrenceMs(t, now);
+              const missingRemote = isRemoteMissingTask(t, knownRemoteUuids, now);
+              const remoteInfo = remoteTaskInfo?.get(t.taskUuid);
+              // 遠端記錄的「上一次沒發出去」——worker 只在失敗時寫、成功不清，
+              // 文案裡帶時間就不會把老記錄讀成「現在還壞著」。
+              const remoteErrorText = describeRemoteLastError(remoteInfo?.lastError, formatTaskTime);
+              const progress = describeTaskProgress(t, knownRemoteUuids, now, remoteInfo?.status);
+              const progressTone = /失敗/.test(progress) ? 'bg-red-50 text-red-500'
+                : progress === '待觸發' ? 'bg-fuchsia-50 text-fuchsia-600' : 'bg-slate-100 text-slate-500';
+              return (
+                <div key={t.taskUuid} className={`rounded-xl border px-3 py-3 text-xs ${editingTaskUuid === t.taskUuid ? 'border-fuchsia-400 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
+                  {/* 按鈕只跟時間共用第一行，下面的標籤和內容佔滿整寬、不截斷。卡片不顯示短編號：
+                      用戶靠時間和內容認任務，編號只在給角色看的清單裡有用。 */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-slate-700 text-[13px] min-w-0">{formatTaskTime(occurrenceMs ?? t.firstSendTime)}</div>
+                    <div className="flex gap-2 shrink-0">
+                      {enabled ? (
+                        <button onClick={() => { setEditingTaskUuid(t.taskUuid); manualRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 font-bold">編輯</button>
+                      ) : null}
+                      <button onClick={() => void handleCancelTask(t)} className="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-500 font-bold">取消</button>
+                    </div>
+                  </div>
+                  {/* 狀態拆成可換行的小標籤：「發沒發」排最前，是用戶最想先看到的。 */}
+                  <div className="flex flex-wrap gap-1 mt-1.5 text-[10px]">
+                    <span className={`px-1.5 py-0.5 rounded-md font-bold ${progressTone}`}>{progress}</span>
+                    {[describeRecurrence(t.recurrenceType), describeExpirePolicy(t.expirePolicy), t.source === 'character' ? 'TA 自己排的' : '你手動排的'].map((label) => (
+                      <span key={label} className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500">{label}</span>
+                    ))}
+                  </div>
+                  {/* 提示方向可能很長，完整換行顯示。 */}
+                  <div className="text-slate-500 mt-1.5 leading-relaxed break-words">{describeTaskMode(t)}</div>
+                  {missingRemote ? (
+                    <div className="text-slate-400 mt-1 text-[11px]">⚠ 雲端已經沒有這一條（可能已發送或在別處取消）</div>
+                  ) : null}
+                  {remoteErrorText ? (
+                    <div className="text-amber-600 mt-1 text-[11px]">⚠ {remoteErrorText}</div>
+                  ) : null}
+                  {/* 上面那行只留得下原因的關鍵半句，狀態碼和上游原話的其餘部分都截掉了。
+                      原文收在這裡，排查或者截圖問人時點開就能看到全文。stale 是個機器詞，沒有原文可看。 */}
+                  {remoteErrorText && remoteInfo?.lastError?.reason && remoteInfo.lastError.reason !== 'stale' ? (
+                    <details className="mt-0.5">
+                      <summary className="cursor-pointer text-[10px] font-bold text-slate-400">原文</summary>
+                      <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px] leading-relaxed text-slate-500 bg-slate-50 rounded-lg p-2 select-text">
+                        {remoteInfo.lastError.reason}
+                      </pre>
+                    </details>
+                  ) : null}
+                  {t.lastError ? (
+                    <div className="text-red-500 mt-1 text-[11px]">{t.lastError}</div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          {editingTaskUuid ? (
+            <button onClick={() => setEditingTaskUuid(null)} className="mt-2 text-xs text-fuchsia-500 font-bold pl-1">
+              ＋ 放棄編輯，改為新建
+            </button>
+          ) : null}
+        </section>
+
         {/* 即時對話按角色單獨關，和上面的排程開關互相獨立（只排程不即時、只即時不排程
             都行），所以不裹在 enabled 裡。全局那道門沒開時這裡只置灰說明，不代替它。 */}
         <div className={`flex items-center justify-between rounded-2xl p-4 border ${globalInstantChatOn ? 'bg-white border-slate-200' : 'bg-slate-50 border-slate-100'}`}>
@@ -797,7 +890,7 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                   這些到點會被跳過。不替用戶刪，說清楚兩條路讓用戶自己選。 */}
               {selfRecurringTaskCount > 0 && !resolveAmsgLimits(saved).allowSelfRecurring ? (
                 <div className="text-xs text-amber-600 mt-1 leading-relaxed">
-                  TA 之前排的 {selfRecurringTaskCount} 條重複消息不會再發了。想留著，就在「調整」裡打開「可以排每天、每週重複的消息」；不要了，可以在下面的列表裡取消。
+                  TA 之前排的 {selfRecurringTaskCount} 條重複消息不會再發了。想留著，就在「調整」裡打開「允許每天／每週重複」；不要了，可以在上面的消息排期裡取消。
                 </div>
               ) : null}
             </div>
@@ -815,82 +908,13 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
           </div>
         ) : null}
 
-        {/* 關著 2.0 也照樣列出來：關閉時沒取消掉的任務還會響，藏起來的話用戶只能對著
-            一個空面板盲點「關閉 2.0」重試。關著時只給「取消」，不給編輯。 */}
-        {tasks.length > 0 ? (
-          <div>
-            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block pl-1">
-              任務列表（{tasks.length}）
-            </label>
-            {/* 一次 render 內所有任務用同一個 now，免得同屏卡片踩在不同的時刻上判定。 */}
-            <div className="space-y-2">
-              {tasks.map((t) => {
-                // 循環任務顯示的是「下一次」，不是創建時那個錨點（見 currentOccurrenceMs）。
-                const occurrenceMs = currentOccurrenceMs(t, now);
-                const missingRemote = isRemoteMissingTask(t, knownRemoteUuids, now);
-                const remoteInfo = remoteTaskInfo?.get(t.taskUuid);
-                // 遠端記錄的「上一次沒發出去」——worker 只在失敗時寫、成功不清，
-                // 文案裡帶時間就不會把老記錄讀成「現在還壞著」。
-                const remoteErrorText = describeRemoteLastError(remoteInfo?.lastError, formatTaskTime);
-                return (
-                  <div key={t.taskUuid} className={`rounded-2xl border px-4 py-3 text-xs ${editingTaskUuid === t.taskUuid ? 'border-fuchsia-400 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
-                    <div className="flex items-center justify-between">
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-700 truncate">
-                          [{shortTaskId(t.taskUuid)}] {formatTaskTime(occurrenceMs ?? t.firstSendTime)} · {describeRecurrence(t.recurrenceType)}
-                        </div>
-                        {/* 進度排最前：這一行會被截斷，而「發沒發」是用戶最想先看到的一條，
-                            排在末尾的話（模式描述可能很長）它永遠看不見。 */}
-                        <div className="text-slate-400 mt-0.5 truncate">
-                          {describeTaskProgress(t, knownRemoteUuids, now, remoteInfo?.status)} · {describeTaskMode(t)}
-                          · {describeExpirePolicy(t.expirePolicy)}
-                          · {t.source === 'character' ? '角色創建' : '手動創建'}
-                        </div>
-                        {missingRemote ? (
-                          <div className="text-slate-400 mt-1 text-[11px]">⚠ 遠端不存在（可能已發送或在別處取消）</div>
-                        ) : null}
-                        {remoteErrorText ? (
-                          <div className="text-amber-600 mt-1 text-[11px]">⚠ {remoteErrorText}</div>
-                        ) : null}
-                        {/* 上面那行只留得下原因的關鍵半句，狀態碼和上游原話的其餘部分都截掉了。
-                            原文收在這裡，排查或者截圖問人時點開就能看到全文。stale 是個機器詞，沒有原文可看。 */}
-                        {remoteErrorText && remoteInfo?.lastError?.reason && remoteInfo.lastError.reason !== 'stale' ? (
-                          <details className="mt-0.5">
-                            <summary className="cursor-pointer text-[10px] font-bold text-slate-400">原文</summary>
-                            <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[10px] leading-relaxed text-slate-500 bg-slate-50 rounded-lg p-2 select-text">
-                              {remoteInfo.lastError.reason}
-                            </pre>
-                          </details>
-                        ) : null}
-                        {t.lastError ? (
-                          <div className="text-red-500 mt-1 text-[11px]">{t.lastError}</div>
-                        ) : null}
-                      </div>
-                      <div className="flex gap-2 shrink-0 ml-2">
-                        {enabled ? (
-                          <button onClick={() => setEditingTaskUuid(t.taskUuid)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 font-bold">編輯</button>
-                        ) : null}
-                        <button onClick={() => void handleCancelTask(t)} className="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-500 font-bold">取消</button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            {editingTaskUuid ? (
-              <button onClick={() => setEditingTaskUuid(null)} className="mt-2 text-xs text-fuchsia-500 font-bold pl-1">
-                ＋ 放棄編輯，改為新建任務
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
         {enabled ? (
           <>
-            <div>
-              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block pl-1">
-                {editingTaskUuid ? '編輯任務' : '新建任務'}
-              </label>
+            <div ref={manualRef} className="scroll-mt-4">
+              <div className="mb-2 pl-1">
+                <div className="font-bold text-slate-700">{editingTaskUuid ? '編輯這一條' : <>手動安排 <span className="text-xs font-normal text-slate-400">可選</span></>}</div>
+                {!editingTaskUuid ? <div className="text-xs text-slate-400 mt-0.5 leading-relaxed">想指定時間或內容時用；不排也可以，TA 會在聊天裡自己決定要不要排。填好按下面的「新建任務」。</div> : null}
+              </div>
               <div className="space-y-2">
                 {MODE_OPTIONS.map((option) => (
                   <button
