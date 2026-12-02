@@ -88,6 +88,7 @@ import { useChatAI } from '../hooks/useChatAI';
 import { useChatAutoReply } from '../hooks/useChatAutoReply';
 import { cleanTextForTts, parseVoiceOutput } from '../utils/minimaxTts';
 import { collectVoiceBatchSubtitle, isPoisonedVoiceSubtitle } from '../utils/voiceSubtitle';
+import { voiceTranslationOf } from '../utils/voiceTranslation';
 import {
     canSynthesizeSpeech,
     characterHasVoice,
@@ -754,6 +755,10 @@ const Chat: React.FC = () => {
                 // 字幕對齊模式下中文字幕通常被 chunk 成同批次的獨立氣泡, 語音消息標籤外沒字。
                 // 先從兄弟氣泡把字幕收回來當翻譯 —— 確定性、零成本、跟用戶看到的字幕逐字一致。
                 // (內部有結構對齊校驗: 模型沒守字幕格式、標籤外是閒聊短句時返回空, 走下面 LLM)
+                // 聊天語言已經替這則語音條翻好的譯文（存在 %%BILINGUAL%% 後面）直接拿來當對照，不用再猜
+                if (voiceLang && !originalText) {
+                    originalText = voiceTranslationOf(voiceSourceContent);
+                }
                 if (voiceLang && !originalText) {
                     originalText = collectVoiceBatchSubtitle(messages, msg.id);
                 }

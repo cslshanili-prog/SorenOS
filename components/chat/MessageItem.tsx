@@ -20,6 +20,7 @@ import { Message, ChatTheme } from '../../types';
 import { phoneFieldToText } from '../../utils/phoneEvidence';
 import { tryParseLifeSimResetCard } from '../../utils/lifeSimChatCard';
 import { VALID_INTERJECTION_TAGS, cleanVoiceMarkupForDisplay } from '../../utils/minimaxTts';
+import { voiceTranslationOf } from '../../utils/voiceTranslation';
 import { stripFishCuesForDisplay } from '../../utils/fishAudioTts';
 import { formatStatCount } from '../../utils/videoParser';
 import { trackEvent } from '../../utils/analytics';
@@ -1757,7 +1758,7 @@ interface MessageItemProps {
     isShowingTarget?: boolean;
     onTranslateToggle?: (msgId: number) => void;
     /** 聊天語言「先寫再翻」翻不成時，氣泡下面的「點一下再翻」（plans/chat-language.md）。 */
-    onRetryTranslation?: (msgId: number) => void;
+    onRetryTranslation?: (msgId: number) => void | Promise<void>;
     // Voice TTS
     voiceData?: { url: string; originalText: string; spokenText?: string; lang?: string };
     voiceLoading?: boolean;
@@ -1877,6 +1878,7 @@ const MessageItem = React.memo(({
     // 無條件解析一次（hook 不能進條件分支）。掛件/頭像掛件走 TokenImg，各自組件內解析。
     const bubbleBgUrl = useBlobRefUrl(styleConfig.backgroundImage);
     const [showVoiceText, setShowVoiceText] = useState(false);
+    const [voiceTranslating, setVoiceTranslating] = useState(false);
     const [showSarTruth, setShowSarTruth] = useState(false);
     const [openingCollaborationFile, setOpeningCollaborationFile] = useState(false);
     const [replyOffset, setReplyOffset] = useState(0);
@@ -4096,6 +4098,14 @@ const MessageItem = React.memo(({
     const generatedVoiceSubtitle = showSarTruth && hasSarSurface
         ? voiceSubtitleText
         : cleanVoiceText(voiceData?.originalText);
+    // 語音條的譯文（聊天語言開了翻譯）：存在 %%BILINGUAL%% 後面那半。上面的 langBContent 讀不到——
+    // 語音條的正文整塊被 stripJunk 拿掉，氣泡那套切換也不會出現，所以由「轉文字」面板自己顯示。
+    const voiceTranslationText = hasVoiceTag ? voiceTranslationOf(voiceMarkupContent) : '';
+    // 面板裡原文底下那行對照：字幕（另外指定語音語種時模型寫的）＞ 存著的譯文
+    const voicePanelTranslation = voiceSubtitleText || voiceTranslationText;
+    // 開了翻譯、這則語音條卻沒有對照（舊訊息，或這次沒翻成）：面板裡給一顆補翻
+    const voiceCanTranslate = hasVoiceTag && !!translationEnabled && !!onRetryTranslation
+        && !voicePanelTranslation && !cleanVoiceText(voiceData?.originalText) && !!voiceTagText;
     const hasVoiceContent = voiceData?.url || voiceLoading || hasVoiceTag || isUserVoiceMsg;
     // Don't render empty bubbles (e.g. messages that were just "---"), unless voice data exists or pending
     if (!displayContent && !hasVoiceContent) return null;
@@ -4226,7 +4236,7 @@ const MessageItem = React.memo(({
             )}
 
             {/* Layer 5b: 先寫再翻沒翻成 —— 同一個位置給「點一下再翻」 */}
-            {!isUser && m.type === 'text' && !hasBilingual && !!m.metadata?.translationFailed && onRetryTranslation && (
+            {!isUser && m.type === 'text' && !hasBilingual && !hasVoiceTag && !!m.metadata?.translationFailed && onRetryTranslation && (
                 <div className="relative z-10 mt-2 pt-1.5 flex justify-end" style={{ borderTop: '1px solid rgba(127, 127, 127, 0.16)' }}>
                     <button
                         onClick={(e) => { e.stopPropagation(); e.preventDefault(); onRetryTranslation(m.id); }}
@@ -4242,6 +4252,27 @@ const MessageItem = React.memo(({
 
             {/* Layer 6: Voice Bar */}
             {(voiceData?.url || voiceLoading || hasVoiceTag || isUserVoiceMsg) && (!isUser || isUserVoiceMsg) && m.type === 'text' && (() => {
+                // 「轉文字」面板最底下：這則語音條還沒有譯文時的補翻（翻好存回訊息，面板自己就會多出譯文那行）
+                const voiceTranslateButton = voiceCanTranslate ? (
+                    <div className="mt-1 pt-1 border-t border-current/10 flex justify-end">
+                        <button
+                            type="button"
+                            disabled={voiceTranslating}
+                            data-voice-translate
+                            title={m.metadata?.translationFailed ? String(m.metadata.translationFailed) : undefined}
+                            onClick={async (e) => {
+                                e.stopPropagation(); e.preventDefault();
+                                if (voiceTranslating) return;
+                                setVoiceTranslating(true);
+                                try { await onRetryTranslation?.(m.id); } finally { setVoiceTranslating(false); }
+                            }}
+                            className="text-[10px] font-medium transition-opacity active:opacity-80 select-none disabled:opacity-50"
+                            style={{ opacity: 0.7 }}
+                        >
+                            {voiceTranslating ? '翻譯中…' : m.metadata?.translationFailed ? '沒翻成，點一下再翻' : '翻譯'}
+                        </button>
+                    </div>
+                ) : null;
                 // 你這邊的語音條沒單獨設顏色時，借你氣泡的底色和字色（顏色要是 #rrggbb 才能疊透明度）
                 const hex6 = (c?: string) => (c && /^#[0-9a-fA-F]{6}$/.test(c) ? c : undefined);
                 const vbBg = styleConfig.voiceBarBg || (isUserVoiceMsg ? styleConfig.backgroundColor : undefined);
@@ -4329,12 +4360,13 @@ const MessageItem = React.memo(({
                                         {voiceData.lang && voiceData.spokenText ? (
                                             <>
                                                 <div className="whitespace-pre-wrap">{generatedVoiceText}</div>
-                                                {(generatedVoiceSubtitle || displayContent) && (
+                                                {(generatedVoiceSubtitle || displayContent || voiceTranslationText) && (
                                                     <div
                                                         style={{ opacity: 0.65 }}
+                                                        data-voice-translation
                                                         className="whitespace-pre-wrap text-[10px] mt-1 pt-1 border-t border-current/10"
                                                     >
-                                                        {generatedVoiceSubtitle || displayContent}
+                                                        {generatedVoiceSubtitle || displayContent || voiceTranslationText}
                                                     </div>
                                                 )}
                                             </>
@@ -4352,8 +4384,19 @@ const MessageItem = React.memo(({
                                                         {generatedVoiceText}
                                                     </div>
                                                 )}
+                                                {/* 聊天語言的譯文（語音語種沒另外指定：台詞就是原文，譯文接在底下） */}
+                                                {voiceTranslationText && voiceTranslationText !== generatedVoiceSubtitle && (
+                                                    <div
+                                                        style={{ opacity: 0.65 }}
+                                                        data-voice-translation
+                                                        className="whitespace-pre-wrap text-[10px] mt-1 pt-1 border-t border-current/10"
+                                                    >
+                                                        {voiceTranslationText}
+                                                    </div>
+                                                )}
                                             </>
                                         )}
+                                        {voiceTranslateButton}
                                     </div>
                                 </div>
                             )}
@@ -4415,7 +4458,18 @@ const MessageItem = React.memo(({
                                         border: '1px solid rgba(0,0,0,0.04)',
                                     }}
                                 >
-                                    {voiceTagText || displayContent}
+                                    <div>{voiceTagText || displayContent}</div>
+                                    {/* 沒有音檔的語音條也要看得到對照：字幕或聊天語言的譯文（字幕已經當正文顯示在上面的就不重複） */}
+                                    {voiceTagText && voicePanelTranslation && voicePanelTranslation !== displayContent && (
+                                        <div
+                                            style={{ opacity: 0.65 }}
+                                            data-voice-translation
+                                            className="text-[10px] mt-1 pt-1 border-t border-current/10"
+                                        >
+                                            {voicePanelTranslation}
+                                        </div>
+                                    )}
+                                    {voiceTranslateButton}
                                 </div>
                             )}
                         </div>

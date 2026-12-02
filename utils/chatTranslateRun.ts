@@ -9,12 +9,15 @@ import type { APIConfig, ChatLanguageConfig, Message } from '../types';
 import { DB } from './db';
 import { joinBilingual, needsPostTranslation, resolveChatLanguage } from './chatLanguage';
 import { translateTexts } from './translateApi';
+import { hasVoiceTag, translatableText } from './voiceTranslation';
 import { getCharNameById } from './charNameRegistry';
 
 type LineArg = Parameters<typeof DB.getRecentMessagesByCharId>[0];
 
+// 語音條送去翻的是台詞（utils/voiceTranslation.ts）；整條只有演出標記、拆完沒字的不翻
 const isTranslatable = (m: Message): boolean =>
-    m.role === 'assistant' && m.type === 'text' && typeof m.content === 'string' && needsPostTranslation(m.content);
+    m.role === 'assistant' && m.type === 'text' && typeof m.content === 'string'
+    && needsPostTranslation(m.content) && !!translatableText(m.content);
 
 /** 翻一批氣泡並寫回；回傳翻成的則數。失敗的標記 translationFailed（不丟錯）。 */
 export async function translateMessagesInPlace(messages: Message[], to: string, apiConfig: APIConfig): Promise<number> {
@@ -24,7 +27,7 @@ export async function translateMessagesInPlace(messages: Message[], to: string, 
         // API 調用記錄記在說話的角色頭上（訊息的 charId 認不出是角色就不標）
         const speakerId = targets[0].charId;
         const charName = getCharNameById(speakerId);
-        const out = await translateTexts(targets.map(m => m.content), to, apiConfig, charName ? { charId: speakerId, charName } : undefined);
+        const out = await translateTexts(targets.map(m => translatableText(m.content)), to, apiConfig, charName ? { charId: speakerId, charName } : undefined);
         for (let i = 0; i < targets.length; i++) {
             const m = targets[i];
             const translated = out[i]?.trim();
@@ -49,7 +52,8 @@ export async function translateMessagesInPlace(messages: Message[], to: string, 
 
 /**
  * 這一輪回覆存好之後呼叫：只翻 `sinceTs` 之後存的 TA 的文字氣泡。
- * 角色沒開「先寫再翻」就什麼都不做。
+ * 「先寫再翻」全部翻；「聊天模型順便翻」只補語音條——模型把語音寫在 <翻譯> 外面時那則沒有譯文。
+ * 沒設翻譯就什麼都不做。
  */
 export async function postTranslateRecentReplies(
     lineArg: LineArg,
@@ -58,10 +62,10 @@ export async function postTranslateRecentReplies(
     apiConfig: APIConfig,
 ): Promise<number> {
     const lang = resolveChatLanguage(chatLanguage);
-    if (!lang.postTranslate || !lang.translateTo) return 0;
+    if (!lang.translating || !lang.translateTo) return 0;
     const recent = await DB.getRecentMessagesByCharId(lineArg, 40);
     const fresh = recent.filter(m => (m.timestamp || 0) >= sinceTs);
-    return translateMessagesInPlace(fresh, lang.translateTo, apiConfig);
+    return translateMessagesInPlace(lang.postTranslate ? fresh : fresh.filter(m => hasVoiceTag(m.content)), lang.translateTo, apiConfig);
 }
 
 /**

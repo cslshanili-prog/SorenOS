@@ -58,6 +58,46 @@ describe('chatTranslateRun', () => {
     });
 });
 
+describe('語音條', () => {
+    const sentTexts = (fetchMock: any): string[] => JSON.parse(JSON.parse(fetchMock.mock.calls[0][1].body).messages.at(-1).content);
+    const seedVoice = async (charId: string) => {
+        await DB.saveMessage({ charId, role: 'user', type: 'text', content: 'hi' } as any);
+        const text = await DB.saveMessage({ charId, role: 'assistant', type: 'text', content: 'One sec.' } as any);
+        const voice = await DB.saveMessage({ charId, role: 'assistant', type: 'text', content: '<語音 emotion="happy">Hey! (laughs) What are you up to?</語音>' } as any);
+        return { text, voice };
+    };
+
+    it('先寫再翻：送去翻的是台詞（不帶標籤、不帶演出標記），存回去標籤還在、譯文是純文字', async () => {
+        const { text, voice } = await seedVoice('vt1');
+        const fetchMock = vi.fn(async () => reply(['等一下。', '嘿！你在幹嘛？']));
+        vi.stubGlobal('fetch', fetchMock);
+        expect(await postTranslateRecentReplies('vt1', 0, { speak: 'English', translateTo: '繁體中文', translator: 'api' }, api)).toBe(2);
+        expect(sentTexts(fetchMock)).toEqual(['One sec.', 'Hey! What are you up to?']);
+        expect((await contentOf('vt1', text))?.content).toBe('One sec.\n%%BILINGUAL%%\n等一下。');
+        expect((await contentOf('vt1', voice))?.content)
+            .toBe('<語音 emotion="happy">Hey! (laughs) What are you up to?</語音>\n%%BILINGUAL%%\n嘿！你在幹嘛？');
+    });
+
+    it('聊天模型順便翻：只補沒帶到譯文的語音條，一般氣泡不碰', async () => {
+        const { text, voice } = await seedVoice('vt2');
+        const fetchMock = vi.fn(async () => reply(['嘿！你在幹嘛？']));
+        vi.stubGlobal('fetch', fetchMock);
+        expect(await postTranslateRecentReplies('vt2', 0, { speak: 'English', translateTo: '繁體中文' }, api)).toBe(1);
+        expect(sentTexts(fetchMock)).toEqual(['Hey! What are you up to?']);
+        expect((await contentOf('vt2', text))?.content).toBe('One sec.');
+        expect((await contentOf('vt2', voice))?.content).toContain('%%BILINGUAL%%\n嘿！你在幹嘛？');
+    });
+
+    it('自己帶字幕的語音條不再翻；整條只有演出標記的也不翻', async () => {
+        await DB.saveMessage({ charId: 'vt3', role: 'assistant', type: 'text', content: '<語音>Hi there</語音>\n<字幕>嗨</字幕>' } as any);
+        await DB.saveMessage({ charId: 'vt3', role: 'assistant', type: 'text', content: '<語音>(sighs)</語音>' } as any);
+        const fetchMock = vi.fn(async () => reply(['x']));
+        vi.stubGlobal('fetch', fetchMock);
+        expect(await postTranslateRecentReplies('vt3', 0, { speak: 'English', translateTo: '繁體中文', translator: 'api' }, api)).toBe(0);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+});
+
 describe('雲端收件接線', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');

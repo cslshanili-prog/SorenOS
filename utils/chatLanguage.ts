@@ -118,8 +118,31 @@ const speakingRules = (r: ResolvedChatLanguage): string => {
     return `\n\n[語言設定]\n${lines.join('\n')}`;
 };
 
+/**
+ * 這個聊天的語音消息是哪一種：`plain` 只寫 `<語音>`；`subtitled` 另外指定了語音語種，
+ * `<語音>` 後面緊跟 `<字幕>`（字幕就是對照）。沒開語音消息不給。
+ */
+export type ChatVoiceMode = 'plain' | 'subtitled';
+
+/** 語音消息跟雙語標籤怎麼一起寫（沒開語音消息時是空字串，提示詞一字不差）。 */
+const voiceRule = (voice: ChatVoiceMode | undefined, target: string): string => {
+    if (voice === 'plain') {
+        return `
+- 語音消息也一樣要包<翻譯>：<原文>裡照常寫 <語音>…</語音>，<譯文>裡只寫這條語音的${target}翻譯（純文字，不要再包 <語音>）。例如：
+<翻譯>
+<原文><語音 emotion="happy">こんにちは！</語音></原文>
+<譯文>你好！</譯文>
+</翻譯>`;
+    }
+    if (voice === 'subtitled') {
+        return `
+- 語音消息（<語音>…</語音> 緊跟 <字幕>…</字幕> 這一組）放在所有<翻譯>標籤外面，不用再包：<字幕> 就是它的對照`;
+    }
+    return '';
+};
+
 /** 聊天模型順便翻：每句包 <翻譯> 標籤（格式與舊版一致，後處理照舊拆）。 */
-const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean, opts: { actions?: boolean } = {}): string => {
+const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean, opts: { actions?: boolean; voice?: ChatVoiceMode } = {}): string => {
     const source = r.speak
         ? (r.mix ? `${r.speak}（照上面的比例夾雜${r.mix}）` : r.speak)
         : '你平常說的語言';
@@ -140,7 +163,7 @@ const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean, opt
 - 表情包命令 [[SEND_EMOJI: ...]] 放在所有<翻譯>標籤外面${opts.actions ? `
 - 動作描寫（整行用全形括號包起來的那種）不翻譯：單獨一行寫在所有<翻譯>標籤外面，直接用${target}寫` : ''}
 - 引用命令 [[QUOTE: ...]] 也放在所有<翻譯>標籤外面；引用內容請原樣照抄用戶說過的原文（不要翻譯、不要包<翻譯>標籤）${r.mix ? `
-- <譯文>整句都用${target}，原文裡夾雜的${r.mix}也要翻` : ''}
+- <譯文>整句都用${target}，原文裡夾雜的${r.mix}也要翻` : ''}${voiceRule(opts.voice, target)}
 
 示例（日本語→中文）：
 <翻譯>
@@ -154,8 +177,8 @@ const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean, opt
 };
 
 /** 私聊提示詞的語言段（`chatRequestPayload` 第 4 段）。沒設任何東西時回空字串。 */
-export const buildChatLanguagePrompt = (r: ResolvedChatLanguage, opts: { sarEnvelopeActive?: boolean; actions?: boolean } = {}): string =>
-    speakingRules(r) + (r.inlineTranslate ? bilingualRules(r, !!opts.sarEnvelopeActive, { actions: opts.actions }) : '');
+export const buildChatLanguagePrompt = (r: ResolvedChatLanguage, opts: { sarEnvelopeActive?: boolean; actions?: boolean; voice?: ChatVoiceMode } = {}): string =>
+    speakingRules(r) + (r.inlineTranslate ? bilingualRules(r, !!opts.sarEnvelopeActive, { actions: opts.actions, voice: opts.voice }) : '');
 
 /** 只有說話語言與夾雜的指令（雲端主動消息 fire_pack 用：雲端一律不帶雙語標籤，收件後在本機補譯文）。 */
 export const buildSpeakingRulesPrompt = (r: ResolvedChatLanguage): string => speakingRules(r).trim();
@@ -164,12 +187,16 @@ export const buildSpeakingRulesPrompt = (r: ResolvedChatLanguage): string => spe
 export const chatLanguageForCloud = (cfg: ChatLanguageConfig | undefined): ChatLanguageConfig | undefined =>
     cfg && resolveChatLanguage(cfg).translating ? { ...cfg, translator: 'api' } : cfg;
 
-/** 先寫再翻：存好的氣泡內容要不要補譯文（已經是雙語、空的、純表情標記就不用）。 */
+/**
+ * 先寫再翻：存好的氣泡內容要不要補譯文（已經是雙語、空的、純表情標記就不用）。
+ * 語音條自己帶 `<字幕>` 的也不用：字幕就是對照（另外指定語音語種時模型成對寫的）。
+ */
 export const needsPostTranslation = (content: string): boolean => {
     const t = content.trim();
     // 整則只有動作描寫的（「（揉了揉眼睛）」）不翻：動作本來就用你的慣用語言寫（utils/chatAction.ts）
     if (/^[（(][^（）()\n]{1,200}[）)]$/.test(t)) return false;
-    return !!t && !t.includes('%%BILINGUAL%%') && !/^\[\[[A-Z_]+[:|]/.test(t);
+    return !!t && !t.includes('%%BILINGUAL%%') && !/^\[\[[A-Z_]+[:|]/.test(t)
+        && !/<字幕>[\s\S]*?\S[\s\S]*?<\/字幕>/.test(t);
 };
 
 /** 拆開雙語格式（`原文\n%%BILINGUAL%%\n譯文`）；不是雙語回 null。 */
