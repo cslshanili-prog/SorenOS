@@ -193,6 +193,24 @@ describe('renderAndPersist 雙語分支表情包順序', () => {
         expect(msgs[3].content).toBe('What happened\n%%BILINGUAL%%\n發生什麼了');
     }, 20000);
 
+    it('語音條包在 <翻譯> 裡：標籤留在原文、譯文存純文字（模型在譯文裡又包一層 <語音> 也拆掉）', async () => {
+        const charId = `c-bi-voice-${Date.now()}`;
+        const raw = [
+            '<翻譯><原文><語音 emotion="happy">Hey there</語音></原文><譯文>嘿</譯文></翻譯>',
+            '<翻譯><原文><語音>Miss you</語音></原文><譯文><語音>想你</語音></譯文></翻譯>',
+            '<翻譯><原文>Plain line</原文><譯文>普通的一句</譯文></翻譯>',
+        ].join('\n');
+
+        await applyAssistantPostProcessing(raw, makeBiCtx(charId));
+
+        const msgs = (await DB.getRecentMessagesByCharId(charId, 50)).filter(m => m.role === 'assistant');
+        expect(msgs.map(m => m.content)).toEqual([
+            '<語音 emotion="happy">Hey there</語音>\n%%BILINGUAL%%\n嘿',
+            '<語音>Miss you</語音>\n%%BILINGUAL%%\n想你',
+            'Plain line\n%%BILINGUAL%%\n普通的一句',
+        ]);
+    }, 20000);
+
     it('同一個表情包出現兩次時不去重，兩次都發', async () => {
         const charId = `c-bi-emoji-dup-${Date.now()}`;
         const raw = [

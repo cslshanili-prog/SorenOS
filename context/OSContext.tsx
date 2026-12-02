@@ -52,6 +52,7 @@ import { WorldScheduler, toTickEntries } from '../utils/worldHome/scheduler';
 import { runWorldEpisode, rerollWorldCharBeat, rerollWorldEpisodeAll } from '../utils/worldHome/engine';
 import { migrateWorldDaySegs } from '../utils/worldHome/prompts';
 import { ChatParser } from '../utils/chatParser';
+import { hasVoiceTag, plainTranslation } from '../utils/voiceTranslation';
 import { safeFetchJson } from '../utils/safeApi';
 import { captureApiRequestOnce, getApiCallAmbientContext, mergeApiCallMeta, recordApiCall, setApiCallAmbientContext, updateApiRequestCaptureUsage } from '../utils/apiCallLog';
 import { isGlobalStreamEnabled, upgradeChatBodyToStream, assembleUpgradedResponse } from '../utils/streamUpgrade';
@@ -3303,7 +3304,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           const stripInlineEmoji = (s: string): string =>
                               s.replace(/\[\[SEND_EMOJI:\s*(.*?)\]\]/g, (_m, n) => { inlineEmojis.push(String(n).trim()); return ''; });
                           const originalText = ChatParser.sanitize(stripInlineEmoji(tagMatch[1]).trim());
-                          const translatedText = ChatParser.sanitize(stripInlineEmoji(tagMatch[2]).trim());
+                          // 語音條的譯文存純文字：模型在 <譯文> 裡又包了一層 <語音> 的話拆掉（不然顯示時會被當語音塊整個拿掉）
+                          const translatedRaw = ChatParser.sanitize(stripInlineEmoji(tagMatch[2]).trim());
+                          const translatedText = hasVoiceTag(originalText) ? plainTranslation(translatedRaw) : translatedRaw;
                           if (originalText || translatedText) {
                               const biContent = originalText && translatedText
                                   ? `${originalText}\n%%BILINGUAL%%\n${translatedText}`

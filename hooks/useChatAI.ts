@@ -2016,8 +2016,9 @@ export const useChatAI = ({
                 directives: [],
                 sarModuleSurface: assistantSurfaceMeta,
             });
-            if (resolveChatLanguage(char.chatLanguage).postTranslate) {
-                // 不擋這一輪收尾：氣泡先出來，譯文翻好再補上（翻不成的氣泡下面會有「點一下再翻」）
+            if (resolveChatLanguage(char.chatLanguage).translating) {
+                // 不擋這一輪收尾：氣泡先出來，譯文翻好再補上（翻不成的氣泡下面會有「點一下再翻」）。
+                // 先寫再翻全部翻；順便翻只補沒帶到譯文的語音條（postTranslateRecentReplies 裡分）
                 void postTranslateRecentReplies(lineArgOf(char), replyStoredFrom, char.chatLanguage, apiConfig)
                     .then(async () => setMessages(await DB.getRecentMessagesByCharId(lineArgOf(char), 200)))
                     .catch(() => {});

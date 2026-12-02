@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildChatLanguagePrompt, cleanChatLanguage, languageLabel, legacyChatLanguage, normalizeLanguage, resolveChatLanguage } from './chatLanguage';
+import { buildChatLanguagePrompt, cleanChatLanguage, languageLabel, legacyChatLanguage, needsPostTranslation, normalizeLanguage, resolveChatLanguage } from './chatLanguage';
 
 describe('resolveChatLanguage', () => {
     it('沒設任何東西：不翻、沒有語言段', () => {
@@ -52,6 +52,24 @@ describe('buildChatLanguagePrompt', () => {
 
     it('粵語提醒寫口語', () => {
         expect(buildChatLanguagePrompt(resolveChatLanguage({ speak: '粵語' }))).toContain('廣東話口語');
+    });
+
+    it('語音消息開著：講清楚語音條怎麼跟雙語標籤一起寫；沒開時一字不差', () => {
+        const r = resolveChatLanguage({ speak: '日本語', translateTo: '繁體中文' });
+        const base = buildChatLanguagePrompt(r);
+        expect(buildChatLanguagePrompt(r, {})).toBe(base);
+        expect(base).not.toContain('語音消息');
+        const plain = buildChatLanguagePrompt(r, { voice: 'plain' });
+        expect(plain).toContain('<原文>裡照常寫 <語音>…</語音>，<譯文>裡只寫這條語音的繁體中文翻譯（純文字，不要再包 <語音>）');
+        const subtitled = buildChatLanguagePrompt(r, { voice: 'subtitled' });
+        expect(subtitled).toContain('放在所有<翻譯>標籤外面，不用再包：<字幕> 就是它的對照');
+        // 先寫再翻不帶雙語標籤，語音那條規矩也不帶
+        expect(buildChatLanguagePrompt(resolveChatLanguage({ speak: '日本語', translateTo: '繁體中文', translator: 'api' }), { voice: 'plain' })).not.toContain('<翻譯>');
+    });
+
+    it('帶字幕的語音條不用補譯文', () => {
+        expect(needsPostTranslation('<語音>Hi</語音><字幕>嗨</字幕>')).toBe(false);
+        expect(needsPostTranslation('<語音>Hi</語音>')).toBe(true);
     });
 
     it('SAR 生效時改成 SAR 容器的說法', () => {
