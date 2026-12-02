@@ -1,3 +1,4 @@
+import { actionSegments } from '../../utils/chatAction';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretLeft, ChatsCircle, DotsThree } from '@phosphor-icons/react';
@@ -283,7 +284,12 @@ const PairChatPage: React.FC<{
                             <TokenImg value={who.avatar} className="w-8 h-8 rounded-full object-cover bg-slate-100 shrink-0" alt={who.name} />
                             <div className={`max-w-[72%] ${isLeft ? '' : 'text-right'}`}>
                                 <div className="text-[10px] text-slate-400 mb-0.5">{who.name}{m.metadata?.impersonated ? ' · 你代說的' : ''}</div>
-                                <div className={`inline-block text-left px-3 py-2 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${isLeft ? 'bg-white text-slate-700 rounded-bl-md' : 'bg-violet-500 text-white rounded-br-md'}`}>{m.content}</div>
+                                {/* 動作描寫不畫氣泡：斜體淡色，跟說出口的話分開（utils/chatAction.ts） */}
+                                <div className={`flex flex-col gap-1 ${isLeft ? 'items-start' : 'items-end'}`}>
+                                    {actionSegments(String(m.content || '')).map((seg, i) => seg.kind === 'action'
+                                        ? <div key={i} className="sully-chat-action-text px-1 text-[12px] italic leading-relaxed tracking-wide text-slate-400 whitespace-pre-wrap">{seg.text}</div>
+                                        : <div key={i} className={`inline-block text-left px-3 py-2 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${isLeft ? 'bg-white text-slate-700 rounded-bl-md' : 'bg-violet-500 text-white rounded-br-md'}`}>{seg.text}</div>)}
+                                </div>
                             </div>
                         </div>
                     );

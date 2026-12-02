@@ -119,7 +119,7 @@ const speakingRules = (r: ResolvedChatLanguage): string => {
 };
 
 /** 聊天模型順便翻：每句包 <翻譯> 標籤（格式與舊版一致，後處理照舊拆）。 */
-const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean): string => {
+const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean, opts: { actions?: boolean } = {}): string => {
     const source = r.speak
         ? (r.mix ? `${r.speak}（照上面的比例夾雜${r.mix}）` : r.speak)
         : '你平常說的語言';
@@ -137,7 +137,8 @@ const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean): st
 - ${sarEnvelopeActive
         ? 'SAR 模塊生效中：最外層必須是 <SAR_MODULE_OUTPUT>；在 CHAR_TRUE 與 CHAR_SURFACE 字段內部，各自用完整的 <翻譯> 標籤包裹每句話。除這個 SAR 容器與字段標籤外，不寫散落文字'
         : '<翻譯>標籤外不要寫任何文字'}
-- 表情包命令 [[SEND_EMOJI: ...]] 放在所有<翻譯>標籤外面
+- 表情包命令 [[SEND_EMOJI: ...]] 放在所有<翻譯>標籤外面${opts.actions ? `
+- 動作描寫（整行用全形括號包起來的那種）不翻譯：單獨一行寫在所有<翻譯>標籤外面，直接用${target}寫` : ''}
 - 引用命令 [[QUOTE: ...]] 也放在所有<翻譯>標籤外面；引用內容請原樣照抄用戶說過的原文（不要翻譯、不要包<翻譯>標籤）${r.mix ? `
 - <譯文>整句都用${target}，原文裡夾雜的${r.mix}也要翻` : ''}
 
@@ -153,8 +154,8 @@ const bilingualRules = (r: ResolvedChatLanguage, sarEnvelopeActive: boolean): st
 };
 
 /** 私聊提示詞的語言段（`chatRequestPayload` 第 4 段）。沒設任何東西時回空字串。 */
-export const buildChatLanguagePrompt = (r: ResolvedChatLanguage, opts: { sarEnvelopeActive?: boolean } = {}): string =>
-    speakingRules(r) + (r.inlineTranslate ? bilingualRules(r, !!opts.sarEnvelopeActive) : '');
+export const buildChatLanguagePrompt = (r: ResolvedChatLanguage, opts: { sarEnvelopeActive?: boolean; actions?: boolean } = {}): string =>
+    speakingRules(r) + (r.inlineTranslate ? bilingualRules(r, !!opts.sarEnvelopeActive, { actions: opts.actions }) : '');
 
 /** 只有說話語言與夾雜的指令（雲端主動消息 fire_pack 用：雲端一律不帶雙語標籤，收件後在本機補譯文）。 */
 export const buildSpeakingRulesPrompt = (r: ResolvedChatLanguage): string => speakingRules(r).trim();
@@ -166,6 +167,8 @@ export const chatLanguageForCloud = (cfg: ChatLanguageConfig | undefined): ChatL
 /** 先寫再翻：存好的氣泡內容要不要補譯文（已經是雙語、空的、純表情標記就不用）。 */
 export const needsPostTranslation = (content: string): boolean => {
     const t = content.trim();
+    // 整則只有動作描寫的（「（揉了揉眼睛）」）不翻：動作本來就用你的慣用語言寫（utils/chatAction.ts）
+    if (/^[（(][^（）()\n]{1,200}[）)]$/.test(t)) return false;
     return !!t && !t.includes('%%BILINGUAL%%') && !/^\[\[[A-Z_]+[:|]/.test(t);
 };
 

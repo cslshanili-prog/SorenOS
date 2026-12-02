@@ -37,6 +37,7 @@ import LuckinCard from './LuckinCard';
 import LuckinCheckoutCard from './LuckinCheckoutCard';
 import QixiEventCardView from './QixiEventCard';
 import { includesAnyScript } from '../../utils/scriptKey';
+import { actionDisplayText, splitLeadingAction } from '../../utils/chatAction';
 
 // 思考鏈卡片支持的 12 種風格預設 — 同時被 MessageItem 與 ThinkingChainSettingsModal 複用
 export type ThinkingChainStyleId = 'echo' | 'whisper' | 'minimal' | 'ink' | 'neon' | 'terminal' | 'stellar' | 'tama' | 'pixel' | 'muji' | 'ins' | 'custom';
@@ -2288,6 +2289,29 @@ const MessageItem = React.memo(({
         );
     }
 
+    // 動作描寫（utils/chatAction.ts）：整則只有一段括號動作的角色訊息不畫氣泡，
+    // 置中、斜體、淡色，跟說出口的話分開。白框 CSS 的鉤子是 .sully-chat-action*。
+    const actionText = !isUser && m.type === 'text' && !m.metadata?.sarModuleSurface
+        ? actionDisplayText(m.content)
+        : null;
+    const actionInner = actionText ? actionText.slice(1, -1).trim().toLowerCase() : '';
+    if (actionText && !VALID_INTERJECTION_TAGS.has(actionInner)) {
+        return (
+            <div className={`sully-chat-action flex items-center w-full ${marginBottom} relative transition-[padding] duration-300 ${selectionMode ? 'pl-8' : ''} ${suppressEntranceAnimation ? '' : 'animate-fade-in'}`}>
+                {selectionMode && (
+                    <div className="absolute left-2 top-1/2 -translate-y-1/2 cursor-pointer z-20" onClick={() => onToggleSelect(m.id)}>
+                        <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${isSelected ? 'bg-primary border-primary' : 'border-slate-300 bg-white/80'}`}>
+                            {isSelected && <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" strokeWidth={3} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>}
+                        </div>
+                    </div>
+                )}
+                <div className="flex w-full justify-center px-10 py-1 select-none cursor-pointer" {...interactionProps}>
+                    <span className="sully-chat-action-text text-center text-[12px] italic leading-relaxed tracking-wide text-slate-400">{actionText}</span>
+                </div>
+            </div>
+        );
+    }
+
     // HTML 卡片（280px 定寬模塊）默認位置就是"視覺居中"的約定：包裝層打上 sully-html-wrap，
     // 讓「聊天細節微調」的貼邊/縮進規則 :not() 繞開它——美化怎麼開卡片都不挪窩。
     const isHtmlCard = m.type === 'html_card';
@@ -2321,8 +2345,15 @@ const MessageItem = React.memo(({
             </div>
         </div>
     ) : null;
+    // 舊訊息（或還沒更新的雲端）動作黏在台詞前面：畫的時候拆出來放在氣泡上方（下面文字氣泡那段才設）
+    let leadingActionText: string | null = null;
     const commonLayout = (content: React.ReactNode) => (
         <>
+            {leadingActionText && (
+                <div className={`sully-chat-action flex w-full justify-center px-10 pb-1.5 select-none ${selectionMode ? 'pl-12' : ''}`}>
+                    <span className="sully-chat-action-text text-center text-[12px] italic leading-relaxed tracking-wide text-slate-400">{leadingActionText}</span>
+                </div>
+            )}
             {centerModules && thinkingChainNode && (
                 <div className="px-3 flex justify-center">
                     <div className="w-[72%] max-w-[72%]">{thinkingChainNode}</div>
@@ -4004,7 +4035,9 @@ const MessageItem = React.memo(({
         ? m.metadata.sarModuleSurface.surface.trim()
         : '';
     const hasSarSurface = !!sarSurfaceText;
-    const rawContent = hasSarSurface && !showSarTruth ? sarSurfaceText : m.content;
+    const leadingAction = !isUser && m.type === 'text' && !hasSarSurface ? splitLeadingAction(m.content) : null;
+    leadingActionText = leadingAction?.action ?? null;
+    const rawContent = hasSarSurface && !showSarTruth ? sarSurfaceText : (leadingAction ? leadingAction.rest : m.content);
 
     // 語音文字（轉文字面板 / 語音條預覽）顯示前：先洗 MiniMax 標記，再洗魚聲情緒 cue，
     // 兩家服務商的演出標記都不會漏給用戶看。

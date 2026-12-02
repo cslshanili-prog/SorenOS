@@ -394,7 +394,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     const language = resolveChatLanguage(chatLanguage);
     // 只有「聊天模型順便翻」才要雙語標籤；「先寫再翻」的回覆存好後才交給翻譯 API
     const bilingualActive = language.inlineTranslate;
-    const languagePrompt = buildChatLanguagePrompt(language, { sarEnvelopeActive });
+    const languagePrompt = buildChatLanguagePrompt(language, { sarEnvelopeActive, actions: !!char.onlineActions });
     if (languagePrompt) addMode(languagePrompt);
 
     // ── 5. HTML 卡片模式 ─────────────────────────────────
