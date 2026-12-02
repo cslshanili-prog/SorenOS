@@ -122,6 +122,7 @@ import { isIOSStandaloneWebApp, resolveStatusBarMode } from '../utils/iosStandal
 import AppErrorBoundary from './os/AppErrorBoundary';
 import GlobalMiniPlayer from './os/GlobalMiniPlayer';
 import PersonaSimIndicator from './os/PersonaSimIndicator';
+import { bindCloudGenPersistence } from '../utils/cloudGen/results';
 import DreamSimIndicator from './os/DreamSimIndicator';
 import ErrorDialog from './os/ErrorDialog';
 import BootSequence from './os/BootSequence';
@@ -464,6 +465,9 @@ const PhoneShell: React.FC = () => {
   // 三檔頂部狀態欄：安全顯示 / 緊湊顯示 / 隱藏。舊存檔仍由 hideStatusBar 兼容解析。
   // compact 把時間放進 safe-area，本體頂欄只讓出 max(safe-area, 1.5rem)，避免頂部再多一整行。
   const statusBarMode = resolveStatusBarMode(theme.statusBarMode, theme.hideStatusBar);
+  // 雲端生成（人格模擬、夢境）：還在雲端跑的、回來了還沒看的，開機時把指示條接回來
+  useEffect(() => { bindCloudGenPersistence(); }, []);
+
   useEffect(() => {
     document.documentElement.classList.toggle('sully-statusbar-hidden', statusBarMode === 'hidden');
     document.documentElement.classList.toggle('sully-statusbar-compact', statusBarMode === 'compact');

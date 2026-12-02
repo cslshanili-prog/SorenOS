@@ -5,6 +5,7 @@ const base: AmsgCapabilityInput = {
   enabled: true, worker: 'ok', push: 'ok', cronPaused: false, instantOn: true, instantBlocked: '',
   scheduleChars: 2, scheduleGenChars: 1, bondOutputSpaces: 3,
   scheduleJobSupport: 'supported', bondJobSupport: 'supported', mcpServers: 1,
+  cloudGenOn: ['人格模擬', '夢境'], cloudGenNotify: true, cloudGenSupport: 'supported',
 };
 const byId = (input: Partial<AmsgCapabilityInput>) =>
   Object.fromEntries(buildAmsgCapabilityRows({ ...base, ...input }).map(r => [r.id, r]));
@@ -15,7 +16,7 @@ describe('buildAmsgCapabilityRows', () => {
     expect(Object.values(rows).every(r => r.state === 'ok')).toBe(true);
     expect(rows.schedule.note).toBe('2 位角色開著');
     expect(rows.bondOutput.note).toBe('3 段關係交給雲端');
-    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'scheduleGen', 'bondOutput', 'mcp']);
+    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'mcp']);
   });
 
   it('總開關關了：全紅、原因是總開關，即時對話寫回本機', () => {
@@ -71,5 +72,14 @@ describe('buildAmsgCapabilityRows', () => {
     const rows = byId({ worker: 'checking', push: 'checking' });
     expect(rows.worker.state).toBe('checking');
     expect(rows.schedule.state).toBe('checking');
+  });
+
+  it('雲端生成：不靠後台任務；通知沒開只說不會彈通知；Worker 不認得要更新', () => {
+    expect(byId({ cronPaused: true }).cloudGen.state).toBe('ok');
+    expect(byId({ push: 'none' }).cloudGen).toMatchObject({ state: 'bad', cause: 'push', note: '通知沒開，寫好時不會彈通知' });
+    expect(byId({ push: 'none', cloudGenNotify: false }).cloudGen.state).toBe('ok');
+    expect(byId({ cloudGenSupport: 'unsupported' }).cloudGen).toMatchObject({ state: 'bad', cause: 'worker' });
+    expect(byId({ cloudGenOn: [] }).cloudGen).toMatchObject({ state: 'off', note: '都在本機生成' });
+    expect(byId({ cloudGenOn: ['夢境'] }).cloudGen.note).toBe('已開：夢境');
   });
 });

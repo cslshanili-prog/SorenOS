@@ -1,7 +1,7 @@
 # 主動消息 2.0 · 系統設置頁（三分頁＋引導＋能力表）
 
 2026-12-02 照上游 SullyOS 的改版（8804b3f2b 能力表、9ef76b68b 引導步驟、4255d0f7e 暫停狀態）做的第 2a 批。
-總開關（保留設定、關了本機和雲端都停）是第 2b 批，見 `plans/todo.md`。
+總開關（保留設定、關了本機和雲端都停）是第 2b 批；人格模擬、夢境交給雲端生成是第 3 批（見文末）。
 
 ## 畫面
 
@@ -28,12 +28,13 @@
 | 這台設備的通知 | 本機有沒有推送訂閱 | | |
 | 定時主動消息 | 開了 2.0 的線 | ✓ | ✓ |
 | 私聊雲端生成（即時對話） | 即時對話開關 | ✓ | |
+| 雲端生成（人格模擬／夢境） | `cloudGen` 開著的功能＋Worker 認不認得 `cloud-gen` | 只有「寫好時通知我」靠 | |
 | 日程自動生成（雲端） | `scheduleAuto.cloud` 的角色＋Worker 認不認得 `schedule-generate` | | ✓ |
 | 羈絆主動產出（雲端） | 交給雲端的空間（`bondOutputCloudSpaceCount`）＋Worker 認不認得 `bond-output` | | ✓ |
 | 後台調用 MCP 工具 | `collectMcpFireServers()` | | |
 
 「沒開」先於「壞了」：沒人開的那行不因 Worker 連不上標紅。紅叉的行點了照原因去（後台任務開關、通知分頁、後台管理），
-灰圈的行點了就地寫去哪開（`CAPABILITY_ELSEWHERE`）。第 3 批（人格模擬、夢境上雲）加進來時在這張表多兩行。
+灰圈的行點了就地寫去哪開（`CAPABILITY_ELSEWHERE`）。雲端生成那行點了捲到「雲端生成」卡。
 
 ## 後台任務暫停
 
@@ -69,3 +70,27 @@ DeepL 翻譯、新聞 RSS 也借這台 Worker 代抓，但它們是另外開的�
 
 關著時：功能總覽的能力表整排紅叉（原因「總開關已暫停」，點了捲到開關）、後台任務開關收起、設置頁不對 Worker 做任何探測；
 聊天的消息排期出灰色提示、任務標「總開關暫停」。
+
+## 雲端生成：人格模擬、夢境（第 3 批）
+
+上游 SullyOS 的同名功能靠 amsg-server 4.0，我們沒換代，改用自己的後台任務路（`plans/amsg2-expansion.md`）做。
+定案是**本機拼、雲端代跑**：提示詞、溫度、長度照本機原樣組好，Worker 只負責叫 LLM、把原文和 `finish_reason` 送回來，
+回到本機用原本的解析（`finishPersonaScript`／`finishDreamScript`）打開。所以雲端寫出來的跟本機寫的是同一份東西，
+提示詞改了不用動 Worker。
+
+- 設定：功能總覽的「雲端生成」卡（`components/settings/AmsgCloudGenCard.tsx`），兩個功能各一個開關＋「寫好時通知我」，
+  存 `ActiveMsg2GlobalConfig.cloudGen`；**沒設過＝開著、通知開著**（`utils/cloudGen/settings.ts`）。總開關關著時整張卡停用。
+- 交不交得出去：`utils/cloudGen/submit.ts` 的 `cloudGenGate`（關了／總開關暫停／沒連 Worker／Worker 不認得 `cloud-gen`／沒 API）
+  不是 `ok` 就照舊在本機寫，**在組提示詞之前就判斷**，免得記憶宮殿召回跑兩次。
+- 交出去：`scheduleBackgroundJob`（一次性，憑據是這個角色的 `cloudgen` 那一行＝這次用的那組 API）→ 本機記一筆在等
+  （`utils/cloudGen/pending.ts`，同一功能同一角色只留最新一筆，45 分鐘沒回就收掉提示）→ 叫 Worker 的 `/job-kick`
+  （`kickBackgroundJob`）當場跑，**不等 cron、後台任務暫停中也照跑**。叫不起來就等下一次 cron。
+- Worker：`worker/amsg/src/cloudGenFire.ts`，契約 `utils/amsgCloudGenJob.ts`（零依賴）。跑完刪輸入、`emitResult` 送回，
+  開了通知就彈一則「寫好了」，不然只落收件箱。逾時上限 12 分鐘。
+- 落地：`utils/amsgResults.ts` → `utils/cloudGen/results.ts` 的 `applyCloudGenResult`。本機沒在等這一筆（換了新的、已經收掉）
+  就銷帳丟掉；頂端那個槽正被別的角色佔著就先不銷帳、等下次補收；不然解析後把頂端小提示變成「已成形／進入」。
+  寫好的結果先存 localStorage，App 重開還在（`bindCloudGenPersistence`，`PhoneShell` 掛）。
+- 生成中頂端小提示寫「雲端生成中」「雲端做夢中」（store 的 `cloud`）。
+- 要用戶點一次「更新 Worker」（bundle `2026-12-02`）才有 `cloud-gen` 和 `/job-kick`；沒更新的 Worker 探測不到，自動在本機寫。
+- **沒接真的 Worker 跑過**；本機測試鎖了契約、handler、落地三段。
+

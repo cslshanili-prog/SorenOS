@@ -8,7 +8,7 @@ import { ContextBuilder } from '../utils/context';
 import { injectMemoryPalace } from '../utils/memoryPalace/pipeline';
 import { isScheduleFeatureOn } from '../utils/scheduleGenerator';
 import { safeResponseJson } from '../utils/safeApi';
-import { parsePersonaScriptApiResponse } from '../utils/personaSimParser';
+import { parsePersonaScriptApiResponse, parsePersonaScriptResponse } from '../utils/personaSimParser';
 import { trackEvent } from '../utils/analytics';
 import { useBlobRefUrl } from '../utils/blobRef';
 import {
@@ -83,12 +83,18 @@ const Typewriter: React.FC<{ drafts: string[]; sent?: string | null; className?:
 // ============================================================
 //  BACKGROUND GENERATOR (runs at CheckPhone level so it survives navigation)
 // ============================================================
-export async function generatePersonaScript(opts: {
+export interface PersonaScriptOpts {
     char: CharacterProfile; userProfile: UserProfile; apiConfig: SimApiConfig;
     mode: 'daily' | 'event'; theme: string; userPresence?: 'default' | 'light' | 'none';
     tone?: 'mix' | 'depressive' | 'darkhumor' | 'cute';
-}): Promise<SimScript> {
-    const { char, userProfile, apiConfig, mode, theme, userPresence = 'default', tone = 'mix' } = opts;
+}
+
+/** 人格模擬的請求本體：本機直接送、或交給雲端代跑（utils/cloudGen）都用這一份，溫度和上限不能兩邊不一樣 */
+export const PERSONA_SCRIPT_TEMPERATURE = 0.98;
+export const PERSONA_SCRIPT_MAX_TOKENS = 24000;
+
+export async function buildPersonaScriptMessages(opts: PersonaScriptOpts): Promise<Array<{ role: 'user'; content: string }>> {
+    const { char, userProfile, mode, theme, userPresence = 'default', tone = 'mix' } = opts;
     await injectMemoryPalace(char, undefined, theme, userProfile.name);
     const context = ContextBuilder.buildCoreContext(char, userProfile, true, char.memoryPalaceInjection);
     const msgs = await loadCharacterContextMessages(char);
@@ -102,21 +108,18 @@ export async function generatePersonaScript(opts: {
     const firstTs = msgs.find(m => typeof m.timestamp === 'number')?.timestamp;
     const acquaintance = describeAcquaintance(firstTs, userProfile.name, char.name);
     const prompt = buildDirectorPrompt(context, recent, mode, theme, char.name, acquaintance, userProfile.name, userPresence, tone);
-    const res = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
-        body: JSON.stringify({ model: apiConfig.model, messages: [{ role: 'user', content: prompt }], temperature: 0.98, max_tokens: 24000 }),
-    }, { charId: char.id, charName: char.name, purpose: '人格模擬劇本' }));
-    if (!res.ok) throw new Error('API');
-    const data = await safeResponseJson(res);
+    return [{ role: 'user', content: prompt }];
+}
+
+/** 模型回的原文 → 演出腳本。本機和雲端回來的結果都走這裡，判截斷、判完整的規則只有一份 */
+export function finishPersonaScript(content: string, finishReason?: string): SimScript {
     // 截斷直接報錯，不兜底：模型輸出被 token 上限截斷時 finish_reason 為 'length'
-    if (data.choices?.[0]?.finish_reason === 'length') throw new Error('演出生成被截斷');
-    const finishReason = data?.choices?.[0]?.finish_reason;
+    if (finishReason === 'length') throw new Error('演出生成被截斷');
     if (finishReason === 'content_filter' || finishReason === 'safety') {
         throw new Error('演出生成被模型安全策略中止');
     }
-    const { content, script: parsed } = parsePersonaScriptApiResponse(data);
     if (!content) throw new Error('模型沒有返回演出正文');
+    const parsed = parsePersonaScriptResponse(content);
     if (!parsed) {
         console.warn('[persona] script parse failed', { finishReason, contentLength: content.length });
         throw new Error(`演出格式無法解析（模型返回 ${content.length} 字）`);
@@ -124,6 +127,20 @@ export async function generatePersonaScript(opts: {
     // 不兜底：結尾必須是模型自己收束好的 end，否則視為不完整/被截斷，報錯讓用戶重試
     if (parsed.beats[parsed.beats.length - 1].kind !== 'end') throw new Error('演出結尾不完整');
     return parsed;
+}
+
+export async function generatePersonaScript(opts: PersonaScriptOpts): Promise<SimScript> {
+    const { char, apiConfig } = opts;
+    const messages = await buildPersonaScriptMessages(opts);
+    const res = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
+        body: JSON.stringify({ model: apiConfig.model, messages, temperature: PERSONA_SCRIPT_TEMPERATURE, max_tokens: PERSONA_SCRIPT_MAX_TOKENS }),
+    }, { charId: char.id, charName: char.name, purpose: '人格模擬劇本' }));
+    if (!res.ok) throw new Error('API');
+    const data = await safeResponseJson(res);
+    const { content } = parsePersonaScriptApiResponse(data);
+    return finishPersonaScript(content, data?.choices?.[0]?.finish_reason);
 }
 
 // ============================================================

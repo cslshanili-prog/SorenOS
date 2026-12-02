@@ -249,6 +249,38 @@ export const kickInstantTick = async (env: unknown, uuid: string): Promise<Insta
   }
 };
 
+/**
+ * POST /job-kick：讓一條剛建好的一次性後台任務（雲端生成這種用戶當下按的）馬上跑，不等下一跳 cron。
+ * 鑑權跟 /instant-chat 同一套；任務本身由上游 runTask 判到不到期，這裡只負責叫醒。
+ * 叫不醒（舊部署沒有起跳器綁定）回 503，客戶端當沒事——cron 會撿走。
+ */
+export const handleJobKick = async (args: {
+  request: Request;
+  env: InstantChatEnv;
+  json: (status: number, body: unknown) => Response;
+}): Promise<Response> => {
+  const { request, env, json } = args;
+  const fail = (status: number, code: string, message: string) => json(status, { success: false, error: { code, message } });
+  const token = (env.AMSG_SERVER_TOKEN ?? '').trim();
+  const clientToken = request.headers.get('X-Client-Token') ?? '';
+  if (token && (!clientToken || !(await constantTimeEqual(clientToken, token)))) {
+    return fail(401, 'INVALID_CLIENT_TOKEN', '共享密鑰無效或缺失');
+  }
+  const userId = request.headers.get('X-User-Id') ?? '';
+  if (!UUID_V4_RE.test(userId)) return fail(400, 'INVALID_USER_ID_FORMAT', 'X-User-Id 必須是 UUID v4 格式');
+  let uuid = '';
+  try {
+    const body = await request.json() as { uuid?: unknown };
+    uuid = typeof body?.uuid === 'string' ? body.uuid : '';
+  } catch {
+    return fail(400, 'INVALID_JSON', '請求體不是合法的 JSON 對象');
+  }
+  if (!UUID_V4_RE.test(uuid)) return fail(400, 'INVALID_TASK_UUID', 'uuid 必須是 UUID v4');
+  const kicked = await kickInstantTick(env, uuid);
+  if (!kicked.ok) return fail(503, 'KICK_UNAVAILABLE', kicked.reason === 'missing-binding' ? '這台 Worker 沒有起跳器，等定時觸發撿走' : '叫不醒，等定時觸發撿走');
+  return json(202, { success: true, data: { kicked: true } });
+};
+
 /** 上游的 UUID v4 判定（照抄它的正則，前端拿同一個 X-User-Id 跑兩邊）。 */
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

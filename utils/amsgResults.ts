@@ -15,6 +15,7 @@
  * 就是結果靜默蒸發。
  */
 
+import { CLOUD_GEN_RESULT_KIND } from './amsgCloudGenJob';
 import { PLATE_CONSOLIDATE_RESULT_KIND } from './amsgPlateJob';
 import { SCHEDULE_CHANGE_RESULT_KIND } from './amsgScheduleResult';
 import { SCHEDULE_GENERATE_RESULT_KIND } from './amsgScheduleJob';
@@ -119,6 +120,10 @@ const dispatchOne = async (payload: unknown, context?: AmsgResultContext): Promi
       case SCHEDULE_GENERATE_RESULT_KIND: {
         const { applyScheduleGenerateResult } = await import('./scheduleGenerateResultApply');
         return await applyScheduleGenerateResult(payload, context);
+      }
+      case CLOUD_GEN_RESULT_KIND: {
+        const { applyCloudGenResult } = await import('./cloudGen/results');
+        return await applyCloudGenResult(payload);
       }
       case BOND_OUTPUT_RESULT_KIND: {
         const { applyBondOutputResult } = await import('../components/bond/outputCloud');

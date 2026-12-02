@@ -21,6 +21,8 @@ import { SCHEDULE_GENERATE_KIND } from '../../../utils/amsgScheduleJob';
 import { scheduleGenerateHandler } from './scheduleFire';
 import { BOND_OUTPUT_KIND } from '../../../utils/bond/outputCloudJob';
 import { bondOutputHandler } from './bondOutputFire';
+import { CLOUD_GEN_KIND } from '../../../utils/amsgCloudGenJob';
+import { cloudGenHandler } from './cloudGenFire';
 
 /** client_state 的寫入口（value 傳 null 即刪除該 key）。 */
 export type KindWriteState = (
@@ -111,7 +113,7 @@ export interface FireKindHandler {
  */
 export const FIRE_KIND_HANDLERS: Record<string, FireKindHandler> = Object.assign(
   Object.create(null) as Record<string, FireKindHandler>,
-  { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler },
+  { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler, [CLOUD_GEN_KIND]: cloudGenHandler },
 );
 
 /** 掛在 scratch 上跨 hook 傳遞的鍵。 */

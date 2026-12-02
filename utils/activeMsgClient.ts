@@ -3513,6 +3513,25 @@ export const ActiveMsgClient = {
    * 成功和失敗都帶一句能直接顯示的話；code 是 worker 報的代號，缺 CF_API_TOKEN 時
    * 面板據此露出補鑰匙那一塊。網絡層面的失敗照常拋（跟 selfUpdateWorker 一樣），調用方兜。
    */
+  /**
+   * 叫醒起跳器，讓剛建好的一次性後台任務（雲端生成）馬上跑，不等下一跳 cron（worker 的 POST /job-kick）。
+   * 盡力而為：舊 Worker 沒這條路、或叫不醒都回 false，任務還在 D1 裡，cron 會撿走。
+   */
+  async kickBackgroundJob(uuid: string): Promise<boolean> {
+    try {
+      const config = await ensureWorkerReady();
+      const { status } = await fetchWithAuthRaw(
+        'job-kick',
+        config,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uuid }) },
+        '叫醒後台任務',
+      );
+      return status === 202;
+    } catch {
+      return false;
+    }
+  },
+
   async setCronTriggerEnabled(enabled: boolean): Promise<{ ok: boolean; message: string; code?: string }> {
     const config = await ensureWorkerReady({ allowWhilePaused: true });
     const { status, body } = await fetchWithAuthRaw(
@@ -3531,8 +3550,8 @@ export const ActiveMsgClient = {
       return {
         ok: true,
         message: enabled
-          ? '後台任務已恢復，攢下的消息會在下一分鐘一起補發。'
-          : '後台任務已暫停，到點的消息先攢著，恢復後一起補發。',
+          ? '後台任務已恢復。暫停期間晚到一小時以內的會補發，更早的作廢。'
+          : '後台任務已暫停，到點的不會發；恢復後只補發晚到一小時以內的。',
       };
     }
     return {
