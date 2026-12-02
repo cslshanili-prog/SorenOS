@@ -102,12 +102,12 @@ describe('runRealConversation · 動作描寫（角色私聊這一對的設定�
         replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
         await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, onlineActions: true });
         const on = [...prompts];
-        for (const p of on) expect(p).toContain('可以偶爾用全形括號帶一點你此刻的神態或小動作');
+        for (const p of on) expect(p).toContain('可以偶爾帶一點你此刻的神態或小動作：**單獨寫一行，整行用全形括號包起來**');
         prompts = [];
         replyWith(['a\n[[Δ:0]]', 'b\n[[Δ:0]]']);
         await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0 });
         expect(prompts[0]).not.toContain('全形括號');
-        const strip = (p: string) => p.replace(/\n可以偶爾用全形括號[^\n]*/, '');
+        const strip = (p: string) => p.replace(/\n可以偶爾帶一點你此刻的神態[^\n]*/, '');
         expect(strip(on[0])).toBe(prompts[0]);
         expect(strip(on[1])).toBe(prompts[1]);
     });

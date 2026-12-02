@@ -13987,6 +13987,25 @@ var SSE_ENCODER = new TextEncoder();
 var SSE_KEEPALIVE_BYTES = SSE_ENCODER.encode(": keepalive\n\n");
 var SSE_DONE_BYTES = SSE_ENCODER.encode("event: done\ndata: {}\n\n");
 
+// utils/chatAction.ts
+var LEADING_ACTION = /^\s*（([^（）()\n]{2,200})）\s*([\s\S]*\S[\s\S]*)$/;
+var LIST_MARK = /^\s*[\d０-９一二三四五六七八九十a-zA-Z]{1,3}\s*$/;
+var splitLeadingAction = (content) => {
+  if (typeof content !== "string" || content.includes("%%BILINGUAL%%")) return null;
+  const m = content.match(LEADING_ACTION);
+  if (!m || LIST_MARK.test(m[1])) return null;
+  return { action: `\uFF08${m[1].trim()}\uFF09`, rest: m[2].trim() };
+};
+var splitActionChunks = (chunks) => {
+  const out = [];
+  for (const chunk of chunks) {
+    const split = splitLeadingAction(chunk);
+    if (split) out.push(split.action, split.rest);
+    else out.push(chunk);
+  }
+  return out;
+};
+
 // utils/sanitize.ts
 var stripLiteralBackslashN = (t) => t.replace(/\\n/g, "\n");
 var stripLeakedSourceTags = (t) => t.replace(
@@ -14189,7 +14208,7 @@ ${ATOM_MARKER}B${idx}${ATOM_MARKER}
   cleaned = stripLeakedSourceTags(cleaned);
   cleaned = stripLegacyTrans(cleaned);
   cleaned = stripMarkdownDividers(cleaned);
-  const rawChunks = chunkText(cleaned);
+  const rawChunks = splitActionChunks(chunkText(cleaned));
   const SOLO_RE = new RegExp(`^${ATOM_MARKER}B(\\d+)${ATOM_MARKER}$`);
   const GLOBAL_RE = new RegExp(`${ATOM_MARKER}B(\\d+)${ATOM_MARKER}`, "g");
   const segments = [];

@@ -9,6 +9,7 @@
  * 跟這功能出現之前一樣。
  */
 import type { CharacterProfile } from '../types';
+import { buildActionNote } from './chatAction';
 
 export interface PairLineSettings {
     /** 他們聊到你的某張身份卡時，不可以私下找你（PRIVATE）；預設可以 */
@@ -40,5 +41,5 @@ export function updatePairSettings(
     }));
 }
 
-/** 角色私聊的動作描寫那段（開了才有；寫法對齊私聊 chatPrompts 的 onlineActions） */
-export const PAIR_ONLINE_ACTIONS_NOTE = '可以偶爾用全形括號帶一點你此刻的神態或小動作，像「（揉了揉眼睛）剛睡醒」：一則訊息最多一處、一句話以內，寫的是你這邊螢幕前的樣子；不要寫成小說旁白、不要描寫對方、不要寫你們面對面的互動。';
+/** 角色私聊的動作描寫那段（開了才有；跟私聊同一份寫法，utils/chatAction.ts，動作單獨一行） */
+export const PAIR_ONLINE_ACTIONS_NOTE = buildActionNote();

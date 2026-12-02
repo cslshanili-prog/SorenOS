@@ -225,3 +225,15 @@
   - `utils/callPrompt.test.ts`：有字幕／沒字幕／另外指定照舊、分段接回去一致。
   - `utils/datePrompts.test.ts`：內建規則帶語言段。
   - `utils/chatLanguage.test.ts`：見面規則、群聊歷史只留原文。
+
+## 8. 動作描寫不翻、不畫氣泡（2026-12-02，Liora）
+
+開了「線上模式動作描寫」後，括號動作擠在氣泡裡、開翻譯還跟著翻，很突兀。定案：
+
+- **動作一律用你的慣用語言**：聊天語言設了「翻譯成」就用那個語言，沒設就是繁體中文（`actionLanguage`）。提示詞教模型動作單獨一行、整行全形括號、不翻譯、不包雙語標籤（`buildActionNote`，`chatPrompts` 的 onlineActions 那段）；聊天模型順便翻時，雙語規則多一行「動作寫在所有 `<翻譯>` 標籤外面」（`buildChatLanguagePrompt` 的 `actions`，沒開動作描寫時一字不差）。
+- **不翻**：整則只有一段括號動作的，`needsPostTranslation` 回 false，先寫再翻、雲端收件補譯都跳過。
+- **不畫氣泡**：`components/chat/MessageItem.tsx` 對角色的文字訊息，整則是動作（`actionDisplayText`，模型還是包了翻譯的就顯示讀得懂那半）就畫成置中、斜體、淡色的一行，長按、多選照舊；白框 CSS 的鉤子是 `.sully-chat-action`／`.sully-chat-action-text`。
+- **黏在台詞前面的拆開**：存訊息前把「（揉眼睛）剛睡醒」拆成兩則（`splitActionChunks`；本機後處理、串流預覽、worker 的 `sanitizeIntoSegments` 同一個規則，氣泡數才對得上）；舊訊息或舊 Worker 送來的，畫的時候把開頭那段拆出來放在氣泡上方（`splitLeadingAction`，只認全形括號、條列記號不拆）。
+- **角色私聊**：沒有聊天語言設定，動作不指定語言；對話頁一則好幾行的照 `actionSegments` 把動作行畫成斜體淡色、台詞照樣是氣泡。
+- 純邏輯都在 `utils/chatAction.ts`，測試 `utils/chatAction.test.ts`。
+

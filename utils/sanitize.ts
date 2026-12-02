@@ -16,6 +16,7 @@
  */
 
 import { segmentTextWithProtectedBlocks } from '@rei-standard/amsg-instant';
+import { splitActionChunks } from './chatAction';
 
 // ─── 底層 helper (共享, 無歧義清理) ─────────────────────────────────────────
 
@@ -566,7 +567,8 @@ export function sanitizeIntoSegments(text: string): Segment[] {
 
   // Phase 2: chunk 跟客戶端 chatParser.chunkText 同算法 (內聯避免 import chatParser
   // 把 DB / React / Capacitor 依賴拖進 worker bundle)
-  const rawChunks = chunkText(cleaned);
+  // 動作黏在台詞前面的一行拆成兩段（跟客戶端後處理同一個規則，utils/chatAction.ts）
+  const rawChunks = splitActionChunks(chunkText(cleaned));
 
   // Phase 3: 還原原子塊佔位符 + 拆 SEND_EMOJI + banner-only 替換
   const SOLO_RE = new RegExp(`^${ATOM_MARKER}B(\\d+)${ATOM_MARKER}$`);

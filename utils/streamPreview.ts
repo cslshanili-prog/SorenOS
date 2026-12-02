@@ -15,6 +15,7 @@
  */
 
 import { ChatParser } from './chatParser';
+import { splitActionChunks } from './chatAction';
 import type { Message } from '../types';
 
 /** 跨行塊規則：open 命中進入抑制態，直到 close 命中（含閉合行本身）。 */
@@ -88,7 +89,7 @@ export function computeStreamPreviewBubbles(fullText: string): string[] {
     // 與最終管線同一套氣泡切分（只認顯式換行），再逐條 sanitize + 有效內容校驗，
     // 讓預覽氣泡的邊界和內容儘量貼近最終落庫的樣子。
     const bubbles: string[] = [];
-    for (const chunk of ChatParser.chunkText(kept.join('\n'))) {
+    for (const chunk of splitActionChunks(ChatParser.chunkText(kept.join('\n')))) {
         const clean = ChatParser.sanitize(chunk).trim();
         if (clean && ChatParser.hasDisplayContent(clean)) bubbles.push(clean);
     }
