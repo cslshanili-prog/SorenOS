@@ -11,10 +11,10 @@
  * - 卡片本體和裡面的容器不要加 transform、filter、backdrop-filter，也不要加 z-index；
  * - 要疊在上面的東西（關閉鈕）靠 DOM 順序，不靠 z-index。
  */
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CaretRight, ChatCircleDots, X } from '@phosphor-icons/react';
-import { AppID, type CharacterProfile, type DailySchedule } from '../../types';
+import { ArrowsClockwise, CaretRight, ChatCircleDots, X } from '@phosphor-icons/react';
+import { AppID, type CharacterCustomMeter, type CharacterProfile, type DailySchedule } from '../../types';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import { charSubtitle } from '../../utils/charIdentity';
@@ -28,6 +28,8 @@ import { sectionOf } from '../../utils/worldSections';
 import { characterLaunch } from '../../utils/characterLaunch';
 import { appReturn, calendarLaunch } from '../../utils/appLaunch';
 import { trackEvent } from '../../utils/analytics';
+import { formatMeterValue } from '../../utils/customMeterContext';
+import { formatRelativeAge } from '../../utils/groupChat/relativeTime';
 
 // 角色頁很大，切到「設定」才載（跟桌面開神經鏈接是同一包）
 const CharacterSettings = React.lazy(() => import('../../apps/Character'));
@@ -44,7 +46,37 @@ export interface CharacterCardProps {
     onPrivateChat?: () => void;
     /** 跳去別的 App 之後按返回要回來這裡（私聊／群聊各自知道怎麼回來） */
     returnHere: () => void;
+    /**
+     * 你自訂的心聲、好感度（聊天設定「日程／情緒」底下那兩區）在「現在」分頁裡就地重新生成；
+     * 跟聊天設定那兩區用同一套生成與存法。不給就只顯示、不能重新生成（群聊）。
+     */
+    meters?: {
+        generate: (kind: MeterKind, entry: CharacterCustomMeter) => Promise<Partial<Pick<CharacterCustomMeter, 'content' | 'value' | 'statusNote'>> | null>;
+        save: (kind: MeterKind, entries: CharacterCustomMeter[]) => void;
+    };
 }
+
+type MeterKind = 'text' | 'number';
+
+/** 好感度的數值條：雙向從中間往兩邊長（負的偏冷色），單向從左邊長；跟聊天設定那區同一個畫法 */
+const MeterBar: React.FC<{ entry: CharacterCustomMeter }> = ({ entry }) => {
+    const v = entry.value ?? 0;
+    if (entry.range === 'bipolar') {
+        return (
+            <span className="relative block h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <span aria-hidden="true" className="absolute inset-y-0 left-1/2 w-px bg-slate-300" />
+                <span className="absolute inset-y-0 block" style={v >= 0
+                    ? { left: '50%', width: `${Math.min(100, v) / 2}%`, backgroundColor: entry.color, borderRadius: '0 9999px 9999px 0' }
+                    : { right: '50%', width: `${Math.min(100, -v) / 2}%`, backgroundColor: '#8ea6d6', borderRadius: '9999px 0 0 9999px' }} />
+            </span>
+        );
+    }
+    return (
+        <span className="block h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <span className="block h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, v))}%`, backgroundColor: entry.color }} />
+        </span>
+    );
+};
 
 const fmtClock = (timeZone?: string) => {
     try {
@@ -54,13 +86,18 @@ const fmtClock = (timeZone?: string) => {
     }
 };
 
-const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere }) => {
+const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, meters }) => {
     const { characterGroups, openApp, setActiveCharacterId } = useOS();
     const [tab, setTab] = useState<Tab>('now');
     const [now, setNow] = useState(() => Date.now());
     const [thought, setThought] = useState(() => getLastInnerState(char.id));
     const [schedule, setSchedule] = useState<DailySchedule | null>(null);
     const [openBuff, setOpenBuff] = useState<string | null>(null);
+    const [meterBusy, setMeterBusy] = useState<string | null>(null);
+    const [meterError, setMeterError] = useState<{ id: string; text: string } | null>(null);
+    // 生成要等一陣子，存的時候拿最新的那份清單（中間聊天那頭可能又改了別條）
+    const charRef = useRef(char);
+    charRef.current = char;
 
     useEffect(() => { trackEvent('打开角色名片', { from }); }, [from]);
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
@@ -104,6 +141,39 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     const world = characterGroups.find(w => w.id === char.groupId);
     const section = sectionOf(char, characterGroups);
     const subtitle = charSubtitle(char);
+
+    // 你自訂的心聲、好感度：心聲有寫過內容的、好感度有分數的才列（還沒生成的到聊天設定去）
+    const voiceEntries = (char.innerVoices || []).filter(e => e.content?.trim());
+    const affinityEntries = (char.affinities || []).filter(e => typeof e.value === 'number');
+    const regenerateMeter = async (kind: MeterKind, entry: CharacterCustomMeter) => {
+        if (!meters || meterBusy) return;
+        setMeterBusy(entry.id);
+        setMeterError(null);
+        try {
+            const patch = await meters.generate(kind, entry);
+            if (patch === null) { setMeterError({ id: entry.id, text: '這次沒生成出來，再試一次看看。' }); return; }
+            const latest = (kind === 'text' ? charRef.current.innerVoices : charRef.current.affinities) || [];
+            meters.save(kind, latest.map(e => e.id === entry.id ? { ...e, ...patch, updatedAt: Date.now() } : e));
+            trackEvent('名片重新生成自订条目', { kind: kind === 'text' ? 'voice' : 'affinity' });
+        } catch (e: any) {
+            setMeterError({ id: entry.id, text: `生成失敗：${String(e?.message || e).slice(0, 80)}` });
+        } finally {
+            setMeterBusy(null);
+        }
+    };
+    const meterTools = (kind: MeterKind, entry: CharacterCustomMeter) => (
+        <span className="flex shrink-0 items-center gap-1.5">
+            {entry.shareWithChar && <span className="rounded-full bg-white/80 px-1.5 py-px text-[9px] font-bold text-slate-400" title="勾了「帶進聊天」，TA 自己知道">TA 知道</span>}
+            {entry.updatedAt && <span className="text-[9.5px] text-slate-400">{formatRelativeAge(entry.updatedAt, now)}</span>}
+            {meters && (
+                <button type="button" onClick={() => regenerateMeter(kind, entry)} disabled={!!meterBusy} aria-label={`重新生成「${entry.title}」`}
+                    data-char-card-action="meter-regenerate"
+                    className="rounded-full p-1 text-slate-400 active:bg-black/5 disabled:opacity-40">
+                    <ArrowsClockwise size={13} weight="bold" className={meterBusy === entry.id ? 'animate-spin motion-reduce:animate-none' : ''} />
+                </button>
+            )}
+        </span>
+    );
 
     // ── 跳去別的 App：登記返回，再開 ──
     const goApp = (app: AppID, prepare: () => void) => {
@@ -210,6 +280,45 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                             )}
                             {char.buffInjection?.trim() && (
                                 <p className="sully-char-card-mood whitespace-pre-wrap px-1 text-[11.5px] leading-relaxed text-slate-500"><span className="font-bold text-slate-400">整體心情　</span>{char.buffInjection.trim()}</p>
+                            )}
+
+                            {/* 你自訂的心聲（聊天設定「日程／情緒」底下的「心聲」）：有寫過內容的才列 */}
+                            {voiceEntries.length > 0 && (
+                                <section className="sully-char-card-voices space-y-1.5" aria-label="你自訂的心聲">
+                                    <div className="px-1 text-[10px] font-bold tracking-widest text-slate-400">自訂心聲</div>
+                                    {voiceEntries.map(entry => (
+                                        <div key={entry.id} className="sully-char-card-voice rounded-2xl border px-3.5 py-2.5"
+                                            style={{ backgroundColor: `${entry.color}33`, borderColor: `${entry.color}88` }}>
+                                            <div className="flex items-center gap-2">
+                                                <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-slate-700">{entry.title}</span>
+                                                {meterTools('text', entry)}
+                                            </div>
+                                            <p className={`mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-600 ${meterBusy === entry.id ? 'opacity-50' : ''}`}>{entry.content}</p>
+                                            {meterError?.id === entry.id && <p className="mt-1 text-[11px] text-rose-500">{meterError.text}</p>}
+                                        </div>
+                                    ))}
+                                </section>
+                            )}
+
+                            {/* 你自訂的好感度：有分數的才列，旁邊那句是 TA 第一人稱的狀態 */}
+                            {affinityEntries.length > 0 && (
+                                <section className="sully-char-card-affinities space-y-1.5" aria-label="你自訂的好感度">
+                                    <div className="px-1 text-[10px] font-bold tracking-widest text-slate-400">好感度</div>
+                                    {affinityEntries.map(entry => (
+                                        <div key={entry.id} className="sully-char-card-affinity rounded-2xl border border-slate-100 bg-white px-3.5 py-2.5">
+                                            <div className="flex items-center gap-2">
+                                                <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-slate-700">{entry.title}</span>
+                                                <span className="shrink-0 text-[13px] font-bold tabular-nums text-slate-700">{formatMeterValue(entry.value!, entry)}</span>
+                                                {meterTools('number', entry)}
+                                            </div>
+                                            <div className={`mt-1.5 ${meterBusy === entry.id ? 'opacity-50' : ''}`} aria-label={`${entry.title} ${formatMeterValue(entry.value!, entry)}，範圍 ${entry.range === 'bipolar' ? '-100～100' : '0～100'}`}>
+                                                <MeterBar entry={entry} />
+                                            </div>
+                                            {entry.statusNote?.trim() && <p className="mt-1.5 text-[12px] leading-relaxed text-slate-500">「{entry.statusNote.trim()}」</p>}
+                                            {meterError?.id === entry.id && <p className="mt-1 text-[11px] text-rose-500">{meterError.text}</p>}
+                                        </div>
+                                    ))}
+                                </section>
                             )}
                         </div>
                     )}

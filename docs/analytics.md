@@ -983,6 +983,7 @@ push endpoint）留在 toast 和 console 里，一个字都不进上报。
 **角色名片**
 
 - 打开角色名片 —— from（private / group）
+- 名片重新生成自订条目 —— kind（voice / affinity）：「現在」分頁裡按了自訂心聲或好感度的重新生成，成功才記
 
 **朋友圈（单一贴文池）**
 
