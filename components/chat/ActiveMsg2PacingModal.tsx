@@ -43,16 +43,22 @@ const range = (from: number, to: number) => Array.from({ length: to - from + 1 }
 const GAP_OPTIONS = [5, 10, 20, 30, 60, 120, 180];
 const DAILY_CAP_OPTIONS = [1, 2, 3, 5, 8, 10, 15, 20, 30];
 
-const selectClass = 'w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 text-sm';
+const selectClass = 'w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-[13px] text-slate-600';
 
+/**
+ * 一項一行（2026-12-02，照上游 SullyOS 的改版）：名稱在左、選單在右，說明在下面一行，項與項之間一條細線。
+ * 以前名稱、整寬選單、說明上下疊，一頁很長，也看不出哪句說明是哪項的。
+ */
 const Field: React.FC<{ label: string; hint: string; children: React.ReactNode; warning?: string | null }> = ({
   label, hint, children, warning,
 }) => (
-  <div>
-    <div className="font-bold text-slate-700 text-sm mb-1.5 pl-1">{label}</div>
-    {children}
-    <p className="text-xs text-slate-400 mt-1.5 pl-1 leading-relaxed">{hint}</p>
-    {warning ? <p className="text-xs text-amber-600 mt-1 pl-1 leading-relaxed">{warning}</p> : null}
+  <div className="py-3 border-b border-slate-100 last:border-b-0">
+    <div className="flex items-center justify-between gap-3">
+      <div className="font-bold text-slate-700 text-sm min-w-0">{label}</div>
+      <div className="w-[44%] shrink-0">{children}</div>
+    </div>
+    <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{hint}</p>
+    {warning ? <p className="text-xs text-amber-600 mt-1 leading-relaxed">{warning}</p> : null}
   </div>
 );
 
@@ -136,24 +142,23 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
           這裡管的是 TA 主動來找你的消息。你們正常聊天時 TA 的回覆不算在內。
         </p>
 
-        <div className="space-y-4">
-          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block pl-1">多久找你一次</label>
+        <div>
 
           <Field
-            label="你沒回時，最多連著發幾條"
-            hint="TA 自己排的後續都算在裡面，你回一句就重新數。到了上限，TA 排的後續到點會直接跳過、不補發。你自己排的不受影響。想讓 TA 在你睡著時隔一陣報備一句的話，就調大些。"
-            warning={maxUnanswered === '0' ? '選了不限，你不回的時候 TA 可以一直接著發，每一條都要消耗一次 API 額度。' : null}
+            label="未回覆時主動聯繫"
+            hint="你還沒回之前，TA 最多主動來找你幾次；一次聯繫可以包含好幾條訊息。你回一句就重新數。到了上限，TA 自己排的後續聯繫會跳過、不補發；你手動排的不受這項限制。想讓 TA 在你睡著時隔一陣報備一句，就調大些。"
+            warning={maxUnanswered === '0' ? '選了不限，你不回的時候 TA 可以一直接著找你，每一次都要消耗一次 API 額度。' : null}
           >
             <select value={maxUnanswered} onChange={(e) => setMaxUnanswered(e.target.value)} className={selectClass}>
-              <option value="">默認（{DEFAULT_MAX_UNANSWERED_SENDS} 條）</option>
-              {range(1, 10).map((n) => <option key={n} value={String(n)}>{n} 條</option>)}
+              <option value="">默認（{DEFAULT_MAX_UNANSWERED_SENDS} 次）</option>
+              {range(1, 10).map((n) => <option key={n} value={String(n)}>{n} 次</option>)}
               <option value="0">不限</option>
             </select>
           </Field>
 
           <Field
-            label="兩條之間至少隔多久"
-            hint="只管 TA 自己排的，免得一條接一條地刷屏。"
+            label="兩次聯繫至少間隔"
+            hint="只管 TA 自己排的，免得接連不斷地刷屏。"
           >
             <select value={minGap} onChange={(e) => setMinGap(e.target.value)} className={selectClass}>
               <option value="">默認（{describeMinutes(DEFAULT_MIN_SEND_GAP_MINUTES)}）</option>
@@ -163,7 +168,7 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
           </Field>
 
           <Field
-            label="每天最多主動找你幾次"
+            label="每天最多聯繫"
             hint="你手動排的也算在內（寫好固定內容的那種不算）。到了上限，當天剩下的會跳過、不補發，第二天重新數。"
           >
             <select value={dailyCap} onChange={(e) => setDailyCap(e.target.value)} className={selectClass}>
@@ -173,8 +178,8 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
           </Field>
 
           <Field
-            label="重複的消息，連續幾次沒回就先停"
-            hint="對每天、每週重複的消息生效，你手動排的也算（寫好固定內容的那種不算）。停下以後，你回一句話它就會恢復。"
+            label="重複消息未回暫停"
+            hint="每天、每週重複的消息連續這麼多次你都沒回，就先停下；你手動排的也算（寫好固定內容的那種不算）。停下以後，你回一句話它就會恢復。"
           >
             <select value={recurringStop} onChange={(e) => setRecurringStop(e.target.value)} className={selectClass}>
               <option value="">默認（{DEFAULT_RECURRING_STOP_AFTER} 次）</option>
@@ -184,8 +189,8 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
           </Field>
 
           <Field
-            label="最多同時排著幾條"
-            hint="你和 TA 排的共用這些名額。"
+            label="最多同時安排"
+            hint="你和 TA 排的共用這些名額，每天、每週重複的只算一條。"
           >
             <select value={maxTasks} onChange={(e) => setMaxTasks(e.target.value)} className={selectClass}>
               <option value="">默認（{DEFAULT_MAX_ACTIVE_TASKS} 條）</option>
@@ -195,12 +200,15 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
         </div>
 
         <div className="space-y-3 pt-1 border-t border-slate-100">
-          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block pl-1 pt-3">TA 自己能排什麼</label>
+          <div className="pt-3">
+            <div className="font-bold text-slate-700">TA 自己能排什麼</div>
+            <div className="text-xs text-slate-400 mt-0.5">只限制 TA 自己安排的消息。</div>
+          </div>
 
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 pl-1">
-              <div className="font-bold text-slate-700">可以排每天、每週重複的消息</div>
-              <div className="text-xs text-slate-400 mt-1 leading-relaxed">關著時 TA 只能排一次性的。</div>
+              <div className="font-bold text-slate-700">允許每天／每週重複</div>
+              <div className="text-xs text-slate-400 mt-1 leading-relaxed">關著時，TA 只能安排一次性的消息。</div>
               {willCancelRecurring ? (
                 <div className="text-xs text-amber-600 mt-1 leading-relaxed">
                   保存後，TA 現在排著的 {selfRecurringTaskCount} 條重複消息會一起取消。
@@ -212,9 +220,9 @@ const ActiveMsg2PacingModal: React.FC<ActiveMsg2PacingModalProps> = ({
 
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 pl-1">
-              <div className="font-bold text-slate-700">可以排「到點必發」的消息</div>
+              <div className="font-bold text-slate-700">允許到點必發</div>
               <div className="text-xs text-slate-400 mt-1 leading-relaxed">
-                比如答應了 8 點叫你起床，到點你正好在跟 TA 聊天也照發。關著時，碰上這種情況 TA 會改成在聊天裡自然提起。
+                開著時，約好的消息到點照發（比如答應了 8 點叫你起床，你正好在聊天也照發）；關著時，碰上你正在聊天，TA 會改成在聊天裡自然提起。
               </div>
             </div>
             <Toggle on={allowForce} onClick={() => setAllowForce(!allowForce)} />

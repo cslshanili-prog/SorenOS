@@ -63,6 +63,8 @@ interface ChatInputAreaProps {
     canReroll: boolean;
     // Proactive messaging
     isProactiveActive?: boolean;
+    /** 主動消息 2.0 這個角色排著幾條（「＋」那一格的角標；0 不顯示） */
+    amsg2PendingCount?: number;
     // 麥當勞 MCP
     mcdConfigured?: boolean;   // 設置裡 token 已填且啟用
     mcdActivated?: boolean;    // 當前會話已發"麥請求"
@@ -106,6 +108,7 @@ const ChatInputArea: React.FC<ChatInputAreaProps> = ({
     categories = [], activeCategory = 'default',
     onReroll, canReroll,
     isProactiveActive,
+    amsg2PendingCount = 0,
     mcdConfigured = false,
     mcdActivated = false,
     luckinConfigured = false,
@@ -615,7 +618,9 @@ const ChatInputArea: React.FC<ChatInputAreaProps> = ({
             <span className="text-xs font-bold">主動消息</span>
             {isProactiveActive && <span className={`absolute top-0 right-1 w-2.5 h-2.5 rounded-full border-2 ${isDiscordStyle ? 'bg-violet-400 border-slate-900' : 'bg-violet-500 border-white'}`} />}
         </button>,
-        <button key="active-msg-2" onClick={() => onPanelAction('active-msg-2')} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform ${acnh ? 'text-[#725d42]' : isDiscordStyle ? 'text-slate-200' : 'text-slate-600'}`}>
+        <button key="active-msg-2" onClick={() => onPanelAction('active-msg-2')} className={`flex flex-col items-center gap-2 active:scale-95 transition-transform relative ${acnh ? 'text-[#725d42]' : isDiscordStyle ? 'text-slate-200' : 'text-slate-600'}`}>
+            {/* 排著幾條（消息排期）：不用點進去就知道 TA 有沒有排著要來找你 */}
+            {amsg2PendingCount > 0 && <span aria-label={`排著 ${amsg2PendingCount} 條`} className={`absolute -top-1 right-0 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-[18px] text-center text-white border-2 z-10 ${isDiscordStyle ? 'bg-indigo-400 border-slate-900' : 'bg-indigo-500 border-white'}`}>{amsg2PendingCount}</span>}
             {acnh ? <AcnhActionTile kind="proactive" /> : (
             <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border ${isDiscordStyle ? 'bg-slate-800 text-indigo-300 border-indigo-400/20' : 'bg-indigo-50 text-indigo-500 border-indigo-100'}`}>
                 <Alarm className="w-6 h-6" weight="bold" />

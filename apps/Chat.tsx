@@ -1,3 +1,4 @@
+import { getPendingTasks } from '../utils/amsg2Tasks';
 import { charSubtitle } from '../utils/charIdentity';
 import { ensureSpaceOpen } from '../utils/bond/store';
 import EmojiExportDialog from '../components/chat/EmojiExportDialog';
@@ -5092,6 +5093,7 @@ const Chat: React.FC = () => {
                     onReroll={handleReroll}
                     canReroll={canReroll}
                     isProactiveActive={isProactiveActive}
+                    amsg2PendingCount={char ? getPendingTasks(char.activeMsg2Config, Date.now()).length : 0}
                     mcdConfigured={mcdConfiguredFlag}
                     mcdActivated={mcdActivated}
                     luckinConfigured={luckinConfiguredFlag}
