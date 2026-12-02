@@ -11,6 +11,7 @@ import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPe
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch } from '../../utils/sideMessageRun';
+import { pairSettingsFor, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
 
 const LONG_PRESS_MS = 480;
@@ -41,6 +42,8 @@ const PairChatPage: React.FC<{
     // 劇情方向（2026-12-02，照群聊旁觀那個）：幕後給的，只管下一輪，按了就清掉
     const [direction, setDirection] = useState('');
     const [showDirection, setShowDirection] = useState(false);
+    // 這一對自己的設定（私下找人、動作描寫）：全螢幕頁
+    const [settingsOpen, setSettingsOpen] = useState(false);
     // 刪改（2026-12-01）：長按一則跳選單；多選刪除；右上「⋯」清空整段
     const [menuFor, setMenuFor] = useState<Message | null>(null);
     const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
@@ -83,12 +86,16 @@ const PairChatPage: React.FC<{
         const a = charOf(aId) as CharacterProfile;
         const b = charOf(bId) as CharacterProfile;
         const plot = direction.trim();
+        // 私下找人照這一對自己的設定（不看兩人聊天設定裡的那顆，那顆只管 TA 跟你的私聊）
+        const pairSet = pairSettingsFor(a, b);
+        const allowPrivate = !pairSet.sidePrivateOff;
+        const allowDm = !pairSet.sideDmOff;
         setBusy(true);
         try {
-            // 私下找人（plans/side-messages.md）：兩邊各自看自己的開關；對面那位不算
-            const noteFor = (self: CharacterProfile, other: CharacterProfile) => self.sideMessagesOff ? '' : buildSideMessagePrompt({
+            // 私下找人（plans/side-messages.md）：對面那位不算
+            const noteFor = (self: CharacterProfile, other: CharacterProfile) => buildSideMessagePrompt({
                 targets: sideTargets(self, { characters, profileBase: userProfileBase, multiPersona: true }),
-                allowPrivate: true, allowDm: true, excludeCharId: other.id,
+                allowPrivate, allowDm, excludeCharId: other.id,
             });
             const round = await runPairRound({
                 a, b, api: apiConfig as any,
@@ -103,8 +110,12 @@ const PairChatPage: React.FC<{
             commitPairToPhones({ a, b, round, updateCharacter });
             const budget = newSideBudget();
             const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) }, onDmReplied: (to: CharacterProfile) => addToast(`${to.name} 回了私訊`, 'info') };
-            await deliverSideBatch({ ...common, speaker: a, side: round.result.sideA, excludeCharId: b.id });
-            if (!replyTo) await deliverSideBatch({ ...common, speaker: b, side: round.result.sideB, excludeCharId: a.id });
+            // 關掉的那種就算模型自己寫了也不送
+            const allowed = (side: typeof round.result.sideA) => side && {
+                privates: allowPrivate ? side.privates : [], dms: allowDm ? side.dms : [],
+            };
+            await deliverSideBatch({ ...common, speaker: a, side: allowed(round.result.sideA), excludeCharId: b.id });
+            if (!replyTo) await deliverSideBatch({ ...common, speaker: b, side: allowed(round.result.sideB), excludeCharId: a.id });
             void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, updateCharacter })
                 .then(mark => { if (mark) addToast(`更早的 ${mark} 條已經整理成兩邊的話題記憶`, 'info'); });
             trackEvent('让他们聊一轮', { 方式: replyTo ? '代说后回复' : '聊一轮' });
@@ -207,7 +218,7 @@ const PairChatPage: React.FC<{
                     </div>
                 </div>
             ) : <div className="text-sm font-bold text-slate-800">讓兩個角色聊聊</div>}
-            {left && right && msgs.length > 0 && !collecting && (
+            {left && right && !collecting && (
                 <button type="button" onClick={() => setHeaderMenu(true)} aria-label="更多"
                     className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100">
                     <DotsThree size={22} weight="bold" />
@@ -376,8 +387,10 @@ const PairChatPage: React.FC<{
                     <div role="menu" className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
                         <div className="divide-y divide-slate-100 text-[14px]">
                             <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { setHeaderMenu(false); setCollecting(false); setSelecting(true); setPicks(new Set()); }}>多選刪除</button>
-                            <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
+                                onClick={() => { setHeaderMenu(false); setSettingsOpen(true); }}>這段私聊的設定</button>
+                            {msgs.length > 0 && <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
+                                onClick={() => { setHeaderMenu(false); setCollecting(false); setSelecting(true); setPicks(new Set()); }}>多選刪除</button>}
+                            {msgs.length > 0 && <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
                                 onClick={() => {
                                     setHeaderMenu(false);
                                     setConfirm({
@@ -395,11 +408,17 @@ const PairChatPage: React.FC<{
                                             } finally { setBusy(false); }
                                         },
                                     });
-                                }}>清空這段私聊</button>
+                                }}>清空這段私聊</button>}
                             <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setHeaderMenu(false)}>取消</button>
                         </div>
                     </div>
                 </div>
+            )}
+
+            {settingsOpen && (
+                <PairSettingsPage left={left} right={right} settings={pairSettingsFor(left, right)}
+                    onChange={patch => updatePairSettings(left, right, patch, updateCharacter)}
+                    onClose={() => setSettingsOpen(false)} />
             )}
 
             {/* 編輯一則 */}
@@ -434,6 +453,64 @@ const PairChatPage: React.FC<{
                     </div>
                 </div>
             )}
+        </div>,
+        document.body,
+    );
+};
+
+/** 這段私聊的設定（全螢幕）：私下找人兩顆、動作描寫一顆；改了當下就存 */
+const PairSettingsPage: React.FC<{
+    left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings;
+    onChange: (patch: PairLineSettings) => void; onClose: () => void;
+}> = ({ left, right, settings, onChange, onClose }) => {
+    const rows: Array<{ key: '私下找你' | '私讯别的角色' | '动作描写'; label: string; hint: string; on: boolean; patch: (on: boolean) => PairLineSettings }> = [
+        {
+            key: '私下找你', label: '可以私下找你', on: !settings.sidePrivateOff,
+            hint: `他們聊到你的某張身份卡時，${left.name} 或 ${right.name} 可以直接私訊那張卡（只找得到他們認識的）。一輪最多一則。`,
+            patch: on => ({ sidePrivateOff: !on }),
+        },
+        {
+            key: '私讯别的角色', label: '可以私訊別的角色', on: !settings.sideDmOff,
+            hint: '聊到別的角色時（同一個世界的、關係清單上的），可以去私訊那個角色，對方會回一句；那段會出現在他們之間的角色私聊裡。一輪最多一則。',
+            patch: on => ({ sideDmOff: !on }),
+        },
+        {
+            key: '动作描写', label: '動作描寫', on: !!settings.onlineActions,
+            hint: '兩邊都可以用括號帶一點神態或小動作，例如「（揉了揉眼睛）剛睡醒」；關掉就只傳純文字。查手機裡讓他們聊也照這裡。',
+            patch: on => ({ onlineActions: on }),
+        },
+    ];
+    return createPortal(
+        <div className="fixed inset-0 z-[320] flex flex-col bg-slate-50 animate-fade-in" role="dialog" aria-label="這段私聊的設定">
+            <div className="flex items-center gap-2 px-3 bg-white border-b border-slate-100 shrink-0" style={{ paddingTop: 'calc(0.6rem + var(--safe-top))', paddingBottom: '0.6rem' }}>
+                <button onClick={onClose} aria-label="返回" className="w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:bg-slate-100">
+                    <CaretLeft size={20} weight="bold" />
+                </button>
+                <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-800 truncate">這段私聊的設定</div>
+                    <div className="text-[10px] text-slate-400 truncate">{left.name} × {right.name}</div>
+                </div>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+                <div className="rounded-[1.5rem] bg-white border border-slate-100 divide-y divide-slate-100">
+                    {rows.map(r => (
+                        <div key={r.key} className="flex items-start gap-3 px-5 py-4">
+                            <div className="min-w-0 flex-1">
+                                <div className="text-[15px] font-bold text-slate-800">{r.label}</div>
+                                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-400">{r.hint}</div>
+                            </div>
+                            <button type="button" role="switch" aria-checked={r.on} aria-label={r.label}
+                                onClick={() => { onChange(r.patch(!r.on)); trackEvent('改角色私聊设定', { 项目: r.key, 开关: !r.on ? '开' : '关' }); }}
+                                className={`relative mt-0.5 w-11 h-6 shrink-0 rounded-full transition-colors ${r.on ? 'bg-violet-500' : 'bg-slate-200'}`}>
+                                <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${r.on ? 'left-[22px]' : 'left-0.5'}`} />
+                            </button>
+                        </div>
+                    ))}
+                </div>
+                <p className="px-2 text-[11px] leading-relaxed text-slate-400">
+                    這裡只管 {left.name} 和 {right.name} 之間這段。他們跟你私聊時，照各自聊天設定裡的「允許 TA 私下找別人」和「線上模式動作描寫」；群聊在群設定另外開關。拉黑中的那條線一律不會收到私訊。
+                </p>
+            </div>
         </div>,
         document.body,
     );

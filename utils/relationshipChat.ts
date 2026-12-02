@@ -1,3 +1,4 @@
+import { PAIR_ONLINE_ACTIONS_NOTE } from './pairSettings';
 import { matchPerson } from './personMatch';
 import { stripLeakedReasoning } from './reasoningLeak';
 import { extractSideMessages, type SideMessages } from './sideMessage';
@@ -416,6 +417,8 @@ interface RunRealConversationParams {
     aReplyOnly?: boolean;
     /** 幕後的劇情方向（角色私聊旁觀時你給的，只管這一輪）；兩邊都看得到、但不知道有人在指揮 */
     plotDirection?: string;
+    /** 動作描寫（角色私聊這一對的設定）：兩邊都可以用括號帶一點神態；沒開時提示詞一字不差 */
+    onlineActions?: boolean;
 }
 
 /** 角色私聊的劇情方向那段（跟群聊旁觀的 buildPlotDirectionNote 同一個口徑）；沒給是空字串 */
@@ -550,7 +553,7 @@ ${replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活�
 - 緊扣已有對話的話題往下接，別跳戲、別把對方當成別人。
 
 任務：以「${a.name}」的身份，${replyMode ? `回覆「${b.name}」剛說的話` : `發給「${b.name}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。
+只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
 然後另起一行，用 [[Δ:+N]] 標註說完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
 如果這次交流讓你對「${b.name}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNoteA || ''}`;
         let aRaw = '';
@@ -605,7 +608,7 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
 - 緊扣對方剛說的話回應，別跳戲、別認錯人。
 
 任務：以「${b.name}」的身份回覆「${a.name}」（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出回覆正文，不要前綴，不要解釋、不要旁白。
+只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
 然後另起一行，用 [[Δ:+N]] 標註回完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
 如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}`;
         let bRaw = '';
