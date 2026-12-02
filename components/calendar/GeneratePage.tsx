@@ -135,7 +135,7 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
         }));
     };
     const applyDraft = async (final: ScheduleDraft) => {
-        const saved = await applyScheduleDraft(withPrompt(), final);
+        const saved = await applyScheduleDraft(withPrompt(), final, { seenAt: Date.now() });
         onGenerated(person);
         setRows([{ label: `已套用 ${saved.length} 天${final.days.some(d => d.incidents?.length) ? '（含突發事件）' : ''}`, state: saved.length ? 'ok' : 'fail' }]);
         setDraft(null);

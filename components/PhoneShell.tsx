@@ -11,6 +11,7 @@ import SuspendedSessionBars from './os/SuspendedSessionBars';
 import StatusBar from './os/StatusBar';
 import { SARModuleMonitor } from './sar/SARModuleMonitor';
 import IncomingCallOverlay from './IncomingCallOverlay';
+import IncidentAlertLayer from './calendar/IncidentAlertLayer';
 import Launcher from '../apps/Launcher';
 import CompanionLockChrome from './os/CompanionLockChrome';
 import { loadCompanionFrameStyle } from './os/companionFrameStyles';
@@ -1049,6 +1050,8 @@ const PhoneShell: React.FC = () => {
           {!isLocked && <SARModuleMonitor />}
           {/* Overlays: 角色主動打來的來電畫面 */}
           {!isLocked && <IncomingCallOverlay />}
+          {/* Overlays: 角色的突發事件到點了（plans/schedule-incidents.md 第 4 節） */}
+          {!isLocked && <IncidentAlertLayer />}
 
           {/* Overlays: 人格模擬生成全局指示條 */}
           <PersonaSimIndicator />
