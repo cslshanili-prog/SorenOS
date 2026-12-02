@@ -802,6 +802,8 @@ export const buildFirePack = async (
             ...(s.innerThought ? { innerThought: s.innerThought } : {}),
           })),
           ...(schedule.flowNarrative ? { flowNarrative: schedule.flowNarrative } : {}),
+          // 突發事件：到點時只渲染已經發生的；小劇場那段長文不上雲（渲染用不到）
+          ...(schedule.incidents?.length ? { incidents: schedule.incidents.map(({ scene: _scene, shownAt: _shown, ...rest }) => rest) } : {}),
         },
         songPool: buildSongPool(char).map((s) => ({ id: s.id, name: s.name, artists: s.artists })),
       }

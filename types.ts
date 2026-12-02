@@ -967,6 +967,53 @@ export interface DailySchedule {
      * 注入時根據當前時間找到最近的 key，直接使用整段文本，不做拼接。
      */
     flowNarrative?: Record<string, string>;
+    /**
+     * 突發事件（plans/schedule-incidents.md）：生成日程時照人設一起排的意外，打亂了這天的安排。
+     * 到點之後角色聊天時才知道（注入只帶已經發生的）；沒開或沒排就沒有這欄。
+     */
+    incidents?: ScheduleIncident[];
+}
+
+/** 一件突發事件（plans/schedule-incidents.md） */
+export interface ScheduleIncident {
+    id: string;
+    /** 'HH:MM'，角色那邊的鐘 */
+    time: string;
+    /** 短標題（像「樓上漏水」） */
+    title: string;
+    emoji?: string;
+    /** 一兩句旁白：發生了什麼 */
+    narration: string;
+    /** 小劇場：那一刻的一小段場景描寫（第三人稱、照事件文風） */
+    scene?: string;
+    /** 'major' 重大（打亂一整段、情緒很大）／'minor' 小插曲 */
+    level: 'minor' | 'major';
+    /** 呈現過了（第 2 批：時間到跳橫幅或全螢幕之後記下） */
+    shownAt?: number;
+}
+
+/** 突發事件的文風 */
+export type ScheduleIncidentStyle = 'daily' | 'drama' | 'humor' | 'custom';
+
+/** 突發事件的全局設定（存在 UserProfile.scheduleIncidents；plans/schedule-incidents.md） */
+export interface ScheduleIncidentSettings {
+    enabled: boolean;
+    style: ScheduleIncidentStyle;
+    /** style = 'custom' 時的文風描述 */
+    customStyle?: string;
+    /** 時間到了怎麼出現：重大的全螢幕（小的橫幅）／最多橫幅／只進行事曆 */
+    display: 'major-fullscreen' | 'banner' | 'calendar';
+    /** 多常發生：很少（一週一兩件）／偶爾（兩三天一件）／常常（幾乎每天） */
+    frequency: 'rare' | 'sometimes' | 'often';
+}
+
+/** 角色自己的突發事件設定（CharacterProfile.scheduleIncident） */
+export interface CharScheduleIncidentConfig {
+    /** 這位角色不參與 */
+    off?: boolean;
+    /** 單獨用另一種文風；沒設＝跟隨全局 */
+    style?: ScheduleIncidentStyle;
+    customStyle?: string;
 }
 
 export interface RoomGeneratedState {
@@ -3853,6 +3900,8 @@ export interface CharacterProfile {
   schedulePrompt?: string;
   /** 自動生成（plans/calendar.md 第 5 批）：頁面開著本機排、關著走主動消息 2.0 後台任務 */
   scheduleAuto?: ScheduleAutoConfig;
+  /** 突發事件（plans/schedule-incidents.md）：參不參與、單獨的文風；沒設＝參與、跟隨全局 */
+  scheduleIncident?: CharScheduleIncidentConfig;
 
   /**
    * 日程 / 情緒 Buff 總開關。
@@ -4218,6 +4267,8 @@ export interface UserProfile {
     schedulePrompt?: string;
     /** 真實身份的自動生成（plans/calendar.md 第 5 批） */
     scheduleAuto?: ScheduleAutoConfig;
+    /** 行事曆「突發事件」的全局設定（plans/schedule-incidents.md）；沒設＝沒開 */
+    scheduleIncidents?: ScheduleIncidentSettings;
     /** 分角色聊天頭像（檔案 App 設置）：charId → 頭像（http(s) URL 或 data:image）。
      *  私聊裡「你」的頭像取 perCharAvatars[charId] || avatar（上面的整體頭像作宏觀默認）；
      *  群聊/其他場合仍用整體頭像。刪角色留下的孤兒鍵無害，讀取端永遠按當前 charId 取。 */

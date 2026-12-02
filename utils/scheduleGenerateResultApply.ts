@@ -4,12 +4,12 @@
  * 本機已經排了那天（頁面開著時本機先跑了）就銷帳丟棄，不蓋。
  */
 
-import type { CalendarEvent, DailySchedule, ScheduleSlot } from '../types';
+import type { CalendarEvent, DailySchedule } from '../types';
 import { DB } from './db';
 import { parseScheduleGenerateResult } from './amsgScheduleJob';
 import type { AmsgResultContext } from './amsgResults';
 import { loadCalendarEvents } from './calendarEvents';
-import { openTodosOf, resolveDoneTodos, toScheduleSlot } from './scheduleGenParts';
+import { openTodosOf, parseScheduleDay, resolveDoneTodos } from './scheduleGenParts';
 import { loadNamedParticipants } from './scheduleGenerator';
 import { markAmsgStateDirty } from './amsgStateSync';
 import { resolveUserProfileForChar } from './userPersona';
@@ -44,26 +44,17 @@ export const applyScheduleGenerateResult = async (payload: unknown, context?: Am
     const [events, people] = await Promise.all([loadCalendarEvents().catch(() => [] as CalendarEvent[]), loadNamedParticipants()]);
     const owner = { kind: 'char' as const, id: char.id };
     const todos = openTodosOf(events, owner);
-    const slots = ((result.parsed.slots || []) as any[]).map(s => toScheduleSlot(s, people, owner, todos)).filter((s): s is ScheduleSlot => !!s);
-    if (slots.length === 0) {
+    // 跟本機同一套解析（時段、獨白、突發事件）；雲端那份提示詞有帶突發事件段才會有 incidents
+    const day = parseScheduleDay(result.parsed, result.dateKey, people, owner, todos, true);
+    if (!day) {
         console.warn(`${HEADER} 結果裡沒有可用的時段，丟棄`);
         return true;
     }
-    slots.sort((a, b) => a.startTime.localeCompare(b.startTime));
-    let flowNarrative: Record<string, string> | undefined;
-    const fn = result.parsed.flowNarrative;
-    if (fn && typeof fn === 'object') {
-        flowNarrative = {};
-        for (const key of ['morning', 'afternoon', 'evening']) {
-            const v = (fn as Record<string, unknown>)[key];
-            if (typeof v === 'string' && v.trim()) flowNarrative[key] = v.trim();
-        }
-        if (Object.keys(flowNarrative).length === 0) flowNarrative = undefined;
-    }
+    const { slots, flowNarrative, incidents } = day;
     let coverImage: string | undefined;
     try { coverImage = (await DB.getScheduleCoverImage(char.id)) || undefined; } catch { /* 沒有就沒有 */ }
 
-    const schedule: DailySchedule = { id: `${char.id}_${result.dateKey}`, charId: char.id, date: result.dateKey, slots, generatedAt: at, coverImage, flowNarrative };
+    const schedule: DailySchedule = { id: `${char.id}_${result.dateKey}`, charId: char.id, date: result.dateKey, slots, generatedAt: at, coverImage, flowNarrative, ...(incidents ? { incidents } : {}) };
     await DB.saveDailySchedule(schedule);
     const now = Date.now();
     for (const t of resolveDoneTodos(result.parsed.doneTodos, todos)) {

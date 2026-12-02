@@ -8,7 +8,8 @@
  */
 
 import { matchPerson } from './personMatch';
-import type { CalendarEvent, Participant, ScheduleSlot, Trip } from '../types';
+import type { CalendarEvent, Participant, ScheduleIncident, ScheduleSlot, Trip } from '../types';
+import { parseIncidents } from './scheduleIncident';
 import { todoTitleMatches } from './todoTagParse';
 
 export interface NamedParticipant { participant: Participant; name: string; /** 別名：模型寫別名也對得回這個人 */ aliases?: string[] }
@@ -176,4 +177,81 @@ export const parseWeekOutline = (parsed: any, days: string[]): WeekOutline | nul
     if (!out.some(d => d.outline)) return null;
     const todos = (Array.isArray(parsed.todos) ? parsed.todos : []).filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).map((t: string) => t.trim()).slice(0, 8);
     return { days: out, todos };
+};
+
+// ── 一天的結果、多天的結果（plans/schedule-incidents.md）────────────────────────────
+
+export interface ParsedScheduleDay {
+    slots: ScheduleSlot[];
+    flowNarrative?: Record<string, string>;
+    incidents?: ScheduleIncident[];
+}
+
+const parseFlowNarrative = (raw: unknown): Record<string, string> | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const out: Record<string, string> = {};
+    for (const key of ['morning', 'afternoon', 'evening']) {
+        const v = (raw as Record<string, unknown>)[key];
+        if (typeof v === 'string' && v.trim()) out[key] = v.trim();
+    }
+    return Object.keys(out).length ? out : undefined;
+};
+
+/** 模型回的一天（單日的整個物件，或多日裡的一個 day）→ 時段、獨白、突發事件；沒有可用的時段回 null */
+export const parseScheduleDay = (
+    obj: unknown, dateKey: string, people: NamedParticipant[], self: Participant, todos: CalendarEvent[], withIncidents: boolean,
+): ParsedScheduleDay | null => {
+    if (!obj || typeof obj !== 'object') return null;
+    const o = obj as Record<string, unknown>;
+    const slots = (Array.isArray(o.slots) ? o.slots : []).map(s => toScheduleSlot(s, people, self, todos)).filter((s): s is ScheduleSlot => !!s);
+    if (!slots.length) return null;
+    slots.sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const flowNarrative = parseFlowNarrative(o.flowNarrative);
+    const incidents = withIncidents ? parseIncidents(o.incidents, dateKey) : [];
+    return { slots, ...(flowNarrative ? { flowNarrative } : {}), ...(incidents.length ? { incidents } : {}) };
+};
+
+export interface ParsedMultiDay {
+    /** 有排出來的那幾天（照日期） */
+    days: Map<string, ParsedScheduleDay>;
+    /** 這週想做的事 */
+    todos: string[];
+    /** 模型說做完的待辦標題（原樣，落庫時對回） */
+    doneTodos: unknown;
+}
+
+/** 多天一次排的結果：days 照日期對；日期寫錯就照順序對 */
+export const parseMultiDayResult = (
+    parsed: unknown, dates: string[], people: NamedParticipant[], self: Participant, todos: CalendarEvent[], withIncidents: boolean,
+): ParsedMultiDay => {
+    const days = new Map<string, ParsedScheduleDay>();
+    const o = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+    const list = Array.isArray(o.days) ? o.days : [];
+    const dateOf = (d: unknown) => {
+        const raw = d && typeof d === 'object' ? (d as Record<string, unknown>).date : undefined;
+        return typeof raw === 'string' ? raw.slice(0, 10) : '';
+    };
+    // 日期寫錯的那幾個：照順序補給沒被點名的日子
+    const named = new Set(list.map(dateOf).filter(d => dates.includes(d)));
+    const spare = dates.filter(d => !named.has(d));
+    list.forEach(d => {
+        let date = dateOf(d);
+        if (!dates.includes(date)) date = spare.shift() || '';
+        if (!date || days.has(date)) return;
+        const day = parseScheduleDay(d, date, people, self, todos, withIncidents);
+        if (day) days.set(date, day);
+    });
+    const todoTitles = (Array.isArray(o.todos) ? o.todos : []).filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map(t => t.trim()).slice(0, 8);
+    return { days, todos: todoTitles, doneTodos: o.doneTodos };
+};
+
+/** 已經排好的一天濃縮成一行（多天排時給模型接續用） */
+export const summarizeScheduleDay = (dateKey: string, slots: Pick<ScheduleSlot, 'startTime' | 'activity'>[], incidents?: Pick<ScheduleIncident, 'time' | 'title'>[]): string =>
+    `- ${dateKey}（週${weekdayOf(dateKey)}）：${slots.map(s => `${s.startTime} ${s.activity}`).join('、')}${incidents?.length ? `；意外：${incidents.map(i => `${i.time} ${i.title}`).join('、')}` : ''}`;
+
+/** 要補排的日子切成一批最多 size 天 */
+export const chunkDays = (dates: string[], size = 4): string[][] => {
+    const out: string[][] = [];
+    for (let i = 0; i < dates.length; i += size) out.push(dates.slice(i, i + size));
+    return out;
 };

@@ -147,6 +147,10 @@ interface Trip {
 - **雲端那條路**（角色；`utils/scheduleAutoCloud.ts`、契約 `utils/amsgScheduleJob.ts`、worker `worker/amsg/src/scheduleFire.ts`，`amsgKind: 'schedule-generate'`）：一條**每天到點**的後台任務（`scheduleBackgroundJob` 多了 `recurring`：`firstSendTime`＋`recurrenceType: 'daily'`＋`tzId`，ahead=1 是那邊 20:00、ahead=0 是 00:30），憑據走情緒那一行（角色單獨的情緒 API，否則全局聊天 API）。輸入是一份 **standing job**（`amsg:job` 的 `schedule:<charId>`，不刪）：人設上下文＋接下來 8 天每天要帶的段（行程提示詞、出行、約定、待辦，已渲染好）；上線時 tick 順手每天刷一次，worker 到點照 `tzId`＋`ahead` 算目標日、挑那天的段、用 `utils/schedulePromptCore.ts`（提示詞本體抽成零依賴葉子，本機同一份）拼提示詞，結果 `schedule-generate` 帶模型回的 JSON 原樣送回收件箱（不彈通知），客戶端 `utils/scheduleGenerateResultApply.ts` 落地（對回 id／todoId、doneTodos 勾、存表、打髒）；本機已經排了那天就丟棄不蓋。輸入十天沒刷（客戶端沒上線）worker 就跳過不排。關掉＝取消任務＋把輸入寫空；刪角色走原本按 charId 取消遠端任務那條路。
 - **沒接**：身份卡只有本機那條路（雲端沒有身份卡的角色 id）；每週模式只有本機。
 
+### 2026-12-02：一週一次、預覽再套用、突發事件
+
+一週從 8 次請求（大綱＋7 天）改成一次排完；手動生成先進預覽頁、看過改過才套用；生成時可以照人設排突發事件。詳見 [`schedule-incidents.md`](./schedule-incidents.md)。
+
 ## 8. 待確認
 
 - ~~「TA 的待辦」要不要做~~：做，見第 2 節的閉環。

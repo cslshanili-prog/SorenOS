@@ -22,6 +22,7 @@ import { charSchedulePerson } from './schedulePerson';
 import { SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE } from './schedulePromptCore';
 import { isScheduleFeatureOn } from './scheduleFeature';
 import { tripOn } from './trips';
+import { buildIncidentDayBlock, resolveIncidentPlan } from './scheduleIncident';
 import { resolveCharTimeZone } from './timezone';
 import { resolveUserProfileForChar } from './userPersona';
 
@@ -67,12 +68,15 @@ export const buildScheduleJobForChar = async (
     ]);
     const nameOf = (p: { kind: string; id: string }) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
     const today = personTodayKey(person);
+    const incidentPlan = resolveIncidentPlan(scope.userProfileBase.scheduleIncidents, char.scheduleIncident);
     const days = Array.from({ length: JOB_DAYS }, (_, i) => addDaysKey(today, i)).map(date => ({
         date,
         extra: buildSchedulePromptBlock(person.schedulePrompt)
             + buildTripBlock(tripOn(trips, person.participant, date), date)
             + buildAgreementsBlock(events, person.participant, date, nameOf)
-            + buildTodosBlock(events, person.participant, date),
+            + buildTodosBlock(events, person.participant, date)
+            // 突發事件（plans/schedule-incidents.md）：段跟本機同一份，雲端回的 incidents 落地時解析
+            + buildIncidentDayBlock(incidentPlan),
     }));
     return buildScheduleJobInput({
         charId: char.id, charName: char.name, userName: userProfile.name || '',

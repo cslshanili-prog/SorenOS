@@ -1303,6 +1303,11 @@ push endpoint）留在 toast 和 console 里，一个字都不进上报。
 - 切换日程界面主题
 - 打开新建条目弹窗
 
+**行事历（生成日程，plans/schedule-incidents.md）**
+
+- 生成一周日程（`calls`：one / two / three）：生成頁「生成這週／這週全部重生」排完、進預覽頁之前發，看一週實際叫了幾次 API（一次排完／補了一批／補了兩批）
+- 套用日程预览（`scope`：day / week）：預覽頁按「確定套用」
+
 **小红书图库**
 
 - 打开囤图添加表单
