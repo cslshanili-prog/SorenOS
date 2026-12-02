@@ -6,7 +6,7 @@ import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import { sortByCast } from '../../utils/castRole';
 import { pairLineId, pairSpeakerOf, parsePairLineId } from '../../utils/pairLine';
-import { archivePairIfNeeded, commitPairToPhones, loadPairMessages, nextOpener, runPairRound } from '../../utils/pairChatRun';
+import { addImpersonatedPairMessage, archivePairIfNeeded, commitPairToPhones, loadPairMessages, nextOpener, runPairRound } from '../../utils/pairChatRun';
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
@@ -38,6 +38,9 @@ const PairChatPage: React.FC<{
     const [busy, setBusy] = useState(false);
     const [asId, setAsId] = useState<string>('');
     const [draft, setDraft] = useState('');
+    // 劇情方向（2026-12-02，照群聊旁觀那個）：幕後給的，只管下一輪，按了就清掉
+    const [direction, setDirection] = useState('');
+    const [showDirection, setShowDirection] = useState(false);
     // 刪改（2026-12-01）：長按一則跳選單；多選刪除；右上「⋯」清空整段
     const [menuFor, setMenuFor] = useState<Message | null>(null);
     const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
@@ -69,13 +72,17 @@ const PairChatPage: React.FC<{
         return () => window.clearTimeout(t);
     }, [focusMessageId, msgs]);
 
-    const run = async (asText?: string) => {
+    /**
+     * 讓他們聊一輪；或 replyTo＝你代說的那位，只讓另一位回（你代說的那幾條已經存進線上了）。
+     */
+    const run = async (replyTo?: string) => {
         if (!left || !right || busy) return;
         if (!apiConfig.apiKey) { addToast('請先配置 API', 'error'); return; }
-        // 冒充 X 說話：A＝另一個人（回話的那個），B＝X；不然誰最後說話就換另一個先開口
-        const [aId, bId] = asText ? [asId === left.id ? right.id : left.id, asId] : nextOpener(msgs, left.id, right.id);
+        // 讓 X 回：A＝回話的那位，B＝你代說的那位；不然誰最後說話就換另一個先開口
+        const [aId, bId] = replyTo ? [replyTo === left.id ? right.id : left.id, replyTo] : nextOpener(msgs, left.id, right.id);
         const a = charOf(aId) as CharacterProfile;
         const b = charOf(bId) as CharacterProfile;
+        const plot = direction.trim();
         setBusy(true);
         try {
             // 私下找人（plans/side-messages.md）：兩邊各自看自己的開關；對面那位不算
@@ -87,20 +94,21 @@ const PairChatPage: React.FC<{
                 a, b, api: apiConfig as any,
                 userA: resolveUserProfileForChar(userProfileBase, a), userB: resolveUserProfileForChar(userProfileBase, b),
                 samePersona: personaKeyForChar(userProfileBase, a) === personaKeyForChar(userProfileBase, b),
-                asB: asText,
+                aReplyOnly: !!replyTo,
+                plotDirection: plot,
                 sideNoteA: noteFor(a, b),
-                sideNoteB: asText ? '' : noteFor(b, a),
+                sideNoteB: replyTo ? '' : noteFor(b, a),
             });
-            if (!round.added) { addToast('他們沒說話，再試一次', 'error'); return; }
+            if (!round.added) { addToast(replyTo ? `${a.name} 沒回，再試一次` : '他們沒說話，再試一次', 'error'); return; }
             commitPairToPhones({ a, b, round, updateCharacter });
             const budget = newSideBudget();
             const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) }, onDmReplied: (to: CharacterProfile) => addToast(`${to.name} 回了私訊`, 'info') };
             await deliverSideBatch({ ...common, speaker: a, side: round.result.sideA, excludeCharId: b.id });
-            await deliverSideBatch({ ...common, speaker: b, side: round.result.sideB, excludeCharId: a.id });
+            if (!replyTo) await deliverSideBatch({ ...common, speaker: b, side: round.result.sideB, excludeCharId: a.id });
             void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, updateCharacter })
                 .then(mark => { if (mark) addToast(`更早的 ${mark} 條已經整理成兩邊的話題記憶`, 'info'); });
-            trackEvent('让他们聊一轮', { 方式: asText ? '冒充' : '聊一轮' });
-            if (asText) setDraft('');
+            trackEvent('让他们聊一轮', { 方式: replyTo ? '代说后回复' : '聊一轮' });
+            if (plot) { setDirection(''); setShowDirection(false); trackEvent('角色私聊给剧情方向'); }
             await reload();
         } catch (e: any) {
             console.error(e);
@@ -109,6 +117,30 @@ const PairChatPage: React.FC<{
             setBusy(false);
         }
     };
+
+    /** 你代某位說一句：只存進線（不叫 AI），可以連發好幾條、也能換人說，發完再按「讓 TA 回」 */
+    const sendAs = async () => {
+        const text = draft.trim();
+        if (!left || !right || !asId || !text || busy) return;
+        setBusy(true);
+        try {
+            await addImpersonatedPairMessage({ a: left, b: right, speakerId: asId, text, updateCharacter });
+            setDraft('');
+            await reload();
+        } catch (e: any) {
+            console.error(e);
+            addToast(e?.message || '沒送出，再試一次', 'error');
+        } finally {
+            setBusy(false);
+        }
+    };
+    const otherOf = (id: string) => (left && id === left.id ? right : left);
+    /** 你代說了、對方還沒回的那幾條（最後面連續的你代說的） */
+    const pendingAs = (() => {
+        let n = 0;
+        for (let i = msgs.length - 1; i >= 0 && msgs[i].metadata?.impersonated; i--) n++;
+        return n;
+    })();
 
     const candidates = useMemo(() => sortByCast(characters), [characters]);
 
@@ -268,29 +300,47 @@ const PairChatPage: React.FC<{
                 </div>
             ) : (
             <div className="shrink-0 bg-white border-t border-slate-100 px-4 pt-3 space-y-2" style={{ paddingBottom: 'calc(0.8rem + var(--safe-bottom))' }}>
-                <button onClick={() => run()} disabled={busy}
-                    className="w-full py-2.5 rounded-2xl bg-violet-500 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60">
-                    <ChatsCircle size={18} weight="fill" />{busy ? '他們在聊…' : '讓他們聊一輪'}
-                </button>
+                {/* 劇情方向：幕後給的，下一輪（聊一輪或讓 TA 回）往這裡推 */}
+                {showDirection && (
+                    <textarea value={direction} onChange={e => setDirection(e.target.value.slice(0, 300))} rows={2} autoFocus
+                        placeholder="下一輪往哪裡走？例如：小雨不小心說漏嘴，對方開始追問。只管下一輪，按了就清掉；他們不知道有人在指揮。"
+                        className="w-full bg-amber-50/60 border border-amber-100 rounded-2xl px-3 py-2 text-xs leading-relaxed resize-none outline-none focus:border-amber-300" />
+                )}
+                <div className="flex gap-2">
+                    <button onClick={() => run()} disabled={busy}
+                        className="flex-1 py-2.5 rounded-2xl bg-violet-500 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60">
+                        <ChatsCircle size={18} weight="fill" />{busy ? '他們在聊…' : '讓他們聊一輪'}
+                    </button>
+                    <button type="button" onClick={() => setShowDirection(v => !v)} aria-pressed={showDirection}
+                        className={`shrink-0 px-3 rounded-2xl text-[11px] font-bold border ${direction.trim() ? 'bg-amber-100 border-amber-200 text-amber-700' : showDirection ? 'bg-amber-50 border-amber-200 text-amber-600' : 'bg-white border-slate-200 text-slate-500'}`}>
+                        劇情方向{direction.trim() ? ' ✓' : ''}
+                    </button>
+                </div>
                 <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-bold text-slate-400 shrink-0">以</span>
+                    <span className="text-[10px] font-bold text-slate-400 shrink-0">代</span>
                     {[left, right].map(c => (
                         <button key={c.id} onClick={() => setAsId(asId === c.id ? '' : c.id)} aria-pressed={asId === c.id}
                             className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold border ${asId === c.id ? 'bg-violet-500 border-violet-500 text-white' : 'bg-white border-slate-200 text-slate-500'}`}>{c.name}</button>
                     ))}
-                    <span className="text-[10px] font-bold text-slate-400 shrink-0">身份說</span>
+                    <span className="text-[10px] font-bold text-slate-400 shrink-0">說話</span>
                 </div>
                 {asId && (
-                    <div className="flex gap-2">
-                        <input value={draft} onChange={e => setDraft(e.target.value.slice(0, 300))}
-                            onKeyDown={e => { if (e.key === 'Enter' && draft.trim()) void run(draft.trim()); }}
-                            placeholder={`以「${charOf(asId)?.name}」的身份說一句，另一個人會回`}
-                            className="flex-1 min-w-0 bg-slate-100 rounded-2xl px-4 py-2.5 text-sm outline-none" />
-                        <button onClick={() => draft.trim() && run(draft.trim())} disabled={busy || !draft.trim()}
-                            className="px-4 rounded-2xl bg-slate-800 text-white text-xs font-bold disabled:opacity-50">送出</button>
-                    </div>
+                    <>
+                        <div className="flex gap-2">
+                            <input value={draft} onChange={e => setDraft(e.target.value.slice(0, 300))}
+                                onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && draft.trim()) { e.preventDefault(); void sendAs(); } }}
+                                placeholder={`以「${charOf(asId)?.name}」的身份說…`}
+                                className="flex-1 min-w-0 bg-slate-100 rounded-2xl px-4 py-2.5 text-sm outline-none" />
+                            <button onClick={() => void sendAs()} disabled={busy || !draft.trim()}
+                                className="px-4 rounded-2xl bg-slate-800 text-white text-xs font-bold disabled:opacity-50">送出</button>
+                        </div>
+                        <button type="button" onClick={() => run(asId)} disabled={busy}
+                            className="w-full py-2 rounded-2xl border border-violet-200 bg-violet-50 text-violet-600 text-[13px] font-bold disabled:opacity-50">
+                            {busy ? `${otherOf(asId)?.name} 在回…` : `讓「${otherOf(asId)?.name}」回${pendingAs ? `（你代說了 ${pendingAs} 條）` : ''}`}
+                        </button>
+                        <p className="text-[9px] text-slate-400 leading-tight">送出只會存起來、不會馬上有人回：可以連發好幾條，也能換人說；發完按上面那顆讓對方回。你代說的會記成「{charOf(asId)?.name}」說的，TA 之後也會記得自己說過。</p>
+                    </>
                 )}
-                {asId && <p className="text-[9px] text-slate-400 leading-tight">你代說的會記成「{charOf(asId)?.name}」說的，TA 之後也會記得自己說過。</p>}
             </div>
             )}
 
