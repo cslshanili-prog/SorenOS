@@ -890,9 +890,10 @@ const CheckPhone: React.FC = () => {
             const lastMsg = msgs[msgs.length - 1];
 
             // 「距離上次聯繫多久」交給 buildCoreContext 統一注入（受時間感知開關管控、口徑與聊天/見面一致）
+            // worldbookMessages：拿同一段最近聊天去比對世界書關鍵詞，靠關鍵詞觸發的條目才會亮（不傳只有常駐條目）
             const context = ContextBuilder.buildCoreContext(
                 targetChar, checkPhoneUserProfile, true, undefined, undefined,
-                { lastInteractionTs: lastMsg?.timestamp },
+                { lastInteractionTs: lastMsg?.timestamp, worldbookMessages: msgs },
             );
 
             const recentMsgs = msgs.map(m => {
@@ -1161,7 +1162,7 @@ ${realCharRule}
         const msgs = await loadCharacterContextMessages(char);
         const lastMsg = msgs[msgs.length - 1];
         const context = ContextBuilder.buildCoreContext(
-            char, checkPhoneUserProfile, true, undefined, undefined, { lastInteractionTs: lastMsg?.timestamp },
+            char, checkPhoneUserProfile, true, undefined, undefined, { lastInteractionTs: lastMsg?.timestamp, worldbookMessages: msgs },
         );
         const recentMsgs = msgs.map(m => {
             const roleName = m.role === 'user' ? checkPhoneUserProfile.name : char.name;
