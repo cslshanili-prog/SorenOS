@@ -14,6 +14,7 @@ import { buildManualNudgeHint, formatProactiveRange, resolveManualTriggerMode } 
 import { ProactiveChat } from '../utils/proactiveChat';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { isVisibleChatMessage } from '../utils/chatMessageVisibility';
+import { groupingNeighbor, isActionBubble } from '../utils/chatActionGroup';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import { AppID, Message, MessageType, MemoryFragment, Emoji, EmojiCategory, DailySchedule, ScheduleSlot, GalleryImage } from '../types';
 import { processImage, processImageToBlob } from '../utils/file';
@@ -4769,16 +4770,19 @@ const Chat: React.FC = () => {
                     const messageGroupGapMs = 30 * 60 * 1000;
                     // 換日就插一條日期分隔（像 LINE），氣泡分組也在這裡斷開
                     const startsNewDay = !prevMessage || !isSameLocalDay(prevMessage.timestamp, m.timestamp);
+                    // 分組跳過動作旁白（utils/chatActionGroup.ts）：不然一輪開頭／結尾是動作時頭像會不見
+                    const groupPrev = groupingNeighbor(renderedMessages, i, -1);
+                    const groupNext = groupingNeighbor(renderedMessages, i, 1);
                     const breaksWithPrevious =
-                        !prevMessage ||
-                        startsNewDay ||
-                        prevMessage.role !== m.role ||
-                        Math.abs(m.timestamp - prevMessage.timestamp) > messageGroupGapMs;
+                        !groupPrev ||
+                        !isSameLocalDay(groupPrev.timestamp, m.timestamp) ||
+                        groupPrev.role !== m.role ||
+                        Math.abs(m.timestamp - groupPrev.timestamp) > messageGroupGapMs;
                     const breaksWithNext =
-                        !nextMessage ||
-                        !isSameLocalDay(m.timestamp, nextMessage.timestamp) ||
-                        nextMessage.role !== m.role ||
-                        Math.abs(nextMessage.timestamp - m.timestamp) > messageGroupGapMs;
+                        !groupNext ||
+                        !isSameLocalDay(m.timestamp, groupNext.timestamp) ||
+                        groupNext.role !== m.role ||
+                        Math.abs(groupNext.timestamp - m.timestamp) > messageGroupGapMs;
                     const suppressEntranceAnimation = streamPreviewHandoverIdsRef.current.has(m.id);
                     // 這一輪在雲端跑過哪些工具（即時對話才有，worker 掛在最後一條推送上）。
                     // 一條推送拆出的每條氣泡都繼承了同一份（metadata 是整份往下鋪的，見
@@ -4905,7 +4909,12 @@ const Chat: React.FC = () => {
                 {/* 流式預覽直接複用正式 MessageItem：氣泡變體、主題背景圖/裝飾、頭像框、
                     grouped/every_message、消息間距、時間戳、Markdown 與所有自定義 CSS 天然一致。
                     整輪落庫完成後一起交接，已登記接棒 id 的正式消息首幀不再重播 fade-in。 */}
-                {streamingBubbles.length > 0 && !selectionMode && (
+                {streamingBubbles.length > 0 && !selectionMode && (() => {
+                    // 跟上面的分組一樣跳過動作旁白：頭像掛在第一／最後一個真的氣泡上
+                    const speechIdx = streamingBubbles.map((b, k) => (isActionBubble({ role: 'assistant', type: 'text', content: b, metadata: undefined }) ? -1 : k)).filter(k => k >= 0);
+                    const streamFirstSpeech = speechIdx.length ? speechIdx[0] : 0;
+                    const streamLastSpeech = speechIdx.length ? speechIdx[speechIdx.length - 1] : streamingBubbles.length - 1;
+                    return (
                     <>
                         {streamingBubbles.map((bubble, i) => (
                             <div key={`stream-preview-${i}`} data-stream-preview={i} className="transition-all duration-300">
@@ -4918,8 +4927,8 @@ const Chat: React.FC = () => {
                                         content: bubble,
                                         timestamp: Date.now(),
                                     }}
-                                    isFirstInGroup={i === 0}
-                                    isLastInGroup={i === streamingBubbles.length - 1}
+                                    isFirstInGroup={i === streamFirstSpeech}
+                                    isLastInGroup={i === streamLastSpeech}
                                     activeTheme={activeTheme}
                                     charAvatar={char.avatar}
                                     charName={char.name}
@@ -4940,7 +4949,8 @@ const Chat: React.FC = () => {
                             </div>
                         ))}
                     </>
-                )}
+                    );
+                })()}
                 {/* instantChatPending：這一輪在雲端跑，本機可以關頁面，指示燈靠落盤記錄活著。 */}
                 {(isTyping || instantChatPending || recallStatus || searchStatus || diaryStatus || isProactiveComposing) && !selectionMode && (
                     <div className="flex items-end gap-3 px-3 mb-6 animate-fade-in">
