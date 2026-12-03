@@ -3,6 +3,7 @@ import { sceneBondNote } from '../../../utils/bond/scene';
 import { personaNameForKey } from '../../../utils/userPersona';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStoryActorContext, replaceStoryTheaterReply, STORY_REROLL_INSTRUCTION } from '../../../utils/storyTheaterReply';
+import StoryBridgePage, { type StoryBridgeRequest } from './StoryBridgePage';
 import { buildStoryKnownPeopleNote } from '../../../utils/storyActorView';
 import { applyCastTags, buildCastNote, buildHearsayPrompt, castAutoOf, castChangeLabel, castChangeNote, castChangeOf, extractCastTags, HEARSAY_PREFIX, lastRosterAfter, messageOnStage, offstageFor, onStageIds, returnKnowledgeOf, trailingMissed, undoCastChange, type CastActor, type CastChangeRecord } from '../../../utils/storyCast';
 import { buildStoryActorBlock } from '../../../utils/storyActorContext';
@@ -11,7 +12,7 @@ import { withLineFields } from '../../../utils/chatLine';
 import { memoryLineLabelsFor } from '../../../utils/memoryPalace/lineLabels';
 import { resolveUserProfileForChar } from '../../../utils/userPersona';
 import { defaultWriterKeys, lastRecordedPresent, messageWriters, presenceChangeNote, presenceMetadata, presentStamps, resolveStoryPresence, resolveWriters, storyPromptIdentityName, storyYouLabel } from '../../../utils/storyPresence';
-import { Archive, ArrowBendDownRight, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, SlidersHorizontal, SpinnerGap, Trash, X } from '@phosphor-icons/react';
+import { Archive, ArrowBendDownRight, ArrowSquareOut, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, SlidersHorizontal, SpinnerGap, Trash, X } from '@phosphor-icons/react';
 import { useOS } from '../../../context/OSContext';
 import TokenImg from '../../os/TokenImg';
 import ExpandableTextarea from '../../common/ExpandableTextarea';
@@ -86,6 +87,8 @@ interface Props {
     onEdit: () => void;
     onOpenVectorMemory?: () => void;
     onEntryChange: (entry: StoryTheaterEntry) => Promise<void> | void;
+    /** 帶去陪伴（plans/story-to-companion.md） */
+    onBringToCompanion?: (request: StoryBridgeRequest) => void;
 }
 
 
@@ -291,8 +294,9 @@ const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) => void
     </div>;
 };
 
-const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, onEdit, onOpenVectorMemory, onEntryChange }) => {
-    const { characters, userProfile, userProfileBase, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast } = useOS();
+const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, onEdit, onOpenVectorMemory, onEntryChange, onBringToCompanion }) => {
+    const { characters, userProfile, userProfileBase, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast, personaLinesEnabled } = useOS();
+    const [showBridge, setShowBridge] = useState(false);
     const threadId = storyTheaterThreadId(entry.id);
     const actors = useMemo(() => characters.filter(char => entry.characterIds.includes(char.id)), [characters, entry.characterIds]);
     const sceneActorNames = useMemo(() => actors.map(a => a.name), [actors]);
@@ -1071,6 +1075,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 <div className='min-w-0 flex-1'><div className='text-[9px] tracking-[.24em] uppercase font-bold text-violet-500'>Story theater</div><h1 className='font-serif font-semibold truncate'>{entry.title}</h1></div>
                 {onOpenVectorMemory && <button onClick={onOpenVectorMemory} className='w-9 h-9 rounded-full grid place-items-center text-violet-600' title='本劇情向量記憶' aria-label='本劇情向量記憶'><Database size={18} /></button>}
                 <button disabled={exporting || messages.length === 0} onClick={() => void exportStory()} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='導出全部劇情原文' aria-label='導出全部劇情原文'>{exporting ? <SpinnerGap size={18} className='animate-spin' /> : <DownloadSimple size={18} />}</button>
+                {onBringToCompanion && actors.length > 0 && <button disabled={sending} onClick={() => setShowBridge(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='帶去陪伴' aria-label='帶去陪伴' data-testid='story-bridge-open'><ArrowSquareOut size={18} /></button>}
                 <StoryAppearanceButton />
                 <button onClick={onEdit} className='w-9 h-9 rounded-full grid place-items-center'><GearSix size={19} /></button>
             </div>
@@ -1108,6 +1113,18 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 })}
             </div>}
         </header>
+        {showBridge && onBringToCompanion && <StoryBridgePage
+            entry={entry}
+            actors={actors}
+            onStage={liveOnStage}
+            present={present}
+            profileBase={userProfileBase}
+            linesOn={personaLinesEnabled}
+            messages={messages}
+            callCompletion={payload => callCompletion(payload, { temperature: 0.4, max_tokens: 800 }, undefined, [])}
+            onCancel={() => setShowBridge(false)}
+            onBring={request => { setShowBridge(false); trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); onBringToCompanion(request); }}
+        />}
 
         <main className='story-page-scroll flex-1 overflow-y-auto px-5 py-7'>
             <div className='max-w-2xl mx-auto'>

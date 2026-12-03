@@ -20,6 +20,7 @@
  * prompt（peek 舊版手搓 mapper 的問題即在此，已統一修掉）。
  */
 
+import { buildBridgeOpeningTask, type DateBridgeMeta } from './storyBridge';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { applyClockToHistory, clockTurnNote, describeClockNote, historyTimeOptions, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
@@ -461,9 +462,16 @@ export const buildDateOpeningInstruction = (input: {
     userName: string;
     openingMode?: DateOpeningMode;
     meetup?: DateMeetup;
+    /** 從劇情帶過來（plans/story-to-companion.md）：接著那一刻，不是走近也不是來找 */
+    bridge?: DateBridgeMeta | null;
 }): string => {
     const uname = input.userName || '對方';
     const invite = input.openingMode === 'invite';
+    if (input.bridge) return [
+        '（這一則是這場見面的開場，不是回覆。）',
+        buildBridgeOpeningTask(input.bridge, input.charName, input.userName),
+        '照預設要求的格式和結構輸出。',
+    ].join('\n');
     const task = invite
         ? `由${input.charName}主動以合理的方式去見${uname}：寫${input.charName}怎麼來到${uname}面前、開口說什麼，停在留給${uname}回應的地方。${uname}怎麼反應、說什麼，都不要替${uname}寫。`
         : `${uname}正要走近${input.charName}所在的地方：寫${input.charName}此刻在做什麼、周圍的環境和狀態，停在${uname}出現之前或剛出現的時候，不要替${uname}說話或做決定。`;
@@ -495,6 +503,8 @@ export const DatePrompts = {
         meetup?: DateMeetup;
         /** 故事時鐘（utils/dateStoryTime.ts）；真實＋流動是 null */
         clock?: DateClock | null;
+        /** 從劇情帶過來（plans/story-to-companion.md）：開場接著那一刻 */
+        bridge?: DateBridgeMeta | null;
     }): { messages: ApiMessage[] } => {
         const rawClock = input.clock ?? null;
         // 故事時鐘：這場的訊息時間換成故事裡的，「距離上次多久」不算（兩把尺混著算是亂的）
@@ -544,7 +554,9 @@ export const DatePrompts = {
         const extraBlock = buildExtraStyleBlock(char.dateStyleConfig);
 
         // 根據時間間隔選擇合適的分隔符
-        const contextSeparator = clock
+        const contextSeparator = input.bridge
+            ? `\n\n--- [SCENE CONTINUATION: 剛從劇情《${input.bridge.title}》的那一刻接過來，沒有時間跳躍] ---\n\n`
+            : clock
             ? `\n\n--- [故事裡的時間：${timeStr}] ---\n\n`
             : !dateTimeOn
             ? `\n\n--- [SCENE: 面對面的場景] ---\n\n`
@@ -554,10 +566,10 @@ export const DatePrompts = {
 
         const peekInstructions = `
 ### 場景：感知 (Sense Presence)
-${dateTimeOn ? `當前時間: ${timeStr}${clock ? `（${describeClockNote(clock) || '故事裡的時間'}）` : ''}\n` : ''}${clock || !dateTimeOn ? '' : `時間上下文: ${gapHint}`}
+${dateTimeOn ? `當前時間: ${timeStr}${clock ? `（${describeClockNote(clock) || '故事裡的時間'}）` : ''}\n` : ''}${clock || !dateTimeOn || input.bridge ? '' : `時間上下文: ${gapHint}`}
 
 ### 任務
-${invite
+${input.bridge ? buildBridgeOpeningTask(input.bridge, char.name, uname) : invite
     ? `由你主動以合理的方式去見${uname}。根據最近記錄裡的地點、約定、你們的關係和你自己的動機，寫出你怎麼走近、來到${uname}面前；如果你們本來就在一起，就從當下的場景自然靠近、開口，不另外編一次到訪。不知道的地點或安排不要當成已知事實。
 請用**第三人稱**描寫一段話：寫${char.name}自己的到來、動作和必要的開場台詞，停在留給${uname}回應的地方。${uname}怎麼反應、答不答應、說什麼，都留給${uname}自己寫。`
     : `你現在並不在和用戶直接對話。用戶正在悄悄靠近你所在的地點。

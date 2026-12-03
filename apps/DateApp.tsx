@@ -55,10 +55,12 @@ import { trackEvent } from '../utils/analytics';
 import { markAmsgStateDirty } from '../utils/amsgStateSync';
 import StoryTheater from '../components/date/story/StoryTheater';
 import { dateLaunch } from '../utils/dateLaunch';
+import { bridgeOf, type DateBridgeMeta } from '../utils/storyBridge';
+import type { StoryBridgeRequest } from '../components/date/story/StoryBridgePage';
 import { materializeVisionDescriptions } from '../utils/visionApi';
 import { shareOrDownloadFile } from '../utils/shareExport';
 import { buildInPersonContinueInstruction } from '../utils/meetingContinue';
-import { globalPersonaKey, resolveUserProfileForChar } from '../utils/userPersona';
+import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { dateSuspend, dateInflight, type DateQuickLeaveTarget } from '../utils/dateSuspend';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import {
@@ -92,7 +94,7 @@ const loadRememberedOpening = (): DateOpeningMode => {
 };
 
 const DateApp: React.FC = () => {
-    const { closeApp, openApp, characters: rawCharacters, activeCharacterId, setActiveCharacterId, apiConfig, addToast, updateCharacter: updateCharacterRaw, activeLineFor, updateLine, personaLinesEnabled, updateUserProfile, virtualTime, userProfile, userProfileBase, memoryPalaceConfig, dateAutoStartCharId, dateAutoStartMeetup, consumeDateAutoStart, characterGroups, groups, realtimeConfig } = useOS();
+    const { closeApp, openApp, characters: rawCharacters, activeCharacterId, setActiveCharacterId, setActivePersonaId, apiConfig, addToast, updateCharacter: updateCharacterRaw, activeLineFor, updateLine, personaLinesEnabled, updateUserProfile, virtualTime, userProfile, userProfileBase, memoryPalaceConfig, dateAutoStartCharId, dateAutoStartMeetup, consumeDateAutoStart, characterGroups, groups, realtimeConfig } = useOS();
 
     // 關係線（plans/persona-line-batch1-2.md）：見面裡的角色一律是「現在的我」那條線的視圖——
     // 讀到的見面存檔、故事、設定都是那條線的；讀寫見面訊息用 lineArgOf / lineMsgFields；
@@ -214,6 +216,12 @@ const DateApp: React.FC = () => {
     const peekAbortRef = useRef<AbortController | null>(null);
     // 從角色的見面邀請卡赴約時帶過來的約定；這一次見面的開場都照它寫，換角色就清掉
     const [peekMeetup, setPeekMeetup] = useState<DateMeetup | null>(null);
+    // 從劇情帶過來（plans/story-to-companion.md）：這一次的開場接著劇情那一刻。startPeek 是非同步的、會被好幾處叫，用 ref 讀最新的
+    const [peekBridge, setPeekBridgeState] = useState<DateBridgeMeta | null>(null);
+    const peekBridgeRef = useRef<DateBridgeMeta | null>(null);
+    const setPeekBridge = (bridge: DateBridgeMeta | null) => { peekBridgeRef.current = bridge; setPeekBridgeState(bridge); };
+    // 劇情那頭按了「帶去陪伴」：先切身份卡，等角色換成那條線再開始感知
+    const [bridgeRequest, setBridgeRequest] = useState<StoryBridgeRequest | null>(null);
     // 用開場白庫開場時，這次挑到的是哪一條（重新感知就換一條）
     const [peekGreetingId, setPeekGreetingId] = useState<string | undefined>(undefined);
     // 這個角色進行中的線下故事（見 utils/dateStory.ts）；ref 給存訊息時讀最新的
@@ -437,8 +445,9 @@ const DateApp: React.FC = () => {
         clock: ReturnType<typeof makeDateClock>;
         temperature: number;
         signal?: AbortSignal;
+        bridge?: DateBridgeMeta | null;
     }): Promise<{ content: string; meta: Record<string, string> }> => {
-        const instruction = buildDateOpeningInstruction({ charName: input.char.name, userName: input.userProfile.name, openingMode: input.openingMode, meetup: input.meetup });
+        const instruction = buildDateOpeningInstruction({ charName: input.char.name, userName: input.userProfile.name, openingMode: input.openingMode, meetup: input.meetup, bridge: input.bridge });
         const pending = { id: -1, charId: input.char.id, role: 'user', type: 'text', content: instruction, timestamp: Date.now(), metadata: { source: 'date' } } as Message;
         const emojis = await DB.getEmojis();
         const { messages, generation } = await buildMeetingPresetPayload({
@@ -495,16 +504,40 @@ const DateApp: React.FC = () => {
 
     // --- Resume / Start Logic ---
     // 赴約進來（帶 meetup）時這一次固定「我走過去」：角色在約好的地方、你赴約。只用這一次，不改你記住的偏好。
-    const handleCharClick = async (c: CharacterProfile, meetup: DateMeetup | null = null) => {
+    const handleCharClick = async (c: CharacterProfile, meetup: DateMeetup | null = null, bridge: DateBridgeMeta | null = null) => {
         setPeekMeetup(meetup);
+        setPeekBridge(bridge);
         const ongoing = await loadActiveDateStory(c).catch(() => null);
         if (c.savedDateState || ongoing) {
             setPendingStory(ongoing);
-            setConfirmEndStory(false);
+            // 從劇情帶過來的接不上上一場陪伴：直接問要不要完結，不給「繼續上次」
+            setConfirmEndStory(!!bridge);
             setPendingSessionChar(c);
         } else {
-            startPeek(c, meetup ? 'approach' : loadRememberedOpening(), meetup, !meetup);
+            startPeek(c, meetup || bridge ? 'approach' : loadRememberedOpening(), meetup, !meetup && !bridge);
         }
+    };
+
+    // 劇情帶去陪伴：身份卡切好、角色換成那條線之後才開始
+    useEffect(() => {
+        if (!bridgeRequest) return;
+        if (personaLinesEnabled && globalPersonaKey(userProfileBase) !== bridgeRequest.personaKey) return;
+        const view = characters.find(c => c.id === bridgeRequest.charId);
+        if (!view) { setBridgeRequest(null); return; }
+        setBridgeRequest(null);
+        setActiveCharacterId(view.id);
+        void handleCharClick(view, null, bridgeRequest.bridge);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [bridgeRequest, characters, userProfileBase, personaLinesEnabled]);
+
+    const handleBringToCompanion = async (request: StoryBridgeRequest) => {
+        if (personaLinesEnabled && globalPersonaKey(userProfileBase) !== request.personaKey) {
+            await setActivePersonaId(request.personaKey === REAL_IDENTITY_PERSONA_ID ? undefined : request.personaKey);
+            addToast(`切到「${personaNameForKey(userProfileBase, request.personaKey)}」這張身份卡`, 'info');
+        }
+        setCameFromChat(false);
+        setMeetSurface('companion');
+        setBridgeRequest(request);
     };
 
     // 從聊天「見面」按鈕跳進來：等同於在選擇頁點擊該角色（有存檔則彈繼續/新開，否則直接感知）
@@ -712,7 +745,7 @@ const DateApp: React.FC = () => {
         dateSuspend.clear(pendingSessionChar.id);
         trackEvent('选择见面存档处理方式', { choice: 'new' });
         trackEvent('见面存档选重新开始');
-        startPeek(nextChar, peekMeetup ? 'approach' : loadRememberedOpening(), peekMeetup, !peekMeetup);
+        startPeek(nextChar, peekMeetup || peekBridgeRef.current ? 'approach' : loadRememberedOpening(), peekMeetup, !peekMeetup && !peekBridgeRef.current);
         setPendingSessionChar(null);
         setConfirmEndStory(false);
     };
@@ -740,7 +773,7 @@ const DateApp: React.FC = () => {
                     role: 'assistant',
                     type: 'text',
                     content: peekStatus,
-                    metadata: { source: 'date', ...(peekMeta || {}), isOpening: true, ...(openingMode === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(peekMeetup ? { dateMeetup: peekMeetup } : {}), ...(peekGreetingId ? { dateGreetingId: peekGreetingId } : {}), ...storyTag(story) } // Added Flag
+                    metadata: { source: 'date', ...(peekMeta || {}), isOpening: true, ...(openingMode === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(peekMeetup ? { dateMeetup: peekMeetup } : {}), ...(peekBridge ? { dateBridge: peekBridge } : {}), ...(peekGreetingId && !peekBridge ? { dateGreetingId: peekGreetingId } : {}), ...storyTag(story) } // Added Flag
                 });
                 setHasSavedOpening(true);
             } catch (e) {
@@ -755,6 +788,10 @@ const DateApp: React.FC = () => {
         suppressSessionSaveRef.current = false;
         setMode('session');
         trackEvent('走过去开始见面会话');
+        if (peekBridge) {
+            trackEvent('从剧情接过来的陪伴开场', { 前情: peekBridge.recap ? '有' : '没有', 原文: peekBridge.tail ? '有' : '没有' });
+            setPeekBridge(null);
+        }
         await loadDateMessages(DATE_SESSION_MESSAGE_LIMIT);
     };
 
@@ -786,7 +823,8 @@ const DateApp: React.FC = () => {
 
         // 開場白庫：選了「用開場白」又有寫，就直接用，不叫模型（赴約那次照舊讓模型寫，才接得上邀約）
         const source = sourceOverride ?? c.dateOpeningSource;
-        const greeting = source === 'greeting' && !meetup ? pickGreeting(dateGreetingsOf(c), peekGreetingId) : undefined;
+        const bridge = peekBridgeRef.current;
+        const greeting = source === 'greeting' && !meetup && !bridge ? pickGreeting(dateGreetingsOf(c), peekGreetingId) : undefined;
         if (greeting) {
             setPeekGreetingId(greeting.id);
             setPeekStatus(expandGreeting(greeting.text, c.name, resolveUserProfileForChar(userProfileBase, c).name));
@@ -806,6 +844,7 @@ const DateApp: React.FC = () => {
                     openingMode: selectedOpening, meetup: meetup || undefined, clock: makeDateClock(c, null),
                     temperature: apiConfig.temperature ?? 0.85,
                     signal: abort.signal,
+                    bridge,
                 });
                 if (requestId === peekRequestRef.current) { setPeekStatus(opening.content); setPeekMeta(opening.meta); }
                 return;
@@ -823,6 +862,7 @@ const DateApp: React.FC = () => {
                 meetup: meetup || undefined,
                 // 新故事的開場：時間照「下一場故事」的設定
                 clock: makeDateClock(c, null),
+                bridge,
             });
             const content = await callLLM(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal);
             if (requestId === peekRequestRef.current) setPeekStatus(content);
@@ -1060,6 +1100,7 @@ const DateApp: React.FC = () => {
                 preset: openingPreset, char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current), userProfile: dateUserProfile, msgs: preparedValidMsgs,
                 openingMode: rerollOpening, meetup: lastMsg.metadata?.dateMeetup, clock: makeDateClock(char, activeStoryRef.current),
                 temperature: Math.max(apiConfig.temperature ?? 0.85, 0.9),
+                bridge: bridgeOf(lastMsg),
             }) : null;
             const { messages } = presetOpening ? { messages: [] as ApiMessage[] } : DatePrompts.buildPeekPayload({
                 char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current),
@@ -1070,11 +1111,12 @@ const DateApp: React.FC = () => {
                 openingMode: rerollOpening,
                 meetup: lastMsg.metadata?.dateMeetup,
                 clock: makeDateClock(char, activeStoryRef.current),
+                bridge: bridgeOf(lastMsg),
             });
             const content = presetOpening ? presetOpening.content : await callLLM(messages, Math.max(apiConfig.temperature ?? 0.85, 0.9));
             // 生成成功後才動庫：先刪舊開場、再帶 isOpening 落新開場，請求失敗時原劇情不丟
             await DB.deleteMessage(lastMsg.id);
-            await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...(presetOpening?.meta || {}), isOpening: true, ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } });
+            await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...(presetOpening?.meta || {}), isOpening: true, ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateBridge ? { dateBridge: lastMsg.metadata.dateBridge } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } });
             markDateTurnDirty(char);
             trackEvent('重掷见面回复', { 目标: '开场白' });
             // 閱讀模式空會話時頂部渲染的開場 & 退出快照裡的 peekStatus 同步成新開場
@@ -1508,7 +1550,7 @@ const DateApp: React.FC = () => {
     if (resuming) return <div className="h-full w-full bg-black" />;
 
     if (meetSurface === 'story' && mode === 'select' && !cameFromChat) {
-        return <StoryTheater onSwitchCompanion={() => setMeetSurface('companion')} onClose={closeApp} />;
+        return <StoryTheater onSwitchCompanion={() => setMeetSurface('companion')} onClose={closeApp} onBringToCompanion={request => void handleBringToCompanion(request)} />;
     }
 
     if (mode === 'select' || !char) {
@@ -1660,11 +1702,11 @@ const DateApp: React.FC = () => {
                     </div>
                 )}
 
-                <Modal isOpen={!!pendingSessionChar} title={confirmEndStory ? '結束這段故事？' : '發現進度'} onClose={() => { setPendingSessionChar(null); setConfirmEndStory(false); if (cameFromChat) returnToChat(); }} footer={confirmEndStory
+                <Modal isOpen={!!pendingSessionChar} title={confirmEndStory ? '結束這段故事？' : '發現進度'} onClose={() => { setPendingSessionChar(null); setConfirmEndStory(false); setPeekBridge(null); if (cameFromChat) returnToChat(); }} footer={confirmEndStory
                     ? <div className="flex flex-col gap-2 w-full">
                         <button onClick={() => void handleStartNewSession(true)} disabled={finishingStory} className="w-full py-3 bg-slate-800 text-white rounded-2xl font-bold disabled:opacity-60">{finishingStory ? '正在寫整場總結…' : '完結並總結'}</button>
                         <div className="flex gap-2">
-                            <button onClick={() => setConfirmEndStory(false)} disabled={finishingStory} className="flex-1 py-3 bg-slate-100 rounded-2xl text-slate-600 font-bold disabled:opacity-60">取消</button>
+                            <button onClick={() => { if (peekBridge) { setPendingSessionChar(null); setPeekBridge(null); } setConfirmEndStory(false); }} disabled={finishingStory} className="flex-1 py-3 bg-slate-100 rounded-2xl text-slate-600 font-bold disabled:opacity-60">取消</button>
                             <button onClick={() => void handleStartNewSession(false)} disabled={finishingStory} className="flex-1 py-3 bg-slate-100 rounded-2xl text-slate-600 font-bold disabled:opacity-60">直接結束</button>
                         </div>
                     </div>
@@ -1673,6 +1715,7 @@ const DateApp: React.FC = () => {
                         <div className="text-center text-slate-500 text-sm py-4 leading-relaxed">
                             {pendingSessionChar?.name}和你的「{pendingStory ? dateStoryLabel(pendingStory) : '上一段見面'}」會收進已完結，之後在見面記錄的「按故事」裡回看。
                             <span className="block text-xs text-slate-400 mt-2">「完結並總結」會寫一份整場的回顧，照總結設定送進記憶宮殿。</span>
+                            {peekBridge && <span className="block text-xs text-violet-500 mt-2" data-testid="date-bridge-end-note">從劇情《{peekBridge.title}》帶過來的會開一場新的陪伴，接不上這一場，所以先把它收起來。</span>}
                         </div>
                     ) : (
                         <div className="text-center text-slate-500 text-sm py-4">
@@ -1895,7 +1938,7 @@ const DateApp: React.FC = () => {
                 <div className="pt-24 flex flex-col items-center z-10 shrink-0">
                      <div className="text-xs font-mono text-neutral-500 mb-2 tracking-[0.2em] font-medium">{virtualTime.day.toUpperCase()} {formatTime()}</div>
                      <h2 className="text-4xl font-light text-white tracking-[0.3em] uppercase">{char.name}</h2>
-                     <div className="mt-6 grid grid-cols-2 rounded-full border border-neutral-800 bg-neutral-950 p-1 text-[11px] tracking-wider" role="radiogroup" aria-label="開場方式" data-testid="date-opening-mode">
+                     {peekBridge ? <div className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400" data-testid="date-bridge-note">接著劇情《{peekBridge.title}》那一刻</div> : <div className="mt-6 grid grid-cols-2 rounded-full border border-neutral-800 bg-neutral-950 p-1 text-[11px] tracking-wider" role="radiogroup" aria-label="開場方式" data-testid="date-opening-mode">
                          {([['approach', '我走過去'], ['invite', '讓 ta 來找我']] as const).map(([value, label]) => (
                              <button
                                  key={value}
@@ -1907,9 +1950,9 @@ const DateApp: React.FC = () => {
                                  {label}
                              </button>
                          ))}
-                     </div>
+                     </div>}
                 </div>
-                {dateGreetingsOf(char).some(g => g.text.trim()) && !peekMeetup && (
+                {dateGreetingsOf(char).some(g => g.text.trim()) && !peekMeetup && !peekBridge && (
                     <div className="relative z-10 flex justify-center -mt-1 mb-2">
                         <div role="radiogroup" aria-label="開場怎麼來" className="flex rounded-full border border-neutral-800 bg-neutral-900/80 p-1 text-xs">
                             {([['generate', '模型寫開場'], ['greeting', '用開場白']] as const).map(([value, label]) => {

@@ -11,44 +11,13 @@ import { knowsPersona } from './chatLine';
 import { messageOnStage } from './storyCast';
 import type { StoryPresent } from './storyPresence';
 
-export interface DateBridgeMeta {
-    theaterId: string;
-    title: string;
-    /** 前情（可能是空的：你沒寫也沒讓 AI 寫） */
-    recap: string;
-    /** 虛構劇場附上的最後幾段原文（真實時間陪伴不附，私聊裡本來就有） */
-    tail?: string;
-}
+export { bridgeOf, formatBridgeContent, type DateBridgeMeta } from './storyBridgeMeta';
+import type { DateBridgeMeta } from './storyBridgeMeta';
 
 export const BRIDGE_TAIL_DEFAULT = 3;
 export const BRIDGE_TAIL_MAX = 6;
 const TAIL_CHAR_LIMIT = 2400;
 const RECAP_CHAR_LIMIT = 1200;
-
-/** 讀開場那則上的 dateBridge；壞資料當沒有 */
-export function bridgeOf(message: Pick<Message, 'metadata'> | null | undefined): DateBridgeMeta | null {
-    const raw = message?.metadata?.dateBridge;
-    if (!raw || typeof raw !== 'object' || typeof raw.theaterId !== 'string' || !raw.theaterId) return null;
-    const recap = typeof raw.recap === 'string' ? raw.recap.trim() : '';
-    const tail = typeof raw.tail === 'string' ? raw.tail.trim() : '';
-    return {
-        theaterId: raw.theaterId,
-        title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : '劇情',
-        recap,
-        ...(tail ? { tail } : {}),
-    };
-}
-
-/** 歷史裡那則前面的一段：`[從劇情《標題》接過來]` 加前情、原文；沒有 bridge 原樣回去 */
-export function formatBridgeContent(content: string, bridge: DateBridgeMeta | null): string {
-    if (!bridge) return content;
-    const head = [
-        `[從劇情《${bridge.title}》接過來]`,
-        bridge.recap ? `前情：${bridge.recap}` : '',
-        bridge.tail ? `剛才的最後幾段：\n${bridge.tail}` : '',
-    ].filter(Boolean).join('\n');
-    return `${head}\n\n${content}`;
-}
 
 // ── 誰能帶 ──
 
