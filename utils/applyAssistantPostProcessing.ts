@@ -78,6 +78,8 @@ import { canInviteBond, extractBondInvite } from './bond/invite';
 import { bondIdForChar } from './bond/model';
 import { canProposePact, extractPactTags, proposalEntry, proposalMeta, type PactProposalTag } from './bond/pactTags';
 import { extractGiftPlanTag, type GiftPlanTag } from './bond/giftTags';
+import { extractReactTags } from './chatReactions';
+import { applyCharReactions } from './chatReactionRun';
 import { newSecretPlan } from './bond/gift';
 import { trackEvent } from './analytics';
 import { bondForChar } from './bond/registry';
@@ -950,6 +952,18 @@ export async function applyAssistantPostProcessing(
         return r.cleanedText;
     };
 
+    // 角色按你的訊息（plans/chat-reactions.md 第 2 批）：標籤一律剝掉，一輪只按一次（最多 3 則）；先按、再說話
+    let reactsApplied = false;
+    const consumeReactTags = async (content: string): Promise<string> => {
+        const r = extractReactTags(content);
+        if (r.reacts.length && !reactsApplied) {
+            reactsApplied = true;
+            const reacted = await applyCharReactions(char, r.reacts);
+            if (reacted.length) setMessages(await DB.getRecentMessagesByCharId(lineArgOf(char), 200));
+        }
+        return r.cleanedText;
+    };
+
     let pendingBlockUser: { reason: string } | null = null;
     const consumeBlockUser = (content: string): string => {
         const { cleanedText, block } = extractBlockUser(content);
@@ -973,6 +987,7 @@ export async function applyAssistantPostProcessing(
     aiContent = consumeBondInvite(aiContent);
     aiContent = consumePactTags(aiContent);
     aiContent = consumeGiftPlanTag(aiContent);
+    aiContent = await consumeReactTags(aiContent);
     // 在任何 lead-in/二輪渲染之前先剝掉仿卡片文本，防止它被 chunkText 拆成灰色普通氣泡。
     const mimickedXhsShares = extractMimickedXhsShares(aiContent);
     aiContent = mimickedXhsShares.cleanedContent;
@@ -2475,6 +2490,7 @@ export async function applyAssistantPostProcessing(
     aiContent = consumeBondInvite(aiContent);
     aiContent = consumePactTags(aiContent);
     aiContent = consumeGiftPlanTag(aiContent);
+    aiContent = await consumeReactTags(aiContent);
 
     // ─── Step 3: ChatParser.parseAndExecuteActions ───
     // mcdInheritMeta 一起傳下去：戳一戳 / 轉帳卡 / 音樂卡 / 新聞卡 / 日程系統提示 / 生活記錄卡

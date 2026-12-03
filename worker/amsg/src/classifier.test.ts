@@ -468,6 +468,16 @@ describe('classifyLLMOutput — Soren 專用標籤原樣直通', () => {
     ]);
   });
 
+  it('角色按表情 REACT 原樣送回，客戶端收件後寫到你那則（plans/chat-reactions.md）', () => {
+    const r = classifyLLMOutput(['[[REACT|😂]]', '你很煩欸', '[[REACT｜❤️｜今天好累]]'].join('\n'));
+    if (r.kind !== 'finish') throw new Error('expected finish');
+    expect(r.cleanedText).toBe('你很煩欸');
+    expect(r.directives).toEqual([
+      { type: 'soren_tag', raw: '[[REACT|😂]]' },
+      { type: 'soren_tag', raw: '[[REACT｜❤️｜今天好累]]' },
+    ]);
+  });
+
   it('角色自己的待辦 TODO／TODO_DONE 原樣送回，客戶端落庫（plans/calendar.md）', () => {
     const r = classifyLLMOutput(['我記下來了', '[[TODO|買貓砂|2026-11-20]]', '[[待辦完成｜交報告]]'].join('\n'));
     if (r.kind !== 'finish') throw new Error('expected finish');
