@@ -3,7 +3,7 @@ import ExpandableTextarea from '../../common/ExpandableTextarea';
 import { ArrowLeft, DownloadSimple, UploadSimple, UserCircle } from '@phosphor-icons/react';
 import TokenImg from '../../os/TokenImg';
 import type { CharacterProfile, StoryTheaterEntry, StoryTheaterMask, StoryTheaterPreset, UserProfile } from '../../../types';
-import { storyTheaterClock, storyTimeOwner, storyTimeZoneOf, defaultStoryTheaterTime } from '../../../utils/storyTheaterTime';
+import { describeStoryTimeZone, storyTheaterClock, storyTimeOwner, storyTimeZoneOf, defaultStoryTheaterTime } from '../../../utils/storyTheaterTime';
 import { formatStoryClock } from '../../../utils/dateStoryTime';
 import TimeModeFields from '../../common/TimeModeFields';
 import { dedupeTheaterWorldbooks, downloadStoryPreset, estimateStoryTokens, getPresetPromptStats, resolveStoryPresetDocument } from '../../../utils/storyTheater';
@@ -38,6 +38,7 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
     const timeOwner = storyTimeOwner(draft, characters);
     const timeZone = storyTimeZoneOf(timeOwner);
     const timePreview = storyTheaterClock(draft, timeZone);
+    const timeZoneNote = describeStoryTimeZone(timeOwner);
     const [saving, setSaving] = useState(false);
     const fileInput = useRef<HTMLInputElement>(null);
     const actors = useMemo(() => characters.filter(char => draft.characterIds.includes(char.id)), [characters, draft.characterIds]);
@@ -171,6 +172,10 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
                 <p className='mt-1 text-[10px] leading-5 text-slate-500'>跟陪伴同一套。自定義的時間照{timeOwner ? `「${timeOwner.name}」` : '第一位演員'}那邊（TA 的時區、所在世界的曆法）；關閉就不跟角色說現在幾點。</p>
                 <div className='mt-4 p-4 rounded-2xl bg-white border border-slate-200'>
                     <TimeModeFields value={draft.time ?? { source: 'off', flow: 'flowing' }} onChange={next => update('time', next.source === 'off' ? undefined : { ...next, anchorAt: Date.now() })} tz={timeZone.tz} timeline={timeZone.timeline} allowOff />
+                    {draft.time && <div className='mt-3 pt-3 border-t border-slate-100' data-testid='story-time-zone'>
+                        <p className='text-[10px] leading-5 text-slate-500'>{timeZoneNote.line}</p>
+                        {timeZoneNote.hint && <p className='mt-1 text-[10px] leading-5 text-amber-700'>{timeZoneNote.hint}</p>}
+                    </div>}
                     {timePreview && <p className='mt-3 text-[10px] text-slate-500' data-testid='story-time-preview'>故事裡現在是 <strong className='text-slate-700'>{formatStoryClock(timePreview, timeZone.tz, timeZone.timeline)}</strong>{timePreview.frozen ? '，停在這一刻' : '，跟著現實往前走'}。</p>}
                 </div>
             </section>
