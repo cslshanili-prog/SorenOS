@@ -13,6 +13,7 @@
 
 import { formatUserVoiceContent, isUserVoiceMessage } from './userVoice';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
+import { bridgeOf, formatBridgeContent } from './storyBridgeMeta';
 import { formatLibraryFileRecord } from './libraryShare';
 import { formatDateInviteRecord } from './dateInvite';
 import { formatPersonaRevealRecord } from './personaReveal';
@@ -419,6 +420,9 @@ export function normalizeMessageContent(
     const bondRef = bondRefOf(msg);
     if (bondRef) return formatBondRefContent(isUserVoiceMessage(msg) ? formatUserVoiceContent(msg.content || '') : msg.content || '', bondRef);
     if (isUserVoiceMessage(msg)) return formatUserVoiceContent(msg.content || '');
+    // 從劇情帶去陪伴（plans/story-to-companion.md）：陪伴開場那則前面接上劇情的前情
+    const bridge = bridgeOf(msg);
+    if (bridge) return formatBridgeContent(msg.content || '', bridge);
 
     // 默認：text / 未知類型 → 用 content
     return msg.content || '';

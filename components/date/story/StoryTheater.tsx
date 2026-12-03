@@ -1,3 +1,4 @@
+import type { StoryBridgeRequest } from './StoryBridgePage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readShareFile } from '../../../utils/pngShare';
 import { ArrowLeft, Database, DownloadSimple, FilmSlate, Plus, SpinnerGap, Trash, UploadSimple, UsersThree, X } from '@phosphor-icons/react';
@@ -31,11 +32,13 @@ import { defaultStoryPresetId } from '../../../utils/presetBinding';
 interface Props {
     onSwitchCompanion: () => void;
     onClose: () => void;
+    /** 帶去陪伴（plans/story-to-companion.md）：見面那頭切卡、切到陪伴、帶著走感知 */
+    onBringToCompanion?: (request: StoryBridgeRequest) => void;
 }
 
 type View = 'list' | 'editor' | 'session' | 'preset' | 'masks' | 'vectors';
 
-const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose }) => {
+const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose, onBringToCompanion }) => {
     const { characters, userProfileBase, addToast, remoteVectorConfig } = useOS();
     const [view, setView] = useState<View>('list');
     const [entries, setEntries] = useState<StoryTheaterEntry[]>([]);
@@ -252,7 +255,7 @@ const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose }) =>
     if (view === 'session' && activeEntry) {
         const preset = presets.find(item => item.id === activeEntry.presetId) || BUILTIN_NIGHT_SCREENING_PRESET;
         const hasVectorArchive = (!activeEntry.writesToCharacterMemory && activeEntry.archiveStrategy === 'vector') || activeEntry.archives.some(archive => archive.strategy === 'vector');
-        return <StoryTheaterSession entry={activeEntry} preset={preset} masks={masks} onBack={() => { setActiveEntry(null); setView('list'); }} onEdit={() => void openEntryEditor(activeEntry)} onOpenVectorMemory={hasVectorArchive ? () => setView('vectors') : undefined} onEntryChange={persistEntryInSession} />;
+        return <StoryTheaterSession entry={activeEntry} preset={preset} masks={masks} onBack={() => { setActiveEntry(null); setView('list'); }} onEdit={() => void openEntryEditor(activeEntry)} onOpenVectorMemory={hasVectorArchive ? () => setView('vectors') : undefined} onEntryChange={persistEntryInSession} onBringToCompanion={onBringToCompanion} />;
     }
 
     return <div className='h-full w-full flex flex-col bg-stone-100 text-slate-800'>

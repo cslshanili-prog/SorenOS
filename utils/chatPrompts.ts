@@ -1,6 +1,7 @@
 import { isUserVoiceMessage, USER_VOICE_PREFIX } from './userVoice';
 import { actionLanguage, buildActionNote } from './chatAction';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
+import { bridgeOf, formatBridgeContent } from './storyBridgeMeta';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { buildGroupOthersKnownNote, membersKnownPeople } from './groupChat/knownPeople';
 import { isOnlinePaused } from './dateOffline';
@@ -1858,6 +1859,8 @@ ${voiceActingGuide()}`);
                 // 帶去聊聊（plans/bond-batch2.md 6.2）：前面接上帶過來的那件事；雲端的即時對話、主動消息也是這份歷史
                 else if (bondRefOf(m)) content = `${timeStr} ${sourceTag} ${formatBondRefContent(isUserVoiceMessage(m) ? `${USER_VOICE_PREFIX} ${content}` : content, bondRefOf(m))}`;
                 else if (isUserVoiceMessage(m)) content = `${timeStr} ${sourceTag} ${USER_VOICE_PREFIX} ${content}`;
+                // 從劇情帶去陪伴（plans/story-to-companion.md）：開場那則前面接上劇情的前情
+                else if (bridgeOf(m)) content = `${timeStr} ${sourceTag} ${formatBridgeContent(content, bridgeOf(m))}`;
                 else content = `${timeStr} ${sourceTag} ${content}`;
 
                 // 不帶時間戳時，上面各種 `${timeStr} …` 會留一個開頭的空格
