@@ -88,3 +88,48 @@ describe('最近用過', () => {
         expect(pushRecent(['1', '2', '3'], '4', 3)).toEqual(['4', '1', '2']);
     });
 });
+
+import { extractReactTags, pickReactTarget, planCharReactions } from './chatReactions';
+import { REACT_TAG_RE } from './reactTagParse';
+import { stripReactTags } from './sanitize';
+
+describe('角色的 [[REACT|…]]（第 2 批）', () => {
+    it('剝掉標籤、認出表情和指定那則', () => {
+        const r = extractReactTags('[[REACT|😂]]\n哈哈你很煩欸\n[[REACT｜❤️｜今天好累]]');
+        expect(r.cleanedText).toBe('哈哈你很煩欸');
+        expect(r.reacts).toEqual([{ emoji: '😂' }, { emoji: '❤️', quote: '今天好累' }]);
+    });
+    it('寫法容錯：ACTION 前綴、冒號、中文別名；表情不合格的丟掉', () => {
+        const r = extractReactTags('[[ACTION:REACT:👍]] 好 [[反應|好好笑]] [[按表情|🥺|「你在嗎」]]');
+        expect(r.reacts).toEqual([{ emoji: '👍' }, { emoji: '🥺', quote: '你在嗎' }]);
+        expect(r.cleanedText).not.toMatch(/REACT|反應|按表情/);
+    });
+    it('沒有標籤時原樣回去', () => {
+        expect(extractReactTags('  你好\n')).toEqual({ cleanedText: '  你好\n', reacts: [] });
+    });
+    it('一輪最多三個', () => {
+        expect(extractReactTags('[[REACT|1️⃣]][[REACT|2️⃣]][[REACT|3️⃣]][[REACT|4️⃣]]').reacts.map(r => r.emoji)).toEqual(['2️⃣', '3️⃣', '4️⃣']);
+    });
+    const msgs = [
+        { id: 1, role: 'user', content: '今天好累喔，加班到現在' },
+        { id: 2, role: 'assistant', content: '辛苦了' },
+        { id: 3, role: 'user', content: '原文\n%%BILINGUAL%%\n譯文那句' },
+        { id: 4, role: 'user', content: '晚安' },
+        { id: 5, role: 'assistant', content: '晚安～' },
+    ];
+    it('沒指定＝你最近那則；指定的照開頭找，雙語兩邊都比；對不上就最近那則', () => {
+        expect(pickReactTarget(msgs)).toBe(4);
+        expect(pickReactTarget(msgs, '今天好累')).toBe(1);
+        expect(pickReactTarget(msgs, '譯文那')).toBe(3);
+        expect(pickReactTarget(msgs, '完全沒說過')).toBe(4);
+        expect(pickReactTarget([{ id: 9, role: 'assistant', content: 'x' }])).toBeNull();
+    });
+    it('同一則只留最後一個', () => {
+        expect(planCharReactions(msgs, [{ emoji: '😂' }, { emoji: '❤️', quote: '今天好累' }, { emoji: '🥺' }]))
+            .toEqual([{ id: 1, emoji: '❤️', pointed: true }, { id: 4, emoji: '🥺', pointed: false }]);
+    });
+    it('兜底剝除漏到氣泡的標籤；worker 正則跟客戶端同一條', () => {
+        expect(stripReactTags('好[[REACT|❤️]]喔')).toBe('好喔');
+        expect(new RegExp(REACT_TAG_RE.source, REACT_TAG_RE.flags).test('[[REACT|❤️|晚安]]')).toBe(true);
+    });
+});

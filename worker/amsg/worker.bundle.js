@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-02";
+var AMSG_BUNDLE_VERSION = "2026-12-03";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -14074,6 +14074,15 @@ var buildDuplicateToolMessage = (name) => [
   "\u6216\u8005\u63DB\u4E00\u500B\u9084\u6C92\u7528\u904E\u7684\u5DE5\u5177\u3002\u524D\u9762\u5DF2\u7D93\u8AAA\u51FA\u53BB\u7684\u5167\u5BB9\u548C\u6A19\u7C64\u4E0D\u8981\u91CD\u5BEB\uFF0C\u63A5\u8457\u5F80\u4E0B\u5BEB\u5C31\u884C\u3002]"
 ].join("\n");
 
+// utils/reactTagParse.ts
+var REACT_TAG_RE = /\[\[\s*(?:ACTION\s*[:：]\s*)?(?:REACT(?:ION)?|反應|反应|按表情)\s*(?:[|｜:：]([^\[\]\n]*))?\]\]/giu;
+
+// utils/chatReactions.ts
+function stripLeakedReactionNotes(text) {
+  if (!text || !text.includes("\u53CD\u61C9")) return text;
+  return text.replace(/[ \t]*\[\s*反應\s*[:：][^\[\]\n]{0,60}\][ \t]*\n?/g, "");
+}
+
 // node_modules/.pnpm/@rei-standard+amsg-instant@0.11.0-next.6/node_modules/@rei-standard/amsg-instant/dist/index.mjs
 var PUSH_PAYLOAD_BYTE_ENCODER = new TextEncoder();
 function segmentTextWithProtectedBlocks(text, options) {
@@ -14176,10 +14185,11 @@ var splitActionChunks = (chunks) => {
 
 // utils/sanitize.ts
 var stripLiteralBackslashN = (t) => t.replace(/\\n/g, "\n");
-var stripLeakedSourceTags = (t) => t.replace(
+var stripLeakedSourceTags = (t) => stripLeakedReactionNotes(t).replace(
   /\s*\[\s*(?:聊\s*(?:天|chat)|chat|通\s*(?:[话話]|call)|call|[约約]\s*(?:[会會]|date)|date)\s*\]\s*/giu,
   "\n"
 );
+var stripReactTags = (t) => t && /\[\[/.test(t) ? t.replace(new RegExp(REACT_TAG_RE.source, REACT_TAG_RE.flags), "") : t;
 var stripTimestamps = (t) => t.replace(/\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*/g, "").replace(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*/gm, "").replace(/（[上下]午\d{1,2}[：:]\d{2}）/g, "").replace(/\(\d{1,2}:\d{2}\s*[AP]M\)/gi, "");
 var stripChineseDate = (t) => t.replace(/\[\d{4}[-/年]\d{1,2}[-/月]\d{1,2}.*?\]/g, "");
 var stripRoleNamePrefix = (t) => t.replace(/^[\w一-龥]+:\s*/, "");
@@ -14317,6 +14327,7 @@ function sanitizeForNotification(text) {
   result = stripRoleNamePrefix(result);
   result = stripSystemLogLeak(result);
   result = stripLeakedSourceTags(result);
+  result = stripReactTags(result);
   result = stripInnerState(result);
   result = stripBusinessTagsForNotification(result);
   result = stripQuotes2(result);
@@ -14374,6 +14385,7 @@ ${ATOM_MARKER}B${idx}${ATOM_MARKER}
   cleaned = stripChineseDate(cleaned);
   cleaned = stripRoleNamePrefix(cleaned);
   cleaned = stripLeakedSourceTags(cleaned);
+  cleaned = stripReactTags(cleaned);
   cleaned = stripLegacyTrans(cleaned);
   cleaned = stripMarkdownDividers(cleaned);
   const rawChunks = splitActionChunks(chunkText(cleaned));
@@ -14690,6 +14702,11 @@ var SIDE_EFFECT_TAGS = [
   // 這裡只負責別把它剝成空塊——原樣直通，客戶端拼回正文後 chatParser 落庫。
   {
     re: TODO_TAG_RE,
+    toDirective: (m) => ({ type: "soren_tag", raw: m[0] })
+  },
+  // 角色按你的訊息 [[REACT|❤️]]（plans/chat-reactions.md 第 2 批）：原樣直通，客戶端收件後寫到你那則上
+  {
+    re: REACT_TAG_RE,
     toDirective: (m) => ({ type: "soren_tag", raw: m[0] })
   },
   // [[ACTION:POKE]]

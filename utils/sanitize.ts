@@ -16,6 +16,7 @@
  */
 
 import { stripLeakedReactionNotes } from './chatReactions';
+import { REACT_TAG_RE } from './reactTagParse';
 import { segmentTextWithProtectedBlocks } from '@rei-standard/amsg-instant';
 import { splitActionChunks } from './chatAction';
 
@@ -36,6 +37,12 @@ export const stripLeakedSourceTags = (t: string): string => stripLeakedReactionN
   /\s*\[\s*(?:聊\s*(?:天|chat)|chat|通\s*(?:[话話]|call)|call|[约約]\s*(?:[会會]|date)|date)\s*\]\s*/giu,
   '\n',
 );
+
+/**
+ * 角色按表情的 `[[REACT|❤️]]`（plans/chat-reactions.md）：正常會在後處理／worker 分類時先被拿走，
+ * 這裡是兜底——漏到氣泡、橫幅的一律剝掉，不讓它變成字。
+ */
+export const stripReactTags = (t: string): string => (t && /\[\[/.test(t) ? t.replace(new RegExp(REACT_TAG_RE.source, REACT_TAG_RE.flags), '') : t);
 
 /** 4 種時間格式: 帶括號 ISO / 行首裸 ISO / 中文 12h / 英文 12h */
 const stripTimestamps = (t: string): string =>
@@ -396,6 +403,7 @@ export function sanitizeForNotification(text: string): string {
   result = stripSystemLogLeak(result);
   // 7. 源標籤 [聊天] 等
   result = stripLeakedSourceTags(result);
+  result = stripReactTags(result);
   // 8. 內部狀態 / 業務標籤 / 引用
   result = stripInnerState(result);
   result = stripBusinessTagsForNotification(result);
@@ -436,6 +444,7 @@ export function sanitizeForBubble(
   result = normalizeTranslationTags(result);
   // 2. 源標籤 / 時間戳 / 系統日誌 leak / 業務標籤
   result = stripLeakedSourceTags(result);
+  result = stripReactTags(result);
   result = stripTimestamps(result);
   result = stripSystemLogLeak(result);
   result = stripMarkdownHeaders(result);
@@ -556,6 +565,7 @@ export function sanitizeIntoSegments(text: string): Segment[] {
   cleaned = stripChineseDate(cleaned);
   cleaned = stripRoleNamePrefix(cleaned);
   cleaned = stripLeakedSourceTags(cleaned);
+  cleaned = stripReactTags(cleaned);
   // 注意: 這裡**不**剝 stripQuotes — 引用要帶到客戶端讓 Step 7 配 aiReplyTarget.
   // sanitizeTextForBanner 單獨剝引用給 notification.
   //

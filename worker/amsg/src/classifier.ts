@@ -26,6 +26,7 @@ import { sanitizeForNotification } from '../../../utils/sanitize';
 import { extractTransferCommands, parseTransferAmount } from '../../../utils/transferFormat';
 import { extractScheduleChangeDirectives } from '../../../utils/scheduleChangeParse';
 import { TODO_TAG_RE } from '../../../utils/todoTagParse';
+import { REACT_TAG_RE } from '../../../utils/reactTagParse';
 
 export type ToolCall = {
   id: string;
@@ -214,6 +215,11 @@ const SIDE_EFFECT_TAGS: SideEffectSpec[] = [
   // 這裡只負責別把它剝成空塊——原樣直通，客戶端拼回正文後 chatParser 落庫。
   {
     re: TODO_TAG_RE,
+    toDirective: (m) => ({ type: 'soren_tag', raw: m[0] }),
+  },
+  // 角色按你的訊息 [[REACT|❤️]]（plans/chat-reactions.md 第 2 批）：原樣直通，客戶端收件後寫到你那則上
+  {
+    re: REACT_TAG_RE,
     toDirective: (m) => ({ type: 'soren_tag', raw: m[0] }),
   },
   // [[ACTION:POKE]]

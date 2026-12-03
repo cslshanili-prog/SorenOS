@@ -1,4 +1,6 @@
 
+import { extractReactTags } from '../utils/chatReactions';
+import { applyCharReactions } from '../utils/chatReactionRun';
 import { legacyChatLanguage, legacyChatLanguageKeys } from '../utils/chatLanguage';
 import { detachCharacterPatch, detachGroupPatch, detachThemePatch } from '../utils/decorationTemplates';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
@@ -3164,6 +3166,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               aiContent = normalizeProactiveAiContent(aiContent);
               // 羈絆邀請標籤：這條路不出卡，剝掉別讓它變成字（plans/bond-batch1.md 3.5）
               aiContent = extractBondInvite(aiContent).cleanedText;
+              // 角色按你的訊息（plans/chat-reactions.md 第 2 批）：這條路也照樣按上去
+              const reactTags = extractReactTags(aiContent);
+              aiContent = reactTags.cleanedText;
+              if (reactTags.reacts.length) await applyCharReactions(char, reactTags.reacts);
 
               // 聊天設定的兩個動作標籤：這條背景路徑不經過 applyAssistantPostProcessing，在 sanitize 之前自己消化
               const relChange = extractRelationshipChange(aiContent);

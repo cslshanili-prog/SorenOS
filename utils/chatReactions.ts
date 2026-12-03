@@ -9,8 +9,10 @@
  * 歷史裡寫成一行 `[反應：Liora 對這則按了 ❤️]` 接在那則後面；沒有回應時一字不差。
  * 這行會出現在角色自己的訊息裡，模型偶爾會照抄，所以回覆後處理要用 `stripLeakedReactionNotes` 剝掉。
  *
- * 零依賴，worker 也能用。
+ * 零依賴（worker 只用 utils/reactTagParse.ts 那條正則）。
  */
+
+import { splitReactTags } from './reactTagParse';
 
 export type ReactionSide = 'user' | 'char';
 
@@ -124,6 +126,74 @@ export function appendReactionNote<C>(content: C, note: string): C {
 export function stripLeakedReactionNotes(text: string): string {
     if (!text || !text.includes('反應')) return text;
     return text.replace(/[ \t]*\[\s*反應\s*[:：][^\[\]\n]{0,60}\][ \t]*\n?/g, '');
+}
+
+// ── 角色按你的訊息（第 2 批，`[[REACT|❤️]]`） ──
+
+/** 一輪最多認幾個（同一則只算最後一個） */
+export const MAX_REACTS_PER_TURN = 3;
+
+export interface ReactDirective {
+    emoji: string;
+    /** 指定那則的開頭；沒有＝最近那則 */
+    quote?: string;
+}
+
+/** 剝掉 REACT 標籤；表情不合格的丟掉，最多留 MAX_REACTS_PER_TURN 個 */
+export function extractReactTags(text: string): { cleanedText: string; reacts: ReactDirective[] } {
+    const { cleanedText, tags } = splitReactTags(text);
+    const reacts: ReactDirective[] = [];
+    for (const t of tags) {
+        const emoji = normalizeReactionEmoji(t.emoji);
+        if (!emoji) continue;
+        reacts.push(t.quote ? { emoji, quote: t.quote } : { emoji });
+    }
+    return { cleanedText, reacts: reacts.slice(-MAX_REACTS_PER_TURN) };
+}
+
+interface ReactableMessage { id: number; role?: string; type?: string; content?: unknown }
+
+/** 雙語存法、翻譯標籤剝掉，留可以拿來比對的字 */
+const comparable = (s: string): string[] => {
+    const out: string[] = [];
+    const push = (x?: string) => { const t = (x || '').replace(/<\/?翻[译譯]>|<\/?原文>|<\/?[译譯]文>/g, '').replace(/\s+/g, ' ').trim(); if (t) out.push(t); };
+    if (/%%BILINGUAL%%/i.test(s)) s.split(/%%BILINGUAL%%/i).forEach(push);
+    else push(s);
+    return out;
+};
+
+/**
+ * 找要按的那則：只找你（role user）的文字類訊息；有 quote 先從最近往回找開頭／內容對得上的，
+ * 對不上（或沒寫）就按最近那則。回傳訊息 id，沒有可以按的就 null。
+ */
+export function pickReactTarget(messages: ReactableMessage[], quote?: string): number | null {
+    const users = messages.filter(m => m && m.role === 'user' && typeof m.id === 'number');
+    if (!users.length) return null;
+    const q = (quote || '').replace(/(?:[…⋯]+|\.{3,})$/, '').replace(/\s+/g, ' ').trim();
+    if (q) {
+        const short = q.length > 10 ? q.slice(0, 10) : '';
+        for (let i = users.length - 1; i >= 0; i--) {
+            const c = users[i].content;
+            if (typeof c !== 'string') continue;
+            const texts = comparable(c);
+            if (texts.some(t => t.startsWith(q) || t.includes(q) || (short && t.includes(short)))) return users[i].id;
+        }
+    }
+    return users[users.length - 1].id;
+}
+
+/**
+ * 這一輪要寫的：每則留最後一個表情。回傳 [訊息 id, 表情, 有沒有指定那則]。
+ */
+export function planCharReactions(messages: ReactableMessage[], reacts: ReactDirective[]): { id: number; emoji: string; pointed: boolean }[] {
+    const byId = new Map<number, { id: number; emoji: string; pointed: boolean }>();
+    for (const r of reacts) {
+        const id = pickReactTarget(messages, r.quote);
+        if (id === null) continue;
+        byId.delete(id);
+        byId.set(id, { id, emoji: r.emoji, pointed: !!r.quote });
+    }
+    return [...byId.values()];
 }
 
 // ── 最近用過（挑選頁最上面那排，存在這台裝置） ──
