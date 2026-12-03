@@ -124,3 +124,38 @@ describe('buildCustomAppAntiRepeatNote', () => {
         expect(note).not.toContain('標題0');
     });
 });
+
+describe('中文佔位符與貼整份 HTML（2026-12-03）', () => {
+    it('佔位符名字可以是中文', () => {
+        expect(hasTemplatePlaceholders('<div>{{體重}}</div>')).toBe(true);
+        expect(extractPlaceholderNames('<b>{{體重}}</b><i>{{醫生建議}}</i><u>{{體重}}</u>')).toEqual(['體重', '醫生建議']);
+        const app = { htmlCardEnabled: true, htmlCardPrompt: '<div>{{title}}·{{體重}}</div>' };
+        expect(resolveCustomAppRecordHtml(app, { 體重: '72.4 kg' }, { title: '體檢', detail: '', value: '' })).toBe('<div>體檢·72.4 kg</div>');
+        expect(buildCustomAppHtmlCardNote(app)).toContain('體重');
+    });
+
+    it('沒有 {{}} 的整份 HTML：當成要填寫的模板，不限 260px、不叫它別編內容', () => {
+        const tpl = '<div class="report"><span>身高</span><b>（待填：身高）</b></div>';
+        const note = buildCustomAppHtmlCardNote({ htmlCardEnabled: true, htmlCardPrompt: tpl });
+        expect(note).toContain('卡片 HTML 模板（要填寫，不是照抄）');
+        expect(note).toContain('一個都不能留');
+        expect(note).toContain('仍然是上面要求的 JSON 數組');
+        expect(note).toContain(tpl);
+        expect(note).not.toContain('260px');
+        expect(note).not.toContain('不要另編新內容');
+    });
+
+    it('純文字風格指令照舊走原本那段', () => {
+        const note = buildCustomAppHtmlCardNote({ htmlCardEnabled: true, htmlCardPrompt: '粉色漸變的小卡片' });
+        expect(note).toContain('卡片視覺（HTML）');
+        expect(note).toContain('260px');
+    });
+
+    it('AI 把模板原封不動抄回來時不收，退回純文字', () => {
+        const tpl = '<div class="report">\n  <b>（待填：身高）</b>\n</div>';
+        const app = { htmlCardEnabled: true, htmlCardPrompt: tpl };
+        const fields = { title: 't', detail: 'd', value: '' };
+        expect(resolveCustomAppRecordHtml(app, { html: '<div class="report"><b>（待填：身高）</b></div>' }, fields)).toBeUndefined();
+        expect(resolveCustomAppRecordHtml(app, { html: '<div class="report"><b>186.2 cm</b></div>' }, fields)).toBe('<div class="report"><b>186.2 cm</b></div>');
+    });
+});

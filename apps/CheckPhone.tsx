@@ -4467,10 +4467,15 @@ ${olderText}
                                 <ExpandableTextarea title="HTML 卡片指令"
                                     value={newAppHtmlPrompt}
                                     onChange={v => setNewAppHtmlPrompt(v)}
-                                    placeholder="可以寫自然語言卡片指令，也可以粘貼固定 HTML 模板；模板可用 {{title}}、{{detail}}、{{value}} 或自定義佔位符。"
+                                    placeholder={'三種寫法擇一：\n1. 一句風格描述，例如「粉色漸變的小卡片」\n2. 一份 HTML，要 AI 填的地方寫 {{名字}}，例如 <b>{{體重}}</b>\n3. 一份 HTML，要填的地方寫成說明文字，例如「（待填：體重）」'}
                                     className="w-full h-32 bg-white border border-slate-200 rounded-xl p-3 text-xs resize-none mt-3"
                                 />
-                                <p className="text-[9px] text-slate-400 mt-1 leading-relaxed">打開但不填寫時不會生成卡片，會自動回到原版純文字。固定 HTML 模板會比普通描述更穩定。</p>
+                                <div className="text-[9px] text-slate-400 mt-1 leading-relaxed space-y-1">
+                                    <p>打開但不填寫時不會生成卡片，會自動回到原版純文字。</p>
+                                    <p><b className="text-slate-500">最穩的是寫 {'{{名字}}'}</b>：HTML 由 App 自己填，AI 只給每一格的內容。名字可以用中文（{'{{體重}}'}、{'{{醫生建議}}'}），取得越清楚 AI 填得越準；{'{{title}}'}、{'{{detail}}'}、{'{{value}}'} 是內建的三格。</p>
+                                    <p>貼整份 HTML、用「（待填：…）」標要填的地方也可以，AI 會照版面整份重寫一次；內容長的話比較容易漏填。</p>
+                                    <p>這格和功能指令都不要寫「直接輸出 HTML」：AI 要回的是資料，卡片由 App 組。</p>
+                                </div>
                             </>
                         )}
                     </div>
