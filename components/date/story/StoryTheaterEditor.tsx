@@ -106,6 +106,23 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
                 </button>
                 <p className='mt-2 text-[10px] leading-5 text-slate-500'>{draft.writesToCharacterMemory ? '真實時間陪伴只能用身份卡：寫進角色記憶的必須是真的你。可以好幾張一起在場，每個角色照自己認識的卡記這場戲；也可以一張都不選（旁觀）。' : '可以好幾個你一起在場，也可以一個都不選（旁觀）。劇情開始之後照樣能改。'}</p>
                 <div className='mt-4 grid grid-cols-2 gap-2.5'>{characters.map(char => { const selected = draft.characterIds.includes(char.id); const isMask = playedIds.has(char.id); return <button key={char.id} disabled={isMask} onClick={() => toggleCharacter(char)} className={`flex items-center gap-3 p-3 rounded-2xl border text-left disabled:opacity-45 ${selected ? 'bg-violet-50 border-violet-300' : 'bg-white border-slate-200'}`}><TokenImg value={char.avatar} alt='' className='w-10 h-10 rounded-full object-cover' /><span className='min-w-0 flex-1'><span className='block text-sm font-semibold truncate'>{char.name}</span>{isMask && <span className='block text-[9px] text-violet-500'>當前由你扮演</span>}</span><span className={`w-4 h-4 rounded-full border-2 ${selected ? 'bg-violet-600 border-violet-600' : 'border-slate-300'}`} /></button>; })}</div>
+                {draft.characterIds.length >= 2 && <div className='mt-5 p-4 rounded-2xl bg-white border border-slate-200 space-y-4' data-testid='story-cast-settings'>
+                    <div className='flex items-start justify-between gap-5'>
+                        <div><div className='text-sm font-semibold'>角色可以自己離席、到場</div><p className='mt-1 text-[10px] leading-5 text-slate-500'>故事裡有人先走、被叫走或回來，誰在場會跟著更新，那一段底下可以撤回。關掉就只有你在劇情頁頂端手動點。</p></div>
+                        <Toggle label='角色可以自己離席、到場' value={draft.castAuto !== false} onChange={value => update('castAuto', value ? undefined : false)} />
+                    </div>
+                    <div>
+                        <div className='text-sm font-semibold'>離開又回來的人</div>
+                        <p className='mt-1 text-[10px] leading-5 text-slate-500'>他不在的時候發生的事，回來後知道多少。</p>
+                        <div className='mt-3 grid grid-cols-2 p-1 rounded-xl bg-slate-200'>
+                            <button type='button' onClick={() => update('returnKnowledge', undefined)} className={`py-2.5 rounded-lg text-[11px] font-bold ${draft.returnKnowledge !== 'gist' ? 'bg-white shadow-sm text-violet-700' : 'text-slate-500'}`}>只知道別人告訴他的</button>
+                            <button type='button' onClick={() => update('returnKnowledge', 'gist')} className={`py-2.5 rounded-lg text-[11px] font-bold ${draft.returnKnowledge === 'gist' ? 'bg-white shadow-sm text-violet-700' : 'text-slate-500'}`}>回來後大概知道</button>
+                        </div>
+                        <p className='mt-2 text-[10px] leading-5 text-slate-500'>{draft.returnKnowledge === 'gist'
+                            ? (draft.writesToCharacterMemory ? '大概知道發生了什麼，不知道細節和私下說的話。回來時會在他的私聊記一筆「你不在的時候」，之後私聊他也記得個大概。' : '大概知道發生了什麼，不知道細節和私下說的話。')
+                            : '錯過的那幾段他不知道，除非故事裡有人告訴他、或他自己看得出來。'}</p>
+                    </div>
+                </div>}
             </section>
             <section className='pt-6 border-t border-slate-200'>
                 <div className='text-[9px] tracking-[.22em] uppercase font-bold text-violet-500'>03 / Memory</div><h2 className='mt-1 text-lg font-semibold'>這段故事是真的嗎</h2>

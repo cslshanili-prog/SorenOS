@@ -4,6 +4,7 @@ import { personaNameForKey } from '../../../utils/userPersona';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStoryActorContext, replaceStoryTheaterReply, STORY_REROLL_INSTRUCTION } from '../../../utils/storyTheaterReply';
 import { buildStoryKnownPeopleNote } from '../../../utils/storyActorView';
+import { applyCastTags, buildCastNote, buildHearsayPrompt, castAutoOf, castChangeLabel, castChangeNote, castChangeOf, extractCastTags, HEARSAY_PREFIX, lastRosterAfter, messageOnStage, offstageFor, onStageIds, returnKnowledgeOf, trailingMissed, undoCastChange, type CastActor, type CastChangeRecord } from '../../../utils/storyCast';
 import { buildStoryActorBlock } from '../../../utils/storyActorContext';
 import { mirrorIdsOf, mirrorKeyCharId, storyMirrorMetadata, storyMirrorTargets } from '../../../utils/storyMirror';
 import { withLineFields } from '../../../utils/chatLine';
@@ -16,6 +17,7 @@ import TokenImg from '../../os/TokenImg';
 import ExpandableTextarea from '../../common/ExpandableTextarea';
 import type { CharacterProfile, Message, StoryTheaterEntry, StoryTheaterMask, StoryTheaterPreset } from '../../../types';
 import { DB } from '../../../utils/db';
+import { trackEvent } from '../../../utils/analytics';
 import { ContextBuilder } from '../../../utils/context';
 import { safeResponseJson, extractContent } from '../../../utils/safeApi';
 import {
@@ -298,6 +300,18 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const recipientIds = new Set(storyTheaterMemoryRecipientIds(entry));
         return characters.filter(char => recipientIds.has(char.id));
     }, [characters, entry]);
+    // 劇情裡的人可以來去（plans/story-cast-flow.md）：現在在場的演員；全員在場時就是 actors
+    const entryRef = useRef(entry);
+    entryRef.current = entry;
+    const castActors = useMemo<CastActor[]>(() => actors.map(a => ({ id: a.id, name: a.name, aliases: a.aliases })), [actors]);
+    const castNames = useMemo(() => new Map(actors.map(a => [a.id, a.name])), [actors]);
+    const stageActorsFor = useCallback((ids: string[] | undefined): CharacterProfile[] => {
+        if (!ids) return actors;
+        const stage = actors.filter(a => ids.includes(a.id));
+        return stage.length > 0 ? stage : actors;
+    }, [actors]);
+    const liveStageActors = useMemo(() => stageActorsFor(onStageIds(entry)), [entry, stageActorsFor]);
+    const liveOnStage = useMemo(() => liveStageActors.map(a => a.id), [liveStageActors]);
     // 在場的你（好幾個、或旁觀）：一律從 utils/storyPresence.ts 拿，別直接讀 entry.mask
     const present = useMemo(() => resolveStoryPresence(entry, userProfileBase, characters, masks), [characters, entry, masks, userProfileBase]);
     const lurking = present.length === 0;
@@ -503,11 +517,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         }
     }, [addToast, entry, exporting, identityLabel, messages, sceneActorNames]);
 
-    const callCompletion = useCallback(async (payload: Array<{ role: string; content: string }>, settings?: Partial<StoryGenerationSettings>, onPromptTokens?: (tokens: number) => void): Promise<string> => {
+    const callCompletion = useCallback(async (payload: Array<{ role: string; content: string }>, settings?: Partial<StoryGenerationSettings>, onPromptTokens?: (tokens: number) => void, stage: CharacterProfile[] = actors): Promise<string> => {
         const generationSettings = prepareStoryGenerationSettings(settings, entry.omitSamplingParams === true);
         // 羈絆的關係底線：在場的角色跟在場的你、角色跟角色之間的友情／親情線，貼在最後（plans/bond-batch1.md 2.2）
         const bondNote = sceneBondNote({
-            chars: actors.map(a => ({ id: a.id, name: a.name })),
+            chars: stage.map(a => ({ id: a.id, name: a.name })),
             users: present.flatMap(item => item.personaKey ? [{ key: item.personaKey, name: personaNameForKey(userProfileBase, item.personaKey) }] : []),
         });
         const messages = bondNote ? [...payload, { role: 'system', content: bondNote }] : payload;
@@ -534,7 +548,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         role: 'user' | 'assistant',
         content: string,
         centralMetadata: Record<string, unknown> = {},
-        scene: { storyMsgs: Message[]; writerKeys: string[] } = { storyMsgs: [], writerKeys: [] },
+        scene: { storyMsgs: Message[]; writerKeys: string[]; onStage?: string[] } = { storyMsgs: [], writerKeys: [] },
     ): Promise<number> => {
         const now = Date.now();
         const centralId = await DB.saveMessage({ charId: threadId, role, type: 'text', content, timestamp: now, metadata: { source: 'story_theater', theaterId: entry.id, ...centralMetadata } });
@@ -542,6 +556,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const presentPersonaKeys = present.flatMap(item => item.personaKey ? [item.personaKey] : []);
         const theaterMirrorIds: Record<string, number> = {};
         for (const rawActor of memoryActors) {
+            // 這一段不在場的演員不收（離席的人記憶裡就真的沒有那段）；你演的角色照舊每段都收
+            if (scene.onStage && entry.characterIds.includes(rawActor.id) && !scene.onStage.includes(rawActor.id) && !presentCharacterIds.includes(rawActor.id)) continue;
             const actor = withLineFields(userProfileBase, rawActor);
             for (const target of storyMirrorTargets({ actor, profileBase: userProfileBase, presentPersonaKeys, storyMsgs: scene.storyMsgs, role, writerKeys: scene.writerKeys })) {
                 theaterMirrorIds[target.key] = await DB.saveMessage({
@@ -557,19 +573,19 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         }
         await DB.updateMessageMetadata(centralId, previous => ({ ...previous, theaterMirrorIds }));
         return centralId;
-    }, [entry, memoryActors, present, threadId, userProfileBase]);
+    }, [entry, memoryActors, present, presentCharacterIds, threadId, userProfileBase]);
 
     /**
      * 每個演員的檔案塊。演員照自己認識的卡看在場的你（plans/story-multi-persona.md 第 2 批，口徑跟群聊同一套）：
      * 主看的那條線建檔案、帶那條線的最近聊天；其他認識的在場卡各補一段；不認識的照資料認人。
      * 記憶宮殿只有一份，召回一次，別條線的記憶照主看的線加標籤。
      */
-    const buildActorContexts = useCallback(async (query: string, storyMsgs: Message[]): Promise<string> => {
+    const buildActorContexts = useCallback(async (query: string, storyMsgs: Message[], stage: CharacterProfile[] = actors): Promise<string> => {
         const allBookIds = new Set(actors.flatMap(actor => withGlobalWorldbooks(actor.mountedWorldbooks).map(book => book.id)));
         const blocks: string[] = [];
         const presentPersonaKeys = present.flatMap(item => item.personaKey ? [item.personaKey] : []);
         const embedding = memoryPalaceConfig.embedding;
-        for (const rawActor of actors) {
+        for (const rawActor of stage) {
             if (!entry.carryCharacterMemory) {
                 blocks.push(buildBareTheaterActorContext(rawActor));
                 continue;
@@ -596,7 +612,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             }));
         }
         // 演員各自私下認識的人不是同一位：幕後須知（不帶記憶的劇情用不到）
-        const knownPeopleNote = entry.carryCharacterMemory ? buildStoryKnownPeopleNote(actors, userProfileBase) : '';
+        const knownPeopleNote = entry.carryCharacterMemory ? buildStoryKnownPeopleNote(stage, userProfileBase) : '';
         return [blocks.join('\n\n---\n\n'), knownPeopleNote].filter(Boolean).join('\n\n---\n\n');
     }, [actors, entry.id, entry.carryCharacterMemory, entry.characterContextLimits, identityLabel, identityNames, lurking, memoryPalaceConfig.embedding, present, remoteVectorConfig, userProfile.name, userProfileBase]);
 
@@ -637,13 +653,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         return retrieveMemories(recent, threadId, embedding, undefined, 'emotional', 0.3, query, identityLabel, remoteVectorConfig, activeEntry.title);
     }, [entry, identityLabel, memoryPalaceConfig.embedding, remoteVectorConfig, threadId]);
 
-    const applyActorMemoryPipeline = useCallback(async () => {
+    const applyActorMemoryPipeline = useCallback(async (onStage?: string[]) => {
         if (!entry.writesToCharacterMemory) return;
         const embedding = memoryPalaceConfig.embedding;
         const light = memoryPalaceConfig.lightLLM?.baseUrl ? memoryPalaceConfig.lightLLM : { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model };
         if (!embedding?.baseUrl || !embedding?.apiKey || !light.baseUrl) return;
         for (const actor of memoryActors) {
             if (!actor.memoryPalaceEnabled) continue;
+            // 這一段不在場的演員沒收到新的，不用整理
+            if (onStage && entry.characterIds.includes(actor.id) && !onStage.includes(actor.id)) continue;
             try {
                 setMemoryStatus(`${actor.name}正在整理這段相處……`);
                 const recent = await DB.getRecentMessagesByCharId(actor.id, 50);
@@ -659,7 +677,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         }
         setMemoryStatus('');
         await loadMessages();
-    }, [apiConfig, characters, entry.writesToCharacterMemory, loadMessages, memoryActors, memoryPalaceConfig, updateCharacter, userProfileBase]);
+    }, [apiConfig, characters, entry.characterIds, entry.writesToCharacterMemory, loadMessages, memoryActors, memoryPalaceConfig, updateCharacter, userProfileBase]);
 
     const archiveIfNeeded = useCallback(async (): Promise<StoryTheaterEntry | null> => {
         if (entry.writesToCharacterMemory || archiveLock.current) return null;
@@ -699,9 +717,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             }
 
             await Promise.all(batch.map(message => DB.updateMessageMetadata(message.id, previous => ({ ...previous, theaterArchived: true, theaterArchiveStrategy: entry.archiveStrategy }))));
+            // 在場名單可能剛在這一輪改過：以最新的劇情為底
+            const base = entryRef.current;
             const next: StoryTheaterEntry = {
-                ...entry,
-                archives: [...entry.archives, {
+                ...base,
+                archives: [...base.archives, {
                     id: makeStoryTheaterId(),
                     strategy: entry.archiveStrategy,
                     fromMessageId: first.id,
@@ -712,6 +732,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 }],
                 updatedAt: Date.now(),
             };
+            entryRef.current = next;
             await onEntryChange(next);
             await loadMessages();
             addToast(entry.archiveStrategy === 'summary' ? '舊正文已收進事件盒' : '舊正文已寫入獨立向量分區', 'success');
@@ -725,6 +746,84 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setMemoryStatus('');
         }
     }, [addToast, apiConfig, callCompletion, entry, loadMessages, identityLabel, memoryPalaceConfig, onEntryChange, threadId]);
+
+    /** 存回在場名單（以最新的劇情為底，歸檔剛改過的也不會蓋掉） */
+    const persistOnStage = useCallback(async (onStage: string[]) => {
+        const base = entryRef.current;
+        const offstageIds = offstageFor(base.characterIds, onStage);
+        const next: StoryTheaterEntry = { ...base, offstageIds: offstageIds.length > 0 ? offstageIds : undefined, updatedAt: Date.now() };
+        entryRef.current = next;
+        await onEntryChange(next);
+    }, [onEntryChange]);
+
+    /**
+     * 「回來後大概知道」（returnKnowledge = gist）＋寫進角色記憶：回來的人私聊裡記一筆「你不在的時候」，
+     * 用同一組 API 寫兩三句。回傳寫下的訊息 id（AI 讓他到場、之後撤回時一起刪）。
+     */
+    const writeHearsay = useCallback(async (items: Array<{ id: string; missed: Message[] }>): Promise<number[]> => {
+        const base = entryRef.current;
+        if (!base.writesToCharacterMemory || returnKnowledgeOf(base) !== 'gist') return [];
+        const presentPersonaKeys = present.flatMap(item => item.personaKey ? [item.personaKey] : []);
+        const written: number[] = [];
+        for (const { id, missed } of items) {
+            const raw = actors.find(a => a.id === id);
+            if (!raw || missed.length === 0) continue;
+            try {
+                setMemoryStatus(`${raw.name}正在弄清楚剛才發生了什麼……`);
+                const prompt = buildHearsayPrompt(raw.name, missed.slice(-12));
+                const text = (await callCompletion([
+                    { role: 'system', content: prompt.system },
+                    { role: 'user', content: prompt.user },
+                ], { temperature: 0.4, max_tokens: 400 }, undefined, [])).trim();
+                if (!text) continue;
+                const actor = withLineFields(userProfileBase, raw);
+                const now = Date.now();
+                for (const target of storyMirrorTargets({ actor, profileBase: userProfileBase, presentPersonaKeys, storyMsgs: missed, role: 'assistant', writerKeys: [] })) {
+                    written.push(await DB.saveMessage({
+                        charId: actor.id,
+                        ...(target.personaKey ? { personaKey: target.personaKey } : {}),
+                        role: 'assistant',
+                        type: 'text',
+                        content: `${HEARSAY_PREFIX}${text}`,
+                        timestamp: memoryTimestampForCharacter(base, actor.id, now),
+                        metadata: { source: 'story_theater_memory', theaterId: base.id, theaterTitle: base.title, theaterHearsay: true, ...storyMirrorMetadata(target) },
+                    }));
+                }
+            } catch (error: any) {
+                console.warn('[StoryTheater] hearsay failed', id, error?.message || error);
+            }
+        }
+        setMemoryStatus('');
+        return written;
+    }, [actors, callCompletion, present, userProfileBase]);
+
+    /** 你手動點演員：下一段起生效；最後一位不能離開 */
+    const toggleOnStage = useCallback(async (id: string) => {
+        if (sending) return;
+        const leaving = liveOnStage.includes(id);
+        const next = leaving ? liveOnStage.filter(item => item !== id) : actors.map(a => a.id).filter(item => item === id || liveOnStage.includes(item));
+        if (next.length === 0) { addToast('至少要留一位角色在場', 'info'); return; }
+        await persistOnStage(next);
+        trackEvent('剧情角色进出', { 方式: '手动', 动作: leaving ? '离席' : '到场' });
+    }, [actors, addToast, liveOnStage, persistOnStage, sending]);
+
+    /** 撤回 AI 改的名單：只改在場名單，正文不動；那一段寫的「你不在的時候」一起刪 */
+    const undoCastFor = useCallback(async (message: Message) => {
+        const change = castChangeOf(message);
+        if (!change || change.undone || sending) return;
+        const next = undoCastChange(actors.map(a => a.id), liveOnStage, change);
+        // 「你不在的時候」是背景寫的，id 晚一點才記上去：從資料庫讀最新的
+        const fresh = await DB.getMessageById(message.id);
+        const hearsayIds = Array.isArray(fresh?.metadata?.theaterHearsayIds) ? (fresh!.metadata!.theaterHearsayIds as number[]) : [];
+        if (hearsayIds.length > 0) await DB.deleteMessages(hearsayIds);
+        await DB.updateMessageMetadata(message.id, previous => {
+            const { theaterHearsayIds: _drop, ...rest } = previous || {};
+            return { ...rest, theaterCastChange: { ...change, undone: true } };
+        });
+        await persistOnStage(next);
+        await loadMessages();
+        trackEvent('剧情角色进出', { 方式: '撤回', 动作: change.exits.length > 0 ? '离席' : '到场' });
+    }, [actors, liveOnStage, loadMessages, persistOnStage, sending]);
 
     const send = useCallback(async (rerollTarget?: Message, continueRequested = false) => {
         if (sendLock.current || actors.length === 0) return;
@@ -756,7 +855,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 ? previousUser?.metadata?.theaterContinue === true
                 : continueRequested || (retry && latest?.metadata?.theaterContinue === true);
             const modelText = isContinueTurn ? buildStoryContinueInstruction(promptIdentityName) : text;
-            const draftAffinityInputs = affinityEnabled ? actors.flatMap(actor => (multiAffinity ? affinityUsers : [undefined]).map(user => {
+            // 這一段在場的演員：重新生成照那一段開始時的名單（AI 那段改的名單作廢、重來）；其他照現在的
+            const turnOnStage = stageActorsFor(
+                (isReroll ? (messageOnStage(rerollTarget) ?? messageOnStage(previousUser)) : undefined) ?? onStageIds(entryRef.current),
+            ).map(a => a.id);
+            const stageActors = stageActorsFor(turnOnStage);
+            const stageNames = stageActors.map(a => a.name);
+            const draftAffinityInputs = affinityEnabled ? stageActors.flatMap(actor => (multiAffinity ? affinityUsers : [undefined]).map(user => {
                 const draft = affinityDrafts[affinityDraftKey(actor.id, user?.key)] || EMPTY_AFFINITY_DRAFT;
                 return normalizeAffinityInput({ ...draft, characterId: actor.id, characterName: actor.name, ...(user ? { userKey: user.key, userName: user.name } : {}) }, actor);
             })).filter((value): value is StoryAffinityInput => Boolean(value)) : [];
@@ -774,7 +879,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                             ...(isContinueTurn ? { theaterContinue: true } : {}),
                             // 這段當時誰在場、誰執筆：之後標名字、歸線都照這裡記的（「繼續」那輪沒有人執筆，只記在場）
                             ...(isContinueTurn ? { theaterPresent: presentStamps(present) } : presenceMetadata(present, writers)),
-                        }, { storyMsgs: before, writerKeys: isContinueTurn ? [] : writers.flatMap(item => item.personaKey ? [item.personaKey] : []) });
+                            theaterOnStage: turnOnStage,
+                        }, { storyMsgs: before, writerKeys: isContinueTurn ? [] : writers.flatMap(item => item.personaKey ? [item.personaKey] : []), onStage: turnOnStage });
             if (!isReroll && !assistantOpening) await loadMessages();
 
             // 歸檔不能只放在成功生成之後：一旦會話已經碰到上游上下文上限，正文永遠生成
@@ -787,9 +893,17 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const history = current.filter(message => message.id !== userMessageId && message.id !== rerollTarget?.id);
             // 在場的人換了：這一輪跟模型說一聲（照上一段記的在場名單比）
             const presenceNote = presenceChangeNote(lastRecordedPresent(history), present);
+            // 演員的在場：你手動換人的那一輪提醒一次；誰不在、誰錯過了什麼每輪都給（沒有人離開過時是空的）
+            const rosterBefore = lastRosterAfter(history);
+            const castNote = [
+                isReroll ? '' : castChangeNote(rosterBefore, turnOnStage, castNames),
+                buildCastNote({ cast: castActors, onStage: turnOnStage, history, knowledge: returnKnowledgeOf(promptEntry), teachTags: castAutoOf(promptEntry) }),
+            ].filter(Boolean).join('\n\n');
+            // 你手動叫回來的人：照「回來後大概知道」記一筆（錯過的是這一輪之前那一串）
+            const manualEntrants = !isReroll && rosterBefore ? turnOnStage.filter(id => !rosterBefore.includes(id)).map(id => ({ id, missed: trailingMissed(history, id) })) : [];
             const visibleHistory = history.filter(message => !mirrorArchived(message, promptEntry));
             const [actorContext, maskMemoryContext, vectorRecall] = await Promise.all([
-                buildActorContexts(modelText, history),
+                buildActorContexts(modelText, history, stageActors),
                 buildMaskMemoryContext(modelText),
                 independentRecall(modelText, visibleHistory.slice(-8), promptEntry),
             ]);
@@ -803,11 +917,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 visibleHistory.map(message => ({ role: message.role, content: message.content })),
                 modelText,
             );
-            const worldbookSlots = buildTheaterWorldbookSlots(selectedBooks, worldbookScanMessages, promptIdentityName, sceneActorNames);
+            const worldbookSlots = buildTheaterWorldbookSlots(selectedBooks, worldbookScanMessages, promptIdentityName, stageNames);
             const compiled = compileStoryPreset({
                 preset: effectivePreset,
                 userName: promptIdentityName,
-                characterNames: sceneActorNames,
+                characterNames: stageNames,
                 userCount: present.length,
                 slots: {
                     actors: actorContext,
@@ -815,14 +929,14 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     scenario,
                     worldBefore: worldbookSlots.worldBefore,
                     worldAfter: worldbookSlots.worldAfter,
-                    history: formatStoryHistoryText(visibleHistory, promptIdentityName),
+                    history: formatStoryHistoryText(visibleHistory, promptIdentityName, { ids: actors.map(a => a.id), names: castNames }),
                 },
             });
-            const miniTheaterReminder = buildStoryMiniTheaterReminder(effectivePreset.document, promptIdentityName, sceneActorNames, present.length);
+            const miniTheaterReminder = buildStoryMiniTheaterReminder(effectivePreset.document, promptIdentityName, stageNames, present.length);
             const backstageAftermathReminder = buildStoryBackstageAftermathReminder(effectivePreset.document);
-            const multiAffinityGuide = affinityEnabled ? buildStoryMultiAffinityGuide(actors.map(actor => ({ id: actor.id, name: actor.name })), affinityUsers) : '';
+            const multiAffinityGuide = affinityEnabled ? buildStoryMultiAffinityGuide(stageActors.map(actor => ({ id: actor.id, name: actor.name })), affinityUsers) : '';
             const affinityAwarenessReminder = affinityInputs.map(item => buildStoryAffinityAwarenessReminder(item, item.characterName || '當前角色')).filter(Boolean).join('\n\n');
-            const identityGuard = buildStoryIdentityGuard(effectivePreset.document, promptIdentityName, sceneActorNames, identityNames);
+            const identityGuard = buildStoryIdentityGuard(effectivePreset.document, promptIdentityName, stageNames, identityNames);
             const modelInput = appendStoryAffinityInputs(modelText, affinityInputs);
             const payloadBeforeTurn = [
                 ...compiled.messages,
@@ -834,6 +948,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 ...(affinityAwarenessReminder ? [{ role: 'system' as const, content: affinityAwarenessReminder }] : []),
                 { role: 'system' as const, content: identityGuard },
                 ...(presenceNote ? [{ role: 'system' as const, content: presenceNote }] : []),
+                ...(castNote ? [{ role: 'system' as const, content: castNote }] : []),
                 ...(isReroll ? [{ role: 'system' as const, content: STORY_REROLL_INSTRUCTION }] : []),
             ];
             const payload = appendStoryUserTurn(payloadBeforeTurn, modelInput, compiled.assistantPrefill, promptEntry.forceUserLastMessage === true);
@@ -846,9 +961,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 promptTokenCountExact = true;
                 setContextTokens(reported);
                 setContextTokensExact(true);
-            });
+            }, stageActors);
             const prefill = compiled.assistantPrefill?.content || '';
-            const rawContent = prefill && !generated.startsWith(prefill) ? `${prefill}${generated}` : generated;
+            const generatedFull = prefill && !generated.startsWith(prefill) ? `${prefill}${generated}` : generated;
+            // [[離席|名字]]／[[入場|名字]]：一律剝掉；設定開著才套用，這一段寫完才生效
+            const castTags = extractCastTags(generatedFull);
+            const rawContent = castTags.cleanedText;
+            const castChange = castAutoOf(promptEntry) && actors.length > 1 ? applyCastTags(castActors, turnOnStage, castTags) : null;
+            const castChanged = !!castChange && (castChange.exits.length > 0 || castChange.enters.length > 0);
+            const castRecord: CastChangeRecord | null = castChanged && castChange ? { before: turnOnStage, after: castChange.onStage, exits: castChange.exits, enters: castChange.enters } : null;
             // 關係絕對值要承接最近一輪，即使那輪剛被摺疊進事件盒，也不能回退到 50。
             // 由新到舊全部給：有人離場幾輪再回來、或某一輪模型漏了面板，都接得回原本的分數
             const previousAssistantContents = [...history].reverse().filter(message => message.role === 'assistant').map(message => message.content || '');
@@ -857,27 +978,52 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     rawContent,
                     previousAssistantContents,
                     affinityInputs,
-                    actors.map(actor => ({ id: actor.id, name: actor.name })),
+                    stageActors.map(actor => ({ id: actor.id, name: actor.name })),
                     affinityUsers,
                 )
                 : rawContent;
-            const replyMetadata = {
+            const replyMetadata: Record<string, unknown> = {
                 theaterPresent: presentStamps(present),
+                theaterOnStage: turnOnStage,
+                ...(castRecord ? { theaterCastChange: castRecord } : {}),
                 theaterPromptTokens: promptTokenCount,
                 theaterPromptTokensExact: promptTokenCountExact,
                 ...(affinityInputs.length > 0 ? { theaterAffinityInputs: affinityInputs } : {}),
             };
+            let replyId = 0;
             if (isReroll && rerollTarget) {
                 if (mirrorArchived(rerollTarget, promptEntry)) throw new Error('這條回覆已進入記憶歸檔，請刷新後查看');
-                await replaceStoryTheaterReply(rerollTarget, content, replyMetadata);
+                // 舊的那段改過名單、寫過「你不在的時候」：作廢
+                const freshTarget = await DB.getMessageById(rerollTarget.id);
+                const staleHearsay = Array.isArray(freshTarget?.metadata?.theaterHearsayIds) ? freshTarget!.metadata!.theaterHearsayIds as number[] : [];
+                if (staleHearsay.length > 0) await DB.deleteMessages(staleHearsay);
+                await replaceStoryTheaterReply(rerollTarget, content, { ...replyMetadata, theaterCastChange: castRecord || undefined, theaterHearsayIds: undefined });
+                replyId = rerollTarget.id;
             } else {
-                await saveCentralAndMirrors('assistant', content, replyMetadata, { storyMsgs: current, writerKeys: [] });
+                replyId = await saveCentralAndMirrors('assistant', content, replyMetadata, { storyMsgs: current, writerKeys: [], onStage: turnOnStage });
+            }
+            // 名單：AI 改了就存；重新生成時舊的那段改過、這次沒改，退回那一段開始時的名單
+            const rerollHadChange = isReroll && !!castChangeOf(rerollTarget) && !castChangeOf(rerollTarget)!.undone;
+            if (castRecord) {
+                await persistOnStage(castRecord.after);
+                trackEvent('剧情角色进出', { 方式: '故事', 动作: castRecord.exits.length > 0 ? '离席' : '到场' });
+            } else if (rerollHadChange) {
+                await persistOnStage(turnOnStage);
+            }
+            // 「你不在的時候」：手動叫回來的、這一段 AI 讓他到場的
+            const aiEntrants = castRecord ? castRecord.enters.map(id => ({ id, missed: [...trailingMissed(history, id), { id: replyId, role: 'assistant', content, metadata: { theaterOnStage: turnOnStage } } as Message] })) : [];
+            if (manualEntrants.length > 0 || aiEntrants.length > 0) {
+                void (async () => {
+                    await writeHearsay(manualEntrants);
+                    const ids = await writeHearsay(aiEntrants);
+                    if (ids.length > 0 && replyId) await DB.updateMessageMetadata(replyId, previous => ({ ...previous, theaterHearsayIds: ids }));
+                })();
             }
             if (!isContinueTurn) setInput('');
             setAffinityDrafts({});
             setShowAffinityInput(false);
             await loadMessages();
-            if (entry.writesToCharacterMemory) void applyActorMemoryPipeline();
+            if (entry.writesToCharacterMemory) void applyActorMemoryPipeline(turnOnStage);
             else void archiveIfNeeded();
         } catch (error: any) {
             console.error('[StoryTheater] send failed', error);
@@ -896,7 +1042,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, effectivePreset, entry, independentRecall, input, loadMessages, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, sceneActorNames, selectedBooks, threadId]);
+    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castActors, castNames, effectivePreset, entry, independentRecall, input, loadMessages, persistOnStage, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, selectedBooks, stageActorsFor, threadId, writeHearsay]);
 
     // 「這段是誰」現在亮著的：點過的照點的（濾掉已經不在場的），沒點過照上一段
     const activeWriterKeys = useMemo(() => resolveWriters(present, writerKeys ?? defaultWriterKeys(present, messages)).map(item => item.key), [messages, present, writerKeys]);
@@ -908,11 +1054,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const archivedCount = messages.filter(message => mirrorArchived(message, entry)).length;
     const pendingRetryInput = getPendingStoryRetryInput(messages);
     const canWriteOpening = messages.length === 0 && entry.openingMode === 'assistant';
-    const filledAffinityActorIds = actors.filter(actor => {
+    const filledAffinityActorIds = liveStageActors.filter(actor => {
         // 這位角色有沒有填過（好幾個你同場時，任何一位填了都算）
         return Object.entries(affinityDrafts).some(([key, draft]) => (key === actor.id || key.startsWith(`${actor.id}|`)) && (draft.delta !== 0 || draft.reason.trim()));
     }).map(actor => actor.id);
-    const selectedAffinityActor = actors.find(actor => actor.id === selectedAffinityActorId) || actors[0];
+    const selectedAffinityActor = liveStageActors.find(actor => actor.id === selectedAffinityActorId) || liveStageActors[0];
     const selectedAffinityUser = multiAffinity ? (affinityUsers.find(user => user.key === selectedAffinityUserKey) || affinityUsers[0]) : undefined;
     const selectedAffinityKey = selectedAffinityActor ? affinityDraftKey(selectedAffinityActor.id, selectedAffinityUser?.key) : '';
     const selectedAffinityDraft = selectedAffinityActor ? (affinityDrafts[selectedAffinityKey] || EMPTY_AFFINITY_DRAFT) : EMPTY_AFFINITY_DRAFT;
@@ -948,6 +1094,19 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     <div><span className='block text-[8px] font-bold text-slate-400'>採樣參數</span><span className={`block mt-1 truncate ${entry.omitSamplingParams ? 'font-semibold text-amber-700' : 'text-slate-600'}`}>{entry.omitSamplingParams ? '不發送高級參數' : '完整發送預設參數'}</span></div>
                 </div>
             </details>
+            {actors.length >= 2 && <div className='px-5 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar' role='group' aria-label='誰在場' data-testid='story-cast-picker'>
+                <span className='shrink-0 text-[9px] font-bold text-slate-400'>在場</span>
+                {actors.map(actor => {
+                    const on = liveOnStage.includes(actor.id);
+                    return <button key={actor.id} type='button' aria-pressed={on} disabled={sending} onClick={() => void toggleOnStage(actor.id)}
+                        title={on ? `讓${actor.name}離席（下一段起）` : `讓${actor.name}回到現場（下一段起）`}
+                        className={`shrink-0 h-7 pl-1 pr-2.5 rounded-full border flex items-center gap-1.5 text-[10px] font-bold transition disabled:opacity-50 ${on ? 'bg-white border-violet-300 text-violet-700' : 'bg-transparent border-dashed border-slate-300 text-slate-400'}`}>
+                        <TokenImg value={actor.avatar} alt='' className={`w-5 h-5 rounded-full object-cover ${on ? '' : 'grayscale opacity-60'}`} />
+                        <span className='max-w-[6rem] truncate'>{actor.name}</span>
+                        {!on && <span className='text-[8px] font-normal'>不在</span>}
+                    </button>;
+                })}
+            </div>}
         </header>
 
         <main className='story-page-scroll flex-1 overflow-y-auto px-5 py-7'>
@@ -990,7 +1149,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         }
                         if (message.role === 'user') return <section key={message.id} {...pressHandlersFor(message)} className='pl-4 border-l-2 border-violet-300'><div className='text-[9px] tracking-[.16em] font-bold text-violet-500'>{writerLabel(message, '寫下')}</div><p className='mt-2 text-sm leading-7 text-slate-600 whitespace-pre-wrap'>{message.content}</p></section>;
                         const isLatest = message.id === messages[messages.length - 1]?.id;
-                        return <article key={message.id} {...pressHandlersFor(message)}><StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} />{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sending} onClick={() => void send(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}換一種寫法</button></div>}</article>;
+                        const castChange = castChangeOf(message);
+                        const castLine = castChange ? castChangeLabel(castChange, castNames) : '';
+                        return <article key={message.id} {...pressHandlersFor(message)}><StoryOutput content={message.content} onChoose={choice => setInput(choice)} affinityInputs={affinityInputsFromMessage(message, actors)} />{castLine && <div className='mt-3 flex items-center gap-2 text-[10px] text-slate-400' data-testid='story-cast-change'>
+                            <span className='h-px w-6 bg-slate-300' />
+                            <span className={castChange!.undone ? 'line-through' : ''}>{castLine}</span>
+                            {castChange!.undone ? <span>（已撤回）</span> : isLatest && <button type='button' disabled={sending} onClick={() => void undoCastFor(message)} className='font-bold text-violet-600 disabled:opacity-40'>撤回</button>}
+                        </div>}{isLatest && <div className='mt-4 flex items-center justify-end gap-2'><span className='w-1.5 h-1.5 rounded-full bg-violet-400' /><button disabled={sending} onClick={() => void send(message)} className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-[10px] font-bold text-slate-500 disabled:opacity-40'>{rerollingId === message.id ? <SpinnerGap size={12} className='animate-spin' /> : <ArrowClockwise size={12} />}換一種寫法</button></div>}</article>;
                     })}
                 </div>
                 {pageCount > 1 && <StoryPagination className='mt-8' page={messagePage} pageCount={pageCount} onChange={setMessagePage} />}
@@ -1013,11 +1178,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 {affinityEnabled && <div className='mb-2 overflow-hidden rounded-2xl border border-rose-200 bg-rose-50/70'>
                     <button type='button' aria-expanded={showAffinityInput} onClick={() => setShowAffinityInput(value => !value)} className='w-full px-3 py-2.5 flex items-center gap-2 text-left'>
                         <HeartStraight size={15} weight={filledAffinityActorIds.length > 0 ? 'fill' : 'regular'} className='text-rose-500' />
-                        <span className='min-w-0 flex-1'><strong className='block text-[10px] text-rose-800'>這輪關係備註 · 可選</strong><span className='block mt-0.5 truncate text-[9px] text-rose-500'>{filledAffinityActorIds.length > 0 ? `已填寫 ${filledAffinityActorIds.length} 位：${actors.filter(actor => filledAffinityActorIds.includes(actor.id)).map(actor => actor.name).join('、')}` : '先選擇角色，再分別填寫你對 TA 的變化'}</span></span>
+                        <span className='min-w-0 flex-1'><strong className='block text-[10px] text-rose-800'>這輪關係備註 · 可選</strong><span className='block mt-0.5 truncate text-[9px] text-rose-500'>{filledAffinityActorIds.length > 0 ? `已填寫 ${filledAffinityActorIds.length} 位：${liveStageActors.filter(actor => filledAffinityActorIds.includes(actor.id)).map(actor => actor.name).join('、')}` : '先選擇角色，再分別填寫你對 TA 的變化'}</span></span>
                         <span className='text-[9px] font-bold text-rose-500'>{showAffinityInput ? '收起' : '填寫'}</span>
                     </button>
                     {showAffinityInput && <div className='px-3 pb-3 border-t border-rose-200/70'>
-                        <div className='pt-3 flex gap-2 overflow-x-auto'>{actors.map(actor => { const filled = filledAffinityActorIds.includes(actor.id); const selected = selectedAffinityActor?.id === actor.id; return <button key={actor.id} type='button' onClick={() => setSelectedAffinityActorId(actor.id)} className={`shrink-0 px-2.5 py-2 rounded-xl flex items-center gap-2 border text-[10px] font-bold ${selected ? 'bg-white border-rose-300 text-rose-700' : 'border-transparent text-slate-500'}`}><TokenImg value={actor.avatar} alt='' className='w-6 h-6 rounded-full object-cover' /><span>{actor.name}</span><span className={`w-1.5 h-1.5 rounded-full ${filled ? 'bg-rose-500' : 'bg-slate-200'}`} /></button>; })}</div>
+                        <div className='pt-3 flex gap-2 overflow-x-auto'>{liveStageActors.map(actor => { const filled = filledAffinityActorIds.includes(actor.id); const selected = selectedAffinityActor?.id === actor.id; return <button key={actor.id} type='button' onClick={() => setSelectedAffinityActorId(actor.id)} className={`shrink-0 px-2.5 py-2 rounded-xl flex items-center gap-2 border text-[10px] font-bold ${selected ? 'bg-white border-rose-300 text-rose-700' : 'border-transparent text-slate-500'}`}><TokenImg value={actor.avatar} alt='' className='w-6 h-6 rounded-full object-cover' /><span>{actor.name}</span><span className={`w-1.5 h-1.5 rounded-full ${filled ? 'bg-rose-500' : 'bg-slate-200'}`} /></button>; })}</div>
                         {multiAffinity && selectedAffinityActor && <div className='mt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar' role='group' aria-label='這條關係備註是哪一個你的' data-testid='story-affinity-user-picker'>
                             <span className='shrink-0 text-[9px] font-bold text-rose-600'>哪一個你</span>
                             {affinityUsers.map(user => {
