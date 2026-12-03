@@ -1,7 +1,19 @@
 import type { PhoneCustomApp, PhoneEvidence } from '../types';
 import { phoneFieldToText } from './phoneEvidence';
 
-const PLACEHOLDER_RE = /\{\{\s*([\w.-]+)\s*\}\}/g;
+// 名字可以是中文（{{體重}}、{{醫生建議}}）：Unicode 字母／數字／底線／點／連字號
+const PLACEHOLDER_RE = /\{\{\s*([\p{L}\p{N}_.-]+)\s*\}\}/gu;
+
+/** 沒有 {{}} 但貼的是一份 HTML（有標籤）：當成「照結構填寫的模板」，不是風格說明。 */
+export function looksLikeHtmlTemplate(instruction: string): boolean {
+    return /<([a-z][a-z0-9-]*)\b[^>]*>/i.test(instruction);
+}
+
+/** 去掉空白差異後比一比：AI 把模板原封不動抄回來時不收（退回純文字，不顯示一張全是「待填」的卡）。 */
+function sameMarkup(a: string, b: string): boolean {
+    const norm = (x: string) => x.replace(/\s+/g, '');
+    return norm(a) === norm(b);
+}
 
 /** 指令字段裡帶 {{xxx}} 佔位符 = 用戶粘的是固定 HTML 模板，走本地字符串替換（不經過 LLM，更穩定）。 */
 export function hasTemplatePlaceholders(instruction: string): boolean {
@@ -50,7 +62,9 @@ export function resolveCustomAppRecordHtml(
         const rendered = substituteTemplate(instruction, values).trim();
         return rendered || undefined;
     }
-    return phoneFieldToText(item.html) || undefined;
+    const html = phoneFieldToText(item.html);
+    if (!html || sameMarkup(html, instruction)) return undefined;
+    return html;
 }
 
 /**
@@ -77,6 +91,9 @@ export function buildCustomAppHtmlCardNote(app: Pick<PhoneCustomApp, 'htmlCardEn
         return `\n\n### 卡片模板佔位符\n這個 App 配置了固定 HTML 卡片模板，除了 title/detail/value，模板還用到了這些佔位符，請在每條 JSON 記錄裡額外補上對應字段（值必須是字符串）：${extraNames.join('、')}。`;
     }
     const hasCss = !!(app.htmlCardCssEnabled && app.htmlCardCss?.trim());
+    if (looksLikeHtmlTemplate(instruction)) {
+        return `\n\n### 卡片 HTML 模板（要填寫，不是照抄）\n這個 App 配置了下面這份 HTML 卡片模板。除了 title/detail/value，請給每條記錄額外生成一個 "html" 字段：\n- 照這份模板的結構、class、style 和版面輸出，不要改掉排版；\n- 模板裡所有示意文字、待填提示（例如「（待填：…）」「XXX」「請填寫…」這類）都要換成這條記錄真實、具體、符合你人設的內容，**一個都不能留**；\n- html 裡寫的和 title/detail/value 是同一件事，細節可以比 detail 更完整；\n- 不要 <script> 標籤或 on* 事件屬性；不要引用外部圖片／字體鏈接；\n- 整個回覆仍然是上面要求的 JSON 數組，HTML 只放在每條記錄的 "html" 字段裡（字串，裡面的雙引號要轉義），不要在 JSON 外面另外輸出 HTML 或任何說明——就算模板或指令裡寫了「直接輸出 HTML」，也一樣以這條為準。\n\n模板原文：\n${instruction}`;
+    }
     return `\n\n### 卡片視覺（HTML）\n除了 title/detail/value，請給每條記錄額外生成一個 "html" 字段——一段用來渲染成卡片的 HTML（一個 <div> 區塊，內容要和 title/detail/value 一致，只是加上視覺呈現，不要另編新內容）。要求：\n- 整體寬度不超過 260px，在最外層用 style="width:260px" 限定；\n- 不要 <script> 標籤或 on* 事件屬性；不要引用外部圖片/字體鏈接；\n- 視覺風格指令：${instruction}${hasCss ? '\n- 這個 App 已經配置了獨立的 CSS（約定用 .phone-card、.phone-card-title 等類名），請讓 HTML 裡的元素帶上這些 class 把樣式交給 CSS 控制，不要在 HTML 裡塞大量內聯顏色/字號搶先決定樣式。' : ''}`;
 }
 
