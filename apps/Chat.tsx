@@ -1,4 +1,6 @@
 import { getPendingTasks } from '../utils/amsg2Tasks';
+import { reactionsOf, rememberRecentReaction, toggleReaction, withReactions } from '../utils/chatReactions';
+import type { ReactionPickSource } from '../components/chat/MessageContextMenu';
 import { charSubtitle } from '../utils/charIdentity';
 import { ensureSpaceOpen } from '../utils/bond/store';
 import EmojiExportDialog from '../components/chat/EmojiExportDialog';
@@ -184,6 +186,9 @@ import { saveBondEntry } from '../utils/bond/entries';
 import { BOND_GIFT_COUNT_EVENT, orderGiftDir, withOrderCounts } from '../utils/bond/gift';
 import { giftOrderById } from '../utils/bond/giftOrderRegistry';
 import { allRegisteredBondEntries } from '../utils/bond/entryRegistry';
+
+// 埋點用：表情是從哪裡按的（plans/chat-reactions.md）
+const REACTION_SOURCE_LABEL: Record<ReactionPickSource, string> = { bar: '预设', picker: '挑选页', recent: '最近用过', typed: '自己输入' };
 const CollaborationWindow = React.lazy(() => import('../features/collaboration/CollaborationWindow'));
 
 const HISTORY_WINDOW_RADIUS = 25;
@@ -3622,6 +3627,31 @@ const Chat: React.FC = () => {
         setModalType('message-options');
     }, []);
 
+    // 表情回應（plans/chat-reactions.md）：你按在角色那則；同一個再按收回、別的換掉
+    const applyUserReaction = useCallback(async (msg: Message, emoji: string, source: ReactionPickSource | 'pill') => {
+        const before = reactionsOf(msg)?.user?.emoji;
+        const next = toggleReaction(reactionsOf(msg), 'user', emoji);
+        const removed = !next?.user;
+        setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, metadata: withReactions(m.metadata, next) } : m));
+        setSelectedMessage(prev => (prev && prev.id === msg.id ? { ...prev, metadata: withReactions(prev.metadata, next) } : prev));
+        if (!removed) rememberRecentReaction(emoji);
+        await DB.updateMessageMetadata(msg.id, prev => withReactions(prev, next));
+        // 雲端 fire_pack 帶最近對話原文：按了表情也要打髒，到點才看得到
+        if (char) markAmsgStateDirty({ char, userProfile: chatUserProfile, groups, realtimeConfig });
+        if (removed) trackEvent('收回消息表情');
+        else trackEvent('给消息按表情', { 来源: source === 'pill' ? '气泡' : REACTION_SOURCE_LABEL[source], 方式: before ? '换掉' : '新按' });
+    }, [char, chatUserProfile, groups, realtimeConfig]);
+
+    const handleReactSelected = useCallback((emoji: string, source: ReactionPickSource) => {
+        if (selectedMessage) void applyUserReaction(selectedMessage, emoji, source);
+    }, [selectedMessage, applyUserReaction]);
+
+    // 點氣泡上自己按的那個表情＝收回
+    const handleReactionPillTap = useCallback((msg: Message) => {
+        const mine = reactionsOf(msg)?.user?.emoji;
+        if (mine) void applyUserReaction(msg, mine, 'pill');
+    }, [applyUserReaction]);
+
     const handleBatchDelete = async () => {
         const msgIdsToDelete = new Set<number>(selectedMsgIds);
         // 思維鏈單獨勾選、但宿主消息沒選 -> 只清 metadata.thinkingChain，保留消息
@@ -4480,7 +4510,7 @@ const Chat: React.FC = () => {
                 onOpenChatExport={() => setShowChatExport(true)}
                 onOpenChatImport={() => { const ln = lineOf(char); chatImportRef.current?.open({ kind: 'private', charId: char.id, ...(ln.personaKey ? { personaKey: ln.personaKey } : {}) }); }} onArchive={handleFullArchive}
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}
-                onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode} onCollectToBond={selectedMessage ? () => handleCollectToBond([selectedMessage.id]) : undefined}
+                onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode} onReactMessage={handleReactSelected} onCollectToBond={selectedMessage ? () => handleCollectToBond([selectedMessage.id]) : undefined}
                 onReplyMessage={handleReplyMessage} onEditMessageStart={() => { if (selectedMessage) { setEditContent(selectedMessage.content); setModalType('edit-message'); } }}
                 onConfirmEditMessage={confirmEditMessage} onDeleteMessage={handleDeleteMessage} onCopyMessage={handleCopyMessage}
                 messageFavorited={!!(selectedMessage && contentFavoriteIds.has(contentFavoriteIdForMessage(selectedMessage)))}
@@ -4823,6 +4853,7 @@ const Chat: React.FC = () => {
                             onOpenCharacterCard={openCharacterCard}
                             moduleAlign={mergedFineTune.chatModuleAlign || 'center'}
                             onLongPress={handleMessageLongPress}
+                            onReactionTap={handleReactionPillTap}
                             onReply={handleQuickReply}
                             selectionMode={selectionMode}
                             isSelected={selectedMsgIds.has(m.id)}

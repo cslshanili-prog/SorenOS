@@ -31,6 +31,11 @@
 
 - `prepareChatHistoryCleanup` 改收線（字串＝主線、非主線帶 `personaKey`），計畫記 `personaKey`、刪之前驗證也照線；挑起止訊息的清單（`loadRangeMessagePage` 的 `line`）也只列這條線。記憶宮殿手動總結那邊沒帶 `line`，照舊列全部。
 
+### 私聊訊息的表情回應（Liora 2026-12-03，`plans/chat-reactions.md`，分兩批）
+
+- ~~第 1 批：長按選單改版（表情列＋＋挑選頁）、你按角色那則、氣泡小膠囊、歷史那一行~~ 2026-12-03 做完
+- 第 2 批：角色用 `[[REACT|❤️]]` 按你的訊息（可指更早那則）、提示詞教偶爾用、本機後處理、worker `SOREN_PASSTHROUGH_TAG_RE` 直通與收件套用、bundle 版本
+
 ### 所在地與天氣（Liora 2026-12-01 定案，`plans/location-weather.md`，分三批）
 
 - 起因：開會想加「異地模式」。定案是不做總開關，在角色、世界、身份卡三層補齊。
