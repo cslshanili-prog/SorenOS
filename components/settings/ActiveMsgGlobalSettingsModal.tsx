@@ -44,6 +44,9 @@ import { resolveUserProfileForChar } from '../../utils/userPersona';
 import PushSubscriptionPanel from './PushSubscriptionPanel';
 import AmsgCapabilityTable from './AmsgCapabilityTable';
 import AmsgMasterSwitch from './AmsgMasterSwitch';
+import AmsgCloudGenCard from './AmsgCloudGenCard';
+import { CLOUD_GEN_KIND, CLOUD_GEN_PURPOSES, CLOUD_GEN_PURPOSE_LABEL, type CloudGenPurpose } from '../../utils/amsgCloudGenJob';
+import { patchCloudGenSwitches, resolveCloudGenSwitches, type CloudGenSwitches } from '../../utils/cloudGen/settings';
 import { AMSG_GLOBAL_CONFIG_EVENT, isAmsg2GloballyEnabled } from '../../utils/amsgGlobalGate';
 import AmsgCharacterList from './AmsgCharacterList';
 import ActiveMsg2SettingsModal from '../chat/ActiveMsg2SettingsModal';
@@ -314,6 +317,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   /** 這台 Worker 認不認得日程、羈絆兩種後台任務 */
   const [scheduleJobSupport, setScheduleJobSupport] = useState<AmsgJobSupport>('checking');
   const [bondJobSupport, setBondJobSupport] = useState<AmsgJobSupport>('checking');
+  const [cloudGenSupport, setCloudGenSupport] = useState<AmsgJobSupport>('checking');
   const cronSwitchRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // 換分頁、換步驟都從頂端看起
@@ -505,6 +509,9 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
       .then(r => { if (live) setScheduleJobSupport(r); }).catch(() => { if (live) setScheduleJobSupport('unknown'); });
     ActiveMsgClient.probeBackgroundJobKind(BOND_OUTPUT_KIND)
       .then(r => { if (live) setBondJobSupport(r); }).catch(() => { if (live) setBondJobSupport('unknown'); });
+    setCloudGenSupport('checking');
+    ActiveMsgClient.probeBackgroundJobKind(CLOUD_GEN_KIND)
+      .then(r => { if (live) setCloudGenSupport(r); }).catch(() => { if (live) setCloudGenSupport('unknown'); });
     return () => { live = false; };
   }, [isOpen, config?.initializedAt, config?.workerUrl]);
 
@@ -1067,7 +1074,19 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     scheduleJobSupport,
     bondJobSupport,
     mcpServers: collectMcpFireServers().length,
+    cloudGenOn: CLOUD_GEN_PURPOSES.filter(p => resolveCloudGenSwitches(config, p).enabled).map(p => CLOUD_GEN_PURPOSE_LABEL[p]),
+    cloudGenNotify: CLOUD_GEN_PURPOSES.some(p => { const sw = resolveCloudGenSwitches(config, p); return sw.enabled && sw.notify; }),
+    cloudGenSupport,
   });
+  /** 雲端生成的開關：點了就存（不走自動保存的去抖） */
+  const changeCloudGen = async (purpose: CloudGenPurpose, patch: Partial<CloudGenSwitches>) => {
+    const cloudGen = patchCloudGenSwitches(config, purpose, patch);
+    setConfig(prev => (prev ? { ...prev, cloudGen } : prev));
+    // 只存這一格（saveGlobalConfig 會合併現有的，不會把即時對話開關沖掉）
+    const cloudGenPatch: Partial<ActiveMsg2GlobalConfig> = { cloudGen };
+    await ActiveMsgStore.saveGlobalConfig(cloudGenPatch);
+    trackEvent('切换云端生成', { purpose, which: 'enabled' in patch ? 'enabled' : 'notify', action: Object.values(patch)[0] ? '开' : '关' });
+  };
   const scrollTo = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   /** 紅叉照原因去；其餘照這一行自己的位置 */
   const selectCapability = ({ id, cause }: AmsgCapabilityRow) => {
@@ -1078,6 +1097,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     else if (target === 'worker') setTab('manage');
     else if (target === 'push') setTab('push');
     else if (target === 'instant') { setTab('overview'); window.setTimeout(() => scrollTo(instantRef.current), 30); }
+    else if (target === 'cloudGen') { setTab('overview'); window.setTimeout(() => scrollTo(document.getElementById('amsg-cloud-gen')), 30); }
   };
   const statusLine = !isConnected ? '還沒連上 Worker'
     : !masterOn ? '總開關已暫停 · 設定都留著'
@@ -2054,6 +2074,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
                 </div>
               ) : null}
               <div ref={instantRef}>{instantBlock}</div>
+              <AmsgCloudGenCard config={config} disabled={!masterOn} onChange={(p, patch) => void changeCloudGen(p, patch)} />
               <AmsgCapabilityTable rows={capabilityRows} hint={capabilityHint} onHint={setCapabilityHint} onSelect={selectCapability} />
               {pendingBlock}
               <AmsgCharacterList views={lineViews} userProfileBase={userProfileBase} cronPaused={cronPaused} onConfigure={setConfiguringId} />

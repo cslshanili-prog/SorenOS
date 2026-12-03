@@ -13,6 +13,8 @@ export type DreamGenState =
 
 export type GlobalDreamState = DreamGenState & {
     deepLink?: boolean; // 用戶點了全局指示條，請求小屋直接進入那場夢
+    /** 交給雲端寫的（utils/cloudGen）：指示條寫「雲端生成中」 */
+    cloud?: boolean;
 };
 
 let state: GlobalDreamState = { status: 'idle' };

@@ -14,7 +14,7 @@
 
 export type AmsgCapabilityState = 'ok' | 'bad' | 'off' | 'checking';
 
-export type AmsgCapabilityId = 'worker' | 'push' | 'schedule' | 'instant' | 'scheduleGen' | 'bondOutput' | 'mcp';
+export type AmsgCapabilityId = 'worker' | 'push' | 'schedule' | 'instant' | 'cloudGen' | 'scheduleGen' | 'bondOutput' | 'mcp';
 
 /** 紅叉的原因落在哪個開關或頁面上，點這一行就去那裡。 */
 export type AmsgCapabilityCause = 'master' | 'worker' | 'push' | 'cron';
@@ -57,6 +57,12 @@ export interface AmsgCapabilityInput {
   bondJobSupport: AmsgJobSupport;
   /** 會上雲的 MCP 伺服器數 */
   mcpServers: number;
+  /** 雲端生成開著的功能（人格模擬、夢境）；沒帶＝都沒開 */
+  cloudGenOn?: string[];
+  /** 開著的功能裡有沒有要「完成時通知」的（只有這一點靠推送） */
+  cloudGenNotify?: boolean;
+  /** 這台 Worker 認不認得雲端生成那種後台任務 */
+  cloudGenSupport?: AmsgJobSupport;
 }
 
 const LABELS: Record<AmsgCapabilityId, string> = {
@@ -64,12 +70,13 @@ const LABELS: Record<AmsgCapabilityId, string> = {
   push: '這台設備的通知',
   schedule: '定時主動消息',
   instant: '私聊雲端生成（即時對話）',
+  cloudGen: '雲端生成（人格模擬／夢境）',
   scheduleGen: '日程自動生成（雲端）',
   bondOutput: '羈絆主動產出（雲端）',
   mcp: '後台調用 MCP 工具',
 };
 
-const ORDER: AmsgCapabilityId[] = ['worker', 'push', 'schedule', 'instant', 'scheduleGen', 'bondOutput', 'mcp'];
+const ORDER: AmsgCapabilityId[] = ['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'mcp'];
 
 export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabilityRow[] {
   const row = (id: AmsgCapabilityId, state: AmsgCapabilityState, note = '', cause?: AmsgCapabilityCause): AmsgCapabilityRow =>
@@ -79,7 +86,7 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
   if (!input.enabled) {
     return ORDER.map(id => row(id, 'bad',
       id === 'instant' ? '總開關已暫停 · 聊天在本機生成'
-        : id === 'scheduleGen' || id === 'bondOutput' ? '總開關已暫停 · 改在本機跑'
+        : id === 'scheduleGen' || id === 'bondOutput' || id === 'cloudGen' ? '總開關已暫停 · 改在本機跑'
           : '總開關已暫停', 'master'));
   }
 
@@ -115,6 +122,23 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
   let instant = dependent('instant', input.instantOn ? 1 : 0, { offNote: '開關沒開', okNote: '', needsPush: true });
   if (instant.state === 'ok' && input.instantBlocked) instant = row('instant', 'bad', input.instantBlocked, 'worker');
 
+  /**
+   * 雲端生成：交了就叫起跳器當場跑，不靠定時觸發，所以不看 cronPaused。生成本身不靠推送：
+   * 通知沒開結果照樣回來（回到 App 就看得到），只是「完成時通知」彈不出來，紅字寫的是這一句。
+   */
+  const cloudGenOn = input.cloudGenOn || [];
+  let cloudGen = dependent('cloudGen', cloudGenOn.length, {
+    offNote: '都在本機生成',
+    okNote: cloudGenOn.length >= 2 ? '' : `已開：${cloudGenOn.join('、')}`,
+    needsPush: !!input.cloudGenNotify,
+  });
+  const workerFine = cloudGen.state === 'ok' || cloudGen.cause === 'push';
+  if (workerFine && (input.cloudGenSupport ?? 'checking') !== 'supported') {
+    cloudGen = job(row('cloudGen', 'ok'), input.cloudGenSupport ?? 'checking');
+  } else if (cloudGen.cause === 'push') {
+    cloudGen = { ...cloudGen, note: '通知沒開，寫好時不會彈通知' };
+  }
+
   return [
     workerRow,
     pushRow,
@@ -122,6 +146,7 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
       offNote: '還沒有角色開', okNote: `${input.scheduleChars} 位角色開著`, needsPush: true, needsCron: true,
     }),
     instant,
+    cloudGen,
     // 生成本身不靠推送：通知沒開結果照樣回來，打開 App 就收下
     job(dependent('scheduleGen', input.scheduleGenChars, {
       offNote: '都在本機生成', okNote: `${input.scheduleGenChars} 位角色交給雲端`, needsCron: true,

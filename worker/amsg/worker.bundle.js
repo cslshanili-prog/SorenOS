@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-01.2";
+var AMSG_BUNDLE_VERSION = "2026-12-02";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -9474,10 +9474,119 @@ var bondOutputHandler = {
   }
 };
 
+// utils/amsgCloudGenJob.ts
+var CLOUD_GEN_KIND = "cloud-gen";
+var CLOUD_GEN_RESULT_KIND = "cloud-gen";
+var CLOUD_GEN_PURPOSES = ["personaSim", "dream"];
+var CLOUD_GEN_MAX_TIMEOUT_MS = 12 * 6e4;
+var cloudGenJobKey = (jobId) => `cloud-gen:${jobId}`;
+var isObj2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var parseCloudGenJobInput = (json) => {
+  let raw;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!isObj2(raw) || raw.v !== 1) return null;
+  if (typeof raw.purpose !== "string" || !CLOUD_GEN_PURPOSES.includes(raw.purpose)) return null;
+  if (typeof raw.charId !== "string" || !raw.charId) return null;
+  if (!Array.isArray(raw.messages) || raw.messages.length === 0) return null;
+  const messages = [];
+  for (const m of raw.messages) {
+    if (!isObj2(m) || typeof m.content !== "string" || !["system", "user", "assistant"].includes(String(m.role))) return null;
+    messages.push({ role: m.role, content: m.content });
+  }
+  const notify = isObj2(raw.notify) && typeof raw.notify.title === "string" && typeof raw.notify.body === "string" ? { title: raw.notify.title, body: raw.notify.body } : null;
+  return {
+    v: 1,
+    purpose: raw.purpose,
+    charId: raw.charId,
+    charName: typeof raw.charName === "string" ? raw.charName : "",
+    messages,
+    ...typeof raw.timeoutMs === "number" && raw.timeoutMs > 0 ? { timeoutMs: Math.min(raw.timeoutMs, CLOUD_GEN_MAX_TIMEOUT_MS) } : {},
+    notify,
+    ...isObj2(raw.meta) ? { meta: raw.meta } : {}
+  };
+};
+var buildCloudGenResult = (args) => ({ resultKind: CLOUD_GEN_RESULT_KIND, v: 1, ...args });
+var readFinishReason = (llmResponse) => {
+  if (!isObj2(llmResponse)) return void 0;
+  const choices = llmResponse.choices;
+  if (!Array.isArray(choices) || !isObj2(choices[0])) return void 0;
+  const fr = choices[0].finish_reason;
+  return typeof fr === "string" ? fr : void 0;
+};
+
+// worker/amsg/src/cloudGenFire.ts
+var discardJob2 = async (writeState, jobId) => {
+  if (!writeState) return;
+  try {
+    await writeState(AMSG_JOB_NAMESPACE, [{ key: cloudGenJobKey(jobId), value: null }]);
+  } catch (error) {
+    console.warn("[amsg:cloud-gen] job \u884C\u6C92\u522A\u6389\uFF08\u7B49 TTL \u515C\u5E95\uFF09", jobId, error);
+  }
+};
+var cloudGenHandler = {
+  async beforeFire({ ctx, charId, taskMeta }) {
+    const jobId = taskMeta[AMSG_JOB_ID_KEY];
+    if (typeof jobId !== "string" || !jobId) throw new Error(`\u96F2\u7AEF\u751F\u6210\u4EFB\u52D9\u7684 metadata \u88E1\u6C92\u6709 ${AMSG_JOB_ID_KEY}`);
+    const rows = await ctx.readState(AMSG_JOB_NAMESPACE);
+    const row = rows.find((r) => r.key === cloudGenJobKey(jobId));
+    if (!row?.value) return { skip: true, reason: `\u96F2\u7AEF\u751F\u6210 job ${jobId} \u7684\u8F38\u5165\u5DF2\u4E0D\u5728\uFF08\u904E\u671F\u6216\u5DF2\u64A4\u92B7\uFF09` };
+    const fail3 = async (message) => {
+      await discardJob2(ctx.writeState, jobId);
+      throw new Error(message);
+    };
+    let json;
+    try {
+      json = await unpackStateValue(row.value);
+    } catch (error) {
+      return fail3(`\u96F2\u7AEF\u751F\u6210 job ${jobId} \u7684\u8F38\u5165\u89E3\u58D3\u5931\u6557\uFF1A${String(error)}`);
+    }
+    const job = parseCloudGenJobInput(json);
+    if (!job) return fail3(`\u96F2\u7AEF\u751F\u6210 job ${jobId} \u7684\u8F38\u5165\u89E3\u6790\u5931\u6557`);
+    if (job.charId !== charId) return fail3(`\u96F2\u7AEF\u751F\u6210 job ${jobId} \u7684 charId \u8207\u4EFB\u52D9\u5C0D\u4E0D\u4E0A`);
+    return {
+      messages: job.messages,
+      totalTimeoutMs: Math.min(job.timeoutMs || CLOUD_GEN_MAX_TIMEOUT_MS, CLOUD_GEN_MAX_TIMEOUT_MS),
+      state: { jobId, job }
+    };
+  },
+  async llmOutput({ ctx, state }) {
+    const { jobId, job } = state;
+    await discardJob2(ctx.writeState, jobId);
+    if (typeof ctx.emitResult !== "function") {
+      console.warn("[amsg:cloud-gen] \u9019\u53F0 worker \u4E0D\u652F\u6301 emitResult\uFF0C\u7D50\u679C\u9001\u4E0D\u56DE\u53BB", jobId);
+      return { decision: "skip-push", reason: "cloud-gen-emit-result-unsupported" };
+    }
+    const text = ctx.llmOutputText || "";
+    const finishReason = readFinishReason(ctx.llmResponse);
+    try {
+      await ctx.emitResult({
+        ...buildCloudGenResult({
+          jobId,
+          purpose: job.purpose,
+          charId: job.charId,
+          ...text ? { text } : { error: "\u6A21\u578B\u6C92\u6709\u56DE\u6771\u897F" },
+          ...finishReason ? { finishReason } : {},
+          ...job.meta ? { meta: job.meta } : {},
+          generatedAt: Date.now()
+        }),
+        notification: job.notify && text ? { title: job.notify.title, body: job.notify.body } : { show: false }
+      });
+    } catch (error) {
+      console.warn("[amsg:cloud-gen] \u7D50\u679C\u9001\u4E0D\u9032\u6536\u4EF6\u7BB1", jobId, error);
+      return { decision: "skip-push", reason: "cloud-gen-emit-result-failed" };
+    }
+    return { decision: "skip-push", reason: "cloud-gen-delivered" };
+  }
+};
+
 // worker/amsg/src/fireKinds.ts
 var FIRE_KIND_HANDLERS = Object.assign(
   /* @__PURE__ */ Object.create(null),
-  { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler }
+  { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler, [CLOUD_GEN_KIND]: cloudGenHandler }
 );
 var KIND_FIRE_SCRATCH_KEY = "kindFire";
 var putKindFireStash = (scratch, kind, state) => {
@@ -11118,6 +11227,28 @@ var kickInstantTick = async (env, uuid) => {
   } catch (error) {
     return { ok: false, reason: "kick-failed", error };
   }
+};
+var handleJobKick = async (args) => {
+  const { request, env, json } = args;
+  const fail3 = (status, code, message) => json(status, { success: false, error: { code, message } });
+  const token = (env.AMSG_SERVER_TOKEN ?? "").trim();
+  const clientToken = request.headers.get("X-Client-Token") ?? "";
+  if (token && (!clientToken || !await constantTimeEqual2(clientToken, token))) {
+    return fail3(401, "INVALID_CLIENT_TOKEN", "\u5171\u4EAB\u5BC6\u9470\u7121\u6548\u6216\u7F3A\u5931");
+  }
+  const userId = request.headers.get("X-User-Id") ?? "";
+  if (!UUID_V4_RE.test(userId)) return fail3(400, "INVALID_USER_ID_FORMAT", "X-User-Id \u5FC5\u9808\u662F UUID v4 \u683C\u5F0F");
+  let uuid = "";
+  try {
+    const body = await request.json();
+    uuid = typeof body?.uuid === "string" ? body.uuid : "";
+  } catch {
+    return fail3(400, "INVALID_JSON", "\u8ACB\u6C42\u9AD4\u4E0D\u662F\u5408\u6CD5\u7684 JSON \u5C0D\u8C61");
+  }
+  if (!UUID_V4_RE.test(uuid)) return fail3(400, "INVALID_TASK_UUID", "uuid \u5FC5\u9808\u662F UUID v4");
+  const kicked = await kickInstantTick(env, uuid);
+  if (!kicked.ok) return fail3(503, "KICK_UNAVAILABLE", kicked.reason === "missing-binding" ? "\u9019\u53F0 Worker \u6C92\u6709\u8D77\u8DF3\u5668\uFF0C\u7B49\u5B9A\u6642\u89F8\u767C\u64BF\u8D70" : "\u53EB\u4E0D\u9192\uFF0C\u7B49\u5B9A\u6642\u89F8\u767C\u64BF\u8D70");
+  return json(202, { success: true, data: { kicked: true } });
 };
 var UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 var constantTimeEqual2 = async (a, b) => {
@@ -17245,6 +17376,11 @@ var src_default = {
         return jsonWithCors(upstream2.status === 403 ? 403 : 502, { success: false, error: { code: "DEEPL_ERROR", message: reason } });
       }
       return jsonWithCors(200, { success: true, data: { translations: (body?.translations || []).map((t) => ({ text: t?.text ?? "" })) } });
+    }
+    if (pathname.endsWith("/job-kick")) {
+      if (method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (method !== "POST") return jsonWithCors(405, { success: false, error: { code: "METHOD_NOT_ALLOWED", message: "/job-kick \u53EA\u63A5\u53D7 POST" } });
+      return handleJobKick({ request, env, json: jsonWithCors });
     }
     if (pathname.endsWith("/instant-chat")) {
       if (method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });

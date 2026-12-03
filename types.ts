@@ -519,6 +519,11 @@ export interface ActiveMsg2GlobalConfig {
    * 總開關（utils/amsgGlobalGate.ts）。false＝暫停：設定全部留著，本機不對 Worker 發主動消息相關請求、
    * 即時對話退回本機、雲端定時觸發盡量一起停。沒有＝開著。
    */
+  /**
+   * 雲端生成（第 3 批，utils/cloudGen）：人格模擬、夢境交給 Worker 代跑。沒設＝開著、完成時通知。
+   * 只是「能交就交」：總開關關著、Worker 不認得、憑據配不齊都照舊在本機跑。
+   */
+  cloudGen?: Partial<Record<'personaSim' | 'dream', { enabled?: boolean; notify?: boolean }>>;
   enabled?: boolean;
   instantChatEnabled?: boolean;
   /**

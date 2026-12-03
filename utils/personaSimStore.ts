@@ -9,6 +9,8 @@ export type GlobalSimState = SimState & {
     charId?: string;
     charName?: string;
     deepLink?: boolean; // 用戶點了全局指示條，請求 CheckPhone 直接進入該演出
+    /** 交給雲端寫的（主動消息 2.0 雲端生成，utils/cloudGen）：指示條寫「雲端生成中」，App 關掉也照樣跑 */
+    cloud?: boolean;
 };
 
 let state: GlobalSimState = { status: 'idle' };

@@ -176,6 +176,7 @@ import {
   buildInstantTimelyBlock,
   constantTimeEqual,
   handleInstantChat,
+  handleJobKick,
   instantNotificationTag,
   INSTANT_TOTAL_TIMEOUT_MS,
   isInstantChatTask,
@@ -3565,6 +3566,13 @@ export default {
         return jsonWithCors(upstream.status === 403 ? 403 : 502, { success: false, error: { code: 'DEEPL_ERROR', message: reason } });
       }
       return jsonWithCors(200, { success: true, data: { translations: (body?.translations || []).map((t) => ({ text: t?.text ?? '' })) } });
+    }
+
+    // 一次性後台任務（雲端生成）建好後叫醒起跳器馬上跑，不等 cron（見 instantChat.handleJobKick）
+    if (pathname.endsWith('/job-kick')) {
+      if (method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (method !== 'POST') return jsonWithCors(405, { success: false, error: { code: 'METHOD_NOT_ALLOWED', message: '/job-kick 只接受 POST' } });
+      return handleJobKick({ request, env, json: jsonWithCors });
     }
 
     // 即時對話：一個請求把「傳雲端狀態 + 建任務」串完，回 202 之後立刻起一跳。

@@ -596,6 +596,9 @@ Performance 标签页看：
 - 暂停后台任务
 - 点主动消息能力表
 - 切换主动消息总开关
+- 交给云端生成
+- 云端生成落地
+- 切换云端生成
 - 跳过主动消息引导
 - 完成主动消息引导
 - 复制 2.0 Deno 代理代码
@@ -639,8 +642,10 @@ workers.dev 子域名）——分开报是为了看清有多少人卡在这两�
 
 「切换主动消息总开关」`action` 报 `开` / `关`，`cron` 报雲端定時觸發這一下 `paused` / `resumed` / `untouched` / `failed`（打開時加不回來也是 `failed`，那次總開關維持關著）。
 
+「交给云端生成」是人格模擬／夢境交給 Worker 寫（第 3 批）：`purpose` 报 `personaSim` / `dream`，`kicked` 报 `yes`（叫起來當場跑）/ `no`（交上去了但沒叫起來，等 cron）/ `failed`（交不上去、改在本機寫）。「云端生成落地」是結果回到本機：`purpose` 同上，`result` 报 `ok` / `failed`（Worker 報錯或解析不出來）。「切换云端生成」是功能總覽「雲端生成」卡上的開關：`purpose` 同上，`which` 报 `enabled` / `notify`，`action` 报 `开` / `关`。
+
 「点主动消息能力表」是系统设置主动消息 2.0 页「功能总览」那张能力勾叉表被点了哪一行：`row` 是
-`worker` / `push` / `schedule` / `instant` / `scheduleGen` / `bondOutput` / `mcp`，`state` 是 `bad`（红叉，点了去修）
+`worker` / `push` / `schedule` / `instant` / `cloudGen` / `scheduleGen` / `bondOutput` / `mcp`，`state` 是 `bad`（红叉，点了去修）
 或 `other`。「跳过主动消息引导」在没连上 Worker 时的四步引导里按「看全部设定」，`step` 报 `1`～`4`；
 「完成主动消息引导」是走到第四步按完成。
 

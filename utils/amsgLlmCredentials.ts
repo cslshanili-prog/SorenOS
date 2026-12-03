@@ -68,10 +68,12 @@ export const normalizeChatApiUrl = (baseUrl: string): string =>
  *   memory   記憶宮殿的後台活兒（門牌整理這類）。用的是記憶宮殿副 API
  *            （memoryPalaceConfig.lightLLM），跟上面三份都不是同一個——它現在是全局
  *            一份配置，但照舊按角色存一行：刪角色時跟著一起清，將來真做成分角色也不用動。
+ *   cloudgen 「本機拼、雲端代跑」（人格模擬、夢境，utils/cloudGen）：本機那一次本來要用的那份，
+ *            每次交任務時順手覆蓋（不靠設定改動重傳）
  */
-export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory';
+export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen';
 
-export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory'];
+export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory', 'cloudgen'];
 
 /** 角色名下某個用途的 credId。上游只當它是不透明字符串（1–128 字符、不含控制字符）。 */
 export const charCredId = (charId: string, purpose: LlmCredentialPurpose): string =>
@@ -85,7 +87,7 @@ export const charCredIds = (charId: string): string[] =>
 export const parseCharCredId = (
   credId: string,
 ): { charId: string; purpose: LlmCredentialPurpose } | null => {
-  const m = /^char:(.+)\/(chat|instant|emotion|memory)$/.exec(credId || '');
+  const m = /^char:(.+)\/(chat|instant|emotion|memory|cloudgen)$/.exec(credId || '');
   return m ? { charId: m[1], purpose: m[2] as LlmCredentialPurpose } : null;
 };
 

@@ -19,7 +19,9 @@ import {
 } from '../utils/relationshipChat';
 import { archivePairIfNeeded, loadPairMessages, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
 import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
-import PersonaSim, { LifeLog, generatePersonaScript } from './PersonaSim';
+import PersonaSim, { LifeLog, generatePersonaScript, buildPersonaScriptMessages, PERSONA_SCRIPT_TEMPERATURE, PERSONA_SCRIPT_MAX_TOKENS } from './PersonaSim';
+import { cloudGenGate, submitCloudGen } from '../utils/cloudGen/submit';
+import { dropCloudGenPending } from '../utils/cloudGen/pending';
 import { usePersonaSim, personaSimStore } from '../utils/personaSimStore';
 import { getLastInnerState } from '../utils/emotionApply';
 import { trackEvent } from '../utils/analytics';
@@ -2212,6 +2214,27 @@ ${olderText}
         personaSimStore.set({ status: 'loading', mode: m, theme: t, charId: cid, charName: cname });
         // 只報模式（日常/事件）這個固定枚舉；主題 t 是用戶自己寫的文本，不上報
         trackEvent('生成人格模拟演出', { mode: m });
+        // 先試著交給雲端（主動消息 2.0 雲端生成）：頁面關了也照樣寫完、回來通知；交不出去照舊本機寫
+        dropCloudGenPending('personaSim');
+        try {
+            const opts = { char: targetChar, userProfile: checkPhoneUserProfile, apiConfig: effectiveApiConfig as any, mode: m, theme: t, userPresence: presence, tone };
+            const cloud = (await cloudGenGate('personaSim', effectiveApiConfig)) !== 'ok' ? null : await submitCloudGen({
+                purpose: 'personaSim',
+                char: { id: cid, name: cname },
+                messages: await buildPersonaScriptMessages(opts),
+                temperature: PERSONA_SCRIPT_TEMPERATURE,
+                maxTokens: PERSONA_SCRIPT_MAX_TOKENS,
+                api: effectiveApiConfig,
+                meta: { mode: m, theme: t },
+            });
+            if (cloud?.kind === 'cloud') {
+                personaSimStore.set({ status: 'loading', mode: m, theme: t, charId: cid, charName: cname, cloud: true });
+                addToast('交給雲端寫了，可以切走、關掉 App，寫好會通知你', 'success');
+                return;
+            }
+        } catch (e) {
+            console.warn('[persona] 雲端那條沒走成，改在本機寫', e);
+        }
         try {
             const generated = await generatePersonaScript({
                 char: targetChar, userProfile: checkPhoneUserProfile, apiConfig: effectiveApiConfig as any, mode: m, theme: t, userPresence: presence, tone,

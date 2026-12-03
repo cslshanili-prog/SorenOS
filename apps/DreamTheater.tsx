@@ -1,3 +1,5 @@
+import { cloudGenGate, submitCloudGen } from '../utils/cloudGen/submit';
+import { dropCloudGenPending } from '../utils/cloudGen/pending';
 import { loadCharacterContextMessages } from '../utils/chatContextRange';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useOS } from '../context/OSContext';
@@ -139,11 +141,22 @@ const BoxCat: React.FC<{ archetype: DreamArchetype; size?: number; className?: s
 // ============================================================
 //  GENERATION — 構建導演 prompt、調模型、解析
 // ============================================================
-export async function generateDreamScript(opts: {
+export interface DreamScriptOpts {
     char: CharacterProfile; userProfile: UserProfile; apiConfig: DreamApiConfig;
-    forcedArchetype?: DreamArchetype; // 僅本地測試：強制指定原型（管理員調試指令）
-}): Promise<DreamScript> {
-    const { char, userProfile, apiConfig, forcedArchetype } = opts;
+    forcedArchetype?: DreamArchetype; // 原型由應用端抽好後強制指定
+}
+
+/**
+ * 夢境鼓勵高幻覺 → 溫度拉到安全上限。注意 temperature 封頂 1.0：Anthropic/Claude
+ * 中轉的合法區間是 0~1，>1 會直接報錯（OpenAI 雖允許到 2，但 1.0 已足夠發散）。
+ * max_tokens 用 8192：夢是一堆短碎片，足夠用；16000 在 claude-3.5 等輸出上限 8192 的
+ * 模型上會 400。仍有「finish_reason==='length' → 截斷」兜底。本機和雲端（utils/cloudGen）同一組。
+ */
+export const DREAM_TEMPERATURE = 1.0;
+export const DREAM_MAX_TOKENS = 8192;
+
+export async function buildDreamMessages(opts: DreamScriptOpts): Promise<Array<{ role: 'user'; content: string }>> {
+    const { char, userProfile, forcedArchetype } = opts;
     // 記憶宮殿：內部按 memoryPalaceEnabled 自行把關，關閉時是 no-op
     await injectMemoryPalace(char, undefined, undefined, userProfile.name);
     // 需求明確：contextbuilder(false) —— 不帶當月詳細記憶，只要角色底子
@@ -156,26 +169,31 @@ export async function generateDreamScript(opts: {
         const c = m.type === 'text' ? m.content : `[${m.type}]`;
         return `${who}: ${c}`;
     }).join('\n');
+    return [{ role: 'user', content: buildDreamPrompt(context, recent, char.name, userProfile.name, forcedArchetype) }];
+}
 
-    const prompt = buildDreamPrompt(context, recent, char.name, userProfile.name, forcedArchetype);
-    const res = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
-        // 夢境鼓勵高幻覺 → 溫度拉到安全上限。注意 temperature 封頂 1.0：Anthropic/Claude
-        // 中轉的合法區間是 0~1，>1 會直接報錯（OpenAI 雖允許到 2，但 1.0 已足夠發散）。
-        // max_tokens 用 8192：夢是一堆短碎片，足夠用；16000 在 claude-3.5 等輸出上限 8192 的
-        // 模型上會 400。仍有「finish_reason==='length' → 截斷」兜底。
-        body: JSON.stringify({ model: apiConfig.model, messages: [{ role: 'user', content: prompt }], temperature: 1.0, max_tokens: 8192 }),
-    }, { appName: '夢境', charId: char.id, charName: char.name, purpose: '夢境劇本' }));
-    if (!res.ok) throw new Error('API');
-    const data = await safeResponseJson(res);
-    if (data.choices?.[0]?.finish_reason === 'length') throw new Error('夢境生成被截斷');
-    const parsed = parseDream(data.choices[0].message.content);
+/** 模型回的原文 → 夢。本機和雲端回來的結果都走這裡 */
+export function finishDreamScript(content: string, finishReason?: string): DreamScript {
+    if (finishReason === 'length') throw new Error('夢境生成被截斷');
+    const parsed = parseDream(content || '');
     if (!parsed || !parsed.archetype) throw new Error('parse');
     // 深眠（隱藏）允許無碎片——沉默即演出；其它夢必須有碎片
     if (parsed.archetype !== 'deepsleep' && !(parsed.fragments?.length)) throw new Error('夢境為空');
     if (!parsed.fragments) parsed.fragments = [];
     return parsed;
+}
+
+export async function generateDreamScript(opts: DreamScriptOpts): Promise<DreamScript> {
+    const { char, apiConfig } = opts;
+    const messages = await buildDreamMessages(opts);
+    const res = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },
+        body: JSON.stringify({ model: apiConfig.model, messages, temperature: DREAM_TEMPERATURE, max_tokens: DREAM_MAX_TOKENS }),
+    }, { appName: '夢境', charId: char.id, charName: char.name, purpose: '夢境劇本' }));
+    if (!res.ok) throw new Error('API');
+    const data = await safeResponseJson(res);
+    return finishDreamScript(data.choices?.[0]?.message?.content || '', data.choices?.[0]?.finish_reason);
 }
 
 function buildDreamPrompt(context: string, recent: string, name: string, userName: string, forcedArchetype?: DreamArchetype): string {
@@ -631,6 +649,26 @@ const DreamTheater: React.FC<{ char: CharacterProfile; onExit: () => void }> = (
         dreamSimStore.set({ status: 'loading', charId: cid, charName: cname });
         // 原型由應用端抽（dev 強制時優先 dev）：保證多樣、不老 roll 同一種、隱藏款按掉率出
         const chosenArchetype = forcedArchetype || rollArchetype(char.dreamLogs);
+        // 先試著交給雲端（主動消息 2.0 雲端生成）：頁面關了也照樣做完這場夢；交不出去照舊本機做
+        dropCloudGenPending('dream');
+        try {
+            const cloud = (await cloudGenGate('dream', apiConfig)) !== 'ok' ? null : await submitCloudGen({
+                purpose: 'dream',
+                char: { id: cid, name: cname },
+                messages: await buildDreamMessages({ char, userProfile, apiConfig, forcedArchetype: chosenArchetype }),
+                temperature: DREAM_TEMPERATURE,
+                maxTokens: DREAM_MAX_TOKENS,
+                api: apiConfig,
+                meta: { archetype: chosenArchetype },
+            });
+            if (cloud?.kind === 'cloud') {
+                dreamSimStore.set({ status: 'loading', charId: cid, charName: cname, cloud: true });
+                addToast('交給雲端做這場夢了，可以切走、關掉 App，做好會通知你', 'success');
+                return;
+            }
+        } catch (e) {
+            console.warn('[dream] 雲端那條沒走成，改在本機做', e);
+        }
         try {
             // 注意：不在 await 後直接 setState 播放，交給下方 consume effect 統一消費
             // （這樣即使用戶已離開、組件卸載，生成照常完成、全局指示條接管）
