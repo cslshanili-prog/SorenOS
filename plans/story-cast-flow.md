@@ -40,3 +40,12 @@
 | 型別 | `types.ts` 的 `StoryTheaterEntry.offstageIds`／`castAuto`／`returnKnowledge` |
 | 生成、鏡像、撤回、演員列 | `components/date/story/StoryTheaterSession.tsx` |
 | 設定兩格 | `components/date/story/StoryTheaterEditor.tsx` |
+
+## 6. 做完（2026-12-03）
+
+- 純邏輯 `utils/storyCast.ts`＋`storyCast.test.ts`；劇情頁接線鎖在 `storyCast.wiring.test.ts`。
+- 歷史標記接在 `formatStoryHistoryText` 的第三個參數（不給就跟以前一字不差）。
+- 手動換人的那一輪多一段「角色在場有變動（只提醒這一次）」；誰不在、誰錯過什麼每輪都給（`buildCastNote`，沒有人離開過、也沒教標籤時是空的）。
+- AI 讓人到場、之後你撤回，那一段寫的「你不在的時候」會一起刪（id 記在那段的 `theaterHearsayIds`）；重新生成也一樣。
+- 歸檔改成以最新的劇情為底（`entryRef`），這一輪剛改的在場名單不會被蓋掉。
+- 埋點「剧情角色进出」（方式：手动／故事／撤回；动作：离席／到场）。
