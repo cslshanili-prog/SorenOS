@@ -36,3 +36,10 @@
 | 切卡、切到陪伴、帶著走感知 | `apps/DateApp.tsx`（`peekBridge`，跟 `peekMeetup` 同一條路） |
 | 開場提示詞 | `utils/datePrompts.ts`（`buildPeekPayload`、`buildDateOpeningInstruction`） |
 | 歷史前綴 | `utils/chatPrompts.ts`（`buildMessageHistory`）、`utils/messageFormat.ts`（`normalizeMessageContent`） |
+
+## 6. 做完（2026-12-03）
+
+- 讀法拆到零依賴的 `utils/storyBridgeMeta.ts`（`bridgeOf`／`formatBridgeContent`），`utils/storyBridge.ts` 轉出去。
+- 感知頁接著劇情時，開場方式那排換成一行「接著劇情《…》那一刻」，開場白庫不出現；陪伴還沒結束的對話框只有完結並總結／直接結束，取消就不帶了。
+- 埋點「剧情带去陪伴」（剧情：真实时间陪伴／虚构剧场）、「从剧情接过来的陪伴开场」（前情、原文：有／没有）。
+- 測試：`utils/storyBridge.test.ts`（純邏輯）、`utils/storyBridge.wiring.test.ts`（接線）。
