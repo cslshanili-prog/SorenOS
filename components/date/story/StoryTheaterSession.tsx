@@ -812,7 +812,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         const change = castChangeOf(message);
         if (!change || change.undone || sending) return;
         const next = undoCastChange(actors.map(a => a.id), liveOnStage, change);
-        const hearsayIds = Array.isArray(message.metadata?.theaterHearsayIds) ? (message.metadata!.theaterHearsayIds as number[]) : [];
+        // 「你不在的時候」是背景寫的，id 晚一點才記上去：從資料庫讀最新的
+        const fresh = await DB.getMessageById(message.id);
+        const hearsayIds = Array.isArray(fresh?.metadata?.theaterHearsayIds) ? (fresh!.metadata!.theaterHearsayIds as number[]) : [];
         if (hearsayIds.length > 0) await DB.deleteMessages(hearsayIds);
         await DB.updateMessageMetadata(message.id, previous => {
             const { theaterHearsayIds: _drop, ...rest } = previous || {};
@@ -992,7 +994,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             if (isReroll && rerollTarget) {
                 if (mirrorArchived(rerollTarget, promptEntry)) throw new Error('這條回覆已進入記憶歸檔，請刷新後查看');
                 // 舊的那段改過名單、寫過「你不在的時候」：作廢
-                const staleHearsay = Array.isArray(rerollTarget.metadata?.theaterHearsayIds) ? rerollTarget.metadata!.theaterHearsayIds as number[] : [];
+                const freshTarget = await DB.getMessageById(rerollTarget.id);
+                const staleHearsay = Array.isArray(freshTarget?.metadata?.theaterHearsayIds) ? freshTarget!.metadata!.theaterHearsayIds as number[] : [];
                 if (staleHearsay.length > 0) await DB.deleteMessages(staleHearsay);
                 await replaceStoryTheaterReply(rerollTarget, content, { ...replyMetadata, theaterCastChange: castRecord || undefined, theaterHearsayIds: undefined });
                 replyId = rerollTarget.id;
