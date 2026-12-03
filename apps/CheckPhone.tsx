@@ -41,9 +41,9 @@ import RealBalancePanel from '../components/bank/RealBalancePanel';
 import TrajectoryHome from '../components/trajectory/TrajectoryHome';
 import TrajectoryAlbum from '../components/trajectory/TrajectoryAlbum';
 import {
-    User, Phone, ChatCircleDots, ChatCircle, ShoppingBag, Hamburger, GearSix,
+    User, Phone, ChatCircleDots, ChatCircle, GearSix,
     Plus, SignOut, CaretLeft, CaretRight, Cloud, ImagesSquare, LockSimple, Package,
-    Storefront, Heart, ArrowsClockwise, Tray, DotsThree, ClockCounterClockwise, Sparkle,
+    Heart, ArrowsClockwise, Tray, DotsThree, ClockCounterClockwise, Sparkle,
     UsersThree, UserPlus, Prohibit, LinkSimple, PaperPlaneTilt, PencilSimple, Trash,
     Robot, Brain, MaskHappy, Question, PaintBrush, CreditCard, MapTrifold, Stack
 } from '@phosphor-icons/react';
@@ -448,7 +448,8 @@ const CheckPhone: React.FC = () => {
     const dateBackgroundUrl = useBlobRefUrl(targetChar?.dateBackground);
 
     // Derived state for evidence records
-    const records = (targetChar?.phoneState?.records || []).map(normalizePhoneEvidence);
+    // 舊的「淘寶」（order）、「外賣」（delivery）兩區已拿掉（2026-12-03）：以前生成的紀錄留在資料裡，但不再顯示
+    const records = (targetChar?.phoneState?.records || []).filter(r => r.type !== 'order' && r.type !== 'delivery').map(normalizePhoneEvidence);
     const customApps = targetChar?.phoneState?.customApps || [];
     // 除了現在這位，查手機還選得到幾位（0 就不顯示「裝到其他角色」）
     const otherPhoneCharCount = useMemo(() => appInstallTargets(characters, targetChar?.id, { id: '', name: '' }).length, [characters, targetChar?.id]);
@@ -877,7 +878,7 @@ const CheckPhone: React.FC = () => {
         setIsLoading(true);
         // 只上報內置 App 的固定類型；自定義 App 的 id 是用戶造的，一律歸成 custom
         trackEvent('刷新生成手机 App 数据', {
-            appType: ['call', 'order', 'delivery', 'social', 'contacts'].includes(type) ? type : 'custom',
+            appType: ['call', 'social', 'contacts'].includes(type) ? type : 'custom',
         });
 
         // 提到函數級作用域：解析階段（構建 record.html）也要用到，不能只留在 if (customPrompt) 分支裡
@@ -976,14 +977,6 @@ ${realCharRule}
                     promptInstruction = `生成 3 條該角色的近期**通話記錄**。
     格式JSON數組: [{ "title": "聯繫人名稱", "value": "呼入 (5分鐘) / 未接 / 呼出 (30秒)", "detail": "關於下週聚會的事..." }, ...]`;
                     logPrefix = "通話記錄";
-                } else if (type === 'order') {
-                    promptInstruction = `生成 3 條該角色最近的購物訂單。注意 value 字段請填寫商品價格(如 ¥129.00)。
-    格式JSON數組: [{ "title": "商品名", "detail": "規格/狀態/物流", "value": "¥129.00" }, ...]`;
-                    logPrefix = "購物APP";
-                } else if (type === 'delivery') {
-                    promptInstruction = `生成 3 條該角色最近的外賣記錄。value 字段請填寫實付金額(如 ¥38.50)。
-    格式JSON數組: [{ "title": "店名", "detail": "菜品明細", "value": "¥38.50" }, ...]`;
-                    logPrefix = "外賣APP";
                 } else if (type === 'social') {
                     promptInstruction = `生成 2 條該角色的朋友圈/社交媒體動態。
     格式JSON數組: [{ "title": "時間/狀態", "detail": "正文內容" }, ...]`;
@@ -2288,8 +2281,6 @@ ${olderText}
     const charName = targetChar?.name || 'Unknown Device';
     const allSorted = [...records].sort((a, b) => b.timestamp - a.timestamp);
     const chatRecords = records.filter(r => r.type === 'chat');
-    const orderRecords = records.filter(r => r.type === 'order');
-    const deliveryRecords = records.filter(r => r.type === 'delivery');
     const socialRecords = records.filter(r => r.type === 'social');
     const simLogCount = targetChar?.phoneState?.simLogs?.length || 0;
     const sendToChat = targetChar?.phoneState?.sendToChat !== false; // 默認開
@@ -2299,8 +2290,6 @@ ${olderText}
     const appLabel = (type: string): string => {
         switch (type) {
             case 'chat': return '聊天';
-            case 'order': return '淘寶';
-            case 'delivery': return '外賣';
             case 'social': return '朋友圈';
             case 'call': return '通話';
             default: return customApps.find(a => a.id === type)?.name || 'App';
@@ -2355,16 +2344,7 @@ ${olderText}
         return 'Online now';
     })();
 
-    const foodSub = deliveryRecords.length
-        ? (() => {
-            const t = Math.max(...deliveryRecords.map(r => r.timestamp));
-            const days = Math.floor((Date.now() - t) / 86400000);
-            return days <= 0 ? 'ordered today' : `last order ${days}d ago`;
-        })()
-        : 'no orders yet';
-
     const momentsSub = socialRecords.length ? `${socialRecords.length} new posts` : 'nothing shared';
-    const taobaoSub = orderRecords.length ? `${orderRecords.length} items in cart` : 'cart is empty';
     // 「聯繫人」主卡副標題：TA 通訊錄裡的人數（不含用戶自己）
     const contactCount = contacts.filter(c => !isUserName(c.name)).length;
     const contactsSub = contactCount ? `${contactCount} 位聯繫人` : 'tap to scan';
@@ -2532,10 +2512,10 @@ ${olderText}
         const customApp = customApps.find(app => app.id === r.type);
         const layout = customApp?.layout || 'generic';
         const isCall = r.type === 'call';
-        const isCommerce = r.type === 'order' || r.type === 'delivery' || layout === 'shop';
+        const isCommerce = layout === 'shop';
         const isSocial = r.type === 'social' || layout === 'feed';
         const isNovel = layout === 'novel';
-        const accent = customApp?.color || (isCall ? '#4ade80' : r.type === 'order' ? '#ff7a45' : r.type === 'delivery' ? '#fbbf24' : isSocial ? '#c084fc' : '#8b9cff');
+        const accent = customApp?.color || (isCall ? '#4ade80' : isSocial ? '#c084fc' : '#8b9cff');
         const title = customApp?.name || appLabel(r.type);
         const dateText = new Date(r.timestamp).toLocaleString('zh-CN', {
             year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -2547,9 +2527,7 @@ ${olderText}
         const detailIcon = customApp
             ? <span className="text-lg">{customApp.icon}</span>
             : isCall ? <Phone size={20} weight="fill" />
-                : r.type === 'order' ? <ShoppingBag size={20} weight="fill" />
-                    : r.type === 'delivery' ? <Hamburger size={20} weight="fill" />
-                        : <ImagesSquare size={20} weight="fill" />;
+                : <ImagesSquare size={20} weight="fill" />;
 
         return (
             <SubAppShell>
@@ -2684,85 +2662,6 @@ ${olderText}
                     })}
                 </div>
                 <RefreshFab onClick={() => handleGenerate('call')} label="刷新通話" accent={accent} loading={isLoading} />
-            </SubAppShell>
-        );
-    };
-
-    const renderShop = () => {
-        const accent = '#ff7a45';
-        const list = records.filter(r => r.type === 'order').sort((a, b) => b.timestamp - a.timestamp);
-        return (
-            <SubAppShell>
-                <TermHeader title="淘寶" sub="my orders" accent={accent} onBack={() => setActiveAppId('home')}
-                    right={<ShoppingBag size={20} weight="fill" style={{ color: accent }} />} />
-                {/* banner */}
-                <div className="px-4 pb-2 shrink-0">
-                    <div className="rounded-2xl p-3.5 flex items-center gap-3 border border-white/[0.06] overflow-hidden relative"
-                        style={{ background: `linear-gradient(120deg, ${accent}26, ${accent}08)` }}>
-                        <Storefront size={26} weight="fill" style={{ color: accent }} />
-                        <div className="min-w-0">
-                            <div className="text-[13px] font-semibold text-white">{charName} 的購物車</div>
-                            <div className="text-[10.5px] text-white/50">{list.length} 件商品 · 待付款 / 待收貨</div>
-                        </div>
-                    </div>
-                </div>
-                <div className="flex-1 overflow-y-auto px-4 pt-1 no-scrollbar pb-28 overscroll-contain space-y-3">
-                    {list.length === 0 && <EmptyState text="還沒有訂單" />}
-                    {list.map(r => (
-                        <div key={r.id} {...evidenceEntryProps(r, 'taobao')}
-                            className="group relative flex gap-3 rounded-2xl p-3 pr-8 bg-white/[0.035] border border-white/[0.06] animate-slide-up cursor-pointer active:scale-[0.99] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/60">
-                            <div className="w-16 h-16 rounded-xl shrink-0 flex items-center justify-center"
-                                style={{ background: `linear-gradient(135deg, ${accent}33, ${accent}0d)` }}>
-                                <Package size={26} weight="light" style={{ color: accent }} />
-                            </div>
-                            <div className="flex-1 min-w-0 flex flex-col">
-                                <div className="text-[13px] font-medium text-white/95 leading-snug line-clamp-2">{r.title}</div>
-                                <div className="text-[10.5px] text-white/40 mt-0.5 line-clamp-1">{r.detail}</div>
-                                <div className="mt-auto flex items-center justify-between pt-1.5">
-                                    <span className="text-[14px] font-bold" style={{ color: accent }}>{r.value || '¥ --'}</span>
-                                    <span className="text-[9px] px-2 py-0.5 rounded-full bg-white/[0.06] text-white/50 tracking-wider flex items-center gap-0.5">已下單 <CaretRight size={10} /></span>
-                                </div>
-                            </div>
-                            <DelBtn onDelete={() => handleDeleteRecord(r)} />
-                        </div>
-                    ))}
-                </div>
-                <RefreshFab onClick={() => handleGenerate('order')} label="刷新訂單" accent={accent} loading={isLoading} />
-            </SubAppShell>
-        );
-    };
-
-    const renderFood = () => {
-        const accent = '#fbbf24';
-        const list = records.filter(r => r.type === 'delivery').sort((a, b) => b.timestamp - a.timestamp);
-        return (
-            <SubAppShell>
-                <TermHeader title="外賣" sub="recent orders" accent={accent} onBack={() => setActiveAppId('home')}
-                    right={<Hamburger size={20} weight="fill" style={{ color: accent }} />} />
-                <div className="flex-1 overflow-y-auto px-4 pt-2 no-scrollbar pb-28 overscroll-contain space-y-3">
-                    {list.length === 0 && <EmptyState text="還沒有外賣記錄" />}
-                    {list.map(r => (
-                        <div key={r.id} {...evidenceEntryProps(r, 'waimai')}
-                            className="group relative rounded-2xl p-3.5 pr-8 bg-white/[0.035] border border-white/[0.06] animate-slide-up cursor-pointer active:scale-[0.99] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/60">
-                            <div className="flex items-center gap-3">
-                                <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
-                                    style={{ background: `linear-gradient(135deg, ${accent}33, ${accent}0d)` }}>
-                                    <Storefront size={20} weight="fill" style={{ color: accent }} />
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                    <div className="text-[13.5px] font-semibold text-white/95 truncate">{r.title}</div>
-                                    <div className="text-[10px] text-white/35 mt-0.5">{fmtClock(r.timestamp)} · 已送達</div>
-                                </div>
-                                {r.value && <span className="text-[14px] font-bold shrink-0" style={{ color: accent }}>{r.value}</span>}
-                            </div>
-                            <div className="text-[11.5px] text-white/50 mt-2.5 leading-relaxed pl-1 border-l-2" style={{ borderColor: `${accent}55` }}>
-                                <span className="pl-2">{r.detail}</span>
-                            </div>
-                            <DelBtn onDelete={() => handleDeleteRecord(r)} />
-                        </div>
-                    ))}
-                </div>
-                <RefreshFab onClick={() => handleGenerate('delivery')} label="刷新外賣" accent={accent} loading={isLoading} />
             </SubAppShell>
         );
     };
@@ -3820,10 +3719,6 @@ ${olderText}
                     onClick={() => { setActiveAppId('contacts'); trackEvent('打开查手机子应用', { subApp: 'contacts' }); }} />
                 <HomeCard icon={<ImagesSquare size={24} weight="light" />} label="Memo" sub={momentsSub} accent="#c084fc"
                     onClick={() => { setActiveAppId('social'); trackEvent('打开查手机子应用', { subApp: 'social' }); }} />
-                <HomeCard icon={<Hamburger size={24} weight="light" />} label="Food" sub={foodSub} accent="#fbbf24"
-                    onClick={() => { setActiveAppId('waimai'); trackEvent('打开查手机子应用', { subApp: 'waimai' }); }} />
-                <HomeCard icon={<ShoppingBag size={24} weight="light" />} label="Taobao" sub={taobaoSub} accent="#ff7a45"
-                    onClick={() => { setActiveAppId('taobao'); trackEvent('打开查手机子应用', { subApp: 'taobao' }); }} />
             </div>
 
             {/* 智能體：偷看「TA 的小手機」 —— 給個搶眼的橫條入口 */}
@@ -4175,8 +4070,6 @@ ${olderText}
                     {activeAppId === 'contact_detail' && renderContactDetail()}
                     {activeAppId === 'persona_line_chat' && renderPersonaLineChat()}
                     {activeAppId === 'call' && renderCallList()}
-                    {activeAppId === 'taobao' && renderShop()}
-                    {activeAppId === 'waimai' && renderFood()}
                     {activeAppId === 'social' && renderMoments()}
                     {activeAppId === 'aiagent' && renderAiAgent()}
                     {activeAppId === 'ai_session' && renderAiSession()}
