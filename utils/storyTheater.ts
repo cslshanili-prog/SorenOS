@@ -1,3 +1,5 @@
+import { storyMemoryTimestamp } from './storyTheaterTime';
+import type { DateClock } from './dateStoryTime';
 import { castMarkerFor, messageOnStage } from './storyCast';
 import { charOneLiner } from './charIdentity';
 import type {
@@ -236,6 +238,9 @@ export const normalizeStoryTheater = (entry: StoryTheaterEntry): StoryTheaterEnt
         offstageIds: Array.isArray(entry.offstageIds) ? entry.offstageIds.filter(id => typeof id === 'string' && (entry.characterIds || []).includes(id)) : undefined,
         castAuto: entry.castAuto === false ? false : undefined,
         returnKnowledge: entry.returnKnowledge === 'gist' ? 'gist' : undefined,
+        time: entry.time && typeof entry.time === 'object' && ['real', 'custom', 'off'].includes(entry.time.source) && entry.time.source !== 'off'
+            ? { source: entry.time.source, flow: entry.time.flow === 'frozen' ? 'frozen' : 'flowing', ...(entry.time.customStart ? { customStart: entry.time.customStart } : {}), ...(typeof entry.time.anchorAt === 'number' ? { anchorAt: entry.time.anchorAt } : {}) }
+            : undefined,
         npcIds: Array.isArray(entry.npcIds) ? entry.npcIds.filter(Boolean) : [],
         writesToCharacterMemory: entry.writesToCharacterMemory === true,
         characterMemoryDates: entry.characterMemoryDates || {},
@@ -1693,12 +1698,9 @@ export const describeEmptyStoryCompletion = (data: unknown): string => {
     return `沒有生成正文${finishReason ? `（finish_reason=${finishReason}）` : '：上游返回了空內容'}，請重試`;
 };
 
-export const memoryTimestampForCharacter = (entry: StoryTheaterEntry, charId: string, realTimestamp: number): number => {
-    const anchorText = entry.characterMemoryDates?.[charId];
-    const storyAnchor = anchorText ? new Date(anchorText).getTime() : NaN;
-    if (!Number.isFinite(storyAnchor)) return realTimestamp;
-    return storyAnchor + Math.max(0, realTimestamp - entry.createdAt);
-};
+/** 鏡像進私聊的時間：演員自己填了記憶時間＞劇情的時鐘（plans/story-time.md）＞現實 */
+export const memoryTimestampForCharacter = (entry: StoryTheaterEntry, charId: string, realTimestamp: number, clock: DateClock | null = null): number =>
+    storyMemoryTimestamp(entry, charId, realTimestamp, clock);
 
 export const makeStoryPresetFileName = (name: string): string => {
     const safeName = name.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 80) || '劇情預設';

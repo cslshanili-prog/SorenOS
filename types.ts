@@ -2638,6 +2638,8 @@ export interface StoryTheaterEntry {
     castAuto?: boolean;
     /** 離開又回來的人知道多少：told＝只知道別人告訴他的（預設）、gist＝大概知道 */
     returnKnowledge?: 'told' | 'gist';
+    /** 故事裡的時間（plans/story-time.md，跟陪伴同一套）；沒有＝關閉。讀一律走 utils/storyTheaterTime.ts */
+    time?: DateStoryTime;
     /**
      * 舊資料：客串的 NPC（NPCProfile.id）。NPC 搬成配角時會併進 characterIds（utils/npcMigration.ts 的
      * migrateTheater），之後就只剩還沒搬的；劇情不再讀它，配角直接當演員選。
