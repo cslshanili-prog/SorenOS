@@ -31,7 +31,7 @@ import { completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, loadActive
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
 import { dateGreetingsOf } from '../utils/greetings';
-import type { DateStory, UserProfile } from '../types';
+import type { DateStory, DateStoryTime, UserProfile } from '../types';
 import { cleanDisplayText } from '../utils/meetingPreset/display';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../utils/meetingPreset/regex';
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
@@ -219,7 +219,16 @@ const DateApp: React.FC = () => {
     // 從劇情帶過來（plans/story-to-companion.md）：這一次的開場接著劇情那一刻。startPeek 是非同步的、會被好幾處叫，用 ref 讀最新的
     const [peekBridge, setPeekBridgeState] = useState<DateBridgeMeta | null>(null);
     const peekBridgeRef = useRef<DateBridgeMeta | null>(null);
-    const setPeekBridge = (bridge: DateBridgeMeta | null) => { peekBridgeRef.current = bridge; setPeekBridgeState(bridge); };
+    // 劇情的時間跟著帶過來（plans/story-time.md）：感知和新開的那場從同一刻接著走
+    const peekBridgeTimeRef = useRef<DateStoryTime | undefined>(undefined);
+    const setPeekBridge = (bridge: DateBridgeMeta | null, time?: DateStoryTime) => { peekBridgeRef.current = bridge; peekBridgeTimeRef.current = bridge ? time : undefined; setPeekBridgeState(bridge); };
+    /** 感知用的時鐘：從劇情帶過來的照劇情的時間，其他照「下一場故事」的設定 */
+    const peekClockFor = (c: CharacterProfile) => {
+        const time = peekBridgeTimeRef.current;
+        if (!time) return makeDateClock(c, null);
+        const now = Date.now();
+        return makeDateClock(c, { id: 'bridge-peek', charId: c.id, status: 'ongoing', createdAt: now, updatedAt: now, time: { ...time, anchorAt: now } } as DateStory);
+    };
     // 劇情那頭按了「帶去陪伴」：先切身份卡，等角色換成那條線再開始感知
     const [bridgeRequest, setBridgeRequest] = useState<StoryBridgeRequest | null>(null);
     // 用開場白庫開場時，這次挑到的是哪一條（重新感知就換一條）
@@ -504,9 +513,9 @@ const DateApp: React.FC = () => {
 
     // --- Resume / Start Logic ---
     // 赴約進來（帶 meetup）時這一次固定「我走過去」：角色在約好的地方、你赴約。只用這一次，不改你記住的偏好。
-    const handleCharClick = async (c: CharacterProfile, meetup: DateMeetup | null = null, bridge: DateBridgeMeta | null = null) => {
+    const handleCharClick = async (c: CharacterProfile, meetup: DateMeetup | null = null, bridge: DateBridgeMeta | null = null, bridgeTime?: DateStoryTime) => {
         setPeekMeetup(meetup);
-        setPeekBridge(bridge);
+        setPeekBridge(bridge, bridgeTime);
         const ongoing = await loadActiveDateStory(c).catch(() => null);
         if (c.savedDateState || ongoing) {
             setPendingStory(ongoing);
@@ -526,7 +535,7 @@ const DateApp: React.FC = () => {
         if (!view) { setBridgeRequest(null); return; }
         setBridgeRequest(null);
         setActiveCharacterId(view.id);
-        void handleCharClick(view, null, bridgeRequest.bridge);
+        void handleCharClick(view, null, bridgeRequest.bridge, bridgeRequest.time);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [bridgeRequest, characters, userProfileBase, personaLinesEnabled]);
 
@@ -763,7 +772,8 @@ const DateApp: React.FC = () => {
                 // 手上那份要是跟角色記的對不上（例如剛完結、非同步讀到舊的），一律當沒有
                 let story = activeStoryRef.current && activeStoryRef.current.id === char.activeDateStoryId ? activeStoryRef.current : null;
                 if (!story) {
-                    const started = await startDateStory(char);
+                    // 從劇情帶過來的：這場的時間照劇情那一刻接著走
+                    const started = await startDateStory(char, peekBridge && peekBridgeTimeRef.current ? { time: { ...peekBridgeTimeRef.current, anchorAt: Date.now() } } : {});
                     updateCharacter(char.id, started.charPatch);
                     story = started.story;
                     setActiveStory(story);
@@ -841,7 +851,7 @@ const DateApp: React.FC = () => {
             if (preset) {
                 const opening = await generatePresetOpening({
                     preset, char: c, userProfile: resolveUserProfileForChar(userProfileBase, c), msgs: preparedMsgs,
-                    openingMode: selectedOpening, meetup: meetup || undefined, clock: makeDateClock(c, null),
+                    openingMode: selectedOpening, meetup: meetup || undefined, clock: peekClockFor(c),
                     temperature: apiConfig.temperature ?? 0.85,
                     signal: abort.signal,
                     bridge,
@@ -861,7 +871,7 @@ const DateApp: React.FC = () => {
                 openingMode: selectedOpening,
                 meetup: meetup || undefined,
                 // 新故事的開場：時間照「下一場故事」的設定
-                clock: makeDateClock(c, null),
+                clock: peekClockFor(c),
                 bridge,
             });
             const content = await callLLM(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal);

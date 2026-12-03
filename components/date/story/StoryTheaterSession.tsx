@@ -3,6 +3,7 @@ import { sceneBondNote } from '../../../utils/bond/scene';
 import { personaNameForKey } from '../../../utils/userPersona';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStoryActorContext, replaceStoryTheaterReply, STORY_REROLL_INSTRUCTION } from '../../../utils/storyTheaterReply';
+import { bridgeStoryTime, storyTheaterClock, storyTimeNote, storyTimeOwner, storyTimeZoneOf } from '../../../utils/storyTheaterTime';
 import StoryBridgePage, { type StoryBridgeRequest } from './StoryBridgePage';
 import { buildStoryKnownPeopleNote } from '../../../utils/storyActorView';
 import { applyCastTags, buildCastNote, buildHearsayPrompt, castAutoOf, castChangeLabel, castChangeNote, castChangeOf, extractCastTags, HEARSAY_PREFIX, lastRosterAfter, messageOnStage, offstageFor, onStageIds, returnKnowledgeOf, trailingMissed, undoCastChange, type CastActor, type CastChangeRecord } from '../../../utils/storyCast';
@@ -316,6 +317,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     }, [actors]);
     const liveStageActors = useMemo(() => stageActorsFor(onStageIds(entry)), [entry, stageActorsFor]);
     const liveOnStage = useMemo(() => liveStageActors.map(a => a.id), [liveStageActors]);
+    // 故事裡的時間（plans/story-time.md）：時區、曆法照第一位演員
+    const timeZoneInfo = useMemo(() => storyTimeZoneOf(storyTimeOwner(entry, characters)), [characters, entry]);
     // 在場的你（好幾個、或旁觀）：一律從 utils/storyPresence.ts 拿，別直接讀 entry.mask
     const present = useMemo(() => resolveStoryPresence(entry, userProfileBase, characters, masks), [characters, entry, masks, userProfileBase]);
     const lurking = present.length === 0;
@@ -570,14 +573,14 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                     role,
                     type: 'text',
                     content,
-                    timestamp: memoryTimestampForCharacter(entry, actor.id, now),
+                    timestamp: memoryTimestampForCharacter(entry, actor.id, now, storyTheaterClock(entryRef.current, timeZoneInfo, now)),
                     metadata: { source: 'story_theater_memory', theaterId: entry.id, theaterTitle: entry.title, theaterCentralId: centralId, ...storyMirrorMetadata(target) },
                 });
             }
         }
         await DB.updateMessageMetadata(centralId, previous => ({ ...previous, theaterMirrorIds }));
         return centralId;
-    }, [entry, memoryActors, present, presentCharacterIds, threadId, userProfileBase]);
+    }, [entry, memoryActors, present, presentCharacterIds, threadId, timeZoneInfo, userProfileBase]);
 
     /**
      * 每個演員的檔案塊。演員照自己認識的卡看在場的你（plans/story-multi-persona.md 第 2 批，口徑跟群聊同一套）：
@@ -789,7 +792,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                         role: 'assistant',
                         type: 'text',
                         content: `${HEARSAY_PREFIX}${text}`,
-                        timestamp: memoryTimestampForCharacter(base, actor.id, now),
+                        timestamp: memoryTimestampForCharacter(base, actor.id, now, storyTheaterClock(base, timeZoneInfo, now)),
                         metadata: { source: 'story_theater_memory', theaterId: base.id, theaterTitle: base.title, theaterHearsay: true, ...storyMirrorMetadata(target) },
                     }));
                 }
@@ -799,7 +802,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         }
         setMemoryStatus('');
         return written;
-    }, [actors, callCompletion, present, userProfileBase]);
+    }, [actors, callCompletion, present, timeZoneInfo, userProfileBase]);
 
     /** 你手動點演員：下一段起生效；最後一位不能離開 */
     const toggleOnStage = useCallback(async (id: string) => {
@@ -903,6 +906,8 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 isReroll ? '' : castChangeNote(rosterBefore, turnOnStage, castNames),
                 buildCastNote({ cast: castActors, onStage: turnOnStage, history, knowledge: returnKnowledgeOf(promptEntry), teachTags: castAutoOf(promptEntry) }),
             ].filter(Boolean).join('\n\n');
+            // 故事裡的時間（plans/story-time.md）：關著時是空的，提示詞一字不差
+            const timeNote = storyTimeNote(storyTheaterClock(promptEntry, timeZoneInfo), timeZoneInfo);
             // 你手動叫回來的人：照「回來後大概知道」記一筆（錯過的是這一輪之前那一串）
             const manualEntrants = !isReroll && rosterBefore ? turnOnStage.filter(id => !rosterBefore.includes(id)).map(id => ({ id, missed: trailingMissed(history, id) })) : [];
             const visibleHistory = history.filter(message => !mirrorArchived(message, promptEntry));
@@ -953,6 +958,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 { role: 'system' as const, content: identityGuard },
                 ...(presenceNote ? [{ role: 'system' as const, content: presenceNote }] : []),
                 ...(castNote ? [{ role: 'system' as const, content: castNote }] : []),
+                ...(timeNote ? [{ role: 'system' as const, content: timeNote }] : []),
                 ...(isReroll ? [{ role: 'system' as const, content: STORY_REROLL_INSTRUCTION }] : []),
             ];
             const payload = appendStoryUserTurn(payloadBeforeTurn, modelInput, compiled.assistantPrefill, promptEntry.forceUserLastMessage === true);
@@ -1046,7 +1052,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castActors, castNames, effectivePreset, entry, independentRecall, input, loadMessages, persistOnStage, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, selectedBooks, stageActorsFor, threadId, writeHearsay]);
+    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castActors, castNames, timeZoneInfo, effectivePreset, entry, independentRecall, input, loadMessages, persistOnStage, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, selectedBooks, stageActorsFor, threadId, writeHearsay]);
 
     // 「這段是誰」現在亮著的：點過的照點的（濾掉已經不在場的），沒點過照上一段
     const activeWriterKeys = useMemo(() => resolveWriters(present, writerKeys ?? defaultWriterKeys(present, messages)).map(item => item.key), [messages, present, writerKeys]);
@@ -1123,7 +1129,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             messages={messages}
             callCompletion={payload => callCompletion(payload, { temperature: 0.4, max_tokens: 800 }, undefined, [])}
             onCancel={() => setShowBridge(false)}
-            onBring={request => { setShowBridge(false); trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); onBringToCompanion(request); }}
+            onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); onBringToCompanion(request); }}
         />}
 
         <main className='story-page-scroll flex-1 overflow-y-auto px-5 py-7'>

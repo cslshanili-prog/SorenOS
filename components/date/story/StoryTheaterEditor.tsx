@@ -3,6 +3,9 @@ import ExpandableTextarea from '../../common/ExpandableTextarea';
 import { ArrowLeft, DownloadSimple, UploadSimple, UserCircle } from '@phosphor-icons/react';
 import TokenImg from '../../os/TokenImg';
 import type { CharacterProfile, StoryTheaterEntry, StoryTheaterMask, StoryTheaterPreset, UserProfile } from '../../../types';
+import { storyTheaterClock, storyTimeOwner, storyTimeZoneOf, defaultStoryTheaterTime } from '../../../utils/storyTheaterTime';
+import { formatStoryClock } from '../../../utils/dateStoryTime';
+import TimeModeFields from '../../common/TimeModeFields';
 import { dedupeTheaterWorldbooks, downloadStoryPreset, estimateStoryTokens, getPresetPromptStats, resolveStoryPresetDocument } from '../../../utils/storyTheater';
 import { isPersonaSelection, joinPresentNames, presenceCharacterIds, resolveStoryPresence, storyPresenceSelections } from '../../../utils/storyPresence';
 
@@ -31,6 +34,10 @@ const Toggle: React.FC<{ value: boolean; onChange: (value: boolean) => void; lab
 
 const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, masks, maskLocked, presets, onCancel, onSave, onImportPreset, onEditPreset, onOpenMaskBox }) => {
     const [draft, setDraft] = useState<StoryTheaterEntry>({ ...initial });
+    // 故事裡的時間（plans/story-time.md）：時區、曆法照第一位演員
+    const timeOwner = storyTimeOwner(draft, characters);
+    const timeZone = storyTimeZoneOf(timeOwner);
+    const timePreview = storyTheaterClock(draft, timeZone);
     const [saving, setSaving] = useState(false);
     const fileInput = useRef<HTMLInputElement>(null);
     const actors = useMemo(() => characters.filter(char => draft.characterIds.includes(char.id)), [characters, draft.characterIds]);
@@ -56,7 +63,6 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
             ...current,
             characterIds,
             selectedWorldbookIds: adding ? Array.from(new Set([...current.selectedWorldbookIds, ...(char.mountedWorldbooks || []).map(book => book.id)])) : current.selectedWorldbookIds.filter(id => validBooks.has(id)),
-            characterMemoryDates: { ...current.characterMemoryDates, ...(adding && !current.characterMemoryDates[char.id] ? { [char.id]: localDateTime() } : {}) },
             characterContextLimits: { ...current.characterContextLimits, ...(adding && !current.characterContextLimits[char.id] ? { [char.id]: 100 } : {}) },
             updatedAt: Date.now(),
         };
@@ -131,14 +137,23 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
                     const kept = storyPresenceSelections(current).filter(isPersonaSelection);
                     const presence = current.presence && (kept.length > 0 || current.presence.length === 0) ? kept : undefined;
                     const back = presenceCharacterIds(current).filter(id => characters.some(char => char.id === id));
-                    return { ...current, mask: presence?.[0] || { type: 'user' }, presence, characterIds: [...new Set([...current.characterIds, ...back])], writesToCharacterMemory: true, carryCharacterMemory: true, updatedAt: Date.now() };
+                    return { ...current, mask: presence?.[0] || { type: 'user' }, presence, characterIds: [...new Set([...current.characterIds, ...back])], writesToCharacterMemory: true, carryCharacterMemory: true, time: current.time ?? defaultStoryTheaterTime(true), updatedAt: Date.now() };
                 })} className={`py-3 rounded-lg text-[11px] font-bold disabled:opacity-35 ${draft.writesToCharacterMemory ? 'bg-white shadow-sm text-violet-700' : 'text-slate-500'}`}>真實時間陪伴</button><button disabled={maskLocked} onClick={() => setDraft(current => ({ ...current, writesToCharacterMemory: false, carryCharacterMemory: false, updatedAt: Date.now() }))} className={`py-3 rounded-lg text-[11px] font-bold disabled:opacity-35 ${!draft.writesToCharacterMemory ? 'bg-white shadow-sm text-violet-700' : 'text-slate-500'}`}>虛構劇場</button></div>
                 {maskLocked && <p className='mt-2 text-[10px] text-slate-400'>故事開始後，真實/虛構模式也會固定；虛構劇場的記憶輸入仍可單獨調整。</p>}
                 {draft.writesToCharacterMemory ? <div className='mt-5 p-4 rounded-2xl bg-amber-50 border border-amber-200'>
                     <div className='text-xs font-bold text-amber-800'>記憶輸入與輸出都會開啟</div>
                     <p className='mt-1 text-[10px] leading-5 text-amber-700'>會讀取角色既有記憶；你寫的內容與故事正文也會分別進入每位角色的正常記憶，沿用陪伴模式的水位線和總結時機。</p>
                     <p className='mt-2 pt-2 border-t border-amber-200 text-[10px] leading-5 font-semibold text-amber-800'>內置真實性保護：角色不能捏造和你的共同記憶，也不能給已有記憶添油加醋。</p>
-                    <div className='mt-3 space-y-3'>{memoryParticipants.map(char => <label key={char.id} className='flex items-center gap-3'><span className='w-20 text-xs font-semibold truncate'>{char.name}</span><input type='datetime-local' value={draft.characterMemoryDates[char.id] || localDateTime()} onChange={event => update('characterMemoryDates', { ...draft.characterMemoryDates, [char.id]: event.target.value })} className='min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs' /></label>)}</div>
+                    <div className='mt-3 pt-3 border-t border-amber-200'>
+                        <div className='text-[11px] font-bold text-amber-800'>記憶裡記在什麼時候（選填）</div>
+                        <p className='mt-1 text-[10px] leading-5 text-amber-700'>不填就照下面「故事裡的時間」寫進每位角色的私聊；有填的那位照他自己的。</p>
+                        <div className='mt-2 space-y-2' data-testid='story-memory-dates'>{memoryParticipants.map(char => {
+                            const value = draft.characterMemoryDates[char.id] || '';
+                            return <label key={char.id} className='flex items-center gap-3'><span className='w-20 text-xs font-semibold truncate'>{char.name}</span><input type='datetime-local' value={value} onChange={event => update('characterMemoryDates', { ...draft.characterMemoryDates, [char.id]: event.target.value })} className='min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs' />{value
+                                ? <button type='button' onClick={() => { const next = { ...draft.characterMemoryDates }; delete next[char.id]; update('characterMemoryDates', next); }} className='shrink-0 text-[10px] font-bold text-amber-700'>跟著故事時間</button>
+                                : <span className='shrink-0 text-[10px] text-amber-600'>跟著故事時間</span>}</label>;
+                        })}</div>
+                    </div>
                 </div> : <div className='mt-5 space-y-5'>
                     <div className='py-3 border-y border-slate-200 flex items-center justify-between'><div><div className='text-sm font-semibold'>記憶輸出</div><p className='mt-1 text-[10px] text-slate-500'>虛構內容絕不會寫進任何角色記憶。</p></div><span className='px-2 py-1 rounded-full bg-slate-200 text-[9px] font-bold text-slate-500'>永久關閉</span></div>
                     <div className='flex items-start justify-between gap-5'><div><div className='text-sm font-semibold'>記憶輸入</div><p className='mt-1 text-[10px] text-slate-500'>默認關閉；打開后角色會帶著既有記憶進入虛構故事。關閉時只讀取名字、核心指令和世界觀。</p></div><Toggle value={draft.carryCharacterMemory} onChange={value => update('carryCharacterMemory', value)} /></div>
@@ -150,6 +165,14 @@ const StoryTheaterEditor: React.FC<Props> = ({ initial, characters, userBase, ma
                     </div>
                     <p className='text-[10px] leading-5 text-slate-500'>先完成並顯示本輪回復，再歸檔最舊部分；默認保留最近 5 層。以後可以換策略，舊事件盒與舊向量都不會丟。</p>
                 </div>}
+            </section>
+            <section className='pt-6 border-t border-slate-200' data-testid='story-time-settings'>
+                <div className='text-[9px] tracking-[.22em] uppercase font-bold text-violet-500'>Time</div><h2 className='mt-1 text-lg font-semibold'>故事裡的時間</h2>
+                <p className='mt-1 text-[10px] leading-5 text-slate-500'>跟陪伴同一套。自定義的時間照{timeOwner ? `「${timeOwner.name}」` : '第一位演員'}那邊（TA 的時區、所在世界的曆法）；關閉就不跟角色說現在幾點。</p>
+                <div className='mt-4 p-4 rounded-2xl bg-white border border-slate-200'>
+                    <TimeModeFields value={draft.time ?? { source: 'off', flow: 'flowing' }} onChange={next => update('time', next.source === 'off' ? undefined : { ...next, anchorAt: Date.now() })} tz={timeZone.tz} timeline={timeZone.timeline} allowOff />
+                    {timePreview && <p className='mt-3 text-[10px] text-slate-500' data-testid='story-time-preview'>故事裡現在是 <strong className='text-slate-700'>{formatStoryClock(timePreview, timeZone.tz, timeZone.timeline)}</strong>{timePreview.frozen ? '，停在這一刻' : '，跟著現實往前走'}。</p>}
+                </div>
             </section>
             <section className='pt-6 border-t border-slate-200'>
                 <div className='text-[9px] tracking-[.22em] uppercase font-bold text-violet-500'>04 / Lore</div><h2 className='mt-1 text-lg font-semibold'>世界書沙盒</h2><p className='text-[10px] text-slate-500'>從角色掛載項同步並去重；勾選只屬於本劇情。</p>

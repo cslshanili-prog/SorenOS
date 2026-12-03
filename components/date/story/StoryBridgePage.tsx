@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowSquareOut, Minus, Plus, Sparkle, SpinnerGap } from '@phosphor-icons/react';
-import type { CharacterProfile, Message, StoryTheaterEntry, UserProfile } from '../../../types';
+import type { CharacterProfile, DateStoryTime, Message, StoryTheaterEntry, UserProfile } from '../../../types';
 import TokenImg from '../../os/TokenImg';
 import ExpandableTextarea from '../../common/ExpandableTextarea';
 import {
@@ -15,6 +15,8 @@ export interface StoryBridgeRequest {
     charId: string;
     personaKey: string;
     bridge: DateBridgeMeta;
+    /** 劇情的時間帶過去（plans/story-time.md）：陪伴那場從同一刻接著走；劇情時間關著就沒有 */
+    time?: DateStoryTime;
 }
 
 interface Props {
