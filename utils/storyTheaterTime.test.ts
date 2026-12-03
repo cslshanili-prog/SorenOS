@@ -59,3 +59,18 @@ describe('帶去陪伴的時間', () => {
         expect(bridgeStoryTime(frozenReal, zone)).toEqual({ source: 'custom', flow: 'frozen', customStart: '2026-12-03T12:00' });
     });
 });
+
+import { describeStoryTimeZone } from './storyTheaterTime';
+
+describe('設定頁標時區', () => {
+    const at = Date.UTC(2026, 11, 3, 16, 51); // 洛杉磯 12/3 08:51、台北 12/4 00:51
+    it('角色自己設了洛杉磯：寫出地名、來源、那邊現在幾點', () => {
+        const r = describeStoryTimeZone({ id: 'j', name: 'Julian', customTimezoneEnabled: true, customTimezone: 'America/Los_Angeles' } as any, at);
+        expect(r.line).toBe('照「Julian」那邊：洛杉磯 / 舊金山 (UTC-8/-7)（TA 自己設的時區），那邊現在是 2026-12-03 08:51 週四。');
+        expect(r.hint).toBeUndefined();
+    });
+    it('沒設時區、還沒選演員：提醒', () => {
+        expect(describeStoryTimeZone({ id: 'j', name: 'Julian' } as any, at).hint).toContain('所在城市只管天氣');
+        expect(describeStoryTimeZone(undefined, at).hint).toContain('先選好演員');
+    });
+});

@@ -9,8 +9,8 @@
 
 import type { CharacterProfile, DateStoryTime, StoryTheaterEntry, WorldTimeline } from '../types';
 import { clockFromTime, describeClockNote, formatStoryClock, type DateClock } from './dateStoryTime';
-import { resolveCharTimeZone } from './timezone';
-import { calendarWallNow, resolveCharCalendar } from './worldCalendar';
+import { charTimeZoneSource, resolveCharTimeZone, tzLabel } from './timezone';
+import { calendarWallNow, formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 
 export const STORY_TIME_REAL: DateStoryTime = { source: 'real', flow: 'flowing' };
 
@@ -69,4 +69,25 @@ export function bridgeStoryTime(clock: DateClock | null, zone: StoryTimeZoneInfo
     if (!clock) return undefined;
     if (!clock.custom && !clock.frozen) return { ...STORY_TIME_REAL };
     return { source: 'custom', flow: clock.frozen ? 'frozen' : 'flowing', customStart: calendarWallNow(zone.tz, zone.timeline, clock.now) };
+}
+
+/**
+ * 設定頁那行：現在照誰、哪個時區、那邊此刻幾點（2026-12-04 Liora：看不出自定義的時間是誰那邊的）。
+ * `hint` 是要提醒的事（還沒選演員、角色沒設時區）。
+ */
+export function describeStoryTimeZone(owner: CharacterProfile | undefined, realNow = Date.now()): { line: string; hint?: string } {
+    if (!owner) return {
+        line: '還沒選演員：先照這台手機的時區。',
+        hint: '先選好演員再設時間，自定義的時間才會是 TA 那邊的；已經填好的時間不會跟著換。',
+    };
+    const source = charTimeZoneSource(owner);
+    const zone = storyTimeZoneOf(owner);
+    const nowThere = formatCalendarClock(realNow, zone.tz, zone.timeline);
+    if (source === 'fictional') return { line: `照「${owner.name}」所在世界的曆法（架空，不看時區）：那邊現在是 ${nowThere}。` };
+    const where = zone.tz ? tzLabel(zone.tz) : '這台手機的時區';
+    const from = source === 'own' ? 'TA 自己設的時區' : source === 'world' ? '跟著 TA 所在的世界' : 'TA 沒設時區';
+    return {
+        line: `照「${owner.name}」那邊：${where}（${from}），那邊現在是 ${nowThere}。`,
+        ...(source === 'device' ? { hint: `要照 ${owner.name} 那邊的時間，到角色頁開「自訂時區」或設 TA 所在世界的時區（所在城市只管天氣，不改時區）。` } : {}),
+    };
 }
