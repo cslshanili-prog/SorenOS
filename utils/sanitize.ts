@@ -15,6 +15,7 @@
  *  - notification 專用 / Step 9-相關規則: utils/applyAssistantPostProcessing.ts:normalizeAiContent
  */
 
+import { stripLeakedReactionNotes } from './chatReactions';
 import { segmentTextWithProtectedBlocks } from '@rei-standard/amsg-instant';
 import { splitActionChunks } from './chatAction';
 
@@ -31,7 +32,7 @@ const stripLiteralBackslashN = (t: string): string => t.replace(/\\n/g, '\n');
  * 元數據，不該作為角色正文展示。只對白名單中的三組來源詞做容錯，避免吞掉普通
  * 方括號內容。
  */
-export const stripLeakedSourceTags = (t: string): string => t.replace(
+export const stripLeakedSourceTags = (t: string): string => stripLeakedReactionNotes(t).replace(
   /\s*\[\s*(?:聊\s*(?:天|chat)|chat|通\s*(?:[话話]|call)|call|[约約]\s*(?:[会會]|date)|date)\s*\]\s*/giu,
   '\n',
 );

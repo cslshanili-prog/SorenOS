@@ -4,7 +4,9 @@ import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { pickOptions } from '../image/ImageStylePicker';
-import { ArrowsClockwise, DownloadSimple, PencilSimple, X } from '@phosphor-icons/react';
+import { ArrowBendUpLeft, ArrowsClockwise, BookmarkSimple, CheckSquare, Copy, DownloadSimple, PencilSimple, SpeakerHigh, Star, Trash, X } from '@phosphor-icons/react';
+import MessageContextMenu, { type MessageMenuAction, type ReactionPickSource } from './MessageContextMenu';
+import { reactionsOf } from '../../utils/chatReactions';
 import ImagePromptEditor from './ImagePromptEditor';
 import { describeImageGenRecord } from '../../utils/imageGeneration';
 import Modal from '../os/Modal';
@@ -100,6 +102,8 @@ interface ChatModalsProps {
     onEnterSelectionMode: () => void;
     /** 收存到羈絆（plans/bond-batch2.md 3.1）；沒傳就不顯示 */
     onCollectToBond?: () => void;
+    /** 長按選單上按表情（plans/chat-reactions.md）；不給就不出表情列 */
+    onReactMessage?: (emoji: string, source: ReactionPickSource) => void;
     onReplyMessage: () => void;
     onEditMessageStart: () => void;
     onConfirmEditMessage: () => void;
@@ -206,7 +210,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     onOpenChatImport,
     onOpenChatExport,
     onArchive, onCreatePrompt, onEditPrompt, onSavePrompt, onDeletePrompt,
-    onSetHistoryStart, onRestoreAdaptiveContext, onJumpToMessageInChat, onEnterSelectionMode, onCollectToBond, onReplyMessage, onEditMessageStart, onConfirmEditMessage, onDeleteMessage, onCopyMessage, onToggleMessageFavorite, messageFavorited, onDownloadImage, onRegenerateImage, imageGenConfig, regeneratingImageId, onDeleteEmoji, onDeleteCategory, onRenameCategory, onDownloadCategory,
+    onSetHistoryStart, onRestoreAdaptiveContext, onJumpToMessageInChat, onEnterSelectionMode, onCollectToBond, onReactMessage, onReplyMessage, onEditMessageStart, onConfirmEditMessage, onDeleteMessage, onCopyMessage, onToggleMessageFavorite, messageFavorited, onDownloadImage, onRegenerateImage, imageGenConfig, regeneratingImageId, onDeleteEmoji, onDeleteCategory, onRenameCategory, onDownloadCategory,
     allCharacters = [], onSaveCategoryVisibility,
     xhsEnabled, onToggleXhs,
     htmlModeEnabled, onToggleHtmlMode, htmlModeCustomPrompt, setHtmlModeCustomPrompt,
@@ -883,60 +887,49 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                 </div>
             </Modal>
 
-            <Modal isOpen={modalType === 'message-options'} title="消息操作" onClose={() => setModalType('none')}>
-                <div className="space-y-3">
-                    <button onClick={onEnterSelectionMode} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2">
-                        多選 / 批量刪除
-                    </button>
-                    <button onClick={onReplyMessage} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2">
-                        引用 / 回覆
-                    </button>
-                    {onCollectToBond && (
-                        <button onClick={onCollectToBond} className="w-full py-3 bg-[#f6f1e9] text-[#8c4a52] font-medium rounded-2xl active:bg-[#efe7dc] transition-colors flex items-center justify-center gap-2">
-                            收存到羈絆
-                        </button>
-                    )}
-                    {selectedMessage?.type === 'text' && (
-                        <button onClick={onEditMessageStart} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2">
-                            編輯內容
-                        </button>
-                    )}
-                    {selectedMessage?.type === 'text' && (
-                        <button onClick={onCopyMessage} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2">
-                            複製文字
-                        </button>
-                    )}
-                    {selectedMessage && onToggleMessageFavorite && (
-                        <button onClick={() => { onToggleMessageFavorite(); setModalType('none'); }} className={`w-full py-3 font-medium rounded-2xl transition-colors flex items-center justify-center gap-2 ${messageFavorited ? 'bg-violet-100 text-violet-700 active:bg-violet-200' : 'bg-violet-50 text-violet-600 active:bg-violet-100'}`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill={messageFavorited ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.5} className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m11.48 3.499-2.13 4.316-4.763.692c-.963.14-1.348 1.323-.651 2.002l3.447 3.36-.814 4.744c-.165.96.842 1.691 1.703 1.238L12.532 17.6l4.26 2.24c.862.453 1.869-.278 1.704-1.238l-.814-4.744 3.447-3.36c.697-.679.312-1.862-.651-2.002l-4.763-.692-2.13-4.316c-.43-.873-1.675-.873-2.105.011Z" /></svg>
-                            {messageFavorited
-                                ? (selectedMessage.type === 'image' ? '取消收藏圖片' : '取消收藏聊天消息')
-                                : (selectedMessage.type === 'image' ? '收藏圖片' : '收藏聊天消息')}
-                        </button>
-                    )}
-                    {voiceAvailable && selectedMessage?.role === 'assistant' && selectedMessage?.type === 'text' && onGenerateVoice && (
-                        <button onClick={() => { onGenerateVoice(); setModalType('none'); }} className="w-full py-3 bg-emerald-50 text-emerald-600 font-medium rounded-2xl active:bg-emerald-100 transition-colors flex items-center justify-center gap-2">
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z" /></svg>
-                            轉換語音
-                        </button>
-                    )}
-                    {voiceDownloadable && onDownloadVoice && (
-                        <button onClick={() => { onDownloadVoice(); setModalType('none'); }} className="w-full py-3 bg-sky-50 text-sky-600 font-medium rounded-2xl active:bg-sky-100 transition-colors flex items-center justify-center gap-2">
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
-                            下載語音
-                        </button>
-                    )}
-                    {voiceCollectable && selectedMessage?.role === 'assistant' && onToggleVoiceFavorite && (
-                        <button onClick={() => { onToggleVoiceFavorite(); setModalType('none'); }} className={`w-full py-3 font-medium rounded-2xl transition-colors flex items-center justify-center gap-2 ${voiceFavorited ? 'bg-amber-100 text-amber-700 active:bg-amber-200' : 'bg-amber-50 text-amber-600 active:bg-amber-100'}`}>
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill={voiceFavorited ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.5} className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m11.48 3.499-2.13 4.316-4.763.692c-.963.14-1.348 1.323-.651 2.002l3.447 3.36-.814 4.744c-.165.96.842 1.691 1.703 1.238L12.532 17.6l4.26 2.24c.862.453 1.869-.278 1.704-1.238l-.814-4.744 3.447-3.36c.697-.679.312-1.862-.651-2.002l-4.763-.692-2.13-4.316c-.43-.873-1.675-.873-2.105.011Z" /></svg>
-                            {voiceFavorited ? '取消收藏語音' : '收藏語音'}
-                        </button>
-                    )}
-                    <button onClick={onDeleteMessage} className="w-full py-3 bg-red-50 text-red-500 font-medium rounded-2xl active:bg-red-100 transition-colors flex items-center justify-center gap-2">
-                        刪除消息
-                    </button>
-                </div>
-            </Modal>
+            {modalType === 'message-options' && selectedMessage && (() => {
+                const m = selectedMessage;
+                const isImage = m.type === 'image';
+                const actions: MessageMenuAction[] = [];
+                actions.push({ key: 'reply', label: '引用回覆', icon: <ArrowBendUpLeft size={18} />, onClick: onReplyMessage });
+                if (m.type === 'text') actions.push({ key: 'copy', label: '複製文字', icon: <Copy size={18} />, onClick: onCopyMessage });
+                if (m.type === 'text') actions.push({ key: 'edit', label: '編輯內容', icon: <PencilSimple size={18} />, onClick: onEditMessageStart });
+                if (onCollectToBond) actions.push({ key: 'bond', label: '收存到羈絆', icon: <BookmarkSimple size={18} />, onClick: onCollectToBond, tone: 'bond' });
+                if (onToggleMessageFavorite) actions.push({
+                    key: 'fav',
+                    label: messageFavorited
+                        ? (isImage ? '取消收藏圖片' : '取消收藏聊天消息')
+                        : (isImage ? '收藏圖片' : '收藏聊天消息'),
+                    icon: <Star size={18} weight={messageFavorited ? 'fill' : 'regular'} />,
+                    onClick: () => { onToggleMessageFavorite(); setModalType('none'); },
+                    tone: 'violet',
+                });
+                if (voiceAvailable && m.role === 'assistant' && m.type === 'text' && onGenerateVoice) actions.push({
+                    key: 'voice', label: '轉換語音', icon: <SpeakerHigh size={18} />, onClick: () => { onGenerateVoice(); setModalType('none'); }, tone: 'emerald',
+                });
+                if (voiceDownloadable && onDownloadVoice) actions.push({
+                    key: 'voice-dl', label: '下載語音', icon: <DownloadSimple size={18} />, onClick: () => { onDownloadVoice(); setModalType('none'); }, tone: 'sky',
+                });
+                if (voiceCollectable && m.role === 'assistant' && onToggleVoiceFavorite) actions.push({
+                    key: 'voice-fav', label: voiceFavorited ? '取消收藏語音' : '收藏語音', icon: <Star size={18} weight={voiceFavorited ? 'fill' : 'regular'} />,
+                    onClick: () => { onToggleVoiceFavorite(); setModalType('none'); }, tone: 'amber',
+                });
+                actions.push({ key: 'select', label: '多選', icon: <CheckSquare size={18} />, onClick: onEnterSelectionMode });
+                actions.push({ key: 'delete', label: '刪除', icon: <Trash size={18} />, onClick: onDeleteMessage, tone: 'danger' });
+                const reactable = !!onReactMessage && m.role === 'assistant';
+                return (
+                    <MessageContextMenu
+                        key={m.id}
+                        messageId={m.id}
+                        side={m.role === 'user' ? 'right' : 'left'}
+                        reactable={reactable}
+                        currentEmoji={reactionsOf(m)?.user?.emoji}
+                        onReact={(emoji, source) => { onReactMessage?.(emoji, source); setModalType('none'); }}
+                        actions={actions}
+                        onClose={() => setModalType('none')}
+                    />
+                );
+            })()}
 
             {/* 圖片全屏放大預覽（點圖片本身打開，跟長按的"消息操作"菜單分開） */}
             {modalType === 'image-zoom' && selectedMessage?.type === 'image' && selectedMessage.content && (

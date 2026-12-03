@@ -82,6 +82,7 @@ import { bondCapsuleOf, formatBondCapsuleRecord } from './bond/capsule';
 import { buildGiftPlanPrompt } from './bond/giftTags';
 import { bondEntryById } from './bond/entryRegistry';
 import { bondForChar } from './bond/registry';
+import { appendReactionNote, reactionHistoryNote } from './chatReactions';
 // 語音格式指導按當前 TTS 服務商二選一：用 MiniMax 才注入 MiniMax 那套（含 <#秒#> 停頓標記），
 // 用魚聲則注入魚聲版（去掉 MiniMax 專屬標記，改用標點 / 省略號控制停頓）。
 // 用戶在「設置 → 語音與寫歌 → 語音提示詞」裡自定義過該服務商的指南時，優先用用戶那份；留空則回退內置默認。
@@ -1504,6 +1505,8 @@ ${voiceActingGuide()}`);
             apiMessages: historySlice.map((m, index) => {
                 let content: any = m.content;
                 const timeStr = stampOf(m);
+                // 表情回應（plans/chat-reactions.md）：沒有回應時是空字串，下面什麼都不加
+                const reactionNote = reactionHistoryNote(m, userProfile?.name || '');
                 const sourceTag = (() => {
                     const source = m.metadata?.source;
                     if (source === 'call') return '[通話]';
@@ -1551,7 +1554,7 @@ ${voiceActingGuide()}`);
                          ? m.metadata.visionDescription.trim()
                          : '';
                      if (visionDescription) {
-                         let textPart = `${timeStr} [圖片：${visionDescription}]`;
+                         let textPart = appendReactionNote(`${timeStr} [圖片：${visionDescription}]`, reactionNote);
                          if (index === historySlice.length - 1 && timeGapHint && m.role === 'user') textPart += `\n\n${timeGapHint}`;
                          return { role: m.role, content: textPart };
                      }
@@ -1562,9 +1565,9 @@ ${voiceActingGuide()}`);
                      // 令牌原樣放進 image_url 就行，發請求時網絡出口那層會統一還原成 data URL（utils/apiBlobRefs.ts）。
                      const hasImageData = typeof m.content === 'string'
                          && (m.content.startsWith('data:') || m.content.startsWith('http') || isBlobRef(m.content));
-                     let textPart = hasImageData
+                     let textPart = appendReactionNote(hasImageData
                          ? `${timeStr} [User sent an image]`
-                         : `${timeStr} [User sent an image, but the image data is no longer available]`;
+                         : `${timeStr} [User sent an image, but the image data is no longer available]`, reactionNote);
                      if (index === historySlice.length - 1 && timeGapHint && m.role === 'user') textPart += `\n\n${timeGapHint}`;
                      if (!hasImageData) {
                          return { role: m.role, content: textPart };
@@ -1858,6 +1861,13 @@ ${voiceActingGuide()}`);
 
                 // 不帶時間戳時，上面各種 `${timeStr} …` 會留一個開頭的空格
                 if (!timeStr && typeof content === 'string') content = content.replace(/^ /, '');
+                if (reactionNote && typeof content === 'string') {
+                    // 最後一則帶了時間間隔提示的話，回應那行放在提示前面，跟著那則話
+                    const gapTail = timeGapHint ? `\n\n${timeGapHint}` : '';
+                    content = gapTail && content.endsWith(gapTail)
+                        ? `${appendReactionNote(content.slice(0, -gapTail.length), reactionNote)}${gapTail}`
+                        : appendReactionNote(content, reactionNote);
+                }
 
                 if (blockPeriods.length && isRejectedByBlock(m, blockPeriods)) content = `${REJECTED_HISTORY_PREFIX}${content}`;
                 // 拉黑期間臨時會話裡說的話（解除後併回私聊）

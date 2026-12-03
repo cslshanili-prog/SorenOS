@@ -27,6 +27,7 @@ import { trackEvent } from '../../utils/analytics';
 import { resolveBubbleCornerRadii, shouldHideBubbleTail } from '../../utils/bubbleAppearance';
 import { isImageValue, useBlobRefUrl } from '../../utils/blobRef';
 import { buildReplySnapshotContent } from '../../utils/applyAssistantPostProcessing';
+import { reactionsOf } from '../../utils/chatReactions';
 import { stripLeakedSourceTags } from '../../utils/sanitize';
 import TokenImg from '../os/TokenImg';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
@@ -1745,6 +1746,8 @@ interface MessageItemProps {
     /** 點擊圖片消息本身（非長按菜單）→ 打開全屏放大預覽，支持下載/AI 生圖重新生成。 */
     onImageClick?: (m: Message) => void;
     onLongPress: (m: Message) => void;
+    /** 點氣泡上的表情回應（自己按的那個＝收回，plans/chat-reactions.md） */
+    onReactionTap?: (m: Message) => void;
     onReply: (m: Message) => void;
     selectionMode: boolean;
     isSelected: boolean;
@@ -1817,6 +1820,7 @@ const MessageItem = React.memo(({
     onImageClick,
     onOpenCharacterCard,
     onLongPress,
+    onReactionTap,
     onReply,
     selectionMode,
     isSelected,
@@ -1857,7 +1861,8 @@ const MessageItem = React.memo(({
     const isUser = m.role === 'user';
     const isSystem = m.role === 'system';
     const spacingClass = messageSpacing === 'compact' ? (isLastInGroup ? 'mb-3' : 'mb-0.5') : messageSpacing === 'spacious' ? (isLastInGroup ? 'mb-8' : 'mb-2.5') : (isLastInGroup ? 'mb-6' : 'mb-1.5');
-    const marginBottom = spacingClass;
+    // 有表情回應時氣泡下面多留一點，貼在角上的小膠囊才不會壓到下一則
+    const marginBottom = reactionsOf(m) ? `${spacingClass} pb-3` : spacingClass;
     const avatarSizeClass = avatarSize === 'small' ? 'w-7 h-7' : avatarSize === 'large' ? 'w-12 h-12' : 'w-9 h-9';
     const avatarRadiusClass = avatarShape === 'square' ? 'rounded-sm' : avatarShape === 'rounded' ? 'rounded-xl' : 'rounded-full';
     const avatarSizePx = avatarSize === 'small' ? 28 : avatarSize === 'large' ? 48 : 36;
@@ -2349,6 +2354,25 @@ const MessageItem = React.memo(({
     ) : null;
     // 舊訊息（或還沒更新的雲端）動作黏在台詞前面：畫的時候拆出來放在氣泡上方（下面文字氣泡那段才設）
     let leadingActionText: string | null = null;
+    // 表情回應（plans/chat-reactions.md）：貼在氣泡外側的下角，跟時間戳錯開（時間在靠頭像那側）
+    const reactions = reactionsOf(m);
+    const reactionPill = reactions ? (
+        <button
+            type="button"
+            className={`sully-chat-reaction absolute -bottom-3.5 ${isUser ? 'left-0 -translate-x-1/3' : 'right-0 translate-x-1/3'} z-10 flex items-center gap-0.5 rounded-full border-2 border-white bg-white px-1.5 py-[1px] text-[13px] leading-[18px] shadow-sm shadow-black/10 ${selectionMode ? 'pointer-events-none' : ''}`}
+            data-reaction-user={reactions.user?.emoji || undefined}
+            data-reaction-char={reactions.char?.emoji || undefined}
+            aria-label={reactions.user ? `你按了 ${reactions.user.emoji}，點一下收回` : `${charName} 按了 ${reactions.char?.emoji}`}
+            onPointerDown={e => e.stopPropagation()}
+            onPointerUp={e => e.stopPropagation()}
+            onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}
+            onClick={e => { e.stopPropagation(); if (reactions.user) onReactionTap?.(m); }}
+        >
+            {reactions.char && <span className="sully-chat-reaction-char">{reactions.char.emoji}</span>}
+            {reactions.user && <span className="sully-chat-reaction-user">{reactions.user.emoji}</span>}
+        </button>
+    ) : null;
+
     const commonLayout = (content: React.ReactNode) => (
         <>
             {leadingActionText && (
@@ -2429,11 +2453,13 @@ const MessageItem = React.memo(({
                             WebkitTouchCallout: 'none',
                         } as React.CSSProperties}
                         {...interactionProps}
+                        data-msg-press
                     >
                     {!centerModules && thinkingChainNode}
                     <div className={selectionMode ? 'pointer-events-none' : ''}>
                         {content}
                     </div>
+                    {reactionPill}
                     {isLastInGroup && showTimestamp !== 'never' && (
                         <div className={`absolute top-full ${isUser ? 'right-0' : 'left-0'} mt-0.5 px-1 text-[9px] text-slate-400/80 font-medium whitespace-nowrap pointer-events-none ${showTimestamp === 'hover' ? 'opacity-0 group-hover:opacity-100 transition-opacity' : ''}`}>{formatTime(m.timestamp)}</div>
                     )}
@@ -4500,6 +4526,9 @@ const MessageItem = React.memo(({
            prev.msg.metadata?.sarModuleSurface?.surface === next.msg.metadata?.sarModuleSurface?.surface &&
            // 聊天語言「先寫再翻」翻不成：只改 metadata，不比的話「點一下再翻」出不來
            prev.msg.metadata?.translationFailed === next.msg.metadata?.translationFailed &&
+           // 表情回應：按了／收回只改 metadata.reactions（整個物件換掉）
+           prev.msg.metadata?.reactions === next.msg.metadata?.reactions &&
+           prev.onReactionTap === next.onReactionTap &&
            prev.isFirstInGroup === next.isFirstInGroup &&
            prev.isLastInGroup === next.isLastInGroup &&
            prev.activeTheme === next.activeTheme &&
