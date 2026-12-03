@@ -233,3 +233,55 @@ export function buildHearsayPrompt(actorName: string, missed: Array<Pick<Message
 }
 
 export const HEARSAY_PREFIX = '〔你不在的時候〕';
+
+// ── AI 改了名單的那一段（metadata.theaterCastChange） ──
+
+export interface CastChangeRecord {
+    /** 這一段開始時在場的（＝那一段的 theaterOnStage） */
+    before: string[];
+    /** 套用標籤之後 */
+    after: string[];
+    exits: string[];
+    enters: string[];
+    /** 你按了撤回 */
+    undone?: boolean;
+}
+
+export const castChangeOf = (message: Pick<Message, 'metadata'> | undefined): CastChangeRecord | undefined => {
+    const raw = message?.metadata?.theaterCastChange;
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.after)) return undefined;
+    const ids = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    return { before: ids(raw.before), after: ids(raw.after), exits: ids(raw.exits), enters: ids(raw.enters), ...(raw.undone ? { undone: true } : {}) };
+};
+
+/** 這一段寫完之後的在場名單：AI 改過、沒撤回就是改過的，不然是這一段記的 */
+export const rosterAfterMessage = (message: Pick<Message, 'metadata'>): string[] | undefined => {
+    const change = castChangeOf(message);
+    if (change && !change.undone) return change.after;
+    return messageOnStage(message);
+};
+
+/** 最近一段寫完之後的名單（給「手動換人提醒一次」比） */
+export const lastRosterAfter = (messages: Array<Pick<Message, 'metadata'>>): string[] | undefined => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const on = rosterAfterMessage(messages[i]);
+        if (on) return on;
+    }
+    return undefined;
+};
+
+/** 那一段底下那行小字 */
+export function castChangeLabel(change: CastChangeRecord, names: Map<string, string>): string {
+    const n = (ids: string[]) => ids.map(id => names.get(id)).filter(Boolean).join('、');
+    return [change.exits.length ? `${n(change.exits)}離席了` : '', change.enters.length ? `${n(change.enters)}到場了` : '']
+        .filter(Boolean).join('，');
+}
+
+/** 撤回：照現在的名單把那一段的離開放回來、到場拿掉（至少留一位） */
+export function undoCastChange(cast: string[], currentOnStage: string[], change: CastChangeRecord): string[] {
+    const on = new Set(currentOnStage);
+    for (const id of change.enters) on.delete(id);
+    for (const id of change.exits) on.add(id);
+    const next = cast.filter(id => on.has(id));
+    return next.length ? next : currentOnStage;
+}

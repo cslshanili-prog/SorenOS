@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../types';
 import {
     applyCastTags, buildCastNote, castChangeNote, castMarkerFor, extractCastTags, lastRecordedOnStage,
-    missedSegments, offstageFor, onStageIds, trailingMissed,
+    missedSegments, offstageFor, onStageIds, trailingMissed, rosterAfterMessage, lastRosterAfter, castChangeOf, castChangeLabel, undoCastChange,
 } from './storyCast';
 import { formatStoryHistoryText, normalizeStoryTheater } from './storyTheater';
 
@@ -96,5 +96,21 @@ describe('歷史標記與錯過的段落', () => {
         expect(castChangeNote(undefined, ['a'], names)).toBe('');
         expect(castChangeNote(['a', 'b'], ['a', 'b'], names)).toBe('');
         expect(castChangeNote(['a', 'b'], ['a', 'c'], names)).toContain('「小林」這一段起不在場');
+    });
+});
+
+describe('AI 改名單、撤回', () => {
+    const change = { before: ['a', 'b', 'c'], after: ['a', 'c'], exits: ['b'], enters: [] };
+    const m = (meta: Record<string, unknown>) => ({ metadata: meta }) as unknown as Message;
+    it('寫完之後的名單：改過照改過、撤回了照這一段記的', () => {
+        expect(rosterAfterMessage(m({ theaterOnStage: ['a', 'b', 'c'], theaterCastChange: change }))).toEqual(['a', 'c']);
+        expect(rosterAfterMessage(m({ theaterOnStage: ['a', 'b', 'c'], theaterCastChange: { ...change, undone: true } }))).toEqual(['a', 'b', 'c']);
+        expect(lastRosterAfter([m({ theaterOnStage: ['a'] }), m({})])).toEqual(['a']);
+        expect(castChangeOf(m({ theaterCastChange: 'x' }))).toBeUndefined();
+    });
+    it('小字、撤回', () => {
+        expect(castChangeLabel({ ...change, enters: ['c'] }, names)).toBe('小林離席了，沈硯到場了');
+        expect(undoCastChange(['a', 'b', 'c'], ['a', 'c'], change)).toEqual(['a', 'b', 'c']);
+        expect(undoCastChange(['a', 'b'], ['b'], { before: ['a'], after: ['b'], exits: [], enters: ['b'] })).toEqual(['b']);
     });
 });
