@@ -69,7 +69,7 @@ const AmsgMasterSwitch: React.FC<{ addToast: Toast; compact?: boolean; id?: stri
                     onClick={() => (enabled ? setConfirmOff(true) : void apply(true))}
                     className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${enabled ? 'bg-violet-500' : 'bg-slate-300'}`}
                 >
-                    <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                    <span className={`absolute top-0.5 left-0 w-5 h-5 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
                 </button>
             </div>
             <ConfirmDialog

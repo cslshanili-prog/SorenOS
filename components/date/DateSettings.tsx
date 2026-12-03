@@ -225,7 +225,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                             aria-label="切換淺色閱讀模式"
                             className={`w-12 h-7 shrink-0 rounded-full transition-colors relative ${char.dateLightReading ? 'bg-primary' : 'bg-slate-200'}`}
                         >
-                            <div className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateLightReading ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                            <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateLightReading ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                         </button>
                     </div>
                     <div className="p-4">
@@ -242,7 +242,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                                 aria-label="切換故事進行中關閉線上功能"
                                 className={`w-12 h-7 shrink-0 rounded-full transition-colors relative ${char.dateOfflineMode ? 'bg-primary' : 'bg-slate-200'}`}
                             >
-                                <div className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateOfflineMode ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                                <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateOfflineMode ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                             </button>
                         </div>
                         {char.dateOfflineMode && (
@@ -287,7 +287,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                             aria-label="切換閱讀模式頭像"
                             className={`w-12 h-7 shrink-0 rounded-full transition-colors relative ${char.dateReadingShowAvatars ? 'bg-primary' : 'bg-slate-200'}`}
                         >
-                            <div className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateReadingShowAvatars ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                            <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateReadingShowAvatars ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                         </button>
                     </div>
                 </section>
@@ -349,7 +349,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                             onClick={() => patchStyleConfig({ digDeeper: styleConfig.digDeeper === false ? undefined : false })}
                             className={`w-12 h-7 rounded-full transition-colors relative shrink-0 ${styleConfig.digDeeper !== false ? 'bg-primary' : 'bg-slate-200'}`}
                         >
-                            <div className={`absolute top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${styleConfig.digDeeper !== false ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                            <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${styleConfig.digDeeper !== false ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                         </button>
                     </div>
 
