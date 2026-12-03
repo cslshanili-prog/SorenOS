@@ -15,7 +15,7 @@ const HINT: Record<CloudGenPurpose, string> = {
 const Toggle: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (next: boolean) => void; small?: boolean }> = ({ on, label, disabled, onChange, small }) => (
     <button type="button" role="switch" aria-label={label} aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}
         className={`relative shrink-0 rounded-full transition-colors disabled:opacity-50 ${small ? 'w-9 h-5' : 'w-11 h-6'} ${on ? 'bg-violet-500' : 'bg-slate-300'}`}>
-        <span className={`absolute top-0.5 rounded-full bg-white shadow transition-transform ${small ? 'w-4 h-4' : 'w-5 h-5'} ${on ? (small ? 'translate-x-4' : 'translate-x-5') : 'translate-x-0.5'}`} />
+        <span className={`absolute top-0.5 left-0 rounded-full bg-white shadow transition-transform ${small ? 'w-4 h-4' : 'w-5 h-5'} ${on ? (small ? 'translate-x-4' : 'translate-x-5') : 'translate-x-0.5'}`} />
     </button>
 );
 

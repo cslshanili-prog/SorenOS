@@ -2054,9 +2054,9 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
                       aria-checked={cronState.kind === 'known' && cronState.enabled}
                       disabled={loading}
                       onClick={handleCronTriggerClick}
-                      className={`relative w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${cronState.kind === 'known' && cronState.enabled ? 'bg-violet-500' : 'bg-slate-300'}`}
+                      className={`relative shrink-0 w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${cronState.kind === 'known' && cronState.enabled ? 'bg-violet-500' : 'bg-slate-300'}`}
                     >
-                      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${cronState.kind === 'known' && cronState.enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                      <span className={`absolute top-0.5 left-0 w-5 h-5 rounded-full bg-white shadow transition-transform ${cronState.kind === 'known' && cronState.enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
                     </button>
                   </div>
                   <p className="text-xs leading-relaxed text-slate-500">

@@ -83,7 +83,7 @@ const WorldTimeEditor: React.FC<{
                         <span>日期後面寫星期</span>
                         <button type="button" role="switch" aria-checked={!!tl.showWeekday} onClick={() => commit({ showWeekday: !tl.showWeekday })}
                             className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${tl.showWeekday ? 'bg-primary' : 'bg-slate-200'}`}>
-                            <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow-md transition-transform ${tl.showWeekday ? 'translate-x-[18px]' : 'translate-x-0.5'}`}></div>
+                            <div className={`absolute top-0.5 left-0 w-5 h-5 bg-white rounded-full shadow-md transition-transform ${tl.showWeekday ? 'translate-x-[18px]' : 'translate-x-0.5'}`}></div>
                         </button>
                     </label>
                     <p className="text-[10px] text-slate-400 leading-relaxed">
