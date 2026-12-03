@@ -2632,6 +2632,12 @@ export interface StoryTheaterEntry {
      */
     presence?: StoryTheaterMaskSelection[];
     characterIds: string[];
+    /** 現在不在場的演員（characterIds 裡的，plans/story-cast-flow.md）；沒有＝全員在場。讀一律走 utils/storyCast.ts 的 onStageIds */
+    offstageIds?: string[];
+    /** AI 能不能用 [[離席|名字]]／[[入場|名字]] 讓人離開或回來；沒設＝可以 */
+    castAuto?: boolean;
+    /** 離開又回來的人知道多少：told＝只知道別人告訴他的（預設）、gist＝大概知道 */
+    returnKnowledge?: 'told' | 'gist';
     /**
      * 舊資料：客串的 NPC（NPCProfile.id）。NPC 搬成配角時會併進 characterIds（utils/npcMigration.ts 的
      * migrateTheater），之後就只剩還沒搬的；劇情不再讀它，配角直接當演員選。

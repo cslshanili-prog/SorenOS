@@ -1,3 +1,4 @@
+import { castMarkerFor, messageOnStage } from './storyCast';
 import { charOneLiner } from './charIdentity';
 import type {
     CharacterProfile,
@@ -232,6 +233,9 @@ export const normalizeStoryTheater = (entry: StoryTheaterEntry): StoryTheaterEnt
         mask: presence ? (presence[0] || { type: 'user' }) : entry.writesToCharacterMemory ? { type: 'user' } : legacyMask,
         presence,
         characterIds: Array.isArray(entry.characterIds) ? entry.characterIds.filter(Boolean) : [],
+        offstageIds: Array.isArray(entry.offstageIds) ? entry.offstageIds.filter(id => typeof id === 'string' && (entry.characterIds || []).includes(id)) : undefined,
+        castAuto: entry.castAuto === false ? false : undefined,
+        returnKnowledge: entry.returnKnowledge === 'gist' ? 'gist' : undefined,
         npcIds: Array.isArray(entry.npcIds) ? entry.npcIds.filter(Boolean) : [],
         writesToCharacterMemory: entry.writesToCharacterMemory === true,
         characterMemoryDates: entry.characterMemoryDates || {},
@@ -1401,20 +1405,35 @@ export const buildTheaterPersonas = (present: StoryPresent[]): string => {
  * 劇情歷史那段。你寫的每一段照訊息上記的執筆者標名字：
  * 舊訊息沒記就用現在的名字（跟以前一樣）；旁觀時寫的標成作者。
  */
-export const formatStoryHistoryText = (messages: Message[], identityName: string): string => messages
-    .filter(message => !message.metadata?.theaterArchived && message.role !== 'system')
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .map(message => {
-        if (message.role !== 'user') return `[上一層劇場正文]\n${String(message.content || '')}`;
-        const writers = messageWriters(message);
-        const label = !writers
-            ? `${identityName}給出的推進（用戶側）`
-            : writers.length === 0
-                ? '作者給出的推進（旁白與導演指示，不是故事裡的人）'
-                : `${storyPromptIdentityName(writers)}給出的推進（用戶側）`;
-        return `[${label}]\n${String(message.content || '')}`;
-    })
-    .join('\n\n');
+export const formatStoryHistoryText = (
+    messages: Message[],
+    identityName: string,
+    /** 演員有來去時（plans/story-cast-flow.md）：在場名單變了的地方插一行；從沒有人離開過時一字不差 */
+    cast?: { ids: string[]; names: Map<string, string> },
+): string => {
+    let previousOnStage: string[] | undefined;
+    return messages
+        .filter(message => !message.metadata?.theaterArchived && message.role !== 'system')
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .map(message => {
+            let marker = '';
+            if (cast) {
+                const onStage = messageOnStage(message);
+                marker = castMarkerFor(previousOnStage, onStage, cast.ids, cast.names);
+                if (onStage) previousOnStage = onStage;
+            }
+            const prefix = marker ? `${marker}\n` : '';
+            if (message.role !== 'user') return `${prefix}[上一層劇場正文]\n${String(message.content || '')}`;
+            const writers = messageWriters(message);
+            const label = !writers
+                ? `${identityName}給出的推進（用戶側）`
+                : writers.length === 0
+                    ? '作者給出的推進（旁白與導演指示，不是故事裡的人）'
+                    : `${storyPromptIdentityName(writers)}給出的推進（用戶側）`;
+            return `${prefix}[${label}]\n${String(message.content || '')}`;
+        })
+        .join('\n\n');
+};
 
 export const storyTheaterMemoryRecipientIds = (entry: StoryTheaterEntry): string[] => {
     const ids = new Set(entry.characterIds);
