@@ -20,6 +20,9 @@ import type { ScheduleAutoConfig } from '../types';
 import { resolveCharacterMeterApi } from '../utils/characterApi';
 import { resolveUserProfileForChar } from '../utils/userPersona';
 import { markAmsgStateDirty } from '../utils/amsgStateSync';
+import { applySlotEdit, newSlotDraft, removeSlot } from '../utils/scheduleSlotEdit';
+import { trackEvent } from '../utils/analytics';
+import SlotEditPage from '../components/calendar/SlotEditPage';
 import { resolveCharBaseTimeZone, tzLabel } from '../utils/timezone';
 import { resolveCharCalendar } from '../utils/worldCalendar';
 import {
@@ -274,6 +277,38 @@ const CalendarApp: React.FC = () => {
         addToast('這天的日程刪掉了', 'info');
     };
 
+    // ── 改單一個時段（utils/scheduleSlotEdit.ts、components/calendar/SlotEditPage.tsx）──
+    type SlotOwner = { scheduleId: string; name: string; isChar: boolean };
+    const [editingSlot, setEditingSlot] = useState<(SlotOwner & { dayKey: string; schedule: DailySchedule | null; index: number | null }) | null>(null);
+    const afterSlotEdit = (scheduleId: string) => {
+        setSchedulesVersion(v => v + 1);
+        const c = characters.find(x => x.id === scheduleId);
+        if (c) markAmsgStateDirty({ char: c, userProfile: resolveUserProfileForChar(userProfileBase, c), groups, realtimeConfig });
+    };
+    const saveSlot = async (slot: ScheduleSlot) => {
+        if (!editingSlot) return;
+        const { scheduleId, dayKey: key, schedule, index } = editingSlot;
+        const base: DailySchedule = schedule || { id: `${scheduleId}_${key}`, charId: scheduleId, date: key, slots: [], generatedAt: Date.now() };
+        const next = applySlotEdit(base, index, slot);
+        if (!next) { addToast('寫上在做什麼、時間要完整才能存', 'error'); return; }
+        await DB.saveDailySchedule(next);
+        afterSlotEdit(scheduleId);
+        setEditingSlot(null);
+        addToast(index === null ? '加好了' : '改好了', 'success');
+        trackEvent('编辑日程时段', { action: index === null ? '新增' : '修改' });
+    };
+    const deleteSlot = async () => {
+        if (!editingSlot?.schedule || editingSlot.index === null) return;
+        const { scheduleId, dayKey: key, schedule, index } = editingSlot;
+        const next = removeSlot(schedule, index);
+        if (next) await DB.saveDailySchedule(next);
+        else await DB.deleteDailySchedule(scheduleId, key);
+        afterSlotEdit(scheduleId);
+        setEditingSlot(null);
+        addToast(next ? '這段刪掉了' : '這天的日程刪掉了', 'info');
+        trackEvent('编辑日程时段', { action: '删除' });
+    };
+
     // ── 共用：一條約定 ──
     const renderEventRow = (e: CalendarEvent, opts: { showOwner?: boolean; tz?: string; dayKey?: string } = {}) => {
         const birthday = isBirthdayEvent(e);
@@ -402,7 +437,7 @@ const CalendarApp: React.FC = () => {
             </div>
         );
     };
-    const renderRange = (r: ReturnType<typeof slotRanges>[number], tz: string | undefined) => {
+    const renderRange = (r: ReturnType<typeof slotRanges>[number], tz: string | undefined, onEdit: () => void) => {
         const state = rangeState(dayKey, r, tz, nowMs);
         const time = dualTime(dayKey, r.start, tz, yourTz);
         const endTime = r.end ? dualTime(dayKey, r.end, tz, yourTz) : undefined;
@@ -412,7 +447,8 @@ const CalendarApp: React.FC = () => {
             <div key={r.index} className="relative">
                 <div className="absolute -left-16 top-2"><TimeCell time={time} dim={state === 'past'} /></div>
                 <div className={`absolute -left-[1.05rem] top-3 h-3 w-3 rounded-full border-2 ${state === 'now' ? 'bg-pink-500 border-pink-500' : 'bg-white border-pink-300'}`} />
-                <div className={`rounded-[1.5rem] bg-white/85 border border-white p-4 shadow-sm ${state === 'past' ? 'opacity-60' : ''}`}>
+                <div role="button" tabIndex={0} onClick={onEdit} onKeyDown={e => { if (e.key === 'Enter') onEdit(); }} aria-label={`改這段：${r.slot.activity}`}
+                    className={`cursor-pointer active:scale-[0.99] transition-transform rounded-[1.5rem] bg-white/85 border border-white p-4 shadow-sm ${state === 'past' ? 'opacity-60' : ''}`}>
                     <div className="flex items-start justify-between gap-2">
                         <div className="text-[15px] font-black text-slate-800 leading-snug">{r.slot.emoji} {r.slot.activity}</div>
                         {stateBadge(state)}
@@ -433,7 +469,7 @@ const CalendarApp: React.FC = () => {
             </div>
         );
     };
-    const renderTimeline = (schedule: DailySchedule, tz: string | undefined, onDelete: () => void) => {
+    const renderTimeline = (schedule: DailySchedule, tz: string | undefined, onDelete: () => void, owner: SlotOwner) => {
         const ranges = slotRanges(schedule.slots);
         // 時段和突發事件照時間排一起（同一分鐘時段在前）
         const items: Array<{ t: string; r?: typeof ranges[number]; inc?: ScheduleIncident }> = [
@@ -444,7 +480,10 @@ const CalendarApp: React.FC = () => {
             <div className="relative pl-16">
                 <div className="absolute left-[3.2rem] top-2 bottom-2 w-0.5 bg-pink-200" />
                 <div className="space-y-3">
-                    {items.map(item => item.inc ? renderIncident(item.inc, tz) : item.r ? renderRange(item.r, tz) : null)}
+                    {items.map(item => item.inc ? renderIncident(item.inc, tz)
+                        : item.r ? renderRange(item.r, tz, () => setEditingSlot({ ...owner, dayKey, schedule, index: item.r!.index })) : null)}
+                    <button onClick={() => setEditingSlot({ ...owner, dayKey, schedule, index: null })}
+                        className="w-full rounded-2xl border border-dashed border-pink-200 bg-white/60 py-2 text-[12px] font-bold text-pink-400">＋ 加一段</button>
                     <div className="flex items-center justify-between pt-1">
                         <div className="text-[12px] text-slate-400">💤 一日結束</div>
                         <button onClick={onDelete} aria-label="刪掉這天的日程" className="flex items-center gap-1 text-[11px] text-rose-400"><Trash size={14} />刪掉這天</button>
@@ -612,8 +651,9 @@ const CalendarApp: React.FC = () => {
                     </section>
                 )}
                 {mySchedule
-                    ? renderTimeline(mySchedule, myTz, () => void deleteDay(personaScheduleId(persona.key), dayKey))
-                    : <div className="rounded-[1.75rem] bg-white/70 border border-white p-5 text-center text-[13px] text-slate-400 leading-relaxed">{day.length === 0 ? '這天沒有安排。' : ''}右下角 ＋ 加一條；右上角 ✦ 讓 AI 照這張卡的人設排一天或一週。</div>}
+                    ? renderTimeline(mySchedule, myTz, () => void deleteDay(personaScheduleId(persona.key), dayKey), { scheduleId: personaScheduleId(persona.key), name: persona.name, isChar: false })
+                    : <div className="rounded-[1.75rem] bg-white/70 border border-white p-5 text-center text-[13px] text-slate-400 leading-relaxed">{day.length === 0 ? '這天沒有安排。' : ''}右下角 ＋ 加一條；右上角 ✦ 讓 AI 照這張卡的人設排一天或一週。
+                        <button onClick={() => setEditingSlot({ scheduleId: personaScheduleId(persona.key), name: persona.name, isChar: false, dayKey, schedule: null, index: null })} className="mt-2 block mx-auto rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button></div>}
                 {renderTrips(me)}
                 {renderTodos(me, '待辦清單')}
             </div>
@@ -682,8 +722,9 @@ const CalendarApp: React.FC = () => {
                 ) : !schedule ? (
                     <div className="rounded-[1.75rem] bg-white/70 border border-white p-6 text-center text-[13px] text-slate-400 leading-relaxed">
                         這天沒有日程。右上角 ✦ 生成今天或這週的。
+                        <button onClick={() => setEditingSlot({ scheduleId: person.id, name: person.name, isChar: true, dayKey, schedule: null, index: null })} className="mt-2 block mx-auto rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button>
                     </div>
-                ) : renderTimeline(schedule, tz, () => void deleteDay(person.id, dayKey))}
+                ) : renderTimeline(schedule, tz, () => void deleteDay(person.id, dayKey), { scheduleId: person.id, name: person.name, isChar: true })}
                 {renderTrips(who)}
                 {renderTodos(who, `${person.name} 的待辦`)}
             </div>
@@ -750,6 +791,19 @@ const CalendarApp: React.FC = () => {
                     onSave={async t => { await saveTrip(t); setEditingTrip(null); }}
                     onDelete={editingTrip.trip ? async () => { await deleteTrip(editingTrip.trip!.id); setEditingTrip(null); } : undefined}
                     onClose={() => setEditingTrip(null)}
+                />
+            )}
+            {editingSlot && (
+                <SlotEditPage
+                    name={editingSlot.name}
+                    dateLabel={dayTitle(editingSlot.dayKey)}
+                    slot={editingSlot.index !== null && editingSlot.schedule ? editingSlot.schedule.slots[editingSlot.index] : newSlotDraft(editingSlot.schedule)}
+                    isNew={editingSlot.index === null}
+                    withThought={editingSlot.isChar}
+                    todoTitle={todoTitle(editingSlot.index !== null ? editingSlot.schedule?.slots[editingSlot.index]?.todoId : undefined)}
+                    onSave={saveSlot}
+                    onDelete={editingSlot.index !== null ? deleteSlot : undefined}
+                    onClose={() => setEditingSlot(null)}
                 />
             )}
             {generating && (
