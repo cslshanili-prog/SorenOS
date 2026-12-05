@@ -1,7 +1,9 @@
 /**
  * 見面「線下情緒獨立」（plans/offline-date-redesign.md「情緒」）。
  *
- * 關著（預設）：見面讀私聊那份情緒（角色身上的 activeBuffs／buffInjection），見面自己不評估。
+ * 關著（預設）：見面跟私聊共用一份情緒（角色身上的 activeBuffs／buffInjection）。每則見面回覆也評估一次，
+ *   寫回同一份（2026-12-05 用戶回報：以前關著時見面不評估，情緒一直停在私聊那時候）；
+ *   不出小屋動態、不結算親近與信任、心聲不記到私聊訊息上，只更新角色名片的「此刻心聲」
  * 開著：情緒跟著這場故事走，存在 DateStory.emotion：
  * - 故事還沒有自己那份（剛開、剛打開開關）就從私聊此刻那份接過來；見面第一則回覆評估完，就各走各的
  * - 每則見面回覆落庫後跑一次情緒評估（同一套提示詞、同一個情緒 API、同一套褪色），結果只寫進故事，
@@ -12,7 +14,10 @@
 
 import type { CharacterProfile, DateStory, UserProfile } from '../types';
 import type { ApiMessage } from './datePrompts';
-import { announceEmotionFailed, parseEmotionEvalOutput, settleEmotionEval, type EmotionState } from './emotionApply';
+import {
+    announceEmotionFailed, INNER_STATE_CACHED_EVENT, landEmotionOnCharacter, lastInnerStateKey, parseEmotionEvalOutput, settleEmotionEval,
+    type EmotionState,
+} from './emotionApply';
 import { isScheduleFeatureOn } from './scheduleFeature';
 import { isEmotionEvalSkipped } from './devDebug';
 import { patchDateStory } from './dateStory';
@@ -36,9 +41,9 @@ export const withStoryEmotion = (char: CharacterProfile, story: DateStory | null
     return state ? { ...char, ...state } : char;
 };
 
-/** 見面跑不跑情緒評估：開了獨立，而且情緒系統本身開著（跟私聊同一道閘） */
+/** 見面跑不跑情緒評估：情緒系統本身開著就跑（跟私聊同一道閘）；開不開獨立只決定寫到哪一份 */
 export const shouldEvaluateDateEmotion = (char: CharacterProfile): boolean =>
-    isDateEmotionIndependent(char) && !!char.emotionConfig?.enabled && isScheduleFeatureOn(char);
+    !!char.emotionConfig?.enabled && isScheduleFeatureOn(char);
 
 const textOf = (content: unknown): string => {
     if (typeof content === 'string') return content;
@@ -76,6 +81,30 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
     return null;
 };
 
+/**
+ * 沒開獨立：評估結果寫回角色身上那一份（跟私聊共用）。
+ * 跟私聊的 applyEmotionEvalRaw 差在：不出小屋動態（那會落進私聊）、不結算親近與信任、心聲不記到私聊訊息上。
+ */
+export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile): Promise<null> => {
+    const result = parseEmotionEvalOutput(raw);
+    if (!result) {
+        announceEmotionFailed(char, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
+        return null;
+    }
+    const innerState = typeof result.innerState === 'string' ? result.innerState.trim() : '';
+    if (innerState) {
+        try { localStorage.setItem(lastInnerStateKey(char.id), innerState); } catch { /* ignore */ }
+        try { window.dispatchEvent(new CustomEvent(INNER_STATE_CACHED_EVENT, { detail: { charId: char.id, innerState } })); } catch { /* 沒有 window（測試）就算了 */ }
+    }
+    if (!settleEmotionEval(result, chatEmotionState(char))) return null;
+    try {
+        await landEmotionOnCharacter(result, char);
+    } catch (e: any) {
+        announceEmotionFailed(char, `見面的情緒評估結果落庫失敗：${e?.message || '未知錯誤'}`);
+    }
+    return null;
+};
+
 /** 改故事那份情緒（面板刪條、改總結、重置） */
 export const patchDateEmotion = (char: CharacterProfile, storyId: string, patch: Partial<EmotionState>) =>
     patchDateStory(storyId, prev => ({ emotion: { ...(prev.emotion ?? chatEmotionState(char)), ...patch } }));
@@ -90,7 +119,10 @@ export const runDateEmotionEval = async (input: {
     apiConfig: { baseUrl: string; apiKey: string; model: string; stream?: boolean };
 }): Promise<void> => {
     const { char, story, apiConfig } = input;
-    if (!story || !shouldEvaluateDateEmotion(char) || isEmotionEvalSkipped()) return;
+    if (!shouldEvaluateDateEmotion(char) || isEmotionEvalSkipped()) return;
+    // 獨立的那份存在故事上，沒有故事就沒地方寫
+    const independent = isDateEmotionIndependent(char);
+    if (independent && !story) return;
     // 情緒 API 跟私聊一樣：角色自己配了就用它，沒配用主 API；串流跟著開關
     const configured = char.emotionConfig?.api;
     const api = configured?.baseUrl
@@ -101,6 +133,6 @@ export const runDateEmotionEval = async (input: {
     await evaluateEmotionBackground(withStoryEmotion(char, story), input.userProfile, systemPrompt, history, api, {
         appName: '見面',
         ambient: false,
-        applyRaw: raw => applyDateEmotionRaw(raw, char, story.id),
+        applyRaw: raw => independent && story ? applyDateEmotionRaw(raw, char, story.id) : applySharedDateEmotionRaw(raw, char),
     });
 };

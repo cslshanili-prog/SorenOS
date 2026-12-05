@@ -257,7 +257,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                         <div className="flex items-center justify-between gap-4">
                             <div className="min-w-0">
                                 <h3 className="text-xs font-bold text-slate-400 uppercase">線下情緒獨立</h3>
-                                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">開著時見面的情緒跟著這場故事走：開場帶著私聊當下的情緒進來，之後每則見面回覆都評估一次、只寫進這場故事，私聊那份不受影響。關著就跟私聊共用一份。</p>
+                                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">見面的每則回覆都會評估一次情緒。關著時跟私聊共用一份：見面裡發生的事會改變 TA 的情緒，回到私聊也帶著。開著時見面另存一份、跟著這場故事走：開場帶著私聊當下的情緒進來，之後只寫進這場故事，私聊那份不受影響。</p>
                             </div>
                             <button
                                 onClick={() => updateCharacter(char.id, { dateEmotionIndependent: !char.dateEmotionIndependent })}
@@ -270,7 +270,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                                 <div className={`absolute left-0 top-0.5 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateEmotionIndependent ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                             </button>
                         </div>
-                        {char.dateEmotionIndependent && !(char.emotionConfig?.enabled && isScheduleFeatureOn(char)) && (
+                        {!(char.emotionConfig?.enabled && isScheduleFeatureOn(char)) && (
                             <p className="text-[10px] mt-2 text-amber-600">{char.name}的情緒系統還沒開（私聊設定 →「日程與情緒 Buff」），見面不會評估情緒。</p>
                         )}
                     </div>
