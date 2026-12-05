@@ -376,6 +376,33 @@ const readLatestCharacter = async (charData: CharacterProfile): Promise<Characte
 };
 
 /**
+ * 評估結果的情緒（buffs＋當下情緒總結）寫回角色身上那一份，廣播 'emotion-updated'。
+ * 私聊（applyEmotionEvalRaw）和見面共用情緒時（utils/dateEmotion.ts）都走這裡。
+ * 呼叫前先確認 changed、而且 buffs／injection 至少有一樣。
+ */
+export async function landEmotionOnCharacter(result: EmotionEvalResult, charData: CharacterProfile): Promise<CharacterBuff[]> {
+    // buffs 數組在場 → 完整更新 (數組為空 = 模型主動清空, 尊重).
+    // buffs 缺失但 injection 在場 (搶救場景) → 保留舊 buffs, 只換 injection.
+    // 落庫前重讀一次最新的角色：charData 是這一輪開頭的快照，評估要跑幾十秒，
+    // 這期間別的地方可能已經寫過角色（心聲/好感度的輪數計數、關係、任務……）。
+    // 拿舊快照整份存回去會把那些改動悄悄蓋掉——心聲「還差 N 輪」重開 App 就退回原數，
+    // 就是這樣來的。這裡只該動 buff 兩個字段，其餘一律以庫裡現在的為準。
+    const latest = await readLatestCharacter(charData);
+    const settled = settleEmotionEval(result, latest)!;
+    const { activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt } = settled;
+    await DB.saveCharacter({ ...latest, activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt });
+
+    // detail 直接帶上 buffs + buffInjection: 監聽方 (Chat) 可直接落 OSContext, 不必重讀 DB
+    // —— 避開 saveCharacter 未等事務提交 / instant flush 下 DB 重讀偶發拿舊值的競態.
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('emotion-updated', {
+            detail: { charId: charData.id, buffs: sanitizedBuffs, buffInjection, buffInjectionAt },
+        }));
+    }
+    return sanitizedBuffs;
+}
+
+/**
  * 解析情緒評估 raw 文本並落地 buff. 返回 innerState (意識流) 或 null.
  * - 解析失敗 → 返回 null, 不動 buff.
  * - changed=false → 不動 buff, 返回 innerState (若有).
@@ -461,30 +488,7 @@ export async function applyEmotionEvalRaw(
             return innerStateOut;
         }
 
-        // buffs 數組在場 → 完整更新 (數組為空 = 模型主動清空, 尊重).
-        // buffs 缺失但 injection 在場 (搶救場景) → 保留舊 buffs, 只換 injection.
-        // 落庫前重讀一次最新的角色：charData 是這一輪開頭的快照，評估要跑幾十秒，
-        // 這期間別的地方可能已經寫過角色（心聲/好感度的輪數計數、關係、任務……）。
-        // 拿舊快照整份存回去會把那些改動悄悄蓋掉——心聲「還差 N 輪」重開 App 就退回原數，
-        // 就是這樣來的。這裡只該動 buff 兩個字段，其餘一律以庫裡現在的為準。
-        const latest = await readLatestCharacter(charData);
-        const settled = settleEmotionEval(result, latest)!;
-        const { activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt } = settled;
-        const updated: CharacterProfile = {
-            ...latest,
-            activeBuffs: sanitizedBuffs,
-            buffInjection,
-            buffInjectionAt,
-        };
-        await DB.saveCharacter(updated);
-
-        // detail 直接帶上 buffs + buffInjection: 監聽方 (Chat) 可直接落 OSContext, 不必重讀 DB
-        // —— 避開 saveCharacter 未等事務提交 / instant flush 下 DB 重讀偶發拿舊值的競態.
-        if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('emotion-updated', {
-                detail: { charId: charData.id, buffs: sanitizedBuffs, buffInjection, buffInjectionAt },
-            }));
-        }
+        const sanitizedBuffs = await landEmotionOnCharacter(result, charData);
         console.log('🎭 [Emotion] Updated buffs:', sanitizedBuffs.map((b) => b.label).join(', ') || 'none');
         if (innerStateOut) console.log(`🌊 [InnerState] ${charData.name}: ${innerStateOut}`);
         return innerStateOut;

@@ -1,7 +1,14 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterBuff, CharacterProfile, DateStory } from '../types';
 
 const stories = new Map<string, DateStory>();
+const savedChars: CharacterProfile[] = [];
+let storedCharacters: CharacterProfile[] = [];
+vi.mock('./db', () => ({ DB: {
+    saveCharacter: async (c: CharacterProfile) => { savedChars.push(c); },
+    getAllCharacters: async () => storedCharacters,
+} }));
 vi.mock('./dateStory', () => ({
     patchDateStory: vi.fn(async (id: string, patch: (prev: DateStory) => Partial<DateStory>) => {
         const prev = stories.get(id)!;
@@ -11,7 +18,7 @@ vi.mock('./dateStory', () => ({
     }),
 }));
 
-const { applyDateEmotionRaw, dateEmotionState, patchDateEmotion, shouldEvaluateDateEmotion, splitForEmotionEval, withStoryEmotion } = await import('./dateEmotion');
+const { applyDateEmotionRaw, applySharedDateEmotionRaw, dateEmotionState, patchDateEmotion, shouldEvaluateDateEmotion, splitForEmotionEval, withStoryEmotion } = await import('./dateEmotion');
 
 const buff = (id: string, patch: Partial<CharacterBuff> = {}): CharacterBuff => ({ id, name: id, label: id, intensity: 2, since: Date.now(), ...patch });
 const char = (patch: Partial<CharacterProfile> = {}): CharacterProfile => ({
@@ -19,7 +26,7 @@ const char = (patch: Partial<CharacterProfile> = {}): CharacterProfile => ({
 } as CharacterProfile);
 const story = (patch: Partial<DateStory> = {}): DateStory => ({ id: 's1', charId: 'c1', status: 'ongoing', createdAt: 1, updatedAt: 1, ...patch });
 
-beforeEach(() => stories.clear());
+beforeEach(() => { stories.clear(); savedChars.length = 0; storedCharacters = []; });
 
 describe('線下情緒獨立', () => {
     it('關著：照私聊那份，角色原樣', () => {
@@ -36,10 +43,38 @@ describe('線下情緒獨立', () => {
         expect(withStoryEmotion(c, null)).toBe(c);
     });
 
-    it('評估的閘：要開獨立，而且情緒系統開著', () => {
+    it('評估的閘：情緒系統開著就評估，開不開獨立都一樣（2026-12-05：關著時以前不評估，情緒停在私聊那時候）', () => {
         expect(shouldEvaluateDateEmotion(char({ dateEmotionIndependent: true, emotionConfig: { enabled: true } as any, scheduleFeatureEnabled: true }))).toBe(true);
         expect(shouldEvaluateDateEmotion(char({ dateEmotionIndependent: true, emotionConfig: { enabled: true } as any, scheduleFeatureEnabled: false }))).toBe(false);
-        expect(shouldEvaluateDateEmotion(char({ emotionConfig: { enabled: true } as any, scheduleFeatureEnabled: true }))).toBe(false);
+        expect(shouldEvaluateDateEmotion(char({ emotionConfig: { enabled: true } as any, scheduleFeatureEnabled: true }))).toBe(true);
+        expect(shouldEvaluateDateEmotion(char({ emotionConfig: { enabled: false } as any, scheduleFeatureEnabled: true }))).toBe(false);
+    });
+
+    it('沒開獨立：評估結果寫回角色身上（跟私聊共用那份），以庫裡最新的角色為底、不動故事', async () => {
+        const c = char();
+        storedCharacters = [{ ...c, intimacy: 42 } as CharacterProfile];
+        stories.set('s1', story());
+        const seen: any[] = [];
+        const onUpdate = (e: Event) => seen.push((e as CustomEvent).detail);
+        window.addEventListener('emotion-updated', onUpdate);
+        await applySharedDateEmotionRaw(JSON.stringify({ changed: true, buffs: [{ id: 'b1', name: 'flutter', label: '心動', intensity: 3 }], injection: '見面後的底色', innerState: '他還在想剛才那句話' }), c);
+        window.removeEventListener('emotion-updated', onUpdate);
+        expect(savedChars).toHaveLength(1);
+        expect(savedChars[0].activeBuffs!.map(b => b.label)).toEqual(['心動']);
+        expect(savedChars[0].buffInjection).toBe('見面後的底色');
+        expect((savedChars[0] as any).intimacy).toBe(42);
+        expect(seen[0]).toMatchObject({ charId: 'c1', buffInjection: '見面後的底色' });
+        expect(localStorage.getItem('sully_last_innerstate_c1')).toBe('他還在想剛才那句話');
+        expect(stories.get('s1')!.emotion).toBeUndefined();
+    });
+
+    it('沒開獨立：沒變化、或兩個載荷都沒有，就不寫角色', async () => {
+        const c = char();
+        storedCharacters = [c];
+        await applySharedDateEmotionRaw(JSON.stringify({ changed: false }), c);
+        await applySharedDateEmotionRaw(JSON.stringify({ changed: true }), c);
+        await applySharedDateEmotionRaw('不是 JSON', c);
+        expect(savedChars).toHaveLength(0);
     });
 
     it('拆 messages：開頭的 system 是系統提示，其餘接上這則回覆；預填拿掉', () => {
