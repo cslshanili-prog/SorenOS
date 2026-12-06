@@ -220,6 +220,7 @@
 - **兩張臉**：`generateImage` 收多張參考圖時用 `image[]` 一起送（OpenAI 的寫法）；這家不收就退成只送第一張（角色），再不行純文字。照片下面一行寫鎖了幾張臉、為什麼
 - **存哪**：見面記錄（`type: 'image'`、`metadata.dateMoment`、帶故事 id，閱讀畫面顯示成照片，class `.date-photo`；重擲、總結、拍照取材都跳過它）和相簿（`origin: 'date_moment'`）
 - **相簿分類**：角色傳的／你傳的／其它地方生成的（看 `origin`）。相簿改成「資料庫」是另一個專案，見 Liora 的提議
+- **照片頁（2026-12-06，Liora：像 OOTD 那樣能用提示詞改圖）**：點見面記錄裡的照片開全螢幕的照片頁（`components/date/DateMomentPage.tsx`，不用半窗），底下四顆：保存、重洗一張（同一段描述）、改照片、刪掉（只刪見面記錄那則，資料庫那張留著）；畫面描述收在可展開的一格。「改照片」是另一頁全螢幕：說一句想怎麼改（讓他笑出來、換成從背後拍…）按「改寫描述」，對話模型照那句改寫畫面描述、沒提到的照舊（`reviseMomentScene`）；也能直接改描述、選這次的畫風／API（`ImageStylePicker`，`feature: 'dateMoment'`），按「照這段重新洗」。洗圖跟拍照共用 `paintDateMoment`（兩個人的長相、兩張參考圖鎖臉）。新的那張蓋掉見面記錄那則（`content`、`imagePrompt`／`visionDescription`、鎖臉狀態，記 `momentEditedAt`）和資料庫那張（照 `sourceMessageId` 找，換 `url` 和描述）；照片頁開著時留一層上一張可以「換回上一張」，離開照片頁時上一張沒人用了才刪 blob
 
 ## 看得到預設有沒有在跑（已做）
 

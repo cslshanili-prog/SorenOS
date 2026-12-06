@@ -89,6 +89,8 @@ interface DateSessionProps {
     /** 拍下這一刻（utils/dateMoment.ts） */
     onCaptureMoment?: () => void;
     capturingMoment?: boolean;
+    /** 點拍下這一刻的照片：開全螢幕照片頁（components/date/DateMomentPage.tsx） */
+    onOpenMoment?: (msg: Message) => void;
     /** 選單裡「回桌面」「去私聊」：見面掛著，頂端那條點一下回來（見 docs/date-quick-leave.md） */
     onQuickLeave?: (target: DateQuickLeaveTarget) => void;
     /** 走開時還在生成的那一輪還沒落定：照樣顯示「正在輸入」、不讓再送一次 */
@@ -170,6 +172,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     suppressAutoSaveRef,
     onCaptureMoment,
     capturingMoment,
+    onOpenMoment,
     onQuickLeave,
     externalTyping,
 }) => {
@@ -906,7 +909,10 @@ const DateSession: React.FC<DateSessionProps> = ({
                                     ); })() : msg.type === 'image' ? (
                                     // 拍下這一刻的照片（utils/dateMoment.ts）：不算一輪回覆，不給重擲／語音
                                     <figure className="date-photo my-2">
-                                        <TokenImg value={msg.content} alt="拍下這一刻" className={`w-full rounded-xl object-cover shadow-lg ${light ? 'ring-1 ring-stone-200' : 'ring-1 ring-white/10'}`} />
+                                        <button type="button" className="block w-full p-0 bg-transparent border-0 cursor-zoom-in" aria-label="打開這張照片" data-testid="date-moment-photo"
+                                            onClick={onOpenMoment ? () => onOpenMoment(msg) : undefined}>
+                                            <TokenImg value={msg.content} alt="拍下這一刻" className={`w-full rounded-xl object-cover shadow-lg ${light ? 'ring-1 ring-stone-200' : 'ring-1 ring-white/10'}`} />
+                                        </button>
                                         {msg.metadata?.dateMoment && (
                                             <figcaption className={`mt-1.5 text-[10px] text-center ${light ? 'text-stone-400' : 'text-white/40'}`}>
                                                 {describeMomentLock(msg.metadata.momentLock, msg.metadata.momentLockError)}
