@@ -21,6 +21,8 @@ import {
 import { isScheduleFeatureOn } from './scheduleFeature';
 import { isEmotionEvalSkipped } from './devDebug';
 import { patchDateStory } from './dateStory';
+import { resolveCharacterMeterApi } from './characterApi';
+import type { ApiLike } from './apiCenter';
 
 export const isDateEmotionIndependent = (char: Pick<CharacterProfile, 'dateEmotionIndependent'>): boolean =>
     char.dateEmotionIndependent === true;
@@ -116,18 +118,18 @@ export const runDateEmotionEval = async (input: {
     userProfile: UserProfile;
     messages: ApiMessage[];
     reply: string;
-    apiConfig: { baseUrl: string; apiKey: string; model: string; stream?: boolean };
+    /** 全局那份 apiConfig（帶系統設置的情緒／日程槽 meterApi） */
+    apiConfig: ApiLike & { baseUrl: string; apiKey: string; model: string; stream?: boolean };
 }): Promise<void> => {
     const { char, story, apiConfig } = input;
     if (!shouldEvaluateDateEmotion(char) || isEmotionEvalSkipped()) return;
     // 獨立的那份存在故事上，沒有故事就沒地方寫
     const independent = isDateEmotionIndependent(char);
     if (independent && !story) return;
-    // 情緒 API 跟私聊一樣：角色自己配了就用它，沒配用主 API；串流跟著開關
-    const configured = char.emotionConfig?.api;
-    const api = configured?.baseUrl
-        ? { ...configured, stream: (configured as any).stream ?? !!apiConfig.stream }
-        : { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model, stream: !!apiConfig.stream };
+    // 情緒 API 跟私聊同一個口徑（resolveCharacterMeterApi）：角色自己配的 ＞ 系統設置的情緒／日程 API ＞ 主 API；串流跟著開關
+    const meter = resolveCharacterMeterApi(char, apiConfig);
+    const own = char.emotionConfig?.api?.baseUrl ? char.emotionConfig.api : null;
+    const api = { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model, stream: (own as any)?.stream ?? !!apiConfig.stream };
     const { systemPrompt, history } = splitForEmotionEval(input.messages, input.reply);
     const { evaluateEmotionBackground } = await import('../hooks/useChatAI');
     await evaluateEmotionBackground(withStoryEmotion(char, story), input.userProfile, systemPrompt, history, api, {
