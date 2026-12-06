@@ -1,3 +1,4 @@
+import { resolveCharacterMeterApi } from './characterApi';
 import { charOneLiner } from './charIdentity';
 import type { APIConfig, CharacterProfile } from '../types';
 import type { AvatarTouchModelAction } from './avatarTouch';
@@ -51,9 +52,8 @@ export const requestCompanionPerformanceCues = async ({
   translation = '',
   modelActions = [],
 }: CompanionPerformanceDirectorInput): Promise<AvatarPerformanceCue[]> => {
-  const directorApi = character.emotionConfig?.api?.baseUrl
-    ? character.emotionConfig.api
-    : apiConfig;
+  // 跟情緒評估同一個口徑：角色自己的情緒 API ＞ 系統設置的情緒／日程 API ＞ 主 API
+  const directorApi = resolveCharacterMeterApi(character, apiConfig);
   const baseUrl = directorApi.baseUrl?.replace(/\/+$/, '');
   if (!baseUrl) throw new Error('請先配置聊天 API URL');
   const reply = translation.trim()

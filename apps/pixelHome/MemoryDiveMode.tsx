@@ -10,6 +10,7 @@
  *   所有 beats 走完進入下一個房間；所有房間走完結算。
  */
 
+import { resolveCharacterMeterApi } from '../../utils/characterApi';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import type { MemoryRoom, RemoteVectorConfig } from '../../utils/memoryPalace/types';
 import type { APIConfig, CharacterProfile, UserProfile } from '../../types';
@@ -602,11 +603,9 @@ const MemoryDiveMode: React.FC<Props> = ({
 
     // 後台向角色發射情緒（若啟用了 emotionConfig）——角色不記得發生了什麼，
     // 但潛意識裡會留一層情緒底色，與 chat app 的 buff 系統共用同一套機制
-    // 情緒 API 未單獨配置時回退到主 apiConfig（與記憶宮殿副 API 完全獨立）
+    // 情緒 API 照 resolveCharacterMeterApi：角色自己的 ＞ 系統設置的情緒／日程 API ＞ 主 apiConfig（與記憶宮殿副 API 完全獨立）
     if (charProfile.emotionConfig?.enabled) {
-      const emotionApi = (charProfile.emotionConfig.api?.baseUrl)
-        ? charProfile.emotionConfig.api
-        : { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model };
+      const emotionApi = resolveCharacterMeterApi(charProfile, apiConfig);
       // fire-and-forget
       emitDiveEmotion({
         charProfile,

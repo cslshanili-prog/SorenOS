@@ -3122,11 +3122,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const fullMessages = payload.fullMessages;
 
               // 3c. 情緒評估 fire-and-forget — 與主 API 並行，沿用 useChatAI 的 API 選擇邏輯：
-              //     角色專屬情緒 API > 主 apiConfig（與記憶宮殿副 API 完全獨立）
+              //     角色專屬情緒 API > 系統設置的情緒／日程 API > 主 apiConfig（resolveCharacterMeterApi，與記憶宮殿副 API 完全獨立）
               if (!payload.flags.promptBuildSkipped && !isEmotionEvalSkipped() && isScheduleFeatureOn(char) && char.emotionConfig?.enabled) {
-                  const emotionApi = (char.emotionConfig.api?.baseUrl)
-                      ? char.emotionConfig.api
-                      : { baseUrl: apiConfigRef.current.baseUrl, apiKey: apiConfigRef.current.apiKey, model: apiConfigRef.current.model };
+                  const meter = resolveCharacterMeterApi(char, apiConfigRef.current);
+                  const emotionApi = { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model };
                   if (emotionApi.baseUrl && currentUserProfile) {
                       evaluateEmotionBackground(char, userForChar(char), systemPrompt, apiMessages, emotionApi)
                           .then((innerState) => {

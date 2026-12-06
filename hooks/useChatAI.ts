@@ -949,7 +949,8 @@ export const useChatAI = ({
 
             // 3. 情緒評估 (副 API). 直接複用已 build 好的 systemPrompt 和 cleanedApiMessages，確保情緒
             //    評估和主 API 看到的上下文完全一致；同時產出 innerState（意識流），注入下一輪 system prompt。
-            //    未單獨配置情緒 API 時回退到主 apiConfig。
+            //    用哪組照 resolveCharacterMeterApi：角色自己的 ＞ 系統設置的情緒／日程 API ＞ 主 apiConfig
+            //    （2026-12-06 Liora：設了全局情緒／日程 API，本機評估以前卻跳過它直接打主 API）。
             //    ── 路徑分叉 ──
             //    - 本地 fetch 模式: 客戶端 fire-and-forget 跑 eval (前端活著).
             //    - 即時對話: 不在客戶端跑, 改把 eval prompt + 副 API 憑據一起交給 worker, worker 跑完
@@ -960,10 +961,10 @@ export const useChatAI = ({
             const emotionEvalEnabled = !!(!promptBuildSkipped && !isEmotionEvalSkipped() && isScheduleFeatureOn(char) && char.emotionConfig?.enabled);
             // 評估跟隨全局流式開關（專用情緒 API 自帶 stream 字段時以它為準）
             const evalStream: boolean = !!((effectiveApi as any).stream ?? apiConfig.stream ?? false);
-            const emotionApi = emotionEvalEnabled
-                ? ((char.emotionConfig!.api?.baseUrl)
-                    ? { ...char.emotionConfig!.api!, stream: (char.emotionConfig!.api as any).stream ?? evalStream }
-                    : { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model, stream: evalStream })
+            const emotionMeter = emotionEvalEnabled ? resolveCharacterMeterApi(char, apiConfig) : null;
+            const emotionApi = emotionMeter
+                ? { baseUrl: emotionMeter.baseUrl, apiKey: emotionMeter.apiKey, model: emotionMeter.model,
+                    stream: char.emotionConfig?.api?.baseUrl ? ((char.emotionConfig.api as any).stream ?? evalStream) : evalStream }
                 : null;
             // 本地路徑的情緒評估：主 fetch 發出後立即發射（見下方調用點）。
             // 歷史備註：曾為串行中轉做過 1.5s 錯峰（評估搶跑會把主回覆壓後一個評估時長），

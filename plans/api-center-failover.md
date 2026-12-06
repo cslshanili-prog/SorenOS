@@ -106,3 +106,7 @@ interface ApiCenterConfig {
 - **調用記錄只記 A**：換家成功那筆照的是原本的網址和請求體，所以寫的是 A。改成記真正回話的那家（換過的網址、改過 model 的請求體），掛掉的那次另記一筆失敗（用途後面寫「HTTP 503，換備援」之類）
 - **看不出為什麼換**：錯誤記錄多一行「為什麼換」（HTTP 狀態、逾時或網路錯，`failureReason`）
 - 順手：換到的那家回 401／403（那家的 Key 有問題）不再當成換成功，記冷卻、換下一家；其他 4xx 照舊原樣交回
+
+### 補：本機的情緒評估跳過了系統設置的情緒／日程 API（2026-12-06，Liora）
+
+API 中心第 1 批說「情緒評估照 `resolveCharacterMeterApi`」，實際只有雲端那條（憑據行 `buildCharEmotionCredRow`）照做；本機的私聊（`hooks/useChatAI.ts`）、背景延遲回覆（OSContext）、見面（`utils/dateEmotion.ts`）、電話的演出導演（`CallApp`）、記憶潛水（`MemoryDiveMode`）、陪伴的演出導演（`utils/companionPerformanceDirector.ts`）都自己寫「角色沒設就打主 API」，系統設置的情緒／日程槽被跳過。全部改成 `resolveCharacterMeterApi`（角色自己的 ＞ 系統設置的 ＞ 主 API），串流照舊：角色自己的情緒 API 帶 `stream` 就照它，其他跟著聊天的開關。`utils/emotionApiResolve.wiring.test.ts` 鎖著這幾處

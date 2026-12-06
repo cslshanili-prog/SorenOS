@@ -31,7 +31,7 @@ import { Message, ChatTheme, AppID, type CharacterProfile } from '../types';
 import { PRESET_THEMES } from '../components/chat/ChatConstants';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 import { buildIncomingCallGreeting } from '../utils/charCall';
-import { resolveCharacterChatApi } from '../utils/characterApi';
+import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
 import VRMVideoCallStage from '../components/call/VRMVideoCallStage';
 import Live2DActionSettings from '../components/call/Live2DActionSettings';
 import VRoidBetaWarning from '../components/call/VRoidBetaWarning';
@@ -1634,12 +1634,9 @@ const CallApp: React.FC = () => {
   );
 
   const resolvePerformanceDirectorApi = (character: CharacterProfile) => {
-    // 與情緒 Buff 完全複用同一套 API 選擇規則：角色單獨配了就用副 API，
-    // 沒有單獨配置則回退主 API。
-    const configuredEmotionApi = character.emotionConfig?.api;
-    return configuredEmotionApi?.baseUrl
-      ? configuredEmotionApi
-      : { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model };
+    // 與情緒 Buff 完全複用同一套 API 選擇規則（resolveCharacterMeterApi）：
+    // 角色自己的情緒 API ＞ 系統設置的情緒／日程 API ＞ 主 API。
+    return resolveCharacterMeterApi(character, apiConfig);
   };
 
   const buildLocalPerformancePersona = (character: CharacterProfile): string => {
