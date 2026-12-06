@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPrompt, duplicatePresetDoc, movePrompt, moveRegexScript, removePrompt, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
+import { addPrompt, duplicatePresetDoc, moveGroup, movePrompt, moveRegexScript, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
 import { buildStPreset, stPresetFileName } from './stExport';
 import { parseStPreset } from './stImport';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingRegexScript } from './types';
@@ -39,6 +39,43 @@ describe('預設編輯 · 條目', () => {
         expect(movePrompt(doc, 'a', -1)).toBe(doc);
         expect(movePrompt(doc, 'chatHistory', 1)).toBe(doc);
         expect(movePrompt(doc, 'x', 1).prompts.map(p => p.id).slice(0, 4)).toEqual(['a', 'charDescription', 'b', 'x']);
+    });
+
+    it('到了那區的頭尾再按，移進相鄰那區：往上接在上一區最後、往下排在下一區最前，送出順序跟著挪', () => {
+        const doc = makeDoc({
+            prompts: ['h1', 'h2', 'w1', 'w2', 'x'].map(id => prompt(id)),
+            groups: [{ id: 'head', name: '頭部', promptIds: ['h1', 'h2'] }, { id: 'world', name: '世界', promptIds: ['w1', 'w2'] }],
+        });
+        expect(sectionOrder(doc)).toEqual(['head', 'world', UNGROUPED_SECTION_ID]);
+        // 世界的第一個往上 → 頭部最後
+        const up = movePrompt(doc, 'w1', -1);
+        expect(up.groups.map(g => g.promptIds)).toEqual([['h1', 'h2', 'w1'], ['w2']]);
+        expect(up.prompts.map(p => p.id)).toEqual(['h1', 'h2', 'w1', 'w2', 'x']);
+        // 頭部最後一個往下 → 世界最前，送出順序排到 w1 前面
+        const down = movePrompt(doc, 'h2', 1);
+        expect(down.groups.map(g => g.promptIds)).toEqual([['h1'], ['h2', 'w1', 'w2']]);
+        expect(down.prompts.map(p => p.id)).toEqual(['h1', 'h2', 'w1', 'w2', 'x']);
+        // 最後一組的最後一個往下 → 未分組最前
+        const out = movePrompt(doc, 'w2', 1);
+        expect(out.groups[1].promptIds).toEqual(['w1']);
+        expect(sectionPromptIds(out, UNGROUPED_SECTION_ID)).toEqual(['w2', 'x']);
+        // 整份的頭尾不動
+        expect(movePrompt(doc, 'h1', -1)).toBe(doc);
+        expect(movePrompt(doc, 'x', 1)).toBe(doc);
+    });
+
+    it('整組上下移：兩組換位置，送出順序裡兩組佔的位置照新的先後重填，其他條目不動', () => {
+        const doc = makeDoc({
+            prompts: ['h1', 'x', 'h2', 'w1', 'chat', 'w2'].map(id => prompt(id)),
+            groups: [{ id: 'head', name: '頭部', promptIds: ['h1', 'h2'] }, { id: 'world', name: '世界', promptIds: ['w1', 'w2'] }],
+        });
+        const moved = moveGroup(doc, 'world', -1);
+        expect(moved.groups.map(g => g.id)).toEqual(['world', 'head']);
+        // h1,h2,w1,w2 原本佔 0,2,3,5 → 照新的先後填 w1,w2,h1,h2；x、chat 原位
+        expect(moved.prompts.map(p => p.id)).toEqual(['w1', 'x', 'w2', 'h1', 'chat', 'h2']);
+        expect(moveGroup(moved, 'world', 1).prompts.map(p => p.id)).toEqual(['h1', 'x', 'h2', 'w1', 'chat', 'w2']);
+        expect(moveGroup(doc, 'head', -1)).toBe(doc);
+        expect(moveGroup(doc, 'world', 1)).toBe(doc);
     });
 
     it('新增：接在那區最後一個後面，分組記上；空的區放在聊天記錄前', () => {

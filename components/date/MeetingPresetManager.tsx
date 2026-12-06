@@ -3,14 +3,15 @@ import ExpandableTextarea from '../common/ExpandableTextarea';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { saveMeetingPresetDoc } from '../../utils/meetingPreset/store';
-import { addPrompt, canDeletePrompt, movePrompt, moveRegexScript, removePrompt, sectionPromptIds, UNGROUPED_SECTION_ID } from '../../utils/meetingPreset/edit';
+import { addPrompt, canDeletePrompt, moveGroup, movePrompt, moveRegexScript, removePrompt, sectionOfPrompt, UNGROUPED_SECTION_ID } from '../../utils/meetingPreset/edit';
 import MeetingRegexEditor, { newMeetingRegexScript } from './MeetingRegexEditor';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingPresetSlot } from '../../utils/meetingPreset/types';
 import { isPresetFeatureSlot, PRESET_FEATURE_OFF_WARNING, PRESET_SLOT_LABELS } from '../../utils/meetingPreset/slotLabels';
 import AskSoreButton from '../assistant/AskSoreButton';
 
 // 見面自訂預設的管理頁：條目開關（照預設自帶的分組）、條目內容、{{getglobalvar}} 變數、
-// 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序；正則能排序。
+// 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序（組內上下、到頭尾跨組、整組上下）；正則能排序。
+// 條目和正則的編輯頁都是全螢幕（2026-12-06 用戶回報：半窗跳出鍵盤後推不上去，上面的欄位碰不到）。
 // 改了 600ms 後存一次，存了就發事件讓開著的見面畫面重讀。
 
 const SLOT_LABELS = PRESET_SLOT_LABELS;
@@ -140,7 +141,7 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
             <div className="flex-1 overflow-y-auto p-4 space-y-3" style={{ paddingBottom: 'calc(var(--safe-bottom) + 2rem)' }}>
                 {tab === 'prompts' && (
                     <>
-                        <div className="flex gap-2">
+                        <div className="flex gap-2 sticky -top-4 z-10 -mx-4 px-4 py-2 -mt-2 bg-slate-50">
                             <input value={query} onChange={e => setQuery(e.target.value)} placeholder="搜尋條目名稱" disabled={sorting}
                                 className="flex-1 min-w-0 px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-1 focus:ring-primary/30 disabled:opacity-50" />
                             <button type="button" onClick={() => { setSorting(v => !v); setQuery(''); }}
@@ -148,15 +149,21 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                         </div>
                         {sections.map(section => {
                             const open = openGroups.has(section.id) || !!query.trim() || sections.length === 1;
-                            const order = sorting ? sectionPromptIds(doc, section.id) : [];
                             const on = section.prompts.filter(p => p.enabled).length;
+                            const isGroup = section.id !== UNGROUPED_SECTION_ID;
                             return (
-                                <div key={section.id} className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
-                                    <button onClick={() => setOpenGroups(prev => { const n = new Set(prev); if (n.has(section.id)) n.delete(section.id); else n.add(section.id); return n; })}
-                                        className="w-full flex items-center justify-between px-4 py-3 text-left active:bg-slate-50">
-                                        <span className="text-sm font-bold text-slate-700 truncate">{section.name}</span>
-                                        <span className="text-[11px] text-slate-400 shrink-0 ml-2">{on} / {section.prompts.length}</span>
-                                    </button>
+                                <div key={section.id} className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden" data-testid="preset-section">
+                                    <div className="flex items-center gap-2 pr-3">
+                                        <button onClick={() => setOpenGroups(prev => { const n = new Set(prev); if (n.has(section.id)) n.delete(section.id); else n.add(section.id); return n; })}
+                                            className="flex-1 min-w-0 flex items-center justify-between pl-4 py-3 text-left active:bg-slate-50">
+                                            <span className="text-sm font-bold text-slate-700 truncate">{section.name}</span>
+                                            <span className="text-[11px] text-slate-400 shrink-0 ml-2">{on} / {section.prompts.length}</span>
+                                        </button>
+                                        {sorting && isGroup && (
+                                            <MoveButtons label={`整組 ${section.name}`} first={moveGroup(doc, section.id, -1) === doc} last={moveGroup(doc, section.id, 1) === doc}
+                                                onMove={direction => update(moveGroup(doc, section.id, direction))} />
+                                        )}
+                                    </div>
                                     {open && (
                                         <div className="border-t border-slate-100 divide-y divide-slate-50">
                                             {section.prompts.map(p => (
@@ -171,7 +178,13 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                                         )}
                                                     </button>
                                                     {sorting
-                                                        ? <MoveButtons label={p.name} first={order[0] === p.id} last={order[order.length - 1] === p.id} onMove={direction => update(movePrompt(doc, p.id, direction))} />
+                                                        ? <MoveButtons label={p.name} first={movePrompt(doc, p.id, -1) === doc} last={movePrompt(doc, p.id, 1) === doc} onMove={direction => {
+                                                            const next = movePrompt(doc, p.id, direction);
+                                                            update(next);
+                                                            // 跨到別組時把那組打開，免得條目一移就看不見
+                                                            const landed = sectionOfPrompt(next, p.id);
+                                                            setOpenGroups(prev => (prev.has(landed) ? prev : new Set(prev).add(landed)));
+                                                        }} />
                                                         : <Switch on={p.enabled} onToggle={() => patchPrompt(p.id, { enabled: !p.enabled })} label={`切換 ${p.name}`} />}
                                                 </div>
                                             ))}
@@ -184,7 +197,7 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                 </div>
                             );
                         })}
-                        <p className="text-[11px] text-slate-400 leading-relaxed px-1">條目照這裡的順序送出，按「排序」可以上下移（分組內移動）。聊天記錄、角色描述這類資料佔位只能關、不能刪。Soren 的記憶、情緒、時間、語氣標籤這些（私聊還有表情包、轉帳這些功能），預設裡沒放的會補上；放了但關掉的就是不要，不補。</p>
+                        <p className="text-[11px] text-slate-400 leading-relaxed px-1">條目照這裡的順序送出。按「排序」可以上下移：條目在組內上下移，移到組的最上或最下再按一次就移進上一組或下一組；組名旁邊的箭頭是整組上下移。聊天記錄、角色描述這類資料佔位只能關、不能刪。Soren 的記憶、情緒、時間、語氣標籤這些（私聊還有表情包、轉帳這些功能），預設裡沒放的會補上；放了但關掉的就是不要，不補。</p>
                     </>
                 )}
 
@@ -265,14 +278,17 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
             })()}
 
             {editing && (
-                <div className="fixed inset-0 z-[310] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setEditing(null)}>
-                    <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
-                        <div className="p-4 border-b border-slate-100 flex items-center gap-2">
+                <div className="fixed inset-0 z-[310] bg-white flex flex-col" data-testid="preset-entry-page">
+                    <div className="flex-1 min-h-0 w-full flex flex-col">
+                        <div className="shrink-0 px-4 pb-3 border-b border-slate-100 flex items-center gap-2" style={{ paddingTop: 'max(0.75rem, var(--safe-top))' }}>
+                            <button onClick={() => setEditing(null)} aria-label="返回" className="p-2 -ml-2 text-slate-600 active:scale-95">
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
+                            </button>
                             <input value={editing.name} onChange={e => { setEditing({ ...editing, name: e.target.value }); patchPrompt(editing.id, { name: e.target.value }); }}
                                 className="flex-1 min-w-0 font-bold text-slate-700 outline-none" aria-label="條目名稱" />
                             <button onClick={() => setEditing(null)} className="text-sm text-primary font-bold px-2">完成</button>
                         </div>
-                        <div className="p-4 space-y-3 overflow-y-auto">
+                        <div className="flex-1 min-h-0 p-4 space-y-3 overflow-y-auto" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 2rem)' }}>
                             {editing.slot ? (
                                 <p className="text-sm text-slate-500 leading-relaxed">這是{isFeatureSlot(editing.slot) ? ' Soren 功能' : '資料佔位'}：{SLOT_LABELS[editing.slot]}。內容由 Soren 照角色設定和開關產生，這裡只決定它放在哪個位置、要不要送。{isFeatureSlot(editing.slot) ? `關掉的話：${FEATURE_OFF_WARNING[editing.slot]}` : ''}</p>
                             ) : (
