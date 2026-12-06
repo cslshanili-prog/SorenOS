@@ -5,6 +5,10 @@
  * 2. 拼上角色的人物特徵（imageGenCharConfig）和你這張身份卡的外觀（UserProfile.imageGenConfig）
  * 3. 兩張參考圖一起送（第一張角色、第二張你）；這家不收多張就只鎖角色，再不行純文字（utils/imageGeneration.ts）
  * 結果存進見面記錄（插在這一輪後面）和相簿（origin: 'date_moment'）。只有用戶自己按，角色不會主動拍。
+ *
+ * 點照片開全螢幕的照片頁（components/date/DateMomentPage.tsx，2026-12-06）：保存、照同一段描述重洗、
+ * 改畫面描述（自己改，或說一句想怎麼改讓 AI 改寫描述）、這次換畫風／API、刪掉；重洗的圖蓋掉見面記錄和資料庫那張，
+ * 沒離開照片頁前能換回上一張。
  */
 
 import { faceLockOf, strongestFaceLock } from './faceLock';
@@ -12,7 +16,7 @@ import type { CharacterProfile, DateStory, ImageGenApiConfig, Message, UserProfi
 import { canGenerateFor } from './imageStyle';
 import type { ApiMessage } from './datePrompts';
 import { formatDateTranscript, storyMessages, callDateSummaryLLM, type DateSummaryApi } from './dateSummary';
-import { generateImage, resolveCharacterReferenceImage } from './imageGeneration';
+import { generateImage, resolveCharacterReferenceImage, type GenerateImageOptions } from './imageGeneration';
 
 /** 生圖總開關開著、API 填好了才能拍 */
 export const canCaptureDateMoment = (config: ImageGenApiConfig | undefined): config is ImageGenApiConfig =>
@@ -110,6 +114,24 @@ export const captureDateMoment = async (input: {
         timeText: input.timeText,
         messages: recent,
     }), input.fetchImpl);
+    return paintDateMoment({ char: input.char, user: input.user, scene, imageConfig: input.imageConfig });
+};
+
+/** 這一次換哪套畫風、哪組 API（照片頁的下拉；沒給照設定） */
+export type MomentStyleOptions = Pick<GenerateImageOptions, 'styleId' | 'apiId'>;
+
+/**
+ * 照一段畫面描述洗一張：拼上兩個人的長相、兩張參考圖一起送。拍下這一刻和照片頁的重洗共用這一份。
+ */
+export const paintDateMoment = async (input: {
+    char: CharacterProfile;
+    user: UserProfile;
+    scene: string;
+    imageConfig: ImageGenApiConfig;
+    style?: MomentStyleOptions;
+}): Promise<DateMomentResult & { apiFallbackFrom?: string }> => {
+    const scene = input.scene.trim();
+    if (!scene) throw new Error('畫面描述是空的');
     // 合照一定有人，參考圖照送（不看「非自拍不帶參考圖」那個開關）
     const charRef = await resolveCharacterReferenceImage(input.char, { forceReference: true });
     const userRef = await resolveCharacterReferenceImage({ imageGenCharConfig: input.user.imageGenConfig }, { forceReference: true });
@@ -121,11 +143,61 @@ export const captureDateMoment = async (input: {
         refs: { char: !!charRef, user: !!userRef },
     });
     const refs = [charRef, userRef].filter((blob): blob is Blob => !!blob);
-    const result = await generateImage(input.imageConfig, prompt, refs.length ? refs : undefined, { feature: 'dateMoment', char: input.char, hasPerson: true, faceLock: strongestFaceLock([faceLockOf(input.char.imageGenCharConfig), faceLockOf(input.user.imageGenConfig)]) });
+    const result = await generateImage(input.imageConfig, prompt, refs.length ? refs : undefined, {
+        feature: 'dateMoment', char: input.char, hasPerson: true,
+        faceLock: strongestFaceLock([faceLockOf(input.char.imageGenCharConfig), faceLockOf(input.user.imageGenConfig)]),
+        ...(input.style?.styleId ? { styleId: input.style.styleId } : {}),
+        ...(input.style?.apiId ? { apiId: input.style.apiId } : {}),
+    });
     let lock: MomentLock = 'none';
     if (result.referenceUsed) {
         if (charRef && userRef) lock = (result.referenceCount ?? 1) >= 2 ? 'both' : 'char';
         else lock = charRef ? 'char' : 'user';
     }
-    return { dataUrl: result.dataUrl, scene, prompt, lock, ...(result.referenceError ? { lockError: result.referenceError } : {}) };
+    return {
+        dataUrl: result.dataUrl, scene, prompt, lock,
+        ...(result.referenceError ? { lockError: result.referenceError } : {}),
+        ...(result.apiFallbackFrom ? { apiFallbackFrom: result.apiFallbackFrom } : {}),
+    };
+};
+
+/** 照片頁「說一句想怎麼改」：讓對話模型照這句改寫畫面描述，其他照舊 */
+export const buildMomentReviseMessages = (input: { scene: string; instruction: string; charName: string; userName: string }): ApiMessage[] => [
+    {
+        role: 'system',
+        content: [
+            `你在修改一張照片的畫面描述，這段描述是給生圖模型看的。畫面裡有兩個人：人物一是${input.charName}，人物二是${input.userName || '對方'}。`,
+            '照用戶說的改，沒提到的地方（地點、光線、姿勢、穿著、鏡頭）盡量保留原樣。',
+            '照舊用「人物一」「人物二」稱呼，不要寫名字；不要寫長相細節（另外會給）；畫面裡不要出現文字或對話框。長度 80–200 字。只輸出改好的畫面描述本身。',
+        ].join('\n'),
+    },
+    { role: 'user', content: `原本的畫面描述：\n${input.scene.trim()}\n\n想怎麼改：${input.instruction.trim()}` },
+];
+
+/** 模型回的描述去掉引號、前綴這些包裝 */
+export const cleanRevisedScene = (text: string): string =>
+    text.trim()
+        .replace(/^```[a-z]*\s*|\s*```$/g, '')
+        .replace(/^(改好的)?畫面描述[:：]\s*/, '')
+        .replace(/^[「『"“]([\s\S]*)[」』"”]$/, '$1')
+        .trim();
+
+export const reviseMomentScene = async (input: {
+    chatApi: DateSummaryApi;
+    scene: string;
+    instruction: string;
+    charName: string;
+    userName: string;
+    fetchImpl?: typeof fetch;
+}): Promise<string> => {
+    if (!input.instruction.trim()) throw new Error('先寫想怎麼改');
+    let text: string;
+    try {
+        text = await callDateSummaryLLM(input.chatApi, buildMomentReviseMessages(input), input.fetchImpl);
+    } catch (e: any) {
+        throw new Error(String(e?.message || e).replace('總結失敗', '改寫失敗').replace('沒有回總結', '沒有回描述'));
+    }
+    const scene = cleanRevisedScene(text);
+    if (!scene) throw new Error('模型沒有回描述，請重試或換個模型');
+    return scene;
 };

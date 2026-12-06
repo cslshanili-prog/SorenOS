@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildMomentImagePrompt, buildMomentSceneMessages, canCaptureDateMoment, captureDateMoment, describeMomentLock } from './dateMoment';
+import { buildMomentImagePrompt, buildMomentReviseMessages, buildMomentSceneMessages, canCaptureDateMoment, captureDateMoment, cleanRevisedScene, describeMomentLock, paintDateMoment, reviseMomentScene } from './dateMoment';
 import { generateImage } from './imageGeneration';
 import { resolveUserProfileForChar } from './userPersona';
 import type { CharacterProfile, Message, UserProfile } from '../types';
@@ -97,5 +97,58 @@ describe('captureDateMoment', () => {
     it('沒有劇情就不拍', async () => {
         await expect(captureDateMoment({ char: { id: 'c', name: '凱恩' } as CharacterProfile, user: { name: '小雨' } as UserProfile, story: null, messages: [],
             chatApi: { baseUrl: 'x', apiKey: 'k', model: 'm' }, imageConfig: { baseUrl: 'x', model: 'm' } as any })).rejects.toThrow('還沒有劇情');
+    });
+});
+
+describe('照片頁：重洗與改寫描述', () => {
+    const cfg = { enabled: true, baseUrl: 'https://img.test/v1', apiKey: 'k', model: 'gpt-image-1' } as any;
+    const ok = () => new Response(JSON.stringify({ data: [{ b64_json: 'QUJD' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    it('照一段描述重洗：描述進生圖提示詞、帶上兩個人的長相；空描述不洗', async () => {
+        const real = globalThis.fetch;
+        const prompts: string[] = [];
+        globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+            const body = init?.body;
+            if (typeof body === 'string') prompts.push(JSON.parse(body).prompt);
+            return ok();
+        }) as any;
+        try {
+            const char = { id: 'c', name: '凱恩', imageGenCharConfig: { characterPrompt: '黑髮、灰眼' } } as CharacterProfile;
+            const user = { name: '小雨', gender: '女', imageGenConfig: { characterPrompt: '短髮' } } as UserProfile;
+            const result = await paintDateMoment({ char, user, scene: '  人物一回頭笑著看人物二，海邊黃昏  ', imageConfig: cfg });
+            expect(result.scene).toBe('人物一回頭笑著看人物二，海邊黃昏');
+            expect(result.lock).toBe('none');
+            expect(prompts[0]).toContain('人物一回頭笑著看人物二，海邊黃昏');
+            expect(prompts[0]).toContain('人物一：黑髮、灰眼');
+            expect(prompts[0]).toContain('人物二：女性；短髮');
+            await expect(paintDateMoment({ char, user, scene: '   ', imageConfig: cfg })).rejects.toThrow('畫面描述是空的');
+        } finally {
+            globalThis.fetch = real;
+        }
+    });
+
+    it('改寫描述的提示詞：照那句改、其他照舊、不寫名字', () => {
+        const msgs = buildMomentReviseMessages({ scene: '人物一坐在窗邊', instruction: '讓他笑出來', charName: '凱恩', userName: '小雨' });
+        expect(msgs[0].content).toContain('人物一是凱恩');
+        expect(msgs[0].content).toContain('沒提到的地方');
+        expect(msgs[0].content).toContain('不要寫名字');
+        expect(msgs[1].content).toContain('原本的畫面描述：\n人物一坐在窗邊');
+        expect(msgs[1].content).toContain('想怎麼改：讓他笑出來');
+    });
+
+    it('模型回的描述去掉包裝', () => {
+        expect(cleanRevisedScene('畫面描述：人物一笑了')).toBe('人物一笑了');
+        expect(cleanRevisedScene('「人物一笑了」')).toBe('人物一笑了');
+        expect(cleanRevisedScene('```\n人物一笑了\n```')).toBe('人物一笑了');
+        expect(cleanRevisedScene('  人物一笑了  ')).toBe('人物一笑了');
+    });
+
+    it('改寫：沒寫要怎麼改就不送；送了回改好的描述；API 錯誤換成改寫的說法', async () => {
+        const api = { baseUrl: 'https://chat.test/v1', apiKey: 'k', model: 'm' };
+        await expect(reviseMomentScene({ chatApi: api, scene: 'a', instruction: '  ', charName: '凱恩', userName: '小雨' })).rejects.toThrow('先寫想怎麼改');
+        const okFetch = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: '「人物一笑出來，靠向人物二」' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })) as any;
+        await expect(reviseMomentScene({ chatApi: api, scene: '人物一坐著', instruction: '笑', charName: '凱恩', userName: '小雨', fetchImpl: okFetch })).resolves.toBe('人物一笑出來，靠向人物二');
+        const badFetch = vi.fn(async () => new Response('no', { status: 500 })) as any;
+        await expect(reviseMomentScene({ chatApi: api, scene: '人物一坐著', instruction: '笑', charName: '凱恩', userName: '小雨', fetchImpl: badFetch })).rejects.toThrow('改寫失敗（API 500）');
     });
 });

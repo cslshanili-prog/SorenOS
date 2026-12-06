@@ -21,8 +21,10 @@ import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
 import { resolveDatePalaceConfig, sendDateSummaryToPalace } from '../utils/dateSummaryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock } from '../utils/dateStoryTime';
-import { canCaptureDateMoment, captureDateMoment, describeMomentLock } from '../utils/dateMoment';
-import { migrateDataUrlToRef } from '../utils/blobRef';
+import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene } from '../utils/dateMoment';
+import DateMomentPage from '../components/date/DateMomentPage';
+import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
+import { deleteBlobRefIfUnreferenced, getBlobForRef, isBlobRef, migrateDataUrlToRef } from '../utils/blobRef';
 import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
@@ -58,7 +60,7 @@ import { dateLaunch } from '../utils/dateLaunch';
 import { bridgeOf, type DateBridgeMeta } from '../utils/storyBridge';
 import type { StoryBridgeRequest } from '../components/date/story/StoryBridgePage';
 import { materializeVisionDescriptions } from '../utils/visionApi';
-import { shareOrDownloadFile } from '../utils/shareExport';
+import { shareOrDownloadBlob, shareOrDownloadFile } from '../utils/shareExport';
 import { buildInPersonContinueInstruction } from '../utils/meetingContinue';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { dateSuspend, dateInflight, type DateQuickLeaveTarget } from '../utils/dateSuspend';
@@ -1331,6 +1333,91 @@ const DateApp: React.FC = () => {
         }
     };
 
+    // 拍下這一刻的照片頁（components/date/DateMomentPage.tsx）：點照片打開；重洗蓋掉見面記錄和資料庫那張，
+    // 沒離開照片頁前留著上一張能換回去，離開時上一張沒人用了才刪
+    interface MomentShot { content: string; scene: string; lock?: MomentLockValue; lockError?: string }
+    type MomentLockValue = 'both' | 'char' | 'user' | 'none';
+    const [momentView, setMomentView] = useState<{ msgId: number; previous?: MomentShot } | null>(null);
+    const momentMsg = momentView ? dateMessages.find(m => m.id === momentView.msgId) : undefined;
+    const shotOf = (msg: Message): MomentShot => ({
+        content: msg.content,
+        scene: typeof msg.metadata?.imagePrompt === 'string' ? msg.metadata.imagePrompt : '',
+        ...(msg.metadata?.momentLock ? { lock: msg.metadata.momentLock } : {}),
+        ...(msg.metadata?.momentLockError ? { lockError: msg.metadata.momentLockError } : {}),
+    });
+    const writeMomentShot = async (msg: Message, shot: MomentShot) => {
+        await DB.updateMessage(msg.id, shot.content);
+        await DB.updateMessageMetadata(msg.id, prev => {
+            const next = { ...(prev || {}), imagePrompt: shot.scene, visionDescription: shot.scene, momentEditedAt: Date.now() } as Record<string, any>;
+            if (shot.lock) next.momentLock = shot.lock; else delete next.momentLock;
+            if (shot.lockError) next.momentLockError = shot.lockError; else delete next.momentLockError;
+            return next;
+        });
+        // 資料庫那張跟著換（附帶記錄：找不到或寫不進去不影響見面記錄）
+        if (char) {
+            try {
+                const saved = await DB.findGalleryImageBySourceMessageId(char.id, msg.id);
+                const description = normalizeLibraryDescription(shot.scene);
+                if (saved) await DB.updateGalleryImage(saved.id, { url: shot.content, ...(description ? { description } : {}) });
+            } catch (e) { console.warn('[DateMoment] 資料庫那張沒跟著換', e); }
+        }
+        setDateMessages(prev => prev.map(m => m.id === msg.id ? {
+            ...m, content: shot.content,
+            metadata: { ...m.metadata, imagePrompt: shot.scene, visionDescription: shot.scene, momentLock: shot.lock, momentLockError: shot.lockError },
+        } : m));
+        markDateTurnDirty();
+    };
+    const closeMomentView = () => {
+        const previous = momentView?.previous;
+        setMomentView(null);
+        if (previous) void deleteBlobRefIfUnreferenced(previous.content);
+    };
+    const handleMomentRepaint = async (scene: string, pick: ImageStylePick, how: 'same' | 'edited' | 'revised'): Promise<boolean> => {
+        if (!char || !momentMsg) return false;
+        const imageConfig = apiConfig.imageGenConfig;
+        if (!canCaptureDateMoment(imageConfig)) throw new Error('先到「系統設置 → API 配置 → 生圖」填好，並打開「開啟角色生圖」');
+        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick) });
+        const stored = await migrateDataUrlToRef(result.dataUrl);
+        const before = shotOf(momentMsg);
+        await writeMomentShot(momentMsg, { content: stored, scene: result.scene, lock: result.lock, ...(result.lockError ? { lockError: result.lockError } : {}) });
+        // 只留一層上一張：再上一張這時才清
+        const dropped = momentView?.previous;
+        setMomentView({ msgId: momentMsg.id, previous: before });
+        if (dropped) void deleteBlobRefIfUnreferenced(dropped.content);
+        if (result.apiFallbackFrom) addToast(`「${result.apiFallbackFrom}」沒回應，這張改用全域那組 API`, 'info');
+        addToast(`洗好了（${describeMomentLock(result.lock, result.lockError)}）`, 'success');
+        trackEvent('重洗见面照片', { 方式: how === 'same' ? '同一段描述' : how === 'revised' ? 'AI改写描述' : '自己改描述', 换画风: pick.styleId || pick.apiId ? '有' : '没有' });
+        return true;
+    };
+    const handleMomentRevert = async () => {
+        if (!momentMsg || !momentView?.previous) return;
+        const current = shotOf(momentMsg);
+        await writeMomentShot(momentMsg, momentView.previous);
+        setMomentView({ msgId: momentMsg.id });
+        void deleteBlobRefIfUnreferenced(current.content);
+        addToast('換回上一張了', 'success');
+        trackEvent('换回见面照片的上一张');
+    };
+    const handleMomentRevise = (scene: string, instruction: string) => {
+        if (!char) return Promise.reject(new Error('沒有角色'));
+        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name });
+    };
+    const handleMomentSave = async () => {
+        if (!char || !momentMsg) return;
+        const blob = isBlobRef(momentMsg.content) ? await getBlobForRef(momentMsg.content) : await (await fetch(momentMsg.content)).blob();
+        if (!blob) throw new Error('圖片已丟失，沒辦法保存');
+        const result = await shareOrDownloadBlob({ blob, fileName: `見面-${char.name}-${momentMsg.id}.png`, shareTitle: `和${char.name}的這一刻` });
+        if (result !== 'cancelled') addToast(result === 'shared' ? '已打開保存面板' : '已保存到本地', 'success');
+    };
+    const handleMomentDelete = async () => {
+        if (!momentMsg) return;
+        const previous = momentView?.previous;
+        await handleDeleteMessage(momentMsg);
+        setMomentView(null);
+        if (previous) void deleteBlobRefIfUnreferenced(previous.content);
+        addToast('從見面記錄刪掉了，資料庫那張還在', 'success');
+    };
+
     const handleFinishFromSession = async (withSummary: boolean) => {
         const story = activeStoryRef.current;
         if (!char || !story || finishingStory) return;
@@ -2051,7 +2138,25 @@ const DateApp: React.FC = () => {
                     onCollectToBond={activeStory ? (ids => handleCollectToBond(ids)) : undefined}
                     onCaptureMoment={handleCaptureMoment}
                     capturingMoment={capturingMoment}
+                    onOpenMoment={msg => { setMomentView({ msgId: msg.id }); trackEvent('打开见面照片'); }}
                 />
+
+                {momentMsg && (
+                    <DateMomentPage
+                        key={momentMsg.id}
+                        char={char}
+                        userName={dateUserProfile.name}
+                        msg={momentMsg}
+                        imageConfig={apiConfig.imageGenConfig}
+                        canRevert={!!momentView?.previous}
+                        onClose={closeMomentView}
+                        onSave={handleMomentSave}
+                        onRepaint={handleMomentRepaint}
+                        onRevise={handleMomentRevise}
+                        onRevert={handleMomentRevert}
+                        onDelete={handleMomentDelete}
+                    />
+                )}
 
                 <Modal isOpen={showFinishModal} title="完結這場故事？" onClose={() => { if (!finishingStory) setShowFinishModal(false); }} footer={
                     <div className="flex flex-col gap-2 w-full">
