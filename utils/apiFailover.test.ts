@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, markApiDown, nextCandidates,
+    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, markApiDown, nextCandidates,
     requestApiIdentity, rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry,
 } from './apiFailover';
 import { buildCharChatCredRow, buildCharEmotionCredRow, buildCharMemoryCredRow } from './amsgLlmCredentials';
@@ -109,5 +109,40 @@ describe('雲端憑據行跟著換', () => {
         expect(buildCharEmotionCredRow('c1', undefined, { ...MAIN, meterApi: A })?.value.primaryModel).toBe('m-b');
         // 角色自己設的情緒 API 不是全局槽，照角色的
         expect(buildCharEmotionCredRow('c1', C, { ...MAIN, meterApi: A })?.value.primaryModel).toBe('m-c');
+    });
+});
+
+describe('換家紀錄認對是哪一個（2026-12-06 用戶回報：同一家同一把 Key 的別的預設被冒名）', () => {
+    const relay = { baseUrl: 'https://api.relay.test/v1', apiKey: 'sk-same' };
+    const presets = [
+        { name: 'JzK-s5', config: { ...relay, model: 's5' } },
+        { name: '我的主 API', config: { ...relay, model: 'model-a' } },
+    ];
+
+    it('預設名字要 URL、Key、model 都對上', () => {
+        expect(presetNameForRequest(presets, relay, 'model-a')).toBe('我的主 API');
+        expect(presetNameForRequest(presets, relay, 's5')).toBe('JzK-s5');
+        // 同一家同一把 Key、沒有存成預設的模型：認不出就是認不出，不拿別的預設的名字
+        expect(presetNameForRequest(presets, relay, 'model-x')).toBeUndefined();
+        expect(presetNameForRequest(presets, { ...relay, apiKey: 'other' }, 'model-a')).toBeUndefined();
+    });
+
+    it('認不出名字時寫網址和模型', () => {
+        const B = { presetId: 'b', name: '乙家', baseUrl: 'https://b.test/v1', apiKey: 'k', model: 'mb' };
+        expect(describeSwitch('chat', { baseUrl: relay.baseUrl, model: 'model-x' }, B)).toBe('主 API：https://api.relay.test/v1（model-x） → 乙家');
+        expect(describeSwitch('chat', { baseUrl: relay.baseUrl, name: '我的主 API', model: 'model-a' }, B)).toBe('主 API：我的主 API → 乙家');
+    });
+
+    it('請求體的 model', () => {
+        expect(requestModelOf(JSON.stringify({ model: 'model-a', messages: [] }))).toBe('model-a');
+        expect(requestModelOf('not json')).toBe('');
+        expect(requestModelOf(undefined)).toBe('');
+    });
+
+    it('換家的原因：HTTP 狀態、逾時、網路錯', () => {
+        expect(failureReason(503)).toBe('HTTP 503');
+        expect(failureReason(undefined, Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }))).toBe('逾時（signal timed out）');
+        expect(failureReason(undefined, new Error('timeout after 120000ms'))).toBe('逾時（timeout after 120000ms）');
+        expect(failureReason(undefined, new TypeError('Failed to fetch'))).toBe('網路錯誤（Failed to fetch）');
     });
 });

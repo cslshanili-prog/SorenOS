@@ -329,14 +329,12 @@ function resolvePresetName(baseUrl: string, model: string): string {
         const presets = JSON.parse(raw);
         if (!Array.isArray(presets)) return hostOf(baseUrl);
         const normBase = stripTrailingSlash(baseUrl);
-        // 優先 baseUrl + model 都對上；退而求其次只對 baseUrl
+        // baseUrl + model 都對上才用預設的名字。以前退而求其次只對 baseUrl，同一家中轉底下別的模型的預設
+        // 會被拿來冒名（2026-12-06 用戶回報：主 API 用 A 模型，紀錄寫成同一家另一個預設的名字），改成寫網域
         const exact = presets.find((p: any) =>
             stripTrailingSlash(p?.config?.baseUrl || '') === normBase &&
             (p?.config?.model || '') === model);
         if (exact?.name) return exact.name;
-        const byBase = presets.find((p: any) =>
-            stripTrailingSlash(p?.config?.baseUrl || '') === normBase);
-        if (byBase?.name) return byBase.name;
         return hostOf(baseUrl);
     } catch {
         return hostOf(baseUrl);
