@@ -144,6 +144,35 @@ export const rewriteRequestForApi = (
     return [nextUrl, { ...(init || {}), headers, body }];
 };
 
-/** 給調用記錄和日誌看的一句 */
-export const describeSwitch = (slot: FailoverSlot, from: Pick<SlotApi, 'baseUrl'> & { name?: string }, to: ChainEntry): string =>
-    `${FAILOVER_SLOT_LABEL[slot]}：${from.name || normalizeBase(from.baseUrl)} → ${to.name}`;
+/** 請求體裡的 model（不是 JSON 或沒有就空字串） */
+export const requestModelOf = (body: unknown): string => {
+    if (typeof body !== 'string') return '';
+    try {
+        const parsed = JSON.parse(body);
+        return parsed && typeof parsed.model === 'string' ? parsed.model : '';
+    } catch { return ''; }
+};
+
+/**
+ * 原請求是哪個預設：URL、Key、model 三樣都對上才算。
+ * 同一家中轉、同一把 Key 底下常有好幾個預設只差模型，只比 URL 和 Key 會叫錯名字
+ * （2026-12-06 用戶回報：主 API 用的是 A 模型，紀錄卻寫成同一家的另一個預設）。
+ */
+export const presetNameForRequest = (
+    presets: Array<{ name: string; config: SlotApi }>,
+    api: Pick<SlotApi, 'baseUrl' | 'apiKey'>,
+    model: string,
+): string | undefined => presets.find(p => sameApi(p.config, api) && (p.config.model || '').trim() === model.trim())?.name;
+
+/** 原來那家為什麼被換掉：HTTP 狀態、逾時或網路錯 */
+export const failureReason = (status?: number, err?: unknown): string => {
+    if (status) return `HTTP ${status}`;
+    const name = (err as { name?: string } | null | undefined)?.name || '';
+    const message = String((err as { message?: string } | null | undefined)?.message || err || '').trim();
+    if (name === 'TimeoutError' || /timeout|timed out|逾時|超時/i.test(message)) return `逾時${message ? `（${message.slice(0, 80)}）` : ''}`;
+    return `網路錯誤${message ? `（${message.slice(0, 80)}）` : ''}`;
+};
+
+/** 給調用記錄和日誌看的一句；認不出預設名字時寫網址和模型，不拿同一家的別的預設冒名 */
+export const describeSwitch = (slot: FailoverSlot, from: Pick<SlotApi, 'baseUrl'> & { name?: string; model?: string }, to: ChainEntry): string =>
+    `${FAILOVER_SLOT_LABEL[slot]}：${from.name || `${normalizeBase(from.baseUrl)}${from.model ? `（${from.model}）` : ''}`} → ${to.name}`;

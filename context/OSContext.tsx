@@ -149,7 +149,7 @@ import { extractBondInvite } from '../utils/bond/invite';
 import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
-  FAILOVER_SLOTS, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, identifySlot, isFailoverWorthy, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
+  FAILOVER_SLOTS, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
   rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
@@ -1386,10 +1386,12 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return { slots, chains, presets };
       };
+      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string };
       const tryFailover = async (
           sendArgs: [RequestInfo | URL, RequestInit?],
           urlStr: string,
-      ): Promise<{ response: Response; note: string; slot: FailoverSlot; to: ChainEntry } | null> => {
+          reason: string,
+      ): Promise<FailoverResult | null> => {
           if (!urlStr.includes('/chat/completions')) return null;
           const identity = requestApiIdentity(urlStr, (sendArgs[1] as RequestInit | undefined)?.headers);
           if (!identity) return null;
@@ -1399,18 +1401,25 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
           markApiDown(identity);
-          const fromName = presets.find(p => sameApi(p.config, identity))?.name;
+          // 名字要 URL、Key、model 都對上：同一家同一把 Key 的別的預設不能冒名（2026-12-06）
+          const fromModel = requestModelOf((sendArgs[1] as RequestInit | undefined)?.body);
+          const fromName = presetNameForRequest(presets, identity, fromModel);
           // 逾時中止過的 signal 不能帶去下一家（會立刻又失敗）；還活著的留著，用戶按停照樣停
           const baseInit = failoverInit(sendArgs[1] as RequestInit | undefined);
           for (const cand of nextCandidates(chain, identity)) {
               const [nextUrl, nextInit] = rewriteRequestForApi(urlStr, baseInit, identity, cand);
               try {
                   const res = await originalFetch(nextUrl, nextInit);
+                  // 401／403：這一家的 Key 有問題，換下一家；其他 4xx 是請求本身的問題，換誰都一樣，照原樣交回
+                  if (res.status === 401 || res.status === 403) { markApiDown(cand); continue; }
                   if (!isFailoverWorthy(res.status)) {
                       markApiUp(cand);
                       const from: SlotApi = { baseUrl: identity.baseUrl, apiKey: identity.apiKey, model: slots[slot]?.model || '' };
                       setFailoverOverride(slot, from, cand);
-                      return { response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName }, cand), slot, to: cand };
+                      return {
+                          response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, cand), slot, to: cand,
+                          url: nextUrl, body: nextInit.body, fromModel, reason,
+                      };
                   }
                   markApiDown(cand);
               } catch (err) {
@@ -1421,12 +1430,13 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return null;
       };
-      const afterFailover = (fo: { note: string; slot: FailoverSlot; to: ChainEntry }, urlStr: string) => {
+      const afterFailover = (fo: FailoverResult, urlStr: string) => {
           const dayKey = new Date().toISOString().slice(0, 10);
           if (shouldToastSwitch(fo.slot, dayKey)) addToast(`API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
           setSystemLogs(prev => appendSystemLog(prev, {
               id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
-              message: `備援換家：${fo.note}`, detail: `原請求：${urlStr}\n換到：${fo.to.baseUrl}（${fo.to.model}）；原來那家冷卻 5 分鐘`,
+              message: `備援換家：${fo.note}`,
+              detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；原來那家冷卻 5 分鐘`,
           }));
           // 雲端那幾行憑據跟著指到活著的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）
           try { syncAmsgLlmCredentials(apiConfigRef.current); } catch { /* 沒接 2.0 就算了 */ }
@@ -1511,6 +1521,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           try {
               let response: Response;
               let failoverNote: string | null = null;
+              let failover: FailoverResult | null = null;
               const requestSignal = (sendArgs[1] as RequestInit | undefined)?.signal
                   ?? (typeof Request !== 'undefined' && sendArgs[0] instanceof Request ? sendArgs[0].signal : undefined);
               try {
@@ -1519,19 +1530,21 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // 用戶自己按停（停止生成、離開頁面）不是 API 掛了：不記冷卻、不換家重發
                   if (isUserAbort(err, requestSignal)) throw err;
                   // 網路錯／逾時：有備援鏈就換家再發一次（plans/api-center-failover.md）
-                  const fo = await tryFailover(sendArgs, urlStr);
+                  const fo = await tryFailover(sendArgs, urlStr, failureReason(undefined, err));
                   if (!fo) throw err;
                   response = fo.response;
                   failoverNote = fo.note;
+                  failover = fo;
                   afterFailover(fo, urlStr);
               }
               // HTTP 408／429／5xx 同樣換家。4xx 其他不換：那是 Key 錯或請求體有問題，換家一樣錯。
               // 中轉站可能在回錯之前已經把任務交給上游，換家是用戶在備援鏈設定裡明確要的（沒排鏈就跟以前一樣不重發）。
               if (!failoverNote && urlStr.includes('/chat/completions') && isFailoverWorthy(response.status) && !isUserAbort(null, requestSignal)) {
-                  const fo = await tryFailover(sendArgs, urlStr);
+                  const fo = await tryFailover(sendArgs, urlStr, failureReason(response.status));
                   if (fo) {
                       response = fo.response;
                       failoverNote = fo.note;
+                      failover = fo;
                       afterFailover(fo, urlStr);
                   }
               }
@@ -1558,7 +1571,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // 換過家的在用途後面標一句，「API 調用記錄」看得出哪家常掛
                   const meta = failoverNote ? { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（備援 ${failoverNote}）` } : baseMeta;
                   const requestId = (config as any)?.__sullyApiCallId;
-                  const body = (sendArgs[1] as any)?.body;
+                  // 換過家：這筆記真正回話的那家（網址、模型），掛掉的那次另記一筆失敗，調用記錄才看得出換了誰
+                  const body = failover ? failover.body : (sendArgs[1] as any)?.body;
+                  const recordUrl = failover ? failover.url : urlStr;
+                  if (failover) {
+                      recordApiCall({
+                          url: urlStr, body: (sendArgs[1] as any)?.body, ok: false,
+                          ...(/^HTTP (\d+)/.test(failover.reason) ? { status: Number(/^HTTP (\d+)/.exec(failover.reason)![1]) } : {}),
+                          meta: { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（${failover.reason}，換備援）` },
+                          durationMs: Date.now() - fetchStartedAt,
+                      });
+                  }
                   const status = response.status;
                   const ok = response.ok;
                   // clone 出來異步讀 usage，不阻塞調用方拿 response
@@ -1573,16 +1596,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           let parsed: any = undefined;
                           try { parsed = JSON.parse(t); } catch { /* 流式/非 JSON：把原始文本交給 recordApiCall 的 SSE 兜底解析 */ }
                           updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok, response: parsed, responseText: parsed === undefined ? t : undefined });
-                          recordApiCall({ requestId, url: urlStr, body, status, ok, response: parsed, responseText: parsed === undefined ? t : undefined, meta, durationMs });
+                          recordApiCall({ requestId, url: recordUrl, body, status, ok, response: parsed, responseText: parsed === undefined ? t : undefined, meta, durationMs });
                       }).catch(() => {
                           updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok });
-                          recordApiCall({ requestId, url: urlStr, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
+                          recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
                       });
                   } else {
                       // clone 失敗時，只有已經在上面完整拼裝過的升級流才能確認正文收完。
                       if (ok && streamUpgraded) recentSuccessfulFetches.set(requestComparisonKey, { timestamp: Date.now(), status });
                       updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok });
-                      recordApiCall({ requestId, url: urlStr, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
+                      recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
                   }
               }
 
