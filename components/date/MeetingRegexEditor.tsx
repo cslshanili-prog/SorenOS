@@ -66,14 +66,18 @@ const MeetingRegexEditor: React.FC<{
     const depthValue = (value: string): number | null => (value.trim() === '' ? null : Math.max(0, Math.round(Number(value)) || 0));
 
     return (
-        <div className="fixed inset-0 z-[310] bg-black/40 flex items-end sm:items-center justify-center" onClick={onClose}>
-            <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
-                <div className="p-4 border-b border-slate-100 flex items-center gap-2">
+        // 全螢幕（不用半窗：鍵盤一跳出來半窗推不上去，上面的欄位就碰不到了）
+        <div className="fixed inset-0 z-[310] bg-white flex flex-col" data-testid="preset-regex-page">
+            <div className="flex-1 min-h-0 w-full flex flex-col">
+                <div className="shrink-0 px-4 pb-3 border-b border-slate-100 flex items-center gap-2" style={{ paddingTop: 'max(0.75rem, var(--safe-top))' }}>
+                    <button onClick={onClose} aria-label="返回" className="p-2 -ml-2 text-slate-600 active:scale-95">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
+                    </button>
                     <input value={script.scriptName} onChange={e => patch({ scriptName: e.target.value })} aria-label="正則名稱"
                         className="flex-1 min-w-0 font-bold text-slate-700 outline-none" />
                     <button onClick={onClose} className="text-sm text-primary font-bold px-2">完成</button>
                 </div>
-                <div className="p-4 space-y-4 overflow-y-auto">
+                <div className="flex-1 min-h-0 p-4 space-y-4 overflow-y-auto" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 2rem)' }}>
                     <label className="block">
                         {label('查找（/正則/旗標，或直接寫要找的字）')}
                         <ExpandableTextarea title="尋找（正則）" mono value={script.findRegex} rows={3} onChange={v => patch({ findRegex: v })}
