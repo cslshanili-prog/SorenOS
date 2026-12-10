@@ -4,7 +4,8 @@
  * 像 iOS 那樣：背景變暗、那則氣泡留亮著，上面一排表情（按了就貼到氣泡角上），
  * 下面是原本「消息操作」的那些動作。＋ 打開全螢幕的表情挑選頁（最近用過、分組、自己輸入）。
  *
- * 位置靠量 `#chat-msg-<id>` 裡按下去的那塊（`[data-msg-press]`），量不到就置中。
+ * 位置靠量 `#chat-msg-<id>` 裡按下去的那塊（`[data-msg-press]`），量不到就置中；
+ * 怎麼擺在 `utils/messageMenuLayout.ts`（選單一定整份看得到，下面放不下就改到上面或貼底）。
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CaretLeft, Plus } from '@phosphor-icons/react';
@@ -14,6 +15,7 @@ import {
     loadRecentReactions,
     normalizeReactionEmoji,
 } from '../../utils/chatReactions';
+import { MENU_BAR_H, layoutMessageMenu, type MenuRect } from '../../utils/messageMenuLayout';
 
 export type MenuActionTone = 'default' | 'danger' | 'bond' | 'violet' | 'emerald' | 'sky' | 'amber';
 
@@ -50,14 +52,9 @@ const TONE_CLASS: Record<MenuActionTone, string> = {
     amber: 'text-amber-600',
 };
 
-const EDGE = 12;
-const BAR_H = 48;
-const GAP = 8;
-const MENU_W = 232;
+const BAR_H = MENU_BAR_H;
 
-type Rect = { top: number; bottom: number; left: number; right: number; width: number; height: number };
-
-function measureBubble(messageId: number): Rect | null {
+function measureBubble(messageId: number): MenuRect | null {
     if (typeof document === 'undefined') return null;
     const row = document.getElementById(`chat-msg-${messageId}`);
     if (!row) return null;
@@ -68,7 +65,7 @@ function measureBubble(messageId: number): Rect | null {
 }
 
 const MessageContextMenu: React.FC<Props> = ({ messageId, reactable, currentEmoji, onReact, actions, onClose, side }) => {
-    const [rect] = useState<Rect | null>(() => measureBubble(messageId));
+    const [rect] = useState<MenuRect | null>(() => measureBubble(messageId));
     const [picker, setPicker] = useState(false);
     const menuRef = useRef<HTMLDivElement>(null);
     const [menuH, setMenuH] = useState(0);
@@ -77,8 +74,18 @@ const MessageContextMenu: React.FC<Props> = ({ messageId, reactable, currentEmoj
         h: typeof window !== 'undefined' ? window.innerHeight : 800,
     }));
 
+    // 量內容的總高（scrollHeight：選單有最大高度時 offsetHeight 只會量到被截掉的那段）。
+    // 不能只在打開那一下量一次——樣式、字型晚一點才套上時高度會變，量到舊的就會擺錯、被推出螢幕。
     useLayoutEffect(() => {
-        if (menuRef.current) setMenuH(menuRef.current.offsetHeight);
+        const el = menuRef.current;
+        if (!el) return;
+        const measure = () => setMenuH(el.scrollHeight);
+        measure();
+        const inner = el.firstElementChild as HTMLElement | null;
+        if (typeof ResizeObserver === 'undefined' || !inner) return;
+        const ro = new ResizeObserver(measure);
+        ro.observe(inner);
+        return () => ro.disconnect();
     }, [actions.length]);
 
     useEffect(() => {
@@ -89,35 +96,15 @@ const MessageContextMenu: React.FC<Props> = ({ messageId, reactable, currentEmoj
         return () => { window.removeEventListener('resize', onResize); window.removeEventListener('keydown', onKey); };
     }, [onClose]);
 
-    // 位置：表情列在氣泡上方、選單在下方；放不下就往裡收
-    const layout = useMemo(() => {
-        const vw = viewport.w;
-        const vh = viewport.h;
-        const safeTop = EDGE + 40;
-        const safeBottom = vh - EDGE - 16;
-        const mh = menuH || actions.length * 44 + 8;
-        const barW = Math.min(vw - EDGE * 2, 8 * 40 + 16);
-        const menuW = Math.min(vw - EDGE * 2, MENU_W);
-        if (!rect) {
-            const total = (reactable ? BAR_H + GAP : 0) + mh;
-            const top = Math.max(safeTop, (vh - total) / 2);
-            return {
-                barTop: top, barLeft: (vw - barW) / 2, barW,
-                menuTop: top + (reactable ? BAR_H + GAP : 0), menuLeft: (vw - menuW) / 2, menuW,
-            };
-        }
-        const alignLeft = (w: number) => side === 'left'
-            ? Math.min(Math.max(EDGE, rect.left), vw - EDGE - w)
-            : Math.max(EDGE, Math.min(rect.right - w, vw - EDGE - w));
-        let barTop = rect.top - BAR_H - GAP;
-        let menuTop = rect.bottom + GAP;
-        if (barTop < safeTop) barTop = safeTop;
-        if (menuTop + mh > safeBottom) {
-            // 下面放不下：選單貼底（可能疊在長氣泡上，背景已暗，不礙事）
-            menuTop = Math.max(reactable ? barTop + BAR_H + GAP : safeTop, safeBottom - mh);
-        }
-        return { barTop, barLeft: alignLeft(barW), barW, menuTop, menuLeft: alignLeft(menuW), menuW };
-    }, [rect, viewport, menuH, actions.length, reactable, side]);
+    // 位置：表情列在氣泡上方、選單在下方；整份選單一定要看得到（規則在 utils/messageMenuLayout.ts）
+    const layout = useMemo(() => layoutMessageMenu({
+        rect,
+        vw: viewport.w,
+        vh: viewport.h,
+        menuH: menuH || actions.length * 44 + 8,
+        reactable,
+        side,
+    }), [rect, viewport, menuH, actions.length, reactable, side]);
 
     const radius = 18;
 
@@ -179,10 +166,11 @@ const MessageContextMenu: React.FC<Props> = ({ messageId, reactable, currentEmoj
 
             <div
                 ref={menuRef}
-                className="absolute overflow-hidden rounded-2xl bg-white py-1 shadow-xl shadow-black/15 animate-slide-up"
-                style={{ top: layout.menuTop, left: layout.menuLeft, width: layout.menuW }}
+                className="absolute overflow-y-auto overscroll-contain rounded-2xl bg-white py-1 shadow-xl shadow-black/15 animate-slide-up"
+                style={{ top: layout.menuTop, left: layout.menuLeft, width: layout.menuW, maxHeight: layout.menuMaxH }}
                 data-message-menu-actions
             >
+                <div>
                 {actions.map((a, i) => (
                     <button
                         key={a.key}
@@ -194,6 +182,7 @@ const MessageContextMenu: React.FC<Props> = ({ messageId, reactable, currentEmoj
                         <span className="shrink-0 opacity-80">{a.icon}</span>
                     </button>
                 ))}
+                </div>
             </div>
 
             {picker && (

@@ -101,7 +101,7 @@ import {
     stripTtsMarkupForDisplay,
     synthesizeSpeechDetailed,
 } from '../utils/ttsRouter';
-import { playVoiceAudio, primeVoiceAudio, stopVoiceAudio, voicePlaybackErrorMessage, shouldAutoGenerateVoice, shouldAutoPlayGeneratedVoice } from '../utils/voicePlayback';
+import { playVoiceAudio, primeVoiceAudio, stopVoiceAudio, voicePlaybackErrorMessage, shouldAutoGenerateVoice, shouldAutoPlayGeneratedVoice, shouldRegenerateAfterPlaybackError } from '../utils/voicePlayback';
 import { voiceLanguageAnalyticsValue, voiceLanguagePromptLabel } from '../utils/voiceLanguage';
 import { fetchBlobForShare, shareOrDownloadBlob } from '../utils/shareExport';
 import { CollaborationStore } from '../features/collaboration/store';
@@ -593,6 +593,9 @@ const Chat: React.FC = () => {
     // 消息會被反覆重試、每次再彈一個「語音生成失敗」。只擋自動那條路：用戶自己點「轉換語音」
     // 照樣能重試（換了網絡/補了 key 之後就該能成）。換角色時清空。
     const voiceFailedRef = useRef<Set<number>>(new Set());
+    // 播不出來時已經自動重新生成過一次的消息 id：同一條只自動重做一次，再壞就提示用戶長按「重新生成語音」，
+    // 不然壞的音頻 → 重做 → 又壞會一直轉。用戶自己按「重新生成語音」時清掉，讓下次還能自動救一次。
+    const voicePlayRetriedRef = useRef<Set<number>>(new Set());
     // Track blob: URLs we created so we can revoke them on character switch / unmount.
     const voiceBlobUrlsRef = useRef<Set<string>>(new Set());
     // We warn the user at most once (per character) that the active TTS provider isn't configured —
@@ -643,11 +646,22 @@ const Chat: React.FC = () => {
         if (!chatAudioRef.current) chatAudioRef.current = new Audio();
         return chatAudioRef.current;
     };
-    const playChatVoice = (msgId: number, url: string) => {
+    // 播放失敗（這條生成時出了問題、舊的 MiniMax 鏈接過期）就跳過緩存重新合成一次、合完直接播；
+    // 同一條只自動做一次，再失敗才請用戶長按「重新生成語音」。瀏覽器擋播放不算壞，不重做。
+    const playChatVoice = (msgId: number, url: string, msg?: Message) => {
         void playVoiceAudio(prepareChatAudio(), url, {
             onPlaying: () => setPlayingMsgId(msgId),
             onStopped: () => setPlayingMsgId(null),
-            onError: error => addToast(voicePlaybackErrorMessage(error), 'info'),
+            onError: error => {
+                const target = msg;
+                if (target && shouldRegenerateAfterPlaybackError(error) && !voicePlayRetriedRef.current.has(msgId)) {
+                    voicePlayRetriedRef.current.add(msgId);
+                    addToast('這條語音播不出來，正在重新生成…', 'info');
+                    void handleManualTts(target, false, { fresh: true });
+                    return;
+                }
+                addToast(voicePlaybackErrorMessage(error, '語音條', '長按語音條選「重新生成語音」'), 'info');
+            },
         });
     };
 
@@ -665,7 +679,7 @@ const Chat: React.FC = () => {
             setPlayingMsgId(null);
             return;
         }
-        playChatVoice(msgId, data.url);
+        playChatVoice(msgId, data.url, messages.find(m => m.id === msgId));
     };
 
     // 穩定的播放回調：用 ref 持有最新閉包，引用永不變 —— 避免每條消息每次渲染都新建箭頭函數，
@@ -695,14 +709,20 @@ const Chat: React.FC = () => {
         catch { try { return await attempt(); } catch { return ''; } }
     };
 
-    const handleManualTts = async (msg: Message, autoTriggered = false): Promise<GeneratedVoiceData | null> => {
+    /**
+     * opts.fresh：跳過共享 TTS 緩存一定重新合成（「重新生成語音」、播放失敗自動重做都走這個）。
+     * 手動點、這條已經有語音時也一律 fresh——用戶按這個多半是因為舊的那條有問題，命中緩存等於原樣拿回壞的。
+     */
+    const handleManualTts = async (msg: Message, autoTriggered = false, opts?: { fresh?: boolean }): Promise<GeneratedVoiceData | null> => {
         // 你發的語音條用你那張卡的聲音念（plans/user-voice.md），不走角色那套
-        if (isUserVoiceMessage(msg)) return autoTriggered ? null : synthUserVoice(msg, true);
+        if (isUserVoiceMessage(msg)) return autoTriggered ? null : synthUserVoice(msg, true, opts?.fresh);
         if (voiceRequestsRef.current.has(msg.id)) return null;
-        if (voiceDataMap[msg.id]) {
+        let fresh = !!opts?.fresh;
+        if (voiceDataMap[msg.id] || fresh) {
             if (autoTriggered) return null;
-            // 手動點「轉換語音」= 用戶要求重新生成（典型場景：編輯了消息內容後）。
-            // 丟掉這條舊語音再走正常合成；文本沒變時會命中共享 TTS 緩存，不會重複請求 API。
+            // 手動點「重新生成語音」/「轉換語音」= 用戶要求重新生成（舊的播不出來、或編輯了消息內容後）。
+            // 丟掉這條舊語音再合成，並跳過共享 TTS 緩存。
+            fresh = true;
             discardVoiceForMessages([msg.id]);
         }
 
@@ -806,6 +826,7 @@ const Chat: React.FC = () => {
                 languageBoost: voiceLang || undefined,
                 groupId: apiConfig.minimaxGroupId || undefined,
                 emotion: voiceEmotion,
+                fresh,
             });
             // 轉文字面板只展示實際台詞，不展示當前引擎的停頓 / 表演標記。
             const displaySpoken = stripTtsMarkupForDisplay(spokenText, apiConfig);
@@ -822,7 +843,7 @@ const Chat: React.FC = () => {
             // 合成完是否立刻播（規則和來由見 shouldAutoPlayGeneratedVoice）：
             // AI 自動發來的默認不響、等用戶點；用戶自己點著要的一定響。
             if (shouldAutoPlayGeneratedVoice({ autoTriggered, autoPlayEnabled: char.chatVoiceAutoPlay })) {
-                playChatVoice(msg.id, blobUrl);
+                playChatVoice(msg.id, blobUrl, msg);
             }
             return { url: blobUrl, originalText, spokenText: storedSpokenText, lang: storedLang, blob };
         } catch (err: any) {
@@ -839,9 +860,11 @@ const Chat: React.FC = () => {
     // 你發的語音條（plans/user-voice.md）：用這條線那張卡的聲音念「送出去的那句」。
     // 開了「我的訊息自動譯出」就念譯好的、轉文字裡附上你打的原句。沒配音色就留著無聲的語音條（看得到文字）。
     const userVoiceWarnedRef = useRef(false);
-    const synthUserVoice = async (msg: Message, play: boolean): Promise<GeneratedVoiceData | null> => {
+    const synthUserVoice = async (msg: Message, play: boolean, forceFresh = false): Promise<GeneratedVoiceData | null> => {
         if (!char || voiceRequestsRef.current.has(msg.id)) return null;
-        if (voiceDataMap[msg.id]) discardVoiceForMessages([msg.id]);
+        // 已經有語音還要合 = 重新生成：跳過緩存（舊的那份可能就是壞的）
+        const fresh = forceFresh || !!voiceDataMap[msg.id];
+        if (fresh) discardVoiceForMessages([msg.id]);
         const shell = userVoiceShell(char, chatUserProfile);
         if (!canSynthesizeSpeech(shell, apiConfig)) {
             if (play || !userVoiceWarnedRef.current) {
@@ -861,6 +884,7 @@ const Chat: React.FC = () => {
             const { url: blobUrl, blob } = await synthesizeSpeechDetailed(spoken, shell, apiConfig, {
                 languageBoost: lang,
                 groupId: apiConfig.minimaxGroupId || undefined,
+                fresh,
             });
             const displaySpoken = stripTtsMarkupForDisplay(spoken, apiConfig);
             const originalText = typed || displaySpoken;
@@ -873,7 +897,7 @@ const Chat: React.FC = () => {
             }
             if (blobUrl.startsWith('blob:')) voiceBlobUrlsRef.current.add(blobUrl);
             setVoiceDataMap(prev => ({ ...prev, [msg.id]: { url: blobUrl, originalText, spokenText: storedSpokenText, lang: storedLang } }));
-            if (play) playChatVoice(msg.id, blobUrl);
+            if (play) playChatVoice(msg.id, blobUrl, msg);
             return { url: blobUrl, originalText, spokenText: storedSpokenText, lang: storedLang, blob };
         } catch (err: any) {
             addToast(`語音生成失敗: ${err?.message || '未知錯誤'}`, 'error');
@@ -4537,7 +4561,12 @@ const Chat: React.FC = () => {
                     trackEvent('设置聊天语音语种', { 语种: voiceLanguageAnalyticsValue(lang) });
                 }}
                 voiceAvailable={characterHasVoice(char, apiConfig)}
-                onGenerateVoice={selectedMessage ? () => handleManualTts(selectedMessage) : undefined}
+                onGenerateVoice={selectedMessage ? () => {
+                    // 用戶自己按的：之後再播不出來還能自動救一次
+                    voicePlayRetriedRef.current.delete(selectedMessage.id);
+                    void handleManualTts(selectedMessage, false, { fresh: !!voiceDataMap[selectedMessage.id] });
+                } : undefined}
+                voiceGenerated={!!(selectedMessage?.id && voiceDataMap[selectedMessage.id])}
                 voiceDownloadable={!!(selectedMessage?.id && voiceDataMap[selectedMessage.id])}
                 voiceCollectable={!!(selectedMessage?.id && (voiceDataMap[selectedMessage.id] || parseVoiceOutput(selectedMessage.content || '').hasVoiceTag))}
                 onDownloadVoice={selectedMessage ? () => handleDownloadVoice(selectedMessage) : undefined}

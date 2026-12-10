@@ -68,11 +68,29 @@ export function stopVoiceAudio(audio: HTMLAudioElement): void {
   audio.pause();
 }
 
-export function voicePlaybackErrorMessage(error: unknown, replayLabel = '語音條'): string {
+/**
+ * regenerateHint：這個地方有「重新生成語音」可以按時，告訴用戶去哪按
+ * （例如「長按語音條選「重新生成語音」」）。沒給就照舊叫用戶重點一次。
+ */
+export function voicePlaybackErrorMessage(error: unknown, replayLabel = '語音條', regenerateHint?: string): string {
   if ((error as { name?: string })?.name === 'NotAllowedError') {
     return `瀏覽器未允許播放，請點“${replayLabel}”繼續；無需重新生成語音。`;
   }
+  if (regenerateHint) {
+    return `音頻加載或播放失敗，可能是這條生成時出了問題或舊鏈接已過期；${regenerateHint}再試一次。`;
+  }
   return `音頻加載或播放失敗，請點“${replayLabel}”重試播放；若是舊音頻鏈接，可能已過期。`;
+}
+
+/**
+ * 播放失敗後要不要自動重新合成一次（每條只自動做一次，再失敗就交給用戶按「重新生成語音」）。
+ *  - 瀏覽器不讓播（NotAllowedError）：音頻本身沒壞，重點一下就好，重新生成白花一次。
+ *  - 被新的播放打斷（AbortError）：不是壞掉。
+ *  - 其他（載不到、格式解不開、舊的 MiniMax 鏈接過期）：這條音頻壞了，重新合成。
+ */
+export function shouldRegenerateAfterPlaybackError(error: unknown): boolean {
+  const name = (error as { name?: string })?.name;
+  return name !== 'NotAllowedError' && name !== 'AbortError';
 }
 
 /** Report playback only after play() succeeds; stale attempts cannot reset a newer voice. */

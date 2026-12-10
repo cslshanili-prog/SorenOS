@@ -20,7 +20,7 @@
 | 純邏輯（切換、設定、正規化一個表情、歷史那一行、照抄剝除、最近用過） | `utils/chatReactions.ts`（worker 只用 `utils/reactTagParse.ts` 那條正則）＋測試 |
 | 歷史那一行 | `utils/chatPrompts.ts` 的 `buildMessageHistory`：那則後面接 `[反應：<你的名字>對這則按了 ❤️]`（角色按的是 `[反應：你對這則按了 😂]`）；圖片訊息接在文字那段；最後一則帶時間間隔提示時放在提示前面。**沒有回應時一字不差** |
 | 模型照抄那行 | `utils/sanitize.ts` 的 `stripLeakedSourceTags` 先過 `stripLeakedReactionNotes`（聊天、通知、氣泡顯示都會走到） |
-| 長按選單 | `components/chat/MessageContextMenu.tsx`（取代原本的「消息操作」彈窗；`ChatModals` 組動作清單）。位置量 `#chat-msg-<id> [data-msg-press]`，量不到就置中；背景用透明框加大陰影壓暗，那則氣泡留亮 |
+| 長按選單 | `components/chat/MessageContextMenu.tsx`（取代原本的「消息操作」彈窗；`ChatModals` 組動作清單）。位置量 `#chat-msg-<id> [data-msg-press]`，量不到就置中；怎麼擺只在 `utils/messageMenuLayout.ts`：表情列貼氣泡上方、選單在下方，下面放不下改到表情列上面，兩邊都不夠就貼底、表情列讓到選單上面，比螢幕還高就裡面捲——**整份選單一定看得到**（2026-12-10：以前下面放不下時選單只頂到氣泡上緣，螢幕下半部的訊息後半段動作被推出螢幕，「轉換語音」看起來像不見了）；選單高度用 ResizeObserver 持續量。背景用透明框加大陰影壓暗，那則氣泡留亮。語音那格：還沒合成叫「轉換語音」，有了叫「重新生成語音」（跳過共享 TTS 快取 `fresh`），你發的語音條也有 |
 | 氣泡上的小膠囊 | `components/chat/MessageItem.tsx` 的 `reactionPill`，class `sully-chat-reaction`（裡面 `sully-chat-reaction-user`／`-char`），貼在氣泡外側下角、跟時間戳錯開；有回應時那列多 `pb-3`；memo 比較多比 `metadata.reactions` |
 | 按下去 | `apps/Chat.tsx` 的 `applyUserReaction`：先改畫面、再 `DB.updateMessageMetadata`，然後 `markAmsgStateDirty`（雲端 fire_pack 帶最近對話原文） |
 | 埋點 | 「给消息按表情」（来源、方式）、「收回消息表情」，見 `docs/analytics.md` 私聊那節 |

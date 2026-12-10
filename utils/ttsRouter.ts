@@ -25,7 +25,11 @@ import { resolveMiniMaxApiKey } from './minimaxApiKey';
 
 export type { TtsResult };
 
-type SynthOptions = { languageBoost?: string; groupId?: string; emotion?: string };
+/**
+ * fresh：跳過共享 TTS 緩存、一定重新合成（新的結果照樣寫回緩存，蓋掉舊的）。
+ * 給「重新生成語音」用——舊的那份可能是壞的或已失效，命中緩存等於原樣拿回來。
+ */
+export type SynthOptions = { languageBoost?: string; groupId?: string; emotion?: string; fresh?: boolean };
 
 /** 粵語並非三家所有模型都支持；在發起計費請求前給出明確錯誤。 */
 export const assertTtsLanguageSupported = (

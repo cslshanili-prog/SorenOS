@@ -269,7 +269,7 @@ export async function synthesizeSpeechElevenLabsDetailed(
   text: string,
   char: CharacterProfile,
   apiConfig: APIConfig,
-  options?: { languageBoost?: string; groupId?: string; emotion?: string },
+  options?: { languageBoost?: string; groupId?: string; emotion?: string; fresh?: boolean },
 ): Promise<TtsResult> {
   const apiKey = resolveElevenLabsApiKey(apiConfig);
   if (!apiKey) throw new Error('缺少 ElevenLabs API Key');
@@ -285,7 +285,7 @@ export async function synthesizeSpeechElevenLabsDetailed(
     output_format: ELEVENLABS_OUTPUT_FORMAT,
     ...payload,
   });
-  const cached = await getCachedTts(cacheKey);
+  const cached = options?.fresh ? null : await getCachedTts(cacheKey);
   if (cached) return { url: URL.createObjectURL(cached), blob: cached };
 
   console.log('[elevenlabs] TTS', {
@@ -303,7 +303,7 @@ export async function synthesizeSpeechElevenLabs(
   text: string,
   char: CharacterProfile,
   apiConfig: APIConfig,
-  options?: { languageBoost?: string; groupId?: string; emotion?: string },
+  options?: { languageBoost?: string; groupId?: string; emotion?: string; fresh?: boolean },
 ): Promise<string> {
   const { url } = await synthesizeSpeechElevenLabsDetailed(text, char, apiConfig, options);
   return url;

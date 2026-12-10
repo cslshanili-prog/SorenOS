@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { pickOptions } from '../image/ImageStylePicker';
 import { ArrowBendUpLeft, ArrowsClockwise, BookmarkSimple, CheckSquare, Copy, DownloadSimple, PencilSimple, SpeakerHigh, Star, Trash, X } from '@phosphor-icons/react';
+import { isUserVoiceMessage } from '../../utils/userVoice';
 import MessageContextMenu, { type MessageMenuAction, type ReactionPickSource } from './MessageContextMenu';
 import { reactionsOf } from '../../utils/chatReactions';
 import ImagePromptEditor from './ImagePromptEditor';
@@ -140,6 +141,8 @@ interface ChatModalsProps {
     onSetChatVoiceLang?: (lang: string) => void;
     // Voice generation from long-press
     onGenerateVoice?: () => void;
+    /** 這則已經有語音了（長按選單那格叫「重新生成語音」，不然叫「轉換語音」） */
+    voiceGenerated?: boolean;
     voiceAvailable?: boolean; // true if char has voiceProfile configured
     onDownloadVoice?: () => void;
     voiceDownloadable?: boolean; // true if the selected message already has generated voice
@@ -215,7 +218,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     xhsEnabled, onToggleXhs,
     htmlModeEnabled, onToggleHtmlMode, htmlModeCustomPrompt, setHtmlModeCustomPrompt,
     chatVoiceEnabled, onToggleChatVoice, chatVoiceAutoPlay, onToggleChatVoiceAutoPlay, chatVoiceLang, onSetChatVoiceLang,
-    onGenerateVoice, voiceAvailable, onDownloadVoice, voiceDownloadable, voiceCollectable, onToggleVoiceFavorite, voiceFavorited,
+    onGenerateVoice, voiceGenerated, voiceAvailable, onDownloadVoice, voiceDownloadable, voiceCollectable, onToggleVoiceFavorite, voiceFavorited,
     scheduleData, isScheduleGenerating, onScheduleEdit, onScheduleDelete, onScheduleReroll, onScheduleCoverChange,
     onScheduleStyleChange, onPlayTheater,
     isScheduleFeatureEnabled, onToggleScheduleFeature,
@@ -904,8 +907,9 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                     onClick: () => { onToggleMessageFavorite(); setModalType('none'); },
                     tone: 'violet',
                 });
-                if (voiceAvailable && m.role === 'assistant' && m.type === 'text' && onGenerateVoice) actions.push({
-                    key: 'voice', label: '轉換語音', icon: <SpeakerHigh size={18} />, onClick: () => { onGenerateVoice(); setModalType('none'); }, tone: 'emerald',
+                // 你發的語音條用身份卡的聲音，不看角色有沒有配音色，也能重新生成
+                if (((voiceAvailable && m.role === 'assistant') || isUserVoiceMessage(m)) && m.type === 'text' && onGenerateVoice) actions.push({
+                    key: 'voice', label: voiceGenerated ? '重新生成語音' : '轉換語音', icon: <SpeakerHigh size={18} />, onClick: () => { onGenerateVoice(); setModalType('none'); }, tone: 'emerald',
                 });
                 if (voiceDownloadable && onDownloadVoice) actions.push({
                     key: 'voice-dl', label: '下載語音', icon: <DownloadSimple size={18} />, onClick: () => { onDownloadVoice(); setModalType('none'); }, tone: 'sky',
