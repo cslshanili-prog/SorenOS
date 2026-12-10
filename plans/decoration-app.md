@@ -20,7 +20,7 @@
 - 核心是 **模板**：一套佈局＋氣泡＋背景＋聲音＋CSS 存成一份，再指定給全局默認、角色或群。
 - 聊天裡的「＋→聊天裝扮」改成快捷入口（細節見第 6 節）。
 - Sore 那頭：
-  - 收文字檔（.css／.txt／.json）。
+  - 收文字檔（.md、.html、.css、.json、.txt…，2026-12-10 擴大，見第 1 批）。
   - 能讀「某個聊天現在穿什麼」。
   - 能改裝扮，但只出提案（細節見第 7 節）。
 
@@ -166,7 +166,8 @@ interface DecorationTemplate {
 
 ### 第 1 批（2026-11-15）
 
-- 附件：`utils/assistant/attachments.ts`。附件鈕（迴紋針）`accept` 是圖片加 `.css／.txt／.json`，一次最多 3 個檔、3 張圖。
+- 附件：`utils/assistant/attachments.ts`。附件鈕（迴紋針）一次最多 3 個檔、3 張圖。
+  - 2026-12-10 改：iPhone 用戶傳 .md／.html 沒反應（`accept` 只寫了 `.css,.txt,.json`，iPhone 照它把別的檔變灰）。附件鈕**不再設 `accept`**，選什麼都收進來再分（`classifySoreFile`）：圖片；一看副檔名或 MIME 就是文字的（`SORE_TEXT_FILE_EXTENSIONS`：.md、.html、.css、.json、.js、.yaml、.csv…）；PDF、Word、試算表、簡報、壓縮、影音說讀不了並給辦法；其餘讀開頭看像不像文字（`looksLikeText`：沒 NUL、亂碼不到 1%）。沒收的、截掉的寫在輸入欄上面一條（`data-sore-attach-notes`），不只閃一下 toast；一個檔讀不了不連累同一次的其他檔。
   - 檔案讀成字串存在 `AssistantMessage.files`。
   - Key 用 `scrubKeys` 換掉（全域、副 API、API 庫的那幾把，加上 sk-／ak-／key- 開頭的長串）；`scrubSecret` 改成 `scrubKeys` 再截 400 字。
   - 單檔 60k 字，超過就截斷並標記。

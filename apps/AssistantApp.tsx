@@ -35,7 +35,7 @@ import { DECORATION_TEMPLATES_CHANGED_EVENT, loadDecorationTemplates, saveDecora
 import type { DecorationTemplate } from '../utils/decorationTemplates';
 import { linePatchForChar, lineView } from '../utils/chatLine';
 import { keepOwnBubble } from '../utils/decorationTemplates';
-import { isSoreImageFile, isSoreTextFile, lineCountOf, readSoreTextFile, SORE_ATTACH_ACCEPT, SORE_MAX_FILES, type SoreFileAttachment } from '../utils/assistant/attachments';
+import { classifySoreFile, lineCountOf, readSoreTextFile, SORE_MAX_FILES, type SoreFileAttachment } from '../utils/assistant/attachments';
 
 /**
  * AI 助手 Sore（plans/ai-assistant.md）。第 1 批答疑、第 2 批美化 CSS。
@@ -116,6 +116,8 @@ const AssistantApp: React.FC = () => {
     const [proposalBusy, setProposalBusy] = useState('');
     const [pendingImages, setPendingImages] = useState<string[]>([]);
     const [pendingFiles, setPendingFiles] = useState<SoreFileAttachment[]>([]);
+    /** 這次選的檔有哪些沒收、為什麼：留在輸入欄上面看得到，不只閃一下 */
+    const [attachNotes, setAttachNotes] = useState<string[]>([]);
     const [preview, setPreview] = useState<{ proposal: AssistantCssProposal; which: 'after' | 'before' } | null>(null);
     const [widgetPreview, setWidgetPreview] = useState<CustomWidgetTemplate | null>(null);
     const [decorationPreview, setDecorationPreview] = useState<{ proposal: AssistantDecorationProposal; which: 'after' | 'before' } | null>(null);
@@ -231,32 +233,47 @@ const AssistantApp: React.FC = () => {
         decorationData,
     }), [apiConfig, lightLLM, apiPresets, characters, groups, userProfileBase.presetSceneDefaults, api?.label]);
 
-    /** 附件鈕：圖片照舊壓縮，.css／.txt／.json 讀成文字（Key 換掉） */
+    /**
+     * 附件鈕：圖片照舊壓縮；文字檔（.md、.html、.css、.json…）讀成文字（Key 換掉）；
+     * 沒見過的副檔名讀開頭看是不是文字；讀不了的（PDF、Word…）在輸入欄上面留一行說明
+     */
     const addAttachments = async (files: FileList | null) => {
         const all = Array.from(files || []);
         if (!all.length) return;
-        const images = all.filter(isSoreImageFile);
-        const texts = all.filter(f => !isSoreImageFile(f) && isSoreTextFile(f));
-        const skipped = all.length - images.length - texts.length;
-        if (skipped) addToast('只收圖片和 .css／.txt／.json', 'info');
-        const pickedImages = images.slice(0, MAX_IMAGES - pendingImages.length);
-        const pickedTexts = texts.slice(0, SORE_MAX_FILES - pendingFiles.length);
-        if (images.length > pickedImages.length) addToast(`圖一次最多 ${MAX_IMAGES} 張`, 'info');
-        if (texts.length > pickedTexts.length) addToast(`檔案一次最多 ${SORE_MAX_FILES} 個`, 'info');
-        try {
-            if (pickedImages.length) {
+        const notes: string[] = [];
+        const images: File[] = [];
+        const texts: File[] = [];
+        for (const file of all) {
+            const kind = classifySoreFile(file);
+            if (kind.kind === 'image') images.push(file);
+            else if (kind.kind === 'unreadable') notes.push(kind.reason);
+            else texts.push(file);
+        }
+        const pickedImages = images.slice(0, Math.max(0, MAX_IMAGES - pendingImages.length));
+        const pickedTexts = texts.slice(0, Math.max(0, SORE_MAX_FILES - pendingFiles.length));
+        if (images.length > pickedImages.length) notes.push(`圖一次最多 ${MAX_IMAGES} 張，多的沒附上。`);
+        if (texts.length > pickedTexts.length) notes.push(`檔案一次最多 ${SORE_MAX_FILES} 個，多的沒附上。`);
+        if (pickedImages.length) {
+            try {
                 const urls = await Promise.all(pickedImages.map(file => processImage(file, { maxWidth: 1280, quality: 0.8, forceJpeg: true })));
                 setPendingImages(prev => [...prev, ...urls].slice(0, MAX_IMAGES));
+            } catch (err: any) {
+                notes.push(err?.message || '圖片讀不進來。');
             }
-            if (pickedTexts.length) {
-                const keys = [apiConfig?.apiKey, lightLLM?.apiKey, ...apiPresets.map(p => p.config?.apiKey)];
-                const read = await Promise.all(pickedTexts.map(file => readSoreTextFile(file, keys)));
-                if (read.some(f => f.truncated)) addToast('檔案太長，只附了前面一段', 'info');
-                setPendingFiles(prev => [...prev, ...read].slice(0, SORE_MAX_FILES));
-            }
-        } catch (err: any) {
-            addToast(err?.message || '檔案讀不進來', 'error');
         }
+        if (pickedTexts.length) {
+            const keys = [apiConfig?.apiKey, lightLLM?.apiKey, ...apiPresets.map(p => p.config?.apiKey)];
+            // 一個一個讀：一個讀不了不連累其他的
+            const results = await Promise.allSettled(pickedTexts.map(file => readSoreTextFile(file, keys)));
+            const read: SoreFileAttachment[] = [];
+            results.forEach((r, idx) => {
+                if (r.status === 'fulfilled') read.push(r.value);
+                else notes.push(r.reason?.message || `「${pickedTexts[idx].name}」讀不進來。`);
+            });
+            read.filter(f => f.truncated).forEach(f => notes.push(`「${f.name}」太長，只附了前面一段。`));
+            if (read.length) setPendingFiles(prev => [...prev, ...read].slice(0, SORE_MAX_FILES));
+        }
+        setAttachNotes(notes);
     };
 
     const send = async (text: string, images: string[] = [], files: SoreFileAttachment[] = []) => {
@@ -267,6 +284,7 @@ const AssistantApp: React.FC = () => {
         setInput('');
         if (images.length) setPendingImages([]);
         if (files.length) setPendingFiles([]);
+        setAttachNotes([]);
         const now = Date.now();
         const base: AssistantSession = current || { id: newSessionId(), title: '新對話', messages: [], createdAt: now, updatedAt: now };
         const userMessage: AssistantMessage = { id: newMessageId(), role: 'user', text: content, at: now, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
@@ -629,6 +647,12 @@ const AssistantApp: React.FC = () => {
                         ))}
                     </div>
                 )}
+                {attachNotes.length > 0 && (
+                    <div className="mb-2 flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-100 px-3 py-2 text-[11px] text-amber-700 leading-relaxed" data-sore-attach-notes role="status">
+                        <div className="min-w-0 flex-1 space-y-0.5">{attachNotes.map((note, i) => <p key={i}>{note}</p>)}</div>
+                        <button type="button" aria-label="關掉附件說明" onClick={() => setAttachNotes([])} className="shrink-0 -mr-1 h-5 w-5 rounded-full flex items-center justify-center text-amber-500"><X size={12} weight="bold" /></button>
+                    </div>
+                )}
                 {pendingFiles.length > 0 && (
                     <div className="flex flex-wrap gap-2 pb-2" data-sore-pending-files>
                         {pendingFiles.map((f, i) => (
@@ -642,7 +666,8 @@ const AssistantApp: React.FC = () => {
                         ))}
                     </div>
                 )}
-                <input ref={imageInputRef} type="file" accept={SORE_ATTACH_ACCEPT} multiple className="hidden" aria-label="選圖片或檔案給 Sore"
+                {/* 不設 accept：iPhone 照 accept 過濾，認不得的類型（.md 這種）會變灰點不下去；收進來再分（classifySoreFile） */}
+                <input ref={imageInputRef} type="file" multiple className="hidden" aria-label="選圖片或檔案給 Sore"
                     onChange={e => { void addAttachments(e.target.files); e.target.value = ''; }} />
                 <div className="flex items-end gap-2">
                     <button type="button" onClick={() => imageInputRef.current?.click()} disabled={running || (pendingImages.length >= MAX_IMAGES && pendingFiles.length >= SORE_MAX_FILES)} aria-label="附圖或檔案"

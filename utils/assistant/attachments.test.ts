@@ -1,9 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { describeOldFiles, formatFilesForModel, isSoreTextFile, SORE_FILE_MAX_CHARS, toSoreAttachment } from './attachments';
+import { classifySoreFile, describeOldFiles, formatFilesForModel, isSoreTextFile, looksLikeText, readSoreTextFile, SORE_FILE_MAX_CHARS, toSoreAttachment } from './attachments';
 import { toModelMessages } from './engine';
 import type { AssistantMessage } from '../../types';
 
 describe('Sore 文字檔附件', () => {
+    it('分類：.md／.html 這些文字檔直接收，PDF／Word 說讀不了，沒見過的讀開頭再看', () => {
+        expect(classifySoreFile({ name: 'README.md', type: '' })).toEqual({ kind: 'text' });
+        expect(classifySoreFile({ name: '美化.HTML', type: 'text/html' })).toEqual({ kind: 'text' });
+        expect(classifySoreFile({ name: 'notes.markdown' })).toEqual({ kind: 'text' });
+        expect(classifySoreFile({ name: 'x', type: 'text/markdown' })).toEqual({ kind: 'text' });
+        expect(classifySoreFile({ name: 'a.png', type: 'image/png' })).toEqual({ kind: 'image' });
+        const pdf = classifySoreFile({ name: 'guide.pdf', type: 'application/pdf' });
+        expect(pdf.kind).toBe('unreadable');
+        expect(pdf.kind === 'unreadable' && pdf.reason).toContain('PDF');
+        expect(classifySoreFile({ name: '說明.docx', type: '' }).kind).toBe('unreadable');
+        expect(classifySoreFile({ name: 'clip.mp4', type: 'video/mp4' }).kind).toBe('unreadable');
+        expect(classifySoreFile({ name: '沒副檔名', type: '' })).toEqual({ kind: 'sniff' });
+        expect(classifySoreFile({ name: 'theme.vue', type: 'application/octet-stream' })).toEqual({ kind: 'sniff' });
+    });
+
+    it('像不像文字：NUL 或一堆亂碼就不是', () => {
+        expect(looksLikeText('# 標題\n內容')).toBe(true);
+        expect(looksLikeText('ab\u0000cd')).toBe(false);
+        expect(looksLikeText('\uFFFD'.repeat(50) + 'abc')).toBe(false);
+    });
+
+    it('讀檔：文字照收，二進位丟出看得懂的原因', async () => {
+        const md = new File(['# Hi\n\n- one'], 'note.md', { type: '' });
+        expect((await readSoreTextFile(md)).text).toBe('# Hi\n\n- one');
+        const bin = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0x14])], 'blob', { type: '' });
+        await expect(readSoreTextFile(bin)).rejects.toThrow('不是文字檔');
+    });
+
     it('認得 .css／.txt／.json，不收別的', () => {
         expect(isSoreTextFile({ name: 'theme.CSS' })).toBe(true);
         expect(isSoreTextFile({ name: 'a.txt' })).toBe(true);
