@@ -189,3 +189,8 @@ Liora 定的：電話用「電話」場景預設，角色可以在聊天設定�
 
 - 條目編輯和正則編輯原本是從底部跳出的半窗，iPhone 跳出鍵盤後推不上去，上面的名稱、角色、位置那排碰不到。照「不要半窗」改成全螢幕頁（`MeetingPresetManager` 的條目頁、`MeetingRegexEditor`），頂端返回＋名稱＋完成，內容自己捲。
 - 排序：條目在組內上下移照舊；移到組的頭尾再按就移進上一組的最後／下一組的最前，送出順序跟著挪到那組旁邊（`utils/meetingPreset/edit.ts` 的 `movePrompt`，跨組在 `movePromptAcross`）；組名旁邊多一對箭頭，整組上下移（`moveGroup`：兩組換位置，送出順序裡兩組佔的那些位置照新的先後重填，其他條目不動）。「未分組」那區不算組，固定在最後。排序時搜尋列黏在頂端，「完成」不會捲走；條目跨到收起的組時會自動打開那組。
+
+## 補：排序改成拖拉（2026-12-10，用戶回報）
+
+- 箭頭一格一格點太累，改成按住把手（六個點）拖：通用預設的條目（可跨組、拖到收起的組名上就放進那組最後）、整組、正則；劇情專用預設專業版的整區和區裡的條目。拖的時候手指上方浮一張小卡、放的位置畫一條線，靠近捲動區上下緣自動捲。
+- 共用的拖拉在 `components/common/useDragSort.tsx`（`useDragSort`＋`DragHandle`＋`DropLine`，只有把手接手勢，清單照常能捲）；放到哪裡的純邏輯在 `utils/meetingPreset/edit.ts` 的 `movePromptTo`（某區某條前面，null＝那區最後）、`moveGroupTo`、`moveRegexScriptTo`；劇情預設在 `StoryPresetMaker` 自己的 `moveGroupTo`／`movePromptTo`（區內條目原本佔的位置照新的先後重填）。

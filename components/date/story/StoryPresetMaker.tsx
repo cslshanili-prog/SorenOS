@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { DragHandle, DropLine, useDragSort, type DragSortItem } from '../../common/useDragSort';
 import ExpandableTextarea from '../../common/ExpandableTextarea';
 import AskSoreButton from '../../assistant/AskSoreButton';
-import { ArrowDown, ArrowLeft, ArrowUp, Copy, DownloadSimple, FloppyDisk, LockSimple, Plus, Trash } from '@phosphor-icons/react';
+import { ArrowLeft, Copy, DownloadSimple, FloppyDisk, LockSimple, Plus, Trash } from '@phosphor-icons/react';
 import type { StoryTheaterPreset, StoryTheaterPresetDocument, StoryTheaterPresetPrompt } from '../../../types';
 import {
     applyStoryPresetChoice,
@@ -118,26 +119,43 @@ const StoryPresetMaker: React.FC<Props> = ({ preset, onBack, onSave, onOpenCopy,
         if (readOnly) return;
         replaceDocument(applyStoryPresetChoice(draft.document, choice.ids, id));
     };
-    const moveGroup = (key: string, direction: -1 | 1) => {
+    // 拖拉排序（2026-12-10：箭頭一格一格點太累）：整區拖到第幾區、區內條目拖到第幾條
+    const moveGroupTo = (key: string, toIndex: number) => {
         if (readOnly) return;
-        const ordered = [...groups];
-        const index = ordered.findIndex(group => group.key === key);
-        const target = index + direction;
-        if (index < 0 || target < 0 || target >= ordered.length) return;
-        [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+        const moving = groups.find(group => group.key === key);
+        if (!moving) return;
+        const ordered = groups.filter(group => group.key !== key);
+        ordered.splice(Math.max(0, Math.min(ordered.length, toIndex)), 0, moving);
+        if (ordered.every((group, i) => group.key === groups[i].key)) return;
         const byId = new Map(draft.document.prompts.map(prompt => [prompt.id, prompt]));
         patchDocument({ prompts: ordered.flatMap(group => group.promptIds.map(id => byId.get(id)).filter((prompt): prompt is StoryTheaterPresetPrompt => Boolean(prompt))) });
     };
-    const movePrompt = (id: string, direction: -1 | 1) => {
-        const index = activePrompts.findIndex(prompt => prompt.id === id);
-        const target = index + direction;
-        if (readOnly || index < 0 || target < 0 || target >= activePrompts.length) return;
-        const prompts = [...draft.document.prompts];
-        const fromIndex = prompts.findIndex(prompt => prompt.id === id);
-        const toIndex = prompts.findIndex(prompt => prompt.id === activePrompts[target].id);
-        [prompts[fromIndex], prompts[toIndex]] = [prompts[toIndex], prompts[fromIndex]];
-        patchDocument({ prompts });
+    const movePromptTo = (id: string, toIndex: number) => {
+        if (readOnly) return;
+        const moving = activePrompts.find(prompt => prompt.id === id);
+        if (!moving) return;
+        const ordered = activePrompts.filter(prompt => prompt.id !== id);
+        ordered.splice(Math.max(0, Math.min(ordered.length, toIndex)), 0, moving);
+        if (ordered.every((prompt, i) => prompt.id === activePrompts[i].id)) return;
+        // 這區條目原本佔的位置照新的先後重填，別區不動
+        const slots = new Set(activePrompts.map(prompt => prompt.id));
+        let k = 0;
+        patchDocument({ prompts: draft.document.prompts.map(prompt => (slots.has(prompt.id) ? ordered[k++] : prompt)) });
     };
+    const scrollRef = useRef<HTMLElement | null>(null);
+    const resolveDrop = (item: DragSortItem, y: number): number | null => {
+        const root = scrollRef.current;
+        if (!root) return null;
+        const selector = item.kind === 'group' ? '[data-drag-story-group]' : '[data-drag-story-prompt]';
+        const others = [...root.querySelectorAll<HTMLElement>(selector)].filter(el => (el.dataset.dragStoryGroup || el.dataset.dragStoryPrompt) !== item.id);
+        return others.filter(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 < y; }).length;
+    };
+    const { drag, start: startDrag, ghost } = useDragSort<number>({
+        scrollRef,
+        resolve: resolveDrop,
+        onDrop: (item, index) => (item.kind === 'group' ? moveGroupTo(item.id, index) : movePromptTo(item.id, index)),
+    });
+    const lineIndex = (kind: string) => (drag?.item.kind === kind && drag.target != null ? drag.target : -1);
     const addPrompt = () => {
         if (!activeGroup || activeGroup.protected || readOnly) return;
         const next: StoryTheaterPresetPrompt = { id: makeStoryTheaterId(), name: '新提示詞', enabled: true, role: 'system', content: '' };
@@ -199,11 +217,11 @@ const StoryPresetMaker: React.FC<Props> = ({ preset, onBack, onSave, onOpenCopy,
                 <button onClick={() => { replaceDocument(ungroupStoryPresetGroup(draft.document, activeGroup.customSectionId!)); setActiveGroupKey(null); setSelectedId(''); }} className='text-xs text-slate-500 underline'>取消分組，保留所有條目</button>
             </div>}
             <div className='mt-5 border-y border-slate-200 divide-y divide-slate-200'>
-                {activePrompts.map((prompt, index) => { const locked = activeGroup.protected || isProtectedStoryPrompt(prompt); return <div key={prompt.id} className={`flex items-center gap-2 py-3 ${selectedId === prompt.id ? 'text-violet-700' : ''}`}>
+                {activePrompts.map((prompt, index) => { const locked = activeGroup.protected || isProtectedStoryPrompt(prompt); const others = activePrompts.filter(item => !(drag?.item.kind === 'prompt' && drag.item.id === item.id)); const otherIndex = others.findIndex(item => item.id === prompt.id); const line = lineIndex('prompt'); return <React.Fragment key={prompt.id}>{line >= 0 && otherIndex === line && <DropLine className='my-0.5' />}<div data-drag-story-prompt={prompt.id} className={`flex items-center gap-2 py-3 ${selectedId === prompt.id ? 'text-violet-700' : ''} ${drag?.item.kind === 'prompt' && drag.item.id === prompt.id ? 'opacity-40' : ''}`}>
                     <button disabled={readOnly || locked} onClick={() => patchPrompt(prompt.id, { enabled: !prompt.enabled })} className={`w-9 shrink-0 text-[9px] font-bold disabled:opacity-50 ${prompt.enabled ? 'text-emerald-600' : 'text-slate-300'}`}>{prompt.enabled ? 'ON' : 'OFF'}</button>
                     <button onClick={() => setSelectedId(prompt.id)} className='min-w-0 flex-1 text-left'><span className='block text-xs font-semibold truncate'>{index + 1}. {prompt.name}</span><span className='block mt-1 text-[9px] text-slate-400'>{locked ? '系統連接位 · 內容鎖定' : STORY_ROLE_LABELS[prompt.role]}</span></button>
-                    {!readOnly && <span className='flex shrink-0'><button disabled={index === 0} onClick={() => movePrompt(prompt.id, -1)} className='p-1.5 text-slate-400 disabled:opacity-20'><ArrowUp size={14} /></button><button disabled={index === activePrompts.length - 1} onClick={() => movePrompt(prompt.id, 1)} className='p-1.5 text-slate-400 disabled:opacity-20'><ArrowDown size={14} /></button>{!locked && <button onClick={() => removePrompt(prompt.id)} className='p-1.5 text-rose-400'><Trash size={14} /></button>}</span>}
-                </div>; })}
+                    {!readOnly && <span className='flex shrink-0 items-center'>{!locked && <button onClick={() => removePrompt(prompt.id)} className='p-1.5 text-rose-400'><Trash size={14} /></button>}{activePrompts.length > 1 && <DragHandle label={prompt.name} onStart={e => startDrag({ kind: 'prompt', id: prompt.id, label: prompt.name }, e)} />}</span>}
+                </div>{line >= 0 && otherIndex === others.length - 1 && line === others.length && <DropLine className='my-0.5' />}</React.Fragment>; })}
             </div>
             {!activeGroup.protected && !readOnly && <button onClick={addPrompt} className='mt-4 h-10 px-4 rounded-xl bg-white border border-slate-200 text-xs font-bold flex items-center gap-1'><Plus size={14} />在本區新增提示詞</button>}
             {selected && <div className='mt-7 pt-6 border-t border-slate-200'>
@@ -217,6 +235,7 @@ const StoryPresetMaker: React.FC<Props> = ({ preset, onBack, onSave, onOpenCopy,
     };
 
     return <div className='h-full w-full flex flex-col bg-stone-100 text-slate-800'>
+        {ghost}
         <header className='story-safe-header shrink-0 border-b border-slate-200'>
             <div className='h-16 px-4 flex items-center gap-3'>
                 <button onClick={onBack} className='w-9 h-9 rounded-full grid place-items-center'><ArrowLeft size={20} /></button>
@@ -232,7 +251,7 @@ const StoryPresetMaker: React.FC<Props> = ({ preset, onBack, onSave, onOpenCopy,
             </div>
         </header>
 
-        <main className='story-page-scroll flex-1 overflow-y-auto px-5 py-6 pb-24'>
+        <main ref={scrollRef} className='story-page-scroll flex-1 overflow-y-auto px-5 py-6 pb-24'>
             <div className='max-w-2xl mx-auto'>
                 {mode === 'simple' ? <>
                     <section className='pb-5 border-b border-slate-200'><div className='text-[9px] uppercase tracking-[.22em] font-bold text-violet-500'>Easy controls</div><h1 className='mt-1 text-3xl font-serif font-semibold'>只調看得懂的部分</h1><p className='mt-3 text-[11px] leading-6 text-slate-500'>角色、世界書、歷史注入和底層發送結構由糯米機照管。這裡的選擇不會修改角色檔案。</p>{readOnly && <p className='mt-3 text-[10px] text-amber-700'>這是內置原版。點右上角“複製調整”後即可保存你的選擇。</p>}</section>
@@ -243,12 +262,15 @@ const StoryPresetMaker: React.FC<Props> = ({ preset, onBack, onSave, onOpenCopy,
                     <section className='py-6 border-t border-slate-200'><h2 className='text-sm font-bold'>續寫參數</h2><p className='mt-1 text-[10px] leading-5 text-slate-400'>跟著這份預設保存；看不懂時保持原值即可。</p>{renderGenerationFields()}</section>
                     {!readOnly && <section className='pt-5 border-t border-slate-200'><label><span className='text-[10px] font-bold text-slate-500'>預設名稱</span><input value={draft.document.name} onChange={event => patchDocument({ name: event.target.value })} className='mt-2 w-full px-3 py-3 rounded-xl bg-white border border-slate-200 text-sm' /></label></section>}
                 </> : activeGroupKey === '__generation__' ? renderGeneration() : activeGroup ? renderGroupDetails() : <>
-                    <section className='pb-5 border-b border-slate-200'><div className='text-[9px] uppercase tracking-[.22em] font-bold text-violet-500'>Professional</div><h1 className='mt-1 text-3xl font-serif font-semibold'>先選大區，再看細節</h1><p className='mt-3 text-[11px] leading-6 text-slate-500'>手機上一次只展開一個區。上下箭頭移動整區；進入大區後才會顯示內部條目。</p></section>
+                    <section className='pb-5 border-b border-slate-200'><div className='text-[9px] uppercase tracking-[.22em] font-bold text-violet-500'>Professional</div><h1 className='mt-1 text-3xl font-serif font-semibold'>先選大區，再看細節</h1><p className='mt-3 text-[11px] leading-6 text-slate-500'>手機上一次只展開一個區。按住右邊的把手（六個點）上下拖動整區；進入大區後才會顯示內部條目，條目也是按住把手拖。</p></section>
                     {!readOnly && <div className='flex gap-2 py-4'><input aria-label='新分組名稱' value={newGroupName} onChange={event => setNewGroupName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') addGroup(); }} placeholder='新分組名稱' className='min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs' /><button disabled={!newGroupName.trim()} onClick={addGroup} className='shrink-0 flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white disabled:opacity-40'><Plus size={14} />新增分組</button></div>}
                     <div className='divide-y divide-slate-200'>{groups.map((group, index) => {
                         const groupPrompts = draft.document.prompts.filter(prompt => group.promptIds.includes(prompt.id) && !isStoryPresetSectionMarker(prompt));
                         const enabled = groupPrompts.filter(prompt => prompt.enabled).length;
-                        return <div key={group.key} className='py-4 flex items-center gap-3'><button onClick={() => { setActiveGroupKey(group.key); setSelectedId(''); }} className='min-w-0 flex-1 text-left'><span className='flex items-center gap-2'><strong className='text-sm'>{group.label}</strong>{group.protected && <LockSimple size={13} className='text-amber-500' />}</span><span className='block mt-1 text-[10px] text-slate-400 truncate'>{group.description}</span><span className='block mt-1 text-[9px] text-violet-500'>{enabled}/{groupPrompts.length} 條啟用</span></button>{!readOnly && <span className='flex shrink-0'><button disabled={index === 0} onClick={() => moveGroup(group.key, -1)} className='p-2 text-slate-400 disabled:opacity-20'><ArrowUp size={15} /></button><button disabled={index === groups.length - 1} onClick={() => moveGroup(group.key, 1)} className='p-2 text-slate-400 disabled:opacity-20'><ArrowDown size={15} /></button></span>}</div>;
+                        const others = groups.filter(item => !(drag?.item.kind === 'group' && drag.item.id === item.key));
+                        const otherIndex = others.findIndex(item => item.key === group.key);
+                        const line = lineIndex('group');
+                        return <React.Fragment key={group.key}>{line >= 0 && otherIndex === line && <DropLine className='my-0.5' />}<div data-drag-story-group={group.key} className={`py-4 flex items-center gap-3 ${drag?.item.kind === 'group' && drag.item.id === group.key ? 'opacity-40' : ''}`}><button onClick={() => { setActiveGroupKey(group.key); setSelectedId(''); }} className='min-w-0 flex-1 text-left'><span className='flex items-center gap-2'><strong className='text-sm'>{group.label}</strong>{group.protected && <LockSimple size={13} className='text-amber-500' />}</span><span className='block mt-1 text-[10px] text-slate-400 truncate'>{group.description}</span><span className='block mt-1 text-[9px] text-violet-500'>{enabled}/{groupPrompts.length} 條啟用</span></button>{!readOnly && groups.length > 1 && <DragHandle label={`整區 ${group.label}`} onStart={e => startDrag({ kind: 'group', id: group.key, label: `整區：${group.label}` }, e)} />}</div>{line >= 0 && otherIndex === others.length - 1 && line === others.length && <DropLine className='my-0.5' />}</React.Fragment>;
                     })}<button onClick={() => setActiveGroupKey('__generation__')} className='w-full py-5 text-left'><strong className='text-sm'>續寫參數</strong><span className='block mt-1 text-[10px] text-slate-400'>Temperature、Top P、懲罰項與最大輸出</span></button></div>
                     {!readOnly && <section className='pt-6 border-t border-slate-200 grid gap-3 sm:grid-cols-2'><label><span className='text-[10px] font-bold text-slate-500'>預設名稱</span><input value={draft.document.name} onChange={event => patchDocument({ name: event.target.value })} className='mt-1 w-full px-3 py-2.5 rounded-xl bg-white border border-slate-200 text-sm' /></label><label><span className='text-[10px] font-bold text-slate-500'>說明</span><input value={draft.document.description || ''} onChange={event => patchDocument({ description: event.target.value })} className='mt-1 w-full px-3 py-2.5 rounded-xl bg-white border border-slate-200 text-sm' /></label></section>}
                     {!readOnly && onDelete && <button onClick={() => onDelete(draft)} className='mt-8 w-full py-3 text-xs font-bold text-rose-500'>刪除這個預設</button>}

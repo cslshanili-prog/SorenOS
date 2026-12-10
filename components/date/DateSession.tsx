@@ -1,3 +1,4 @@
+import DateMomentDeveloping from './DateMomentDeveloping';
 import { languageLabel, resolveChatLanguage, ttsLangCode } from '../../utils/chatLanguage';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { CharacterProfile, Message, DateState, UserProfile } from '../../types';
@@ -205,7 +206,6 @@ const DateSession: React.FC<DateSessionProps> = ({
         el.style.height = 'auto';
         el.style.height = `${el.scrollHeight}px`;
     }, [input]);
-    const [showInputBox, setShowInputBox] = useState(() => !!dateDrafts.get(char.id));
     const [localTyping, setIsTyping] = useState(false); // Waiting for API
     const isTyping = localTyping || !!externalTyping;
     const [showQuickChat, setShowQuickChat] = useState(false);
@@ -454,10 +454,12 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     // Scroll to bottom on new content
     useEffect(() => {
-        if (novelScrollRef.current) {
-            novelScrollRef.current.scrollTop = novelScrollRef.current.scrollHeight;
-        }
-    }, [visibleSessionMessages.length, showInputBox]);
+        const toBottom = () => { if (novelScrollRef.current) novelScrollRef.current.scrollTop = novelScrollRef.current.scrollHeight; };
+        toBottom();
+        // 新掛上的元件（沖洗中的相片、照片）樣式由 Tailwind 執行期稍後才補上，高度那時才撐開：過一下再捲一次
+        const late = window.setTimeout(toBottom, 180);
+        return () => window.clearTimeout(late);
+    }, [visibleSessionMessages.length, capturingMoment]);
 
     // 串流中：使用者沒往上翻的話跟著捲到底，看得到正在寫的那段
     const liveLength = (liveReply?.text.length || 0) + (liveReply?.reasoning.length || 0);
@@ -478,7 +480,6 @@ const DateSession: React.FC<DateSessionProps> = ({
         const text = kind === 'continue' ? MEETING_CONTINUE_DISPLAY_TEXT : (inputText || retryText);
         if (kind !== 'continue' && inputText) {
             setInput('');
-            setShowInputBox(false);
         }
         setIsTyping(true);
 
@@ -489,7 +490,6 @@ const DateSession: React.FC<DateSessionProps> = ({
             // onSendMessage 內部含 API 調用 + 回覆後處理, 拋錯不一定是網絡。用中性文案, 不誤導成"連接中斷"。
             setPendingRetryText(text);
             addToast(`出錯了：${e?.message || '未知錯誤'}`, 'error');
-            setShowInputBox(true);
         } finally {
             setIsTyping(false);
         }
@@ -691,14 +691,6 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M6.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM12.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM18.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Z" /></svg>
                             )}
                         </button>
-                        <button
-                            onClick={(e) => { e.stopPropagation(); setShowInputBox(!showInputBox); closeMenu(); }}
-                            className={`w-10 h-10 rounded-full flex items-center justify-center border transition-all shadow-lg active:scale-95 ${showInputBox ? 'bg-primary border-primary text-white' : 'bg-black/30 backdrop-blur-md border-white/20 text-white hover:bg-white/20'}`}
-                            title={showInputBox ? '收起輸入框' : '展示輸入框'}
-                            aria-label={showInputBox ? '收起輸入框' : '展示輸入框'}
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z" /></svg>
-                        </button>
                     </div>
                 </div>
 
@@ -800,7 +792,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             </div>
 
             {/* Reading View */}
-            <div ref={novelScrollRef} className={`date-reading absolute inset-0 z-20 overflow-y-auto no-scrollbar pt-24 pb-32 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : undefined} onClick={(e) => { e.stopPropagation(); if (showMenu) { closeMenu(); return; } setShowInputBox(true); }}>
+            <div ref={novelScrollRef} className={`date-reading absolute inset-0 z-20 overflow-y-auto no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
                 <div className="min-h-full flex flex-col justify-end">
                     <div className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
                         {isBatchSelectMode && (
@@ -1018,6 +1010,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                             </div>
                         ))}
                         {isTyping && liveReply && (liveReply.text || liveReply.reasoning) && <DateLiveReply live={liveReply} light={light} />}
+                        {capturingMoment && <DateMomentDeveloping light={light} />}
                     </div>
                 </div>
             </div>
@@ -1025,18 +1018,19 @@ const DateSession: React.FC<DateSessionProps> = ({
             {showRerollSheet && <DateRerollSheet onCancel={() => setShowRerollSheet(false)} onReroll={note => void handleRerollClick(note)} />}
 
             {/* Input Layer */}
-            <div className={`absolute inset-x-0 bottom-0 z-40 flex justify-center pointer-events-none transition-all duration-300 ${isTyping || showInputBox ? 'opacity-100' : 'opacity-0'}`}>
+            {/* 輸入框常駐在底部（2026-12-10 用戶回報：要點按鈕才叫得出來不直覺）；不自動彈鍵盤 */}
+            <div className="absolute inset-x-0 bottom-0 z-40 flex justify-center pointer-events-none">
                 {isTyping && !(liveReply && (liveReply.text || liveReply.reasoning)) && (
-                    <div className="absolute bottom-1/2 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-auto">
+                    <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-auto">
                         <div className="bg-black/80 backdrop-blur-md px-6 py-3 rounded-full border border-white/20 shadow-2xl animate-pulse flex items-center gap-3">
                              <div className="flex gap-1.5"><div className="w-2 h-2 bg-white rounded-full animate-bounce"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-75"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-150"></div></div>
                              <span className="text-xs text-white font-bold tracking-widest uppercase">Typing...</span>
                         </div>
                     </div>
                 )}
-                {showInputBox && (
-                    <div className={`date-input-bar w-[90%] min-w-0 max-w-lg backdrop-blur-xl rounded-2xl p-2 flex items-end gap-2 shadow-2xl animate-fade-in mb-8 pointer-events-auto ${light ? 'bg-stone-100 border border-stone-300' : 'bg-white/10 border border-white/20'}`} onClick={(e) => e.stopPropagation()}>
-                        <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "輸入對話..."} disabled={isTyping} rows={1} className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} autoFocus />
+                {(
+                    <div className={`date-input-bar w-[calc(100%-1.5rem)] min-w-0 max-w-lg backdrop-blur-xl rounded-2xl p-2 flex items-end gap-2 shadow-2xl pointer-events-auto ${light ? 'bg-stone-100 border border-stone-300' : 'bg-white/10 border border-white/20'}`} style={{ marginBottom: 'calc(var(--safe-bottom, 0px) + 0.75rem)' }} onClick={(e) => e.stopPropagation()}>
+                        <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "輸入對話..."} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
                         {(() => {
                             const retryText = pendingRetryText || getPendingReplyText(messages);
                             const canRetry = !input.trim() && !isTyping && !!retryText;

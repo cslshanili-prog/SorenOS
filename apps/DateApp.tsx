@@ -1294,7 +1294,7 @@ const DateApp: React.FC = () => {
         const imageConfig = apiConfig.imageGenConfig;
         if (!canCaptureDateMoment(imageConfig)) { addToast('先到「系統設置 → API 配置 → 生圖」填好，並打開「開啟角色生圖」', 'info'); return; }
         setCapturingMoment(true);
-        addToast('喀嚓——照片洗出來要一點時間', 'info');
+        // 不跳提示：見面記錄最下面會出現一張「相片正在沖洗……」的佔位照片（DateMomentDeveloping）
         try {
             const story = activeStoryRef.current;
             const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 200);
