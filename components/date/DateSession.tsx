@@ -22,6 +22,7 @@ import { planNovelLoadMore } from '../../utils/dateSessionHistory';
 import { getPendingReplyText } from '../../utils/pendingReply';
 import { fetchBlobForShare } from '../../utils/shareExport';
 import VoiceFavoriteActionSheet from '../voice/VoiceFavoriteActionSheet';
+import { playVoiceAudio, primeVoiceAudio, shouldRegenerateAfterPlaybackError, stopVoiceAudio, voicePlaybackErrorMessage } from '../../utils/voicePlayback';
 import { getVoiceFavorite, removeVoiceFavorite, saveVoiceFavorite } from '../../utils/voiceFavorites';
 import { MEETING_CONTINUE_DISPLAY_TEXT } from '../../utils/meetingContinue';
 import { VOICE_LANGUAGE_OPTIONS, voiceLanguageAnalyticsValue, voiceLanguageLabel, voiceLanguagePromptLabel } from '../../utils/voiceLanguage';
@@ -108,6 +109,8 @@ const NOVEL_MESSAGE_LOAD_STEP = 40;
 
 type DateSpeechResult = { url: string; spokenText: string };
 type DateVoiceFavoriteTarget = {
+    /** 那一句在畫面上的 key（重新生成完要在那個播放鍵上轉圈、播放） */
+    lineKey: string;
     sourceKey: string;
     originalText: string;
     sourceTimestamp: number;
@@ -252,10 +255,16 @@ const DateSession: React.FC<DateSessionProps> = ({
     const [voiceFavoriteBusy, setVoiceFavoriteBusy] = useState(false);
     const voiceFavoriteLongPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const voiceFavoriteLongPressTriggered = useRef(false);
+    // 播不出來時已經自動重新生成過的句子（語音快取鍵）：同一句只自動重做一次，再壞就請用戶長按「重新生成語音」
+    const voiceRetriedRef = useRef<Set<string>>(new Set());
+    // 上一次合成失敗的原因，提示時帶上（以前只說「請稍後重試」，看不出是 Key、額度還是網路）
+    const lastTtsErrorRef = useRef('');
 
     // 語氣標籤在翻譯之後才按服務商放回去（utils/dateVoiceTags.ts），翻譯模型看不到也改不壞它們
-    const translateAndSpeak = async (text: string, tags: string[]): Promise<DateSpeechResult | null> => {
-        if (!canSynthesizeSpeech(char, apiConfig)) return null;
+    // fresh：跳過共享 TTS 快取一定重新合成（「重新生成語音」、播放失敗自動重做）
+    const translateAndSpeak = async (text: string, tags: string[], fresh = false): Promise<DateSpeechResult | null> => {
+        lastTtsErrorRef.current = '';
+        if (!canSynthesizeSpeech(char, apiConfig)) { lastTtsErrorRef.current = '這個角色還沒配好語音'; return null; }
         try {
             let ttsText = cleanTextForTtsProvider(text, apiConfig);
             if (!ttsText || ttsText.length < 2) return null;
@@ -281,6 +290,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                 languageBoost: speakLangCode || undefined,
                 groupId: apiConfig.minimaxGroupId || undefined,
                 emotion: voiced.emotion,
+                fresh,
             });
             return {
                 url,
@@ -288,34 +298,75 @@ const DateSession: React.FC<DateSessionProps> = ({
             };
         } catch (err: any) {
             console.warn('Date TTS failed:', err?.message);
+            lastTtsErrorRef.current = err?.message || '';
             return null;
         }
     };
 
-    const playAudio = (url: string, lineKey: string) => {
+    const prepareDateAudio = () => {
         if (!dateAudioRef.current) dateAudioRef.current = new Audio();
-        dateAudioRef.current.src = url;
-        dateAudioRef.current.onended = () => setNovelPlayingId(null);
-        dateAudioRef.current.play().catch(() => {});
-        setNovelPlayingId(lineKey);
+        return dateAudioRef.current;
+    };
+
+    const ttsFailToast = () => {
+        const reason = lastTtsErrorRef.current;
+        addToast(reason ? `語音合成失敗：${reason}` : '語音合成失敗，請稍後重試', 'error');
+    };
+
+    // 播放失敗（這句生成時出了問題、舊鏈接過期）就跳過快取重新合成一次、合完直接播；
+    // 同一句只自動做一次，再失敗才請用戶長按播放鍵「重新生成語音」。瀏覽器擋播放不算壞，不重做。
+    const playAudio = (url: string, lineKey: string, line?: { text: string; tags: string[] }) => {
+        void playVoiceAudio(prepareDateAudio(), url, {
+            onPlaying: () => setNovelPlayingId(lineKey),
+            onStopped: () => setNovelPlayingId(prev => (prev === lineKey ? null : prev)),
+            onError: error => {
+                const key = line ? voiceCacheKey(line.text, line.tags) : '';
+                if (line && shouldRegenerateAfterPlaybackError(error) && !voiceRetriedRef.current.has(key)) {
+                    voiceRetriedRef.current.add(key);
+                    addToast('這句語音播不出來，正在重新生成…', 'info');
+                    void regenerateDateLine(lineKey, line.text, line.tags);
+                    return;
+                }
+                addToast(voicePlaybackErrorMessage(error, '播放鍵', '長按播放鍵選「重新生成語音」'), 'info');
+            },
+        });
+    };
+
+    /** 跳過快取重新合成這一句、合完直接播（長按「重新生成語音」、播放失敗自動重做都走這裡） */
+    const regenerateDateLine = async (lineKey: string, dialogueText: string, tags: string[]) => {
+        if (novelVoiceLoading.has(lineKey)) return;
+        const key = voiceCacheKey(dialogueText, tags);
+        const old = voiceCacheRef.current[key];
+        delete voiceCacheRef.current[key];
+        if (old?.url.startsWith('blob:')) { try { URL.revokeObjectURL(old.url); } catch { /* ignore */ } }
+        setNovelVoiceLoading(prev => new Set(prev).add(lineKey));
+        const speech = await translateAndSpeak(dialogueText, tags, true);
+        setNovelVoiceLoading(prev => { const n = new Set(prev); n.delete(lineKey); return n; });
+        if (!speech) { ttsFailToast(); return; }
+        voiceCacheRef.current[key] = speech;
+        playAudio(speech.url, lineKey, { text: dialogueText, tags });
     };
 
     // 逐句播放：同一句（連同語氣標籤）合成過就走快取，也會命中 ttsCache 的持久快取
     const handleNovelLinePlay = async (lineKey: string, dialogueText: string, tags: string[]) => {
-        if (novelPlayingId === lineKey && dateAudioRef.current) {
-            dateAudioRef.current.pause();
+        const audio = prepareDateAudio();
+        if (novelPlayingId === lineKey) {
+            stopVoiceAudio(audio);
             setNovelPlayingId(null);
             return;
         }
+        const line = { text: dialogueText, tags };
         const key = voiceCacheKey(dialogueText, tags);
         const cached = voiceCacheRef.current[key];
-        if (cached) { playAudio(cached.url, lineKey); return; }
+        if (cached) { playAudio(cached.url, lineKey, line); return; }
+        // 點下去的當下先解鎖播放（iOS 等合成完才 play() 會被擋）
+        primeVoiceAudio(audio);
         setNovelVoiceLoading(prev => new Set(prev).add(lineKey));
         const speech = await translateAndSpeak(dialogueText, tags);
         setNovelVoiceLoading(prev => { const n = new Set(prev); n.delete(lineKey); return n; });
-        if (!speech) { addToast('語音合成失敗，請稍後重試', 'error'); return; }
+        if (!speech) { ttsFailToast(); return; }
         voiceCacheRef.current[key] = speech;
-        playAudio(speech.url, lineKey);
+        playAudio(speech.url, lineKey, line);
     };
 
     const openDateVoiceFavorite = async (target: DateVoiceFavoriteTarget | null) => {
@@ -359,7 +410,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                 speech = await translateAndSpeak(target.originalText, target.voiceTags) || undefined;
                 if (speech) voiceCacheRef.current[key] = speech;
             }
-            if (!speech) throw new Error('語音合成失敗，請稍後重試');
+            if (!speech) throw new Error(lastTtsErrorRef.current ? `語音合成失敗：${lastTtsErrorRef.current}` : '語音合成失敗，請稍後重試');
             const blob = await fetchBlobForShare(speech.url, 'audio/mpeg');
             await saveVoiceFavorite({
                 source: 'date',
@@ -937,6 +988,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                             // 開場那則現在也是角色自己演出來的（不再是固定的場景說明），台詞一樣能念
                                             const canVoice = voiceEnabled && line.isDialogue && !!line.spoken;
                                             const voiceTarget: DateVoiceFavoriteTarget = {
+                                                lineKey,
                                                 sourceKey: `${char.id}:${lineKey}`,
                                                 originalText: line.spoken,
                                                 sourceTimestamp: msg.timestamp,
@@ -975,7 +1027,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                                             onTouchMove={endDateVoiceLongPress}
                                                             onTouchEnd={endDateVoiceLongPress}
                                                             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); void openDateVoiceFavorite(voiceTarget); }}
-                                                            title="播放；長按可收藏"
+                                                            title="播放；長按可重新生成或收藏"
                                                             className={`shrink-0 mt-2 w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-90 select-none ${
                                                                 novelPlayingId === lineKey
                                                                     ? (light ? 'bg-emerald-100 text-emerald-600' : 'bg-emerald-500/20 text-emerald-300')
@@ -1088,6 +1140,19 @@ const DateSession: React.FC<DateSessionProps> = ({
                 title="見面語音"
                 preview={voiceFavoriteTarget?.originalText}
                 onToggle={() => void toggleDateVoiceFavorite()}
+                onRegenerate={() => {
+                    const target = voiceFavoriteTarget;
+                    if (!target || voiceFavoriteBusy) return;
+                    setVoiceFavoriteTarget(null);
+                    // 用戶自己按的：之後再播不出來還能自動救一次
+                    voiceRetriedRef.current.delete(voiceCacheKey(target.originalText, target.voiceTags));
+                    // 重新生成會先停掉正在播的，並趁這一下點擊先解鎖播放（合完才 play() 在 iOS 會被擋）
+                    const audio = prepareDateAudio();
+                    stopVoiceAudio(audio);
+                    setNovelPlayingId(null);
+                    primeVoiceAudio(audio);
+                    void regenerateDateLine(target.lineKey, target.originalText, target.voiceTags);
+                }}
                 onClose={() => { if (!voiceFavoriteBusy) setVoiceFavoriteTarget(null); }}
             />
 

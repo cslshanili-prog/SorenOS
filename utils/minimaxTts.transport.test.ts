@@ -49,6 +49,15 @@ describe('MiniMax inline audio transport', () => {
         expect(minimaxFetch).not.toHaveBeenCalled();
         URL.revokeObjectURL(result.url);
     });
+    it('fresh (重新生成語音) skips the cache, re-synthesizes and overwrites it', async () => {
+        vi.mocked(getCachedTts).mockResolvedValue(new Blob(['bad'], { type: 'audio/mpeg' }));
+        vi.mocked(minimaxFetch).mockResolvedValue(response('49443300'));
+        const result = await synthesizeSpeechDetailed('你好', char, config, { fresh: true });
+        expect(getCachedTts).not.toHaveBeenCalled();
+        expect(minimaxFetch).toHaveBeenCalledTimes(1);
+        expect(saveCachedTts).toHaveBeenCalledWith('test-key', result.blob);
+        URL.revokeObjectURL(result.url);
+    });
     it('rejects HTML error pages instead of caching them as audio', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>expired</html>', { headers: { 'content-type': 'text/html' } })));
         await expect(fetchRemoteAudioBlob('https://audio.example.com/x')).rejects.toThrow('錯誤頁面');

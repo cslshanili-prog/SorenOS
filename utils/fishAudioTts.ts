@@ -353,7 +353,7 @@ export async function synthesizeSpeechFishDetailed(
   text: string,
   char: CharacterProfile,
   apiConfig: APIConfig,
-  options?: { languageBoost?: string; groupId?: string; emotion?: string },
+  options?: { languageBoost?: string; groupId?: string; emotion?: string; fresh?: boolean },
 ): Promise<TtsResult> {
   const apiKey = resolveFishAudioApiKey(apiConfig);
   if (!apiKey) throw new Error('缺少魚聲 Fish Audio API Key');
@@ -403,7 +403,7 @@ export async function synthesizeSpeechFishDetailed(
     format: payload.format,
     prosody: payload.prosody,
   });
-  const cached = await getCachedTts(cacheKey);
+  const cached = options?.fresh ? null : await getCachedTts(cacheKey);
   if (cached) {
     return { url: URL.createObjectURL(cached), blob: cached };
   }
@@ -418,7 +418,7 @@ export async function synthesizeSpeechFish(
   text: string,
   char: CharacterProfile,
   apiConfig: APIConfig,
-  options?: { languageBoost?: string; groupId?: string; emotion?: string },
+  options?: { languageBoost?: string; groupId?: string; emotion?: string; fresh?: boolean },
 ): Promise<string> {
   const { url } = await synthesizeSpeechFishDetailed(text, char, apiConfig, options);
   return url;
