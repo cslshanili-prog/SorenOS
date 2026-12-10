@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPrompt, duplicatePresetDoc, moveGroup, movePrompt, moveRegexScript, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
+import { addPrompt, duplicatePresetDoc, moveGroup, moveGroupTo, movePrompt, movePromptTo, moveRegexScript, moveRegexScriptTo, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
 import { buildStPreset, stPresetFileName } from './stExport';
 import { parseStPreset } from './stImport';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingRegexScript } from './types';
@@ -76,6 +76,46 @@ describe('預設編輯 · 條目', () => {
         expect(moveGroup(moved, 'world', 1).prompts.map(p => p.id)).toEqual(['h1', 'x', 'h2', 'w1', 'chat', 'w2']);
         expect(moveGroup(doc, 'head', -1)).toBe(doc);
         expect(moveGroup(doc, 'world', 1)).toBe(doc);
+    });
+
+    it('拖拉：放到某區某條前面（或最後），畫面順序和送出順序一起換；放回原位不動', () => {
+        const doc = makeDoc({
+            prompts: ['h1', 'h2', 'h3', 'w1', 'w2', 'x'].map(id => prompt(id)),
+            groups: [{ id: 'head', name: '頭部', promptIds: ['h1', 'h2', 'h3'] }, { id: 'world', name: '世界', promptIds: ['w1', 'w2'] }],
+        });
+        // 組內一口氣從第三個拉到最前
+        const top = movePromptTo(doc, 'h3', 'head', 'h1');
+        expect(top.groups[0].promptIds).toEqual(['h3', 'h1', 'h2']);
+        expect(top.prompts.map(p => p.id)).toEqual(['h3', 'h1', 'h2', 'w1', 'w2', 'x']);
+        // 跨組拉到世界的兩個中間
+        const cross = movePromptTo(doc, 'h1', 'world', 'w2');
+        expect(cross.groups.map(g => g.promptIds)).toEqual([['h2', 'h3'], ['w1', 'h1', 'w2']]);
+        expect(cross.prompts.map(p => p.id)).toEqual(['h2', 'h3', 'w1', 'h1', 'w2', 'x']);
+        // 拉到某區最後（beforeId null）
+        const end = movePromptTo(doc, 'h1', 'world', null);
+        expect(end.groups[1].promptIds).toEqual(['w1', 'w2', 'h1']);
+        expect(end.prompts.map(p => p.id)).toEqual(['h2', 'h3', 'w1', 'w2', 'h1', 'x']);
+        // 拉進未分組
+        const out = movePromptTo(doc, 'w1', UNGROUPED_SECTION_ID, 'x');
+        expect(out.groups[1].promptIds).toEqual(['w2']);
+        expect(sectionPromptIds(out, UNGROUPED_SECTION_ID)).toEqual(['w1', 'x']);
+        // 放回原位、放在自己前面、目標不存在都不動
+        expect(movePromptTo(doc, 'h2', 'head', 'h3')).toBe(doc);
+        expect(movePromptTo(doc, 'h2', 'head', 'h2')).toBe(doc);
+        expect(movePromptTo(doc, 'h2', 'nope', null)).toBe(doc);
+    });
+
+    it('拖拉：整組拖到第幾組、正則拖到第幾條', () => {
+        const doc = makeDoc({
+            prompts: ['a1', 'b1', 'c1'].map(id => prompt(id)),
+            groups: [{ id: 'A', name: 'A', promptIds: ['a1'] }, { id: 'B', name: 'B', promptIds: ['b1'] }, { id: 'C', name: 'C', promptIds: ['c1'] }],
+        });
+        const moved = moveGroupTo(doc, 'C', 0);
+        expect(moved.groups.map(g => g.id)).toEqual(['C', 'A', 'B']);
+        expect(moved.prompts.map(p => p.id)).toEqual(['c1', 'a1', 'b1']);
+        expect(moveGroupTo(doc, 'A', 0)).toBe(doc);
+        const regexMoved = moveRegexScriptTo(makeDoc(), 'r3', 0);
+        expect(regexMoved.regexScripts.map(r => r.id)).toEqual(['r3', 'r1', 'r2']);
     });
 
     it('新增：接在那區最後一個後面，分組記上；空的區放在聊天記錄前', () => {

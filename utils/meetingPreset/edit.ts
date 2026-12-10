@@ -104,6 +104,69 @@ export const moveGroup = (doc: MeetingPresetDoc, groupId: string, direction: -1 
     return { ...doc, prompts, groups };
 };
 
+/**
+ * 拖拉排序（2026-12-10 用戶回報：箭頭一格一格點到昏）：把條目放到某一區、某個條目前面（beforeId 為 null＝那區最後）。
+ * 畫面順序：分組照 promptIds；送出順序：插到新鄰居旁邊（前面那個的後面，或後面那個的前面）。目標區是空的就只換區、送出位置不動。
+ */
+export const movePromptTo = (doc: MeetingPresetDoc, promptId: string, targetSection: string, beforeId: string | null): MeetingPresetDoc => {
+    const moving = doc.prompts.find(p => p.id === promptId);
+    if (!moving || beforeId === promptId) return doc;
+    if (targetSection !== UNGROUPED_SECTION_ID && !doc.groups.some(g => g.id === targetSection)) return doc;
+    const targetIds = sectionPromptIds(doc, targetSection).filter(id => id !== promptId);
+    const insertAt = beforeId ? targetIds.indexOf(beforeId) : targetIds.length;
+    if (insertAt < 0) return doc;
+    const from = sectionOf(doc, promptId);
+    if (from === targetSection) {
+        // 沒動：放回原位
+        const reordered = [...targetIds.slice(0, insertAt), promptId, ...targetIds.slice(insertAt)];
+        if (reordered.join('\u0000') === sectionPromptIds(doc, from).join('\u0000')) return doc;
+    }
+    const after = targetIds[insertAt - 1];
+    const before = targetIds[insertAt];
+    let prompts = doc.prompts.filter(p => p.id !== promptId);
+    if (before || after) {
+        const at = before ? prompts.findIndex(p => p.id === before) : prompts.findIndex(p => p.id === after) + 1;
+        prompts = [...prompts.slice(0, at), moving, ...prompts.slice(at)];
+    } else {
+        prompts = doc.prompts;
+    }
+    const groups = doc.groups.map(g => {
+        if (g.id !== targetSection && !g.promptIds.includes(promptId)) return g;
+        const ids = g.promptIds.filter(id => id !== promptId);
+        if (g.id !== targetSection) return { ...g, promptIds: ids };
+        // promptIds 裡可能有已經不存在的條目，照「插在哪個條目前面」找位置
+        const pos = before ? ids.indexOf(before) : after ? ids.indexOf(after) + 1 : ids.length;
+        return { ...g, promptIds: [...ids.slice(0, pos < 0 ? ids.length : pos), promptId, ...ids.slice(pos < 0 ? ids.length : pos)] };
+    });
+    return { ...doc, prompts, groups };
+};
+
+/** 整組拖到第 toIndex 組的位置（一格一格走 moveGroup，送出順序的重填規則一樣） */
+export const moveGroupTo = (doc: MeetingPresetDoc, groupId: string, toIndex: number): MeetingPresetDoc => {
+    let at = doc.groups.findIndex(g => g.id === groupId);
+    if (at < 0) return doc;
+    const to = Math.max(0, Math.min(doc.groups.length - 1, toIndex));
+    let next = doc;
+    while (at !== to) {
+        const direction = to > at ? 1 : -1;
+        next = moveGroup(next, groupId, direction);
+        at += direction;
+    }
+    return next;
+};
+
+/** 正則拖到第 toIndex 條的位置 */
+export const moveRegexScriptTo = (doc: MeetingPresetDoc, scriptId: string, toIndex: number): MeetingPresetDoc => {
+    const at = doc.regexScripts.findIndex(r => r.id === scriptId);
+    if (at < 0) return doc;
+    const to = Math.max(0, Math.min(doc.regexScripts.length - 1, toIndex));
+    if (to === at) return doc;
+    const regexScripts = [...doc.regexScripts];
+    const [moving] = regexScripts.splice(at, 1);
+    regexScripts.splice(to, 0, moving);
+    return { ...doc, regexScripts };
+};
+
 /** 在某一區最後面加一個空白條目（送出順序上也接在那區最後一個後面，但不越過聊天記錄）；回傳新 doc 和新條目 */
 export const addPrompt = (doc: MeetingPresetDoc, sectionId: string): { doc: MeetingPresetDoc; prompt: MeetingPresetPrompt } => {
     const prompt: MeetingPresetPrompt = { id: makePromptId(), name: '新條目', enabled: true, role: 'system', content: '' };

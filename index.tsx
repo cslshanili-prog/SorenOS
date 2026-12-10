@@ -8,6 +8,7 @@ import { ProactiveChat } from './utils/proactiveChat';
 import { VRScheduler } from './utils/vrWorld/scheduler';
 import { installIOSStandaloneWorkaround } from './utils/iosStandalone';
 import { installIOSStatusBarEdge } from './utils/iosStatusBarEdge';
+import { installAutofillGuard } from './utils/autofillGuard';
 import { installWakeListener } from './utils/proactivePushConfig';
 import { initAnalytics } from './utils/analytics';
 import { Capacitor } from '@capacitor/core';
@@ -33,6 +34,9 @@ KeepAlive.init().then(() => {
 });
 
 const disposeIOSStatusBarEdge = installIOSStatusBarEdge();
+// App 裡的文字框都不是表單：擋掉 iOS 鍵盤上的「自動填寫聯絡人」（utils/autofillGuard.ts）
+const disposeAutofillGuard = installAutofillGuard();
+if (import.meta.hot) import.meta.hot.dispose(disposeAutofillGuard);
 // 第一次開 App、切 App 那幾秒，等畫面安靜下來叫 Tailwind 整份重做一次，補回被舊的重算蓋掉的樣式（plans/todo.md 第 1 項）
 installIOSStandaloneWorkaround();
 if (import.meta.hot) import.meta.hot.dispose(disposeIOSStatusBarEdge);

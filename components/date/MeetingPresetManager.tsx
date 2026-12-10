@@ -3,14 +3,15 @@ import ExpandableTextarea from '../common/ExpandableTextarea';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { saveMeetingPresetDoc } from '../../utils/meetingPreset/store';
-import { addPrompt, canDeletePrompt, moveGroup, movePrompt, moveRegexScript, removePrompt, sectionOfPrompt, UNGROUPED_SECTION_ID } from '../../utils/meetingPreset/edit';
+import { addPrompt, canDeletePrompt, moveGroupTo, movePromptTo, moveRegexScriptTo, removePrompt, sectionOfPrompt, UNGROUPED_SECTION_ID } from '../../utils/meetingPreset/edit';
+import { DragHandle, DropLine, useDragSort, type DragSortItem } from '../common/useDragSort';
 import MeetingRegexEditor, { newMeetingRegexScript } from './MeetingRegexEditor';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingPresetSlot } from '../../utils/meetingPreset/types';
 import { isPresetFeatureSlot, PRESET_FEATURE_OFF_WARNING, PRESET_SLOT_LABELS } from '../../utils/meetingPreset/slotLabels';
 import AskSoreButton from '../assistant/AskSoreButton';
 
 // 見面自訂預設的管理頁：條目開關（照預設自帶的分組）、條目內容、{{getglobalvar}} 變數、
-// 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序（組內上下、到頭尾跨組、整組上下）；正則能排序。
+// 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序（按住把手拖：條目可跨組、整組也能拖）；正則能拖拉排序。
 // 條目和正則的編輯頁都是全螢幕（2026-12-06 用戶回報：半窗跳出鍵盤後推不上去，上面的欄位碰不到）。
 // 改了 600ms 後存一次，存了就發事件讓開著的見面畫面重讀。
 
@@ -27,16 +28,6 @@ const Switch: React.FC<{ on: boolean; onToggle: () => void; label: string }> = (
     </button>
 );
 
-const MoveButtons: React.FC<{ label: string; first: boolean; last: boolean; onMove: (direction: -1 | 1) => void }> = ({ label, first, last, onMove }) => (
-    <div className="flex shrink-0 gap-1">
-        {([[-1, '上移', 'm4.5 15.75 7.5-7.5 7.5 7.5'], [1, '下移', 'm19.5 8.25-7.5 7.5-7.5-7.5']] as const).map(([direction, word, path]) => (
-            <button key={word} type="button" aria-label={`${word} ${label}`} disabled={direction === -1 ? first : last} onClick={() => onMove(direction)}
-                className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-100 text-slate-500 active:scale-95 disabled:opacity-30">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d={path} /></svg>
-            </button>
-        ))}
-    </div>
-);
 
 const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> = ({ presetId, onClose }) => {
     const { addToast, registerBackHandler } = useOS();
@@ -49,6 +40,64 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
     const [query, setQuery] = useState('');
     const [sorting, setSorting] = useState(false);
     const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const scrollRef = useRef<HTMLDivElement | null>(null);
+
+    // 拖拉排序（2026-12-10：箭頭一格一格點太累）。放的位置照手指的 y 算：條目＝哪一區、哪一條前面；整組／正則＝第幾個
+    type DropTarget = { kind: 'prompt'; section: string; beforeId: string | null } | { kind: 'group' | 'regex'; index: number };
+    const inRect = (el: Element, y: number) => { const r = el.getBoundingClientRect(); return y >= r.top && y <= r.bottom; };
+    const midOf = (el: Element) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+    const resolveDrop = (item: DragSortItem, y: number): DropTarget | null => {
+        const root = scrollRef.current;
+        if (!root) return null;
+        if (item.kind === 'group' || item.kind === 'regex') {
+            const selector = item.kind === 'group' ? '[data-drag-card][data-group="1"]' : '[data-drag-regex]';
+            const others = [...root.querySelectorAll<HTMLElement>(selector)].filter(el => (el.dataset.dragCard || el.dataset.dragRegex) !== item.id);
+            return { kind: item.kind, index: others.filter(el => midOf(el) < y).length };
+        }
+        const rows = [...root.querySelectorAll<HTMLElement>('[data-drag-prompt]')].filter(el => el.dataset.dragPrompt !== item.id);
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!inRect(row, y)) continue;
+            const section = row.dataset.section!;
+            if (y < midOf(row)) return { kind: 'prompt', section, beforeId: row.dataset.dragPrompt! };
+            const next = rows[i + 1];
+            return { kind: 'prompt', section, beforeId: next && next.dataset.section === section ? next.dataset.dragPrompt! : null };
+        }
+        for (const header of root.querySelectorAll<HTMLElement>('[data-drag-header]')) {
+            if (!inRect(header, y)) continue;
+            const section = header.dataset.dragHeader!;
+            const first = header.dataset.open === '1' ? rows.find(r => r.dataset.section === section) : undefined;
+            return { kind: 'prompt', section, beforeId: first ? first.dataset.dragPrompt! : null };
+        }
+        for (const card of root.querySelectorAll<HTMLElement>('[data-drag-card]')) {
+            if (inRect(card, y)) return { kind: 'prompt', section: card.dataset.dragCard!, beforeId: null };
+        }
+        return null;
+    };
+    const { drag, start: startDrag, ghost } = useDragSort<DropTarget>({
+        scrollRef,
+        resolve: resolveDrop,
+        onDrop: (item, target) => {
+            const current = latest.current.doc;
+            if (!current) return;
+            if (target.kind === 'prompt') {
+                const next = movePromptTo(current, item.id, target.section, target.beforeId);
+                if (next === current) return;
+                update(next);
+                // 拖進收起的組：把那組打開，免得條目一放就看不見
+                const landed = sectionOfPrompt(next, item.id);
+                setOpenGroups(prev => (prev.has(landed) ? prev : new Set(prev).add(landed)));
+            } else if (target.kind === 'group') {
+                const next = moveGroupTo(current, item.id, target.index);
+                if (next !== current) update(next);
+            } else {
+                const next = moveRegexScriptTo(current, item.id, target.index);
+                if (next !== current) update(next);
+            }
+        },
+    });
+    const dropAt = (kind: 'prompt', section: string, beforeId: string | null) =>
+        drag?.target?.kind === kind && drag.target.section === section && drag.target.beforeId === beforeId;
     const latest = useRef<{ record: MeetingPresetRecord | null; doc: MeetingPresetDoc | null }>({ record: null, doc: null });
     latest.current = { record, doc };
 
@@ -120,6 +169,7 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
 
     return (
         <div className="fixed inset-0 z-[300] bg-slate-50 flex flex-col">
+            {ghost}
             <div className="shrink-0 bg-white border-b border-slate-200 px-4 pb-3" style={{ paddingTop: 'max(0.75rem, var(--safe-top))' }}>
                 <div className="flex items-center gap-2">
                     <button onClick={close} aria-label="返回" className="p-2 -ml-2 text-slate-600 active:scale-95">
@@ -138,7 +188,7 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                 </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3" style={{ paddingBottom: 'calc(var(--safe-bottom) + 2rem)' }}>
+            <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3" style={{ paddingBottom: 'calc(var(--safe-bottom) + 2rem)' }}>
                 {tab === 'prompts' && (
                     <>
                         <div className="flex gap-2 sticky -top-4 z-10 -mx-4 px-4 py-2 -mt-2 bg-slate-50">
@@ -147,27 +197,41 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                             <button type="button" onClick={() => { setSorting(v => !v); setQuery(''); }}
                                 className={`shrink-0 px-4 rounded-xl text-sm font-bold border ${sorting ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200'}`}>{sorting ? '完成' : '排序'}</button>
                         </div>
-                        {sections.map(section => {
+                        {(() => {
+                            // 整組拖拉：第幾個「別的組」前面要畫線
+                            const otherGroups = sections.filter(sec => sec.id !== UNGROUPED_SECTION_ID && sec.id !== (drag?.item.kind === 'group' ? drag.item.id : ''));
+                            const groupLineAt = drag?.item.kind === 'group' && drag.target?.kind === 'group' ? drag.target.index : -1;
+                            return sections.map(section => {
                             const open = openGroups.has(section.id) || !!query.trim() || sections.length === 1;
                             const on = section.prompts.filter(p => p.enabled).length;
                             const isGroup = section.id !== UNGROUPED_SECTION_ID;
+                            const otherIndex = otherGroups.findIndex(sec => sec.id === section.id);
+                            const lineBefore = groupLineAt >= 0 && ((otherIndex >= 0 && otherIndex === groupLineAt) || (!isGroup && groupLineAt === otherGroups.length));
+                            const lineAfterLastGroup = groupLineAt >= 0 && isGroup && otherIndex === otherGroups.length - 1 && groupLineAt === otherGroups.length && !sections.some(sec => sec.id === UNGROUPED_SECTION_ID);
+                            const draggingThis = drag?.item.kind === 'group' && drag.item.id === section.id;
                             return (
-                                <div key={section.id} className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden" data-testid="preset-section">
-                                    <div className="flex items-center gap-2 pr-3">
+                                <React.Fragment key={section.id}>
+                                {lineBefore && <DropLine />}
+                                <div className={`bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden ${draggingThis ? 'opacity-40' : ''}`} data-testid="preset-section"
+                                    data-drag-card={section.id} data-group={isGroup ? '1' : '0'}>
+                                    <div className={`flex items-center gap-2 pr-3 ${drag?.item.kind === 'prompt' && drag.target?.kind === 'prompt' && drag.target.section === section.id && !open ? 'bg-primary/10' : ''}`}
+                                        data-drag-header={section.id} data-open={open ? '1' : '0'}>
                                         <button onClick={() => setOpenGroups(prev => { const n = new Set(prev); if (n.has(section.id)) n.delete(section.id); else n.add(section.id); return n; })}
                                             className="flex-1 min-w-0 flex items-center justify-between pl-4 py-3 text-left active:bg-slate-50">
                                             <span className="text-sm font-bold text-slate-700 truncate">{section.name}</span>
                                             <span className="text-[11px] text-slate-400 shrink-0 ml-2">{on} / {section.prompts.length}</span>
                                         </button>
                                         {sorting && isGroup && (
-                                            <MoveButtons label={`整組 ${section.name}`} first={moveGroup(doc, section.id, -1) === doc} last={moveGroup(doc, section.id, 1) === doc}
-                                                onMove={direction => update(moveGroup(doc, section.id, direction))} />
+                                            <DragHandle label={`整組 ${section.name}`} onStart={e => startDrag({ kind: 'group', id: section.id, label: `整組：${section.name}` }, e)} />
                                         )}
                                     </div>
                                     {open && (
                                         <div className="border-t border-slate-100 divide-y divide-slate-50">
                                             {section.prompts.map(p => (
-                                                <div key={p.id} className="flex items-center gap-3 px-4 py-2.5">
+                                                <React.Fragment key={p.id}>
+                                                {dropAt('prompt', section.id, p.id) && <DropLine className="my-0.5" />}
+                                                <div className={`flex items-center gap-3 px-4 py-2.5 ${drag?.item.kind === 'prompt' && drag.item.id === p.id ? 'opacity-40' : ''}`}
+                                                    data-drag-prompt={p.id} data-section={section.id}>
                                                     <button onClick={() => { if (!sorting) setEditing(p); }} className="flex-1 min-w-0 text-left">
                                                         <div className={`text-[13px] truncate ${p.enabled ? 'text-slate-700' : 'text-slate-400'}`}>{p.name}</div>
                                                         <div className="text-[10px] text-slate-300 truncate">
@@ -178,16 +242,12 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                                         )}
                                                     </button>
                                                     {sorting
-                                                        ? <MoveButtons label={p.name} first={movePrompt(doc, p.id, -1) === doc} last={movePrompt(doc, p.id, 1) === doc} onMove={direction => {
-                                                            const next = movePrompt(doc, p.id, direction);
-                                                            update(next);
-                                                            // 跨到別組時把那組打開，免得條目一移就看不見
-                                                            const landed = sectionOfPrompt(next, p.id);
-                                                            setOpenGroups(prev => (prev.has(landed) ? prev : new Set(prev).add(landed)));
-                                                        }} />
+                                                        ? <DragHandle label={p.name} onStart={e => startDrag({ kind: 'prompt', id: p.id, label: p.name }, e)} />
                                                         : <Switch on={p.enabled} onToggle={() => patchPrompt(p.id, { enabled: !p.enabled })} label={`切換 ${p.name}`} />}
                                                 </div>
+                                                </React.Fragment>
                                             ))}
+                                            {dropAt('prompt', section.id, null) && <DropLine className="my-1" />}
                                             {!sorting && !query.trim() && (
                                                 <button type="button" onClick={() => { const added = addPrompt(doc, section.id); update(added.doc); setEditing(added.prompt); }}
                                                     className="w-full px-4 py-2.5 text-left text-[13px] font-bold text-primary active:bg-slate-50">+ 新增條目</button>
@@ -195,9 +255,12 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                         </div>
                                     )}
                                 </div>
+                                {lineAfterLastGroup && <DropLine />}
+                                </React.Fragment>
                             );
-                        })}
-                        <p className="text-[11px] text-slate-400 leading-relaxed px-1">條目照這裡的順序送出。按「排序」可以上下移：條目在組內上下移，移到組的最上或最下再按一次就移進上一組或下一組；組名旁邊的箭頭是整組上下移。聊天記錄、角色描述這類資料佔位只能關、不能刪。Soren 的記憶、情緒、時間、語氣標籤這些（私聊還有表情包、轉帳這些功能），預設裡沒放的會補上；放了但關掉的就是不要，不補。</p>
+                            });
+                        })()}
+                        <p className="text-[11px] text-slate-400 leading-relaxed px-1">條目照這裡的順序送出。按「排序」後，按住條目右邊的把手（六個點）上下拖，可以一口氣拖到想放的位置，也能拖進別的組（拖到收起的組名上就放進那組最後）；組名旁邊的把手是整組拖。拖到畫面上下邊緣會自動捲動。聊天記錄、角色描述這類資料佔位只能關、不能刪。Soren 的記憶、情緒、時間、語氣標籤這些（私聊還有表情包、轉帳這些功能），預設裡沒放的會補上；放了但關掉的就是不要，不補。</p>
                     </>
                 )}
 
@@ -225,8 +288,15 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                     className={`px-3 py-1 rounded-lg text-xs font-bold border ${sorting ? 'bg-primary text-white border-primary' : 'bg-white text-slate-500 border-slate-200'}`}>{sorting ? '完成' : '排序'}</button>
                             </div>
                         )}
-                        {doc.regexScripts.map((script, index) => (
-                            <div key={script.id} className="flex items-center gap-3 px-4 py-2.5">
+                        {doc.regexScripts.map((script, index) => {
+                            const others = doc.regexScripts.filter(r => !(drag?.item.kind === 'regex' && drag.item.id === r.id));
+                            const regexLineAt = drag?.item.kind === 'regex' && drag.target?.kind === 'regex' ? drag.target.index : -1;
+                            const otherIndex = others.findIndex(r => r.id === script.id);
+                            void index;
+                            return (
+                            <React.Fragment key={script.id}>
+                            {regexLineAt >= 0 && otherIndex === regexLineAt && <DropLine className="my-0.5" />}
+                            <div className={`flex items-center gap-3 px-4 py-2.5 ${drag?.item.kind === 'regex' && drag.item.id === script.id ? 'opacity-40' : ''}`} data-drag-regex={script.id}>
                                 <button type="button" onClick={() => { if (!sorting) setEditingRegexId(script.id); }} className="flex-1 min-w-0 text-left">
                                     <div className={`text-[13px] truncate ${script.disabled ? 'text-slate-400' : 'text-slate-700'}`}>{script.scriptName}</div>
                                     <div className="text-[10px] text-slate-300">
@@ -235,16 +305,19 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                                     </div>
                                 </button>
                                 {sorting
-                                    ? <MoveButtons label={script.scriptName} first={index === 0} last={index === doc.regexScripts.length - 1} onMove={direction => update(moveRegexScript(doc, script.id, direction))} />
+                                    ? <DragHandle label={script.scriptName} onStart={e => startDrag({ kind: 'regex', id: script.id, label: script.scriptName }, e)} />
                                     : <Switch on={!script.disabled} label={`切換 ${script.scriptName}`}
                                         onToggle={() => update({ ...doc, regexScripts: doc.regexScripts.map(r => (r.id === script.id ? { ...r, disabled: !r.disabled } : r)) })} />}
                             </div>
-                        ))}
+                            {regexLineAt >= 0 && otherIndex === others.length - 1 && regexLineAt === others.length && <DropLine className="my-0.5" />}
+                            </React.Fragment>
+                            );
+                        })}
                         {!sorting && <button type="button" onClick={() => { const created = newMeetingRegexScript(); update({ ...doc, regexScripts: [...doc.regexScripts, created] }); setEditingRegexId(created.id); }}
                             className="w-full px-4 py-3 text-left text-sm font-bold text-primary active:bg-slate-50">+ 新增正則</button>}
                     </div>
                 )}
-                {tab === 'regex' && <p className="text-[11px] text-slate-400 leading-relaxed px-1 mt-3">點一條就能改。正則照這個順序一條接一條跑，按「排序」可以上下移。</p>}
+                {tab === 'regex' && <p className="text-[11px] text-slate-400 leading-relaxed px-1 mt-3">點一條就能改。正則照這個順序一條接一條跑，按「排序」後按住右邊的把手上下拖就能換順序。</p>}
 
                 {tab === 'params' && (
                     <div className="bg-white rounded-2xl border border-slate-100 shadow-sm px-4">
