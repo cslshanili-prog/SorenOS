@@ -21,6 +21,7 @@ import DateAppearanceSettings from './DateAppearanceSettings';
 import DateSummarySettings from './DateSummarySettings';
 import DateStoryTimeSettings from './DateStoryTimeSettings';
 import { BUILTIN_PRESET, charDateChoice, resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
+import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
 
 interface DateSettingsProps {
     char: CharacterProfile;
@@ -57,6 +58,19 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
     };
     // 只是 POV 預覽文案裡的示例名字，跟見面走同一套「個人檔案 → 分角色身份指定」
     const userName = resolveUserProfileForChar(userProfileBase, char).name || '用戶';
+    // 見面的台詞翻譯（plans/chat-language.md）：說明照這個角色的聊天語言現寫
+    const dateTranslation = char.dateTranslation || 'follow';
+    const chatLang = resolveChatLanguage(char.chatLanguage);
+    const speakLabel = chatLang.speak ? languageLabel(chatLang.speak) : '';
+    const dateTranslationHint = dateTranslation === 'preset'
+        ? '不加任何語言規則：台詞用什麼語言、要不要附翻譯，都照見面預設自己的寫法（例如預設裡的雙語條目）。'
+        : !chatLang.speak
+        ? `${char.name}的聊天語言沒設說話語言，見面照預設的語言寫，這裡選什麼都一樣。要改到私聊的聊天設定 →「聊天語言」。`
+        : dateTranslation === 'off'
+        ? `台詞照樣用${speakLabel}，不附翻譯。私聊的翻譯不受影響。`
+        : chatLang.translating
+        ? `台詞用${speakLabel}，引號後面用括號附${languageLabel(chatLang.translateTo)}翻譯（照私聊的聊天語言）。用的預設自己也有雙語條目的話，選「交給預設」免得兩邊打架。`
+        : `台詞用${speakLabel}；聊天語言沒設翻譯，所以不附翻譯。`;
     const POV_OPTIONS: { id: DateStyleConfig['pov']; label: string; example: string }[] = [
         { id: undefined, label: '默認', example: '不額外指定，隨模型發揮' },
         { id: 'third-name', label: '第三人稱 · 稱名字', example: `${char.name}看著${userName}` },
@@ -273,6 +287,22 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                         {!(char.emotionConfig?.enabled && isScheduleFeatureOn(char)) && (
                             <p className="text-[10px] mt-2 text-amber-600">{char.name}的情緒系統還沒開（私聊設定 →「日程與情緒 Buff」），見面不會評估情緒。</p>
                         )}
+                    </div>
+                    <div className="p-4" data-testid="date-translation-setting">
+                        <h3 className="text-xs font-bold text-slate-400 uppercase">台詞翻譯</h3>
+                        <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{dateTranslationHint}</p>
+                        <div className="mt-3 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="台詞翻譯">
+                            {DATE_TRANSLATION_OPTIONS.map(opt => {
+                                const on = dateTranslation === opt.value;
+                                return (
+                                    <button key={opt.value} type="button" role="radio" aria-checked={on}
+                                        onClick={() => updateCharacter(char.id, { dateTranslation: opt.value === 'follow' ? undefined : opt.value })}
+                                        className={`py-2 rounded-xl text-[12px] font-bold border transition-colors active:scale-95 ${on ? 'bg-primary text-white border-primary' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
                     <div className="flex items-center justify-between gap-4 p-4">
                         <div className="min-w-0">

@@ -3254,6 +3254,9 @@ export interface DateAppearance {
 /** 一段開場白：chat＝私聊用、date＝見面用（utils/greetings.ts） */
 export interface CharacterGreeting { id: string; text: string; chat?: boolean; date?: boolean }
 
+/** 見面的台詞翻譯：跟著聊天語言（沒填）／只說不翻／交給預設 */
+export type DateTranslationMode = 'follow' | 'off' | 'preset';
+
 export interface CharacterProfile {
   id: string;
   name: string;
@@ -3736,6 +3739,9 @@ export interface CharacterProfile {
   chatVoiceLang?: string;
   dateVoiceEnabled?: boolean;
   dateVoiceLang?: string;
+  // 見面的台詞翻譯（plans/chat-language.md 第 4 批補充）：沒填＝跟著聊天語言（台詞用說話語言、括號附譯文）；
+  // 'off'＝台詞照樣用說話語言、不附翻譯；'preset'＝Soren 不加語言規則，交給見面預設自己管
+  dateTranslation?: DateTranslationMode;
   // Call (voice phone) — remembered translation language for this character
   callVoiceLang?: string;
 
