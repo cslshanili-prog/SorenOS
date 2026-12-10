@@ -12,7 +12,8 @@ describe('用戶反饋迴歸保護', () => {
         const source = read('../components/date/DateSession.tsx');
         const inputLayer = source.slice(source.indexOf('{/* Input Layer */}'), source.indexOf('{/* Settings Overlay */}'));
 
-        expect(inputLayer).toContain('w-[90%] min-w-0 max-w-lg');
+        // 2026-12-10 輸入框改成常駐底部，寬度換成左右各留 0.75rem；min-w-0 照舊
+        expect(inputLayer).toContain('w-[calc(100%-1.5rem)] min-w-0 max-w-lg');
         expect(inputLayer).toContain('className={`date-input min-w-0 flex-1');
         expect(inputLayer).toContain('className="shrink-0 px-4 sm:px-6');
     });

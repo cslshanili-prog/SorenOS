@@ -1017,7 +1017,8 @@ const DateSession: React.FC<DateSessionProps> = ({
 
             {showRerollSheet && <DateRerollSheet onCancel={() => setShowRerollSheet(false)} onReroll={note => void handleRerollClick(note)} />}
 
-            {/* Input Layer：輸入框常駐在底部（2026-12-10 用戶回報：要點按鈕才叫得出來不直覺）；不自動彈鍵盤 */}
+            {/* Input Layer */}
+            {/* 輸入框常駐在底部（2026-12-10 用戶回報：要點按鈕才叫得出來不直覺）；不自動彈鍵盤 */}
             <div className="absolute inset-x-0 bottom-0 z-40 flex justify-center pointer-events-none">
                 {isTyping && !(liveReply && (liveReply.text || liveReply.reasoning)) && (
                     <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-auto">
