@@ -386,7 +386,7 @@ const buildMeetingProseBlock = (char: CharacterProfile, userName: string, recap 
     const extraBlock = buildExtraStyleBlock(styleConfig);
     const digBlock = isDigDeeperOn(styleConfig) ? `${DIG_DEEPER_BLOCK}\n` : '';
     // 聊天語言（plans/chat-language.md 第 4 批）：台詞用說話語言、括號附譯文
-    const dateLanguage = buildDateLanguageRule(char.chatLanguage).split('{{char}}').join(char.name);
+    const dateLanguage = buildDateLanguageRule(char.chatLanguage, char.dateTranslation).split('{{char}}').join(char.name);
     return `${DATE_PROSE_INTRO}
 
 ${DATE_FORMAT_RULES}

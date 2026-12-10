@@ -252,17 +252,28 @@ export const callLanguageFollowHint = (cfg: ChatLanguageConfig | undefined): str
 
 // ─── 見面（plans/chat-language.md 第 4 批，定案 A）───
 
+/** 見面的台詞翻譯三檔（角色卡 `dateTranslation`，沒填＝跟著聊天語言） */
+export const DATE_TRANSLATION_OPTIONS: { value: 'follow' | 'off' | 'preset'; label: string }[] = [
+    { value: 'follow', label: '跟著聊天語言' },
+    { value: 'off', label: '只說不翻' },
+    { value: 'preset', label: '交給預設' },
+];
+
 /**
  * 見面的語言規則：台詞（引號裡的話）用說話語言（含夾雜），有翻譯就在引號後面括號附譯文；
  * 旁白、動作、心理描寫用你讀的語言。沒設說話語言回空字串（照舊）。
+ * `mode`：沒填／'follow' 照上面；'off' 台詞照樣用說話語言、明說不附翻譯；'preset' 整段不加，交給預設。
  */
-export const buildDateLanguageRule = (cfg: ChatLanguageConfig | undefined): string => {
+export const buildDateLanguageRule = (cfg: ChatLanguageConfig | undefined, mode?: 'follow' | 'off' | 'preset'): string => {
+    if (mode === 'preset') return '';
     const r = resolveChatLanguage(cfg);
     if (!r.speak) return '';
+    const translating = r.translating && mode !== 'off';
     const lines = [
         `- ${'{{char}}'}說出口的台詞（引號裡的話）用${r.speak}${cantoneseNote(r.speak)}。`,
         ...(r.mix ? [`- 台詞會夾雜${r.mix}：${MIX_TEXT[r.mixLevel]}；像真的雙語者那樣自然換，不要一句一句輪流換。`] : []),
-        ...(r.translating ? [
+        ...(mode === 'off' ? ['- 台詞不附翻譯：引號後面不要加括號譯文，前文若有括號翻譯也不要跟著寫。'] : []),
+        ...(translating ? [
             `- 每句台詞的引號後面，緊接著用全形括號附上${r.translateTo}翻譯，例如：「……」（${r.translateTo}譯文）。翻譯只放在括號裡，不另起一行，也不放進引號裡。`,
             `- 旁白、動作、心理描寫用${r.translateTo}寫。`,
         ] : [

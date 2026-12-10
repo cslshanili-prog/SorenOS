@@ -168,6 +168,17 @@ describe('見面與群聊（第 4 批）', async () => {
         expect(rule).toContain('照你平常寫故事的語言');
         expect(buildDateLanguageRule({ translateTo: '繁體中文' })).toBe('');
     });
+    it('見面台詞翻譯：只說不翻不附括號、交給預設整段不加、跟著聊天語言照舊', () => {
+        const cfg = { speak: 'English', translateTo: '繁體中文' };
+        expect(buildDateLanguageRule(cfg, 'follow')).toBe(buildDateLanguageRule(cfg));
+        const off = buildDateLanguageRule(cfg, 'off');
+        expect(off).toContain('台詞（引號裡的話）用English');
+        expect(off).toContain('台詞不附翻譯');
+        expect(off).not.toContain('全形括號附上');
+        expect(off).toContain('照你平常寫故事的語言');
+        expect(buildDateLanguageRule(cfg, 'preset')).toBe('');
+        expect(buildDateLanguageRule({ translateTo: '繁體中文' }, 'off')).toBe('');
+    });
     it('群聊歷史：雙語訊息給成員只看原文', () => {
         expect(splitBilingual('Hey\n%%BILINGUAL%%\n嘿')).toEqual({ original: 'Hey', translated: '嘿' });
         expect(splitBilingual('普通訊息')).toBeNull();

@@ -915,7 +915,6 @@ const DateSession: React.FC<DateSessionProps> = ({
                                     const sarSurface = getSARSurface(msg);
                                     const sarRevealed = sarTruthMessageIds.has(msg.id);
                                     const { observation, rest: shown } = splitObserve(sarSurface && !sarRevealed ? sarSurface : msg.content);
-                                    const isOpeningMsg = msg.metadata?.isOpening === true;
                                     const parts: DisplaySegment[] = presetRegex
                                         ? splitDisplaySegments(presetDisplay(shown || '', REGEX_PLACEMENT.aiOutput, msg.id))
                                         : [{ type: 'text', text: shown || '' }];
@@ -935,7 +934,8 @@ const DateSession: React.FC<DateSessionProps> = ({
                                                 )
                                                 : parseDateBody(presetRegex ? cleanDisplayText(part.text) : part.text).map((line, idx) => {
                                             const lineKey = partIdx === 0 ? `${msg.id}-${idx}` : `${msg.id}-${partIdx}-${idx}`;
-                                            const canVoice = voiceEnabled && line.isDialogue && !!line.spoken && !isOpeningMsg;
+                                            // 開場那則現在也是角色自己演出來的（不再是固定的場景說明），台詞一樣能念
+                                            const canVoice = voiceEnabled && line.isDialogue && !!line.spoken;
                                             const voiceTarget: DateVoiceFavoriteTarget = {
                                                 sourceKey: `${char.id}:${lineKey}`,
                                                 originalText: line.spoken,
@@ -963,7 +963,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                                             ? `border-stone-200 ${line.isDialogue ? 'text-stone-800' : 'text-stone-500'}`
                                                             : `drop-shadow-md border-white/10 ${line.isDialogue ? 'text-slate-100' : 'text-slate-400'}`}`}
                                                     >{line.text}</p>
-                                                    {/* Voice button: only for dialogue lines, not opening */}
+                                                    {/* 語音鍵：只給台詞行（開場那則也有） */}
                                                     {canVoice && (
                                                         <button
                                                             onClick={(e) => {
