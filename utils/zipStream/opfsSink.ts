@@ -192,8 +192,30 @@ export const createOpfsSink = async (
 };
 
 /**
+ * 暫存區現在有多少備份暫存檔（給設置的「本機數據」交代：這一塊算在總量裡，但不是你的資料）。
+ * 讀不到就當沒有。
+ */
+export const measureBackupTempFiles = async (): Promise<{ count: number; bytes: number }> => {
+    const total = { count: 0, bytes: 0 };
+    if (typeof navigator === 'undefined' || typeof navigator.storage?.getDirectory !== 'function') return total;
+    try {
+        const root = await navigator.storage.getDirectory();
+        const directory = await root.getDirectoryHandle(BACKUP_TMP_DIR).catch(() => null);
+        if (!directory) return total;
+        for await (const name of (directory as any).keys() as AsyncIterable<string>) {
+            try {
+                const file = await (await directory.getFileHandle(name)).getFile();
+                total.count++;
+                total.bytes += file.size;
+            } catch { /* 正在寫的檔讀不到，略過 */ }
+        }
+    } catch { /* 讀不到就當沒有 */ }
+    return total;
+};
+
+/**
  * 清掉備份的暫存檔。暫存檔跟備份檔一樣大、佔 App 的儲存額度，不清會一直佔著。
- * 清的時機：下一次備份開始前、App 開機時、雲端上傳結束後。正在寫的檔（別的分頁在備份）刪不掉，跳過。
+ * 清的時機：下一次備份開始前、App 開機時、雲端上傳結束後、關掉「備份下載」視窗時。正在寫的檔（別的分頁在備份）刪不掉，跳過。
  *
  * 不帶參數＝全部清（開機時）。帶參數時只清符合其中一項的：
  * - `prefixes`：檔名是這些開頭的（自己那一種包上次留下的）

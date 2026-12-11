@@ -54,6 +54,20 @@ export function isIosWeb(): boolean {
     return /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
 }
 
+/**
+ * iOS 網頁叫分享面板時，WebKit 要先把整份檔讀進記憶體、再整份交給系統，檔案大了會把 App 撐到閃退
+ * （2026-12-11：633 MB 的整合備份一點「分享／存到檔案」，App 就被系統關掉、重開停在鎖屏）。
+ * 超過這個大小就不叫分享面板，改用下載（Safari 的下載是邊讀邊寫進檔案，不吃記憶體）。
+ */
+export const IOS_WEB_SHARE_MAX_BYTES = 200 * 1024 * 1024;
+/** 分享失敗後用記憶體再複製一份重試：只給小檔做，大檔這樣複製本身就會撐爆 */
+const MEMORY_COPY_RETRY_MAX_BYTES = 64 * 1024 * 1024;
+
+/** 這個檔在 iPhone／iPad 的網頁上大到不能叫分享面板 */
+export function tooBigToShareOnIosWeb(size: number): boolean {
+    return isIosWeb() && size > IOS_WEB_SHARE_MAX_BYTES;
+}
+
 let lastShareFailure = '';
 /** 上一次網頁分享沒成功的原因（錯誤名稱＋訊息，給「備份下載」視窗顯示、方便回報） */
 export const lastWebShareFailure = (): string => lastShareFailure;
@@ -160,7 +174,9 @@ async function shareOrDownloadBlobImpl(options: ShareOrDownloadBlobOptions): Pro
 
     lastShareFailure = '';
     let webShareTried = false;
-    try {
+    const tooBig = tooBigToShareOnIosWeb(blob.size);
+    if (tooBig) lastShareFailure = `檔案有 ${Math.round(blob.size / 1024 / 1024)} MB，iPhone 的分享面板吃不下`;
+    if (!tooBig) try {
         const file = new File([blob], fileName, { type: blob.type || mimeForFileName(fileName) });
         const hasShare = typeof navigator !== 'undefined' && !preferDownloadOnWeb && typeof navigator.share === 'function';
         const canShareFile = hasShare && (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] }));
@@ -179,7 +195,8 @@ async function shareOrDownloadBlobImpl(options: ShareOrDownloadBlobOptions): Pro
     }
 
     // iOS 網頁：分享面板開不出來時別自動跳下載（會進 Safari 預覽頁、回來畫面放大），讓用戶自己點一下分享
-    if (deferDownloadOnIos && isIosWeb() && !preferDownloadOnWeb && typeof navigator.share === 'function') {
+    // 太大的檔也停在這：呼叫端改放下載鈕（跳下載頁是用戶自己點的，回來畫面跑掉有 viewportReset 救）
+    if (deferDownloadOnIos && isIosWeb() && !preferDownloadOnWeb && (tooBig || typeof navigator.share === 'function')) {
         if (!webShareTried && !lastShareFailure) lastShareFailure = '沒有試分享';
         return 'needs-tap';
     }
@@ -210,7 +227,8 @@ export async function shareBlobOnTap(blob: Blob, fileName: string, shareTitle = 
         const first = await shareOrDownloadBlobImpl({ blob, fileName, shareTitle, deferDownloadOnIos: true });
         if (first !== 'needs-tap') return first;
         const reason = lastShareFailure;
-        if (!/NotAllowedError|activation/i.test(reason) && typeof navigator.share === 'function') {
+        if (!/NotAllowedError|activation/i.test(reason) && typeof navigator.share === 'function'
+            && !tooBigToShareOnIosWeb(blob.size) && blob.size <= MEMORY_COPY_RETRY_MAX_BYTES) {
             try {
                 const copy = new File([await blob.arrayBuffer()], fileName, { type: mimeForFileName(fileName) });
                 await navigator.share({ title: shareTitle, files: [copy] });
