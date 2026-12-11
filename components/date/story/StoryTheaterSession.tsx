@@ -1132,7 +1132,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); onBringToCompanion(request); }}
         />}
 
-        <main className='story-page-scroll flex-1 overflow-y-auto px-5 py-7'>
+        <main className='story-page-scroll flex-1 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere] px-5 py-7'>
             <div className='max-w-2xl mx-auto'>
                 {messages.length === 0 ? <section className='py-10 border-y border-slate-200'>
                     <div className='text-[9px] tracking-[.25em] uppercase font-bold text-violet-500'>Opening note</div>

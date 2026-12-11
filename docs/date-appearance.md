@@ -26,6 +26,7 @@
 - 裝飾 iframe 是獨立文件，自訂 CSS 管不到裡面（只能管外框 `.date-decoration-card`）。
 - 裝飾 iframe 只在離畫面一個螢幕高以內才掛，捲到三個螢幕高以外就拆掉、留一塊一樣高的空位（`.date-decoration-holder`，iframe 本身還是 `.date-decoration`）；iframe 裡的頁面不自己捲動（`overflow:hidden`），手指在卡片上滑也是捲整頁。
 - 每則訊息的顯示結果（顯示正則、拆裝飾、觀測塊、分段）算一次就記住（`utils/dateDisplayCache.ts`），訊息列表也記住、只在會改變畫面的值變了才重畫：串流每冒一段字、輸入框每打一個字不會整串重算。`{{random}}`、`{{time}}` 這類巨集因此畫出來就定了（跟 ST 一樣），不會每次重畫都變、把卡片拆掉重建（2026-12-11：以前 40 則帶卡片的見面打 20 個字要重建 439 個 iframe）。正則看深度（minDepth／maxDepth）時，新訊息進來才重算舊的。
+- 閱讀區只往上下捲（`overflow-x-hidden`），正文行（`date-line`、`date-line-user`）帶 `min-w-0` 和 `overflow-wrap:anywhere`：一長串「——」或網址這種斷不開的字會自己折行，不會把整頁撐寬、上下滑時跟著左右跑（2026-12-11）。自訂 CSS 別把正文設成 `white-space: nowrap` 或固定寬度。
 
 ## 可用的 class
 
