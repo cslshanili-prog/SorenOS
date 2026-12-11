@@ -8,6 +8,7 @@ import { ProactiveChat } from './utils/proactiveChat';
 import { VRScheduler } from './utils/vrWorld/scheduler';
 import { installIOSStandaloneWorkaround } from './utils/iosStandalone';
 import { installIOSStatusBarEdge } from './utils/iosStatusBarEdge';
+import { resumeViewportWatch } from './utils/viewportReset';
 import { installAutofillGuard } from './utils/autofillGuard';
 import { installWakeListener } from './utils/proactivePushConfig';
 import { initAnalytics } from './utils/analytics';
@@ -39,6 +40,8 @@ const disposeAutofillGuard = installAutofillGuard();
 if (import.meta.hot) import.meta.hot.dispose(disposeAutofillGuard);
 // 第一次開 App、切 App 那幾秒，等畫面安靜下來叫 Tailwind 整份重做一次，補回被舊的重算蓋掉的樣式（plans/todo.md 第 1 項）
 installIOSStandaloneWorkaround();
+// 下載頁回來時這頁被 Safari 重新載入了：掛號還在就照樣量畫面有沒有跑掉（utils/viewportReset.ts）
+resumeViewportWatch();
 if (import.meta.hot) import.meta.hot.dispose(disposeIOSStatusBarEdge);
 
 // 使用統計。構建時沒配 VITE_UMAMI_* 就整個不生效，自部署實例默認如此。

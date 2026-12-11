@@ -12,6 +12,7 @@ import { lastWebShareFailure, shareBlobOnTap, shareOrDownloadBlob, tooBigToShare
 import { clearBackupTempFiles } from '../utils/zipStream/opfsSink';
 import { isBackupRunning, isRestoreRunning } from '../utils/backupRunState';
 import { armViewportReset } from '../utils/viewportReset';
+import ViewportDiagCard from '../components/settings/ViewportDiagCard';
 import BackupProgressDialog from '../components/settings/BackupProgressDialog';
 import { isBackupCancelled } from '../utils/backupProgress';
 import { bucketRetryCount, isAnalyticsConfigured, isAnalyticsEnabled, setAnalyticsEnabled, trackEvent } from '../utils/analytics';
@@ -2180,6 +2181,8 @@ const Settings: React.FC = () => {
                 </div>
                 <input type="file" ref={importInputRef} className="hidden" accept=".json,.zip" onChange={handleImport} />
             </div>
+
+            <ViewportDiagCard />
 
             <p className="text-[10px] text-slate-400 px-1 mb-4 leading-relaxed">
                 • <b>整合導出</b>: 一次性導出文字與圖片媒體；VRM / Live2D 模型請使用下方獨立備份。<br/>

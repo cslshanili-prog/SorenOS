@@ -200,7 +200,11 @@ const setViewportVars = () => {
     }
 
     document.documentElement.style.setProperty('--app-height', `${fullAppHeight}px`);
-    document.documentElement.style.setProperty('--visual-viewport-height', `${viewportHeight}px`);
+    // 照上游：可視高度偶爾報髒值（≤150，例如剛從下載頁回來那一下），這格改用穩定基線或版面高度，別讓用它的地方縮成一條
+    const usableViewportHeight = viewportHeight > 150
+        ? viewportHeight
+        : (shouldStabilizeHeight && stableStandaloneHeight > 150 ? stableStandaloneHeight : innerHeight);
+    document.documentElement.style.setProperty('--visual-viewport-height', `${usableViewportHeight}px`);
     document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-bottom', `${bottomSafeInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-top', `${topSafeInset}px`);
