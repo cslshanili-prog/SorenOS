@@ -76,10 +76,10 @@ const CashFlowTab: React.FC<Props> = ({ state, onCommit, addToast, addOpen, setA
         <div className="space-y-3">
             {/* 篩選 */}
             <div className="flex gap-2">
-                <select value={month} onChange={e => setMonth(e.target.value)} className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
+                <select value={month} onChange={e => setMonth(e.target.value)} className="min-w-0 flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
                     {months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
                 </select>
-                <select value={account} onChange={e => setAccount(e.target.value)} className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
+                <select value={account} onChange={e => setAccount(e.target.value)} className="min-w-0 flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600">
                     <option value="">全部帳戶</option>
                     <option value={CASH_ACCOUNT}>現金</option>
                     {state.cards.map(c => <option key={c.id} value={c.id}>{accountLabel(state, c.id)}</option>)}

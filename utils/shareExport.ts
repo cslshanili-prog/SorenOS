@@ -58,8 +58,10 @@ export function isIosWeb(): boolean {
  * iOS 網頁叫分享面板時，WebKit 要先把整份檔讀進記憶體、再整份交給系統，檔案大了會把 App 撐到閃退
  * （2026-12-11：633 MB 的整合備份一點「分享／存到檔案」，App 就被系統關掉、重開停在鎖屏）。
  * 超過這個大小就不叫分享面板，改用下載（Safari 的下載是邊讀邊寫進檔案，不吃記憶體）。
+ * 同一天 Liora 拿上游試：431 MB 的整合備份直接跳出分享面板、能存到檔案；664 MB 就退到下載頁。
+ * 門檻從 200 MB 提到 450 MB，夾在「試過能分享」和「試過會閃退」中間。
  */
-export const IOS_WEB_SHARE_MAX_BYTES = 200 * 1024 * 1024;
+export const IOS_WEB_SHARE_MAX_BYTES = 450 * 1024 * 1024;
 /** 分享失敗後用記憶體再複製一份重試：只給小檔做，大檔這樣複製本身就會撐爆 */
 const MEMORY_COPY_RETRY_MAX_BYTES = 64 * 1024 * 1024;
 
