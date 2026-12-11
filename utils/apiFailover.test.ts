@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, markApiDown, nextCandidates,
+    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, isQuotaExhausted, mayBeQuotaStatus, preferredSlotForApp, markApiDown, nextCandidates,
     requestApiIdentity, rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry,
 } from './apiFailover';
 import { buildCharChatCredRow, buildCharEmotionCredRow, buildCharMemoryCredRow } from './amsgLlmCredentials';
@@ -64,6 +64,35 @@ describe('認請求、認槽', () => {
         expect(identifySlot(A, slots, chains)).toBe('meter');
         expect(identifySlot(B, slots, chains)).toBe('chat');
         expect(identifySlot({ baseUrl: 'https://x.example/v1', apiKey: 'k' }, slots, chains)).toBeNull();
+    });
+    it('朋友圈跟主 API 同一組：朋友圈的請求用朋友圈那條鏈；好幾個槽同一組時先挑排了鏈的（2026-12-11）', () => {
+        // 主 API 沒排鏈、朋友圈排了
+        const chains = { chat: [], moments: [B] };
+        expect(identifySlot(MAIN, { chat: MAIN, moments: MAIN }, chains)).toBe('moments');
+        expect(identifySlot(MAIN, { chat: MAIN, moments: MAIN }, chains, preferredSlotForApp('朋友圈'))).toBe('moments');
+        // 兩邊都排了：朋友圈的請求用朋友圈的，別的照舊先認主 API
+        const both = { chat: [C], moments: [B] };
+        expect(identifySlot(MAIN, { chat: MAIN, moments: MAIN }, both, preferredSlotForApp('朋友圈'))).toBe('moments');
+        expect(identifySlot(MAIN, { chat: MAIN, moments: MAIN }, both, preferredSlotForApp('聊天'))).toBe('chat');
+        // 朋友圈槽沒另外設 API（用主 API 發）：朋友圈那條鏈照樣是它的備援
+        expect(identifySlot(MAIN, { chat: MAIN, moments: null }, { chat: [], moments: [B] }, 'moments')).toBe('moments');
+        // 朋友圈槽設了別的 API、這條請求不是它的：不硬套
+        expect(identifySlot(MAIN, { chat: MAIN, moments: A }, { chat: [C], moments: [B] }, 'moments')).toBe('chat');
+    });
+});
+
+describe('額度用完', () => {
+    it('402 一律算；401／403 要回應寫著額度、餘額才算；單純 Key 錯不算', () => {
+        const body = JSON.stringify({ error: { code: 'insufficient_user_quota', message: '余额或额度不足；模型：[WY]auto-gemini', type: 'upstream_error' } });
+        expect(isQuotaExhausted(403, body)).toBe(true);
+        expect(isQuotaExhausted(401, '{"error":{"message":"You exceeded your current quota"}}')).toBe(true);
+        expect(isQuotaExhausted(403, '帳戶餘額不足，請充值')).toBe(true);
+        expect(isQuotaExhausted(402, '')).toBe(true);
+        expect(isQuotaExhausted(401, '{"error":{"message":"Invalid API key"}}')).toBe(false);
+        expect(isQuotaExhausted(403, '{"error":{"message":"forbidden"}}')).toBe(false);
+        expect(isQuotaExhausted(400, body)).toBe(false);
+        expect(mayBeQuotaStatus(403)).toBe(true);
+        expect(mayBeQuotaStatus(500)).toBe(false);
     });
 });
 

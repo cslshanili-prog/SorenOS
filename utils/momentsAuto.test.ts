@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MomentPost } from '../types';
 import { buildFriendGraph } from './momentsPool';
 import {
     buildBatchCommentPrompt, dropJobsForPost, enqueueJobs, firstPostDueAt, JOB_STALE_MS, nextPostDueAt, parseBatchComments,
-    planAuthorReply, planReactions, readJobs, reconcilePostSchedule, spreadBatchComments, takeDueJobs,
+    planAfterPostFailure, planAuthorReply, planReactions, POST_MAX_ATTEMPTS, POST_RETRY_LATER_MS, readJobs, readPostSchedule,
+    reconcilePostSchedule, spreadBatchComments, takeDueJobs, writePostSchedule, __resetMomentsAutoMemory,
 } from './momentsAuto';
 
 const H = 3600_000;
@@ -84,7 +85,7 @@ describe('看到新貼文的反應', () => {
 });
 
 describe('待辦佇列', () => {
-    beforeEach(() => localStorage.clear());
+    beforeEach(() => { localStorage.clear(); __resetMomentsAutoMemory(); });
 
     it('到期的取出、沒到期的留著、過期太久的丟掉；刪貼文清掉它的待辦', () => {
         enqueueJobs([
@@ -97,6 +98,35 @@ describe('待辦佇列', () => {
         expect(readJobs().map(j => j.id)).toEqual(['2', '3']);
         dropJobsForPost('p');
         expect(readJobs().map(j => j.id)).toEqual(['3']);
+    });
+});
+
+describe('自動發文失敗', () => {
+    beforeEach(() => { localStorage.clear(); __resetMomentsAutoMemory(); });
+
+    it('前兩次失敗 30 分鐘後再試，第 3 次失敗跳過這篇、照平常的間隔排下一篇、次數歸零', () => {
+        expect(POST_MAX_ATTEMPTS).toBe(3);
+        const first = planAfterPostFailure(0, 1000, settings, () => 0);
+        expect(first).toEqual({ dueAt: 1000 + POST_RETRY_LATER_MS, failures: 1, skipped: false });
+        const second = planAfterPostFailure(first.failures, 2000, settings, () => 0);
+        expect(second).toEqual({ dueAt: 2000 + POST_RETRY_LATER_MS, failures: 2, skipped: false });
+        const third = planAfterPostFailure(second.failures, 3000, settings, () => 0);
+        expect(third).toEqual({ dueAt: 3000 + 48 * H, failures: 0, skipped: true });
+    });
+
+    it('localStorage 寫不進去（手機空間滿）時，排程還是記得：不會下一分鐘又到期', () => {
+        const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+        try {
+            writePostSchedule({ a: 5000 });
+            expect(readPostSchedule()).toEqual({ a: 5000 });
+            enqueueJobs([{ id: '1', type: 'like', postId: 'p', actorId: 'a', dueAt: 100 }]);
+            expect(takeDueJobs(200).map(j => j.id)).toEqual(['1']);
+            // 取出過的不會再被取一次
+            expect(takeDueJobs(300)).toEqual([]);
+            expect(spy).toHaveBeenCalled();
+        } finally {
+            spy.mockRestore();
+        }
     });
 });
 

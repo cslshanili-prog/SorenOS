@@ -149,7 +149,7 @@ import { extractBondInvite } from '../utils/bond/invite';
 import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
-  FAILOVER_SLOTS, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
+  FAILOVER_SLOTS, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
   rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
@@ -1366,6 +1366,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       // ── API 備援鏈（plans/api-center-failover.md 第 2 批）──
       // 請求失敗（網路錯／408／429／5xx）就認出它是哪個槽的，換鏈裡下一個健康的預設再發一次。
       // 401／403 和其他 4xx 不換：那是 Key 錯或請求體有問題，換家一樣錯，還白花別家的額度。
+      // 例外是額度／餘額用完（402，或 401／403 回應寫著額度不足）：這家暫時不能用，要換。
       const failoverContext = () => {
           const cfg = apiConfigRef.current;
           const presets = apiPresetsRef.current;
@@ -1391,12 +1392,14 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           sendArgs: [RequestInfo | URL, RequestInit?],
           urlStr: string,
           reason: string,
+          appName?: string,
       ): Promise<FailoverResult | null> => {
           if (!urlStr.includes('/chat/completions')) return null;
           const identity = requestApiIdentity(urlStr, (sendArgs[1] as RequestInit | undefined)?.headers);
           if (!identity) return null;
           const { slots, chains, presets } = failoverContext();
-          const slot = identifySlot(identity, slots, chains);
+          // 朋友圈的請求優先用朋友圈那條鏈（跟主 API 同一組時以前會被認成主 API）
+          const slot = identifySlot(identity, slots, chains, preferredSlotForApp(appName));
           if (!slot) return null;
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
@@ -1410,8 +1413,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const [nextUrl, nextInit] = rewriteRequestForApi(urlStr, baseInit, identity, cand);
               try {
                   const res = await originalFetch(nextUrl, nextInit);
-                  // 401／403：這一家的 Key 有問題，換下一家；其他 4xx 是請求本身的問題，換誰都一樣，照原樣交回
-                  if (res.status === 401 || res.status === 403) { markApiDown(cand); continue; }
+                  // 401／402／403：這一家的 Key 或額度有問題，換下一家；其他 4xx 是請求本身的問題，換誰都一樣，照原樣交回
+                  if (res.status === 401 || res.status === 402 || res.status === 403) { markApiDown(cand); continue; }
                   if (!isFailoverWorthy(res.status)) {
                       markApiUp(cand);
                       const from: SlotApi = { baseUrl: identity.baseUrl, apiKey: identity.apiKey, model: slots[slot]?.model || '' };
@@ -1530,17 +1533,23 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // 用戶自己按停（停止生成、離開頁面）不是 API 掛了：不記冷卻、不換家重發
                   if (isUserAbort(err, requestSignal)) throw err;
                   // 網路錯／逾時：有備援鏈就換家再發一次（plans/api-center-failover.md）
-                  const fo = await tryFailover(sendArgs, urlStr, failureReason(undefined, err));
+                  const fo = await tryFailover(sendArgs, urlStr, failureReason(undefined, err), mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName);
                   if (!fo) throw err;
                   response = fo.response;
                   failoverNote = fo.note;
                   failover = fo;
                   afterFailover(fo, urlStr);
               }
-              // HTTP 408／429／5xx 同樣換家。4xx 其他不換：那是 Key 錯或請求體有問題，換家一樣錯。
+              // HTTP 408／429／5xx 同樣換家。4xx 其他不換：那是 Key 錯或請求體有問題，換家一樣錯（額度用完例外，見下）。
               // 中轉站可能在回錯之前已經把任務交給上游，換家是用戶在備援鏈設定裡明確要的（沒排鏈就跟以前一樣不重發）。
-              if (!failoverNote && urlStr.includes('/chat/completions') && isFailoverWorthy(response.status) && !isUserAbort(null, requestSignal)) {
-                  const fo = await tryFailover(sendArgs, urlStr, failureReason(response.status));
+              // 額度／餘額用完（402，或 401／403 回應寫著額度不足）也換家：這家暫時不能用，換家才有救（2026-12-11）
+              let quotaOut = false;
+              if (!failoverNote && urlStr.includes('/chat/completions') && mayBeQuotaStatus(response.status) && !isUserAbort(null, requestSignal)) {
+                  const errText = await response.clone().text().catch(() => '');
+                  quotaOut = isQuotaExhausted(response.status, errText);
+              }
+              if (!failoverNote && urlStr.includes('/chat/completions') && (quotaOut || isFailoverWorthy(response.status)) && !isUserAbort(null, requestSignal)) {
+                  const fo = await tryFailover(sendArgs, urlStr, `${failureReason(response.status)}${quotaOut ? '（額度不足）' : ''}`, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName);
                   if (fo) {
                       response = fo.response;
                       failoverNote = fo.note;
