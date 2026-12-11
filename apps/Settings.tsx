@@ -8,7 +8,9 @@ import { extractContent, safeResponseJson } from '../utils/safeApi';
 import { extractModelIds, normalizeModelIds } from '../utils/modelList';
 import UserHolidaySettings from '../components/settings/UserHolidaySettings';
 import type { UserHolidayConfig } from '../utils/userHolidays';
-import { lastWebShareFailure, shareBlobOnTap, shareOrDownloadBlob } from '../utils/shareExport';
+import { lastWebShareFailure, shareBlobOnTap, shareOrDownloadBlob, tooBigToShareOnIosWeb } from '../utils/shareExport';
+import { clearBackupTempFiles } from '../utils/zipStream/opfsSink';
+import { isBackupRunning, isRestoreRunning } from '../utils/backupRunState';
 import { armViewportReset } from '../utils/viewportReset';
 import { bucketRetryCount, isAnalyticsConfigured, isAnalyticsEnabled, setAnalyticsEnabled, trackEvent } from '../utils/analytics';
 import Modal from '../components/os/Modal';
@@ -930,7 +932,7 @@ const Settings: React.FC = () => {
   const [downloadUrl, setDownloadUrl] = useState<string>('');
   const [downloadFileName, setDownloadFileName] = useState('Sully_Backup.zip');
   /** iOS 網頁自動分享沒開成：備份檔留在這，「備份下載」視窗放一顆分享鈕讓你點（有手勢才開得出分享面板） */
-  const [pendingShare, setPendingShare] = useState<{ blob: Blob; fileName: string; title: string; reason: string } | null>(null);
+  const [pendingShare, setPendingShare] = useState<{ blob: Blob; fileName: string; title: string; reason: string; tooBig: boolean } | null>(null);
   // 設置頁卡片裡的分頁（同類設定收進一張卡，components/settings/SettingsTabs.tsx）
   const [backupTab, setBackupTab] = useState<'local' | 'cloud'>(() => cloudBackupConfig.enabled ? 'cloud' : 'local');
   const [apiTab, setApiTab] = useState<'chat' | 'image' | 'vision' | 'translate'>('chat');
@@ -950,6 +952,16 @@ const Settings: React.FC = () => {
   useEffect(() => () => {
       if (downloadUrlRef.current) URL.revokeObjectURL(downloadUrlRef.current);
   }, []);
+  /**
+   * 關掉「備份下載」：連結作廢，磁碟上那份暫存檔（跟備份一樣大，會算進「本機數據」）也清掉。
+   * 不清的話要等下次備份或重開 App 才清，這段時間本機數據看起來多了一整份備份。
+   */
+  const closeExportModal = useCallback(() => {
+      revokeDownloadUrl();
+      setPendingShare(null);
+      setShowExportModal(false);
+      if (!isBackupRunning() && !isRestoreRunning()) void clearBackupTempFiles({ prefixes: ['backup-', 'models-'] });
+  }, [revokeDownloadUrl]);
 
   const [statusMsg, setStatusMsg] = useState('');
   const [testingApi, setTestingApi] = useState(false);
@@ -1433,7 +1445,7 @@ const Settings: React.FC = () => {
               nativeChunked: true,
               deferDownloadOnIos: true,
           });
-          if (result === 'needs-tap') setPendingShare({ blob, fileName, title: 'Sully Backup', reason: lastWebShareFailure() });
+          if (result === 'needs-tap') setPendingShare({ blob, fileName, title: 'Sully Backup', reason: lastWebShareFailure(), tooBig: tooBigToShareOnIosWeb(blob.size) });
           if (result === 'cancelled') return;
       } catch (e: any) {
           // 只報導出檔位，錯誤文案是動態串不能進屬性
@@ -1479,7 +1491,7 @@ const Settings: React.FC = () => {
       }
       setPendingShare(null);
       const result = await shareOrDownloadBlob({ blob, fileName, shareTitle, nativeChunked: true, deferDownloadOnIos: true });
-      if (result === 'needs-tap') setPendingShare({ blob, fileName, title: shareTitle, reason: lastWebShareFailure() });
+      if (result === 'needs-tap') setPendingShare({ blob, fileName, title: shareTitle, reason: lastWebShareFailure(), tooBig: tooBigToShareOnIosWeb(blob.size) });
   };
 
   const sharePendingBackup = async () => {
@@ -4166,9 +4178,9 @@ const Settings: React.FC = () => {
       </Modal>
 
       {/* 強制導出 Modal */}
-      <Modal size="large" isOpen={showExportModal} title="備份下載" onClose={() => { revokeDownloadUrl(); setPendingShare(null); setShowExportModal(false); }} footer={
+      <Modal size="large" isOpen={showExportModal} title="備份下載" onClose={closeExportModal} footer={
           <div className="flex gap-2 w-full">
-               <button onClick={() => { revokeDownloadUrl(); setPendingShare(null); setShowExportModal(false); }} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-2xl">關閉</button>
+               <button onClick={closeExportModal} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-2xl">關閉</button>
           </div>
       }>
           <div className="space-y-4 text-center py-4">
@@ -4176,7 +4188,14 @@ const Settings: React.FC = () => {
                   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-8 h-8"><path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>
               </div>
               <p className="text-sm font-bold text-slate-700">備份文件已生成！</p>
-              {pendingShare ? (
+              {pendingShare?.tooBig ? (
+                  // iPhone 網頁：檔案太大，分享面板會把整包讀進記憶體、App 會閃退（utils/shareExport.ts 的 IOS_WEB_SHARE_MAX_BYTES）
+                  <>
+                      <p className="text-xs text-slate-500 leading-relaxed">檔案有 {formatBackupBytes(pendingShare.blob.size)}，iPhone 的分享面板吃不下（會閃退），改用下載。<br />下載頁裡點「更多…」，選「儲存到『檔案』」。</p>
+                      {downloadUrl && <a href={downloadUrl} download={downloadFileName} onClick={armViewportReset} className="block w-full py-3 bg-primary text-white font-bold rounded-2xl shadow-sm active:scale-95 transition-transform">下載 .zip</a>}
+                      <p className="text-[11px] text-slate-400 leading-relaxed">回來時畫面要是放大跑掉，會自動重新整理一次。想用分享面板的話，改用下面的分步導出，一份小一點。</p>
+                  </>
+              ) : pendingShare ? (
                   <>
                       <p className="text-xs text-slate-500">點下面的按鈕，選「儲存到檔案」或傳到別的地方。</p>
                       <button onClick={sharePendingBackup} className="w-full py-3 bg-primary text-white font-bold rounded-2xl shadow-sm active:scale-95 transition-transform">分享／存到檔案</button>
@@ -4186,7 +4205,7 @@ const Settings: React.FC = () => {
               ) : (
                   <p className="text-xs text-slate-500">如果瀏覽器沒有自動下載，請點擊下方鏈接。</p>
               )}
-              {downloadUrl && <a href={downloadUrl} download={downloadFileName} onClick={armViewportReset} className="text-primary text-sm underline block py-2">點擊手動下載 .zip</a>}
+              {downloadUrl && !pendingShare?.tooBig && <a href={downloadUrl} download={downloadFileName} onClick={armViewportReset} className="text-primary text-sm underline block py-2">點擊手動下載 .zip</a>}
           </div>
       </Modal>
 

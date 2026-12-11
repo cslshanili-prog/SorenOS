@@ -19,6 +19,8 @@ import {
 } from '../../utils/storageStats';
 import { optimizeResourceStorage, type OptimizeProgress, type OptimizeResult } from '../../utils/storageOptimize';
 import { trackEvent } from '../../utils/analytics';
+import { clearBackupTempFiles, measureBackupTempFiles } from '../../utils/zipStream/opfsSink';
+import { isBackupRunning, isRestoreRunning } from '../../utils/backupRunState';
 
 /**
  * 算好的結果放模塊級緩存：SettingsSection 收起時會把子樹整個卸載，
@@ -107,10 +109,26 @@ const StorageUsagePanel: React.FC = () => {
         return () => { aliveRef.current = false; };
     }, []);
 
+    // 備份暫存檔（剛導出還沒清的那份，跟備份一樣大）也算在瀏覽器給的總量裡，單獨交代一行、可以當場清
+    const [tempFiles, setTempFiles] = useState<{ count: number; bytes: number } | null>(null);
+    const [clearingTemp, setClearingTemp] = useState(false);
+
     const refreshOverview = useCallback(async () => {
-        const next = await readStorageOverview();
-        if (aliveRef.current) setOverview(next);
+        const [next, temp] = await Promise.all([readStorageOverview(), measureBackupTempFiles()]);
+        if (aliveRef.current) { setOverview(next); setTempFiles(temp); }
     }, []);
+
+    const busyBackup = isBackupRunning() || isRestoreRunning();
+    const handleClearTemp = useCallback(async () => {
+        if (isBackupRunning() || isRestoreRunning()) return;
+        setClearingTemp(true);
+        try {
+            await clearBackupTempFiles();
+            await refreshOverview();
+        } finally {
+            if (aliveRef.current) setClearingTemp(false);
+        }
+    }, [refreshOverview]);
 
     useEffect(() => { void refreshOverview(); }, [refreshOverview]);
 
@@ -222,6 +240,24 @@ const StorageUsagePanel: React.FC = () => {
                             ? `上限 ${formatBytes(quota)}${percent != null ? ` · 已佔 ${percent.toFixed(1)}%` : ''} · 數字由瀏覽器估算`
                             : '瀏覽器沒給出上限 · 數字由瀏覽器估算'}
             </p>
+
+            {tempFiles && tempFiles.bytes > 0 && (
+                <div className="flex items-center justify-between gap-2 -mt-1.5 mb-3">
+                    <p className="text-[10px] text-slate-400 leading-relaxed min-w-0">
+                        其中 {formatBytes(tempFiles.bytes)} 是導出留下的暫存檔，不是你的資料
+                    </p>
+                    {!busyBackup && (
+                        <button
+                            type="button"
+                            onClick={handleClearTemp}
+                            disabled={clearingTemp}
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold text-slate-500 active:scale-95 transition-all disabled:opacity-50"
+                        >
+                            {clearingTemp ? '清理中…' : '清掉'}
+                        </button>
+                    )}
+                </div>
+            )}
 
             {/* ── 持久化許可 ── */}
             <div className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2.5 mb-3">

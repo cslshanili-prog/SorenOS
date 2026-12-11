@@ -21,6 +21,7 @@ import type { AvatarTouchRecord } from '../utils/avatarTouch';
 import { clampClaudeTemperature, modelRejectsSamplingParams, stripSamplingParams } from '../utils/samplingParamCompat';
 import { buildMalformedImageDiagnostics, extractImagesInPlace, deepCloneForExport, stripBackupImages, parseImageDataUrlForBackup, imageDedupKey, backupBatchSize, type BackupObjectPath, type MalformedBackupImageDiagnostic } from '../utils/backupExport';
 import { createJSZipWriter, createMemorySink, createZipStreamWriter, type ZipSink, type ZipStreamWriter } from '../utils/zipStream/writer';
+import { takeViewportRescueNote } from '../utils/viewportReset';
 import { clearBackupTempFiles, createOpfsSink, isOpfsSinkSupported, type OpfsSink } from '../utils/zipStream/opfsSink';
 import type { BackupZipReader } from '../utils/zipStream/reader';
 import { loadDeflateRaw, openZipWithFallback } from '../utils/zipStream/factory';
@@ -2690,8 +2691,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
     interruptedBackupNoticeRef.current = message;
     trackEvent('备份途中分页被关', interruptedBackupEventProps(note));
   }, []);
+  // 從下載頁回來畫面放大偏移、自動重新整理過（utils/viewportReset.ts）：解鎖後說一聲，免得以為 App 自己閃退
+  const viewportRescueNoteRef = useRef<string | null | undefined>(undefined);
+  if (viewportRescueNoteRef.current === undefined) viewportRescueNoteRef.current = takeViewportRescueNote();
   useEffect(() => {
-    if (isLocked || !interruptedBackupNoticeRef.current) return;
+    if (isLocked) return;
+    if (viewportRescueNoteRef.current) {
+      viewportRescueNoteRef.current = null;
+      addToast('剛剛從下載頁回來畫面跑掉了，已經自動重新整理', 'info');
+    }
+    if (!interruptedBackupNoticeRef.current) return;
     const message = interruptedBackupNoticeRef.current;
     interruptedBackupNoticeRef.current = null;
     addToast(`${message}。分頁被系統關掉了，可以試的做法寫在設置的錯誤記錄裡`, 'error');
