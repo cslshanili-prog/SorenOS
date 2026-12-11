@@ -122,8 +122,57 @@ const focusMayHoldKeyboard = (): boolean => {
     return isTextEntryElement(active) || active?.tagName === 'IFRAME';
 };
 
+export interface LayoutProbe {
+    innerWidth: number;
+    innerHeight: number;
+    screenWidth: number;
+    screenHeight: number;
+    landscape: boolean;
+    /** visualViewport 的縮放；沒有就當 1 */
+    scale: number;
+}
+
+/**
+ * 這一刻的版面是不是「還沒回到手機版面」。
+ * 從 Safari 的下載頁（沒有手機版面設定的頁）回來那一下，這頁會短暫用 980 寬的桌機版面排、縮成 0.38 倍
+ * （2026-12-11 Liora 在 iPhone 上的紀錄：回來當下 980×1984、縮放 0.38，0.7 秒後才回到 375×759）。
+ * 這時量到的高度是假的；全屏 PWA 的基線取「見過的最大高度」，一記下 1984 就一直撐著，整個 App 變形、
+ * 關掉重開才好（plans/todo.md 第 2 項）。版面比螢幕寬、比螢幕長、或被縮小，就是還沒回來，這次不量。
+ * iPad 分割畫面版面比螢幕窄，不算。
+ */
+export const isUnsettledLayout = (p: LayoutProbe): boolean => {
+    const short = Math.min(p.screenWidth, p.screenHeight);
+    const long = Math.max(p.screenWidth, p.screenHeight);
+    if (!short || !long) return false;
+    const expectedWidth = p.landscape ? long : short;
+    if (p.innerWidth > expectedWidth + 2) return true;
+    if (p.innerHeight > long + 2) return true;
+    return p.scale > 0 && p.scale < 0.95;
+};
+
+let unsettledRetry: ReturnType<typeof setTimeout> | null = null;
+/** 連續幾次都還沒回來就照量（最多等約 5 秒），免得哪台機器的版面本來就這樣、變數永遠不設 */
+let unsettledSkips = 0;
+const UNSETTLED_MAX_SKIPS = 20;
+
 const setViewportVars = () => {
     if (typeof document === 'undefined') return;
+    const probe: LayoutProbe = {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        screenWidth: window.screen?.width || 0,
+        screenHeight: window.screen?.height || 0,
+        landscape: window.matchMedia?.('(orientation: landscape)').matches ?? window.innerWidth > window.innerHeight,
+        scale: window.visualViewport?.scale || 1,
+    };
+    // 只在 iPhone／iPad 上擋：桌機瀏覽器縮小顯示時版面本來就比螢幕寬
+    if (isIOSDevice() && isUnsettledLayout(probe) && unsettledSkips < UNSETTLED_MAX_SKIPS) {
+        // 什麼都不動（變數、基線、鍵盤標記照舊），等版面回來再量；回來時不一定會補發 resize，自己再排一次
+        unsettledSkips++;
+        if (!unsettledRetry) unsettledRetry = setTimeout(() => { unsettledRetry = null; setViewportVars(); }, 250);
+        return;
+    }
+    unsettledSkips = 0;
     const shouldStabilizeHeight = isIOSStandaloneWebApp();
     const innerHeight = Math.round(window.innerHeight);
     const viewportHeight = Math.round(window.visualViewport?.height || innerHeight);
@@ -200,7 +249,11 @@ const setViewportVars = () => {
     }
 
     document.documentElement.style.setProperty('--app-height', `${fullAppHeight}px`);
-    document.documentElement.style.setProperty('--visual-viewport-height', `${viewportHeight}px`);
+    // 照上游：可視高度偶爾報髒值（≤150，例如剛從下載頁回來那一下），這格改用穩定基線或版面高度，別讓用它的地方縮成一條
+    const usableViewportHeight = viewportHeight > 150
+        ? viewportHeight
+        : (shouldStabilizeHeight && stableStandaloneHeight > 150 ? stableStandaloneHeight : innerHeight);
+    document.documentElement.style.setProperty('--visual-viewport-height', `${usableViewportHeight}px`);
     document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-bottom', `${bottomSafeInset}px`);
     document.documentElement.style.setProperty('--standalone-safe-area-top', `${topSafeInset}px`);
