@@ -762,7 +762,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                         return (
                         <div className="flex min-w-0 items-start justify-end gap-3">
                             <p
-                                className={`date-line-user min-w-0 flex-1 whitespace-pre-wrap font-serif text-[16px] text-right leading-loose tracking-wide italic pr-4 ${light ? 'text-stone-400 border-r-2 border-stone-300/50' : 'text-slate-400 border-r-2 border-slate-600/50'}`}
+                                className={`date-line-user min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-serif text-[16px] text-right leading-loose tracking-wide italic pr-4 ${light ? 'text-stone-400 border-r-2 border-stone-300/50' : 'text-slate-400 border-r-2 border-slate-600/50'}`}
                             >{userDisplayText(msg, shown)} <span className="date-line-name text-[10px] uppercase font-sans not-italic ml-2 opacity-50">{userProfile.name}</span></p>
                             {char.dateReadingShowAvatars && (
                                 <ReadingAvatar
@@ -834,7 +834,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                     >
                                         <p
                                             // 台詞深、旁白淺一階，一眼分得出誰在說話；class 名是之後畫面美化自訂 CSS 的鉤子
-                                            className={`date-line ${line.isDialogue ? 'date-line-dialogue' : 'date-line-narration'} flex-1 whitespace-pre-wrap font-serif text-[18px] text-justify leading-loose tracking-wide pl-4 border-l-2 ${light
+                                            className={`date-line ${line.isDialogue ? 'date-line-dialogue' : 'date-line-narration'} min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-serif text-[18px] text-justify leading-loose tracking-wide pl-4 border-l-2 ${light
                                                 ? `border-stone-200 ${line.isDialogue ? 'text-stone-800' : 'text-stone-500'}`
                                                 : `drop-shadow-md border-white/10 ${line.isDialogue ? 'text-slate-100' : 'text-slate-400'}`}`}
                                         >{line.text}</p>
@@ -1034,7 +1034,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             </div>
 
             {/* Reading View */}
-            <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
+            <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto overflow-x-hidden no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
                 <div className="min-h-full flex flex-col justify-end">
                     <div className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
                         {isBatchSelectMode && (
