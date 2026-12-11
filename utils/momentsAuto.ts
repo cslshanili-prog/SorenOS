@@ -33,18 +33,68 @@ export function firstPostDueAt(now: number, settings: Pick<MomentsInteractionSet
 }
 
 const SCHEDULE_KEY = 'soren_moments_next_post';
+const FAILURES_KEY = 'soren_moments_post_failures';
 
-export function readPostSchedule(): Record<string, number> {
+// 記憶體裡留一份：手機 localStorage 滿了寫不進去時，至少這次開著 App 的期間排程照樣有效
+// （2026-12-11：寫不進去的話，失敗後「30 分鐘再試」沒存住，下一分鐘又到期，同一個人每分鐘重發一次）
+const memStore = new Map<string, Record<string, number>>();
+
+function readRecord(key: string): Record<string, number> {
+    const mem = memStore.get(key);
+    if (mem) return { ...mem };
     try {
-        const parsed = JSON.parse(localStorage.getItem(SCHEDULE_KEY) || '{}');
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}');
+        const rec = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        memStore.set(key, { ...rec });
+        return rec;
     } catch {
         return {};
     }
 }
 
+function writeRecord(key: string, rec: Record<string, number>): void {
+    memStore.set(key, { ...rec });
+    try { localStorage.setItem(key, JSON.stringify(rec)); } catch { /* 存不進去：記憶體那份照樣管用，重開 App 才會重排 */ }
+}
+
+export function readPostSchedule(): Record<string, number> {
+    return readRecord(SCHEDULE_KEY);
+}
+
 export function writePostSchedule(schedule: Record<string, number>): void {
-    try { localStorage.setItem(SCHEDULE_KEY, JSON.stringify(schedule)); } catch { /* 存不進去就每次重排 */ }
+    writeRecord(SCHEDULE_KEY, schedule);
+}
+
+/** 每個人連續發文失敗幾次（成功就歸零） */
+export function readPostFailures(): Record<string, number> {
+    return readRecord(FAILURES_KEY);
+}
+
+export function writePostFailures(failures: Record<string, number>): void {
+    writeRecord(FAILURES_KEY, failures);
+}
+
+/** 只給測試：清掉記憶體那份 */
+export const __resetMomentsAutoMemory = (): void => { memStore.clear(); memJobs = null; };
+
+/** 自動發文失敗後多久再試 */
+export const POST_RETRY_LATER_MS = 30 * MINUTE;
+/** 同一篇最多試幾次（第一次＋重試），還是不行就跳過這一輪、照平常的間隔排下一篇（Liora 2026-12-11） */
+export const POST_MAX_ATTEMPTS = 3;
+
+/**
+ * 自動發文失敗後怎麼排：還沒試滿 3 次 → 30 分鐘後再試；試滿了 → 這篇跳過，照平常的間隔排下一篇、次數歸零。
+ * failures 是這次失敗之前已經連續失敗幾次。
+ */
+export function planAfterPostFailure(
+    failures: number,
+    now: number,
+    settings: Pick<MomentsInteractionSettings, 'minPostIntervalHours' | 'maxPostIntervalHours'>,
+    random: () => number = Math.random,
+): { dueAt: number; failures: number; skipped: boolean } {
+    const count = Math.max(0, failures || 0) + 1;
+    if (count >= POST_MAX_ATTEMPTS) return { dueAt: nextPostDueAt(now, settings, random), failures: 0, skipped: true };
+    return { dueAt: now + POST_RETRY_LATER_MS, failures: count, skipped: false };
 }
 
 /**
@@ -142,18 +192,25 @@ const QUEUE_MAX = 200;
 /** 過期太久的待辦不做了（例如好幾天沒開 App，回來一次噴一堆留言很怪） */
 export const JOB_STALE_MS = 24 * HOUR;
 
+// 跟排程一樣在記憶體留一份：localStorage 寫不進去時，取出來的待辦不會下一分鐘又被做一次
+let memJobs: MomentJob[] | null = null;
+
 export function readJobs(): MomentJob[] {
+    if (memJobs) return [...memJobs];
     try {
         const parsed = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-        return Array.isArray(parsed) ? parsed.filter(j => j && typeof j.dueAt === 'number' && typeof j.postId === 'string') : [];
+        const jobs = Array.isArray(parsed) ? parsed.filter(j => j && typeof j.dueAt === 'number' && typeof j.postId === 'string') : [];
+        memJobs = [...jobs];
+        return jobs;
     } catch {
         return [];
     }
 }
 
 function writeJobs(jobs: MomentJob[]): void {
+    const kept = [...jobs].sort((a, b) => a.dueAt - b.dueAt).slice(-QUEUE_MAX);
+    memJobs = [...kept];
     try {
-        const kept = [...jobs].sort((a, b) => a.dueAt - b.dueAt).slice(-QUEUE_MAX);
         if (kept.length === 0) localStorage.removeItem(QUEUE_KEY);
         else localStorage.setItem(QUEUE_KEY, JSON.stringify(kept));
     } catch { /* 存不進去就只剩這次開著時做得到的 */ }

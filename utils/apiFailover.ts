@@ -1,9 +1,10 @@
 /**
  * API 備援鏈（plans/api-center-failover.md 第 2 批）——純判斷＋一點模組級狀態（冷卻、換家記號），零依賴。
  *
- * 接在 OSContext 的全局 fetch 攔截器上：一條 /chat/completions 請求失敗（網路錯、逾時、408／429／5xx）
+ * 接在 OSContext 的全局 fetch 攔截器上：一條 /chat/completions 請求失敗（網路錯、逾時、408／429／5xx、額度用完）
  * 就認出它是哪個槽的（主 API／記憶／情緒日程／主動消息），換鏈裡下一個健康的預設再發一次（URL、Key、model 一起換）。
- * 401／403 和其他 4xx 不算掛（Key 錯或請求體有問題，換家一樣錯）。掛掉的記冷卻，這段時間直接跳過。
+ * 401／403 和其他 4xx 不算掛（Key 錯或請求體有問題，換家一樣錯）；但回應寫著額度／餘額用完（402，或 401／403 帶額度字眼）算掛。
+ * 掛掉的記冷卻，這段時間直接跳過。
  *
  * 換過家之後，雲端那幾行憑據要跟著指到活著的那家：amsgLlmCredentials 的建行函數經 applyFailoverOverride 問一聲。
  */
@@ -23,12 +24,28 @@ export const apiKeyOf = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>): string => `$
 export const sameApi = (a: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined, b: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined): boolean =>
     !!a && !!b && apiKeyOf(a) === apiKeyOf(b);
 
-/** 這種失敗值得換家嗎：網路錯／逾時、408、429、5xx 算；4xx 其他（含 401／403）不算 */
+/** 這種失敗值得換家嗎：網路錯／逾時、408、429、5xx 算；4xx 其他（含 401／403）不算（額度用完另外看 isQuotaExhausted） */
 export const isFailoverWorthy = (status: number | undefined, networkError = false): boolean => {
     if (networkError) return true;
     if (!status) return false;
     return status === 408 || status === 429 || status >= 500;
 };
+
+const QUOTA_RE = /insufficient[_\s-]*(user[_\s-]*)?(quota|balance|credit|funds)|quota|余额|餘額|额度|額度|欠费|欠費|充值|balance|credit|billing|arrear|payment required|out of funds/i;
+
+/**
+ * 額度、餘額用完：這家暫時不能用了，換家才有救（2026-12-11 Liora 回報：中轉回 403 insufficient_user_quota，
+ * 備援鏈排好了卻一直沒換）。402 一律算；401／403 要回應內容寫著額度、餘額、帳單才算——
+ * 單純 Key 錯的 401／403 照舊不換（那是設定要改，換家只會把問題藏起來）。
+ */
+export const isQuotaExhausted = (status: number | undefined, bodyText = ''): boolean => {
+    if (status === 402) return true;
+    if (status !== 401 && status !== 403) return false;
+    return QUOTA_RE.test(bodyText || '');
+};
+
+/** 回應的狀態碼可能是額度用完、要讀內容才分得出來（401／402／403） */
+export const mayBeQuotaStatus = (status: number | undefined): boolean => status === 401 || status === 402 || status === 403;
 
 const isAbortError = (e: unknown): boolean => (e as { name?: string } | null | undefined)?.name === 'AbortError';
 
@@ -63,20 +80,36 @@ export const requestApiIdentity = (url: string, headers: HeadersInit | undefined
     return { baseUrl: m[1], apiKey };
 };
 
-/** 認槽：請求打的那組 API 是哪個槽的主用、或在哪條鏈裡；對不到回 null（別處硬寫的，不管） */
+/**
+ * 認槽：請求打的那組 API 是哪個槽的主用、或在哪條鏈裡；對不到回 null（別處硬寫的，不管）。
+ * prefer：知道這條請求是哪個功能發的（朋友圈的請求 → moments），對得上就用那個槽的鏈。
+ * 好幾個槽用同一組 API 時，先挑有排備援鏈的那個——以前固定先認成「主 API」，
+ * 主 API 沒排鏈、朋友圈排了，朋友圈的請求就換不了家（2026-12-11）。
+ */
 export const identifySlot = (
     api: Pick<SlotApi, 'baseUrl' | 'apiKey'>,
     slots: Partial<Record<FailoverSlot, SlotApi | null>>,
     chains: Partial<Record<FailoverSlot, ChainEntry[]>>,
+    prefer?: FailoverSlot | null,
 ): FailoverSlot | null => {
+    const hasChain = (slot: FailoverSlot) => (chains[slot] || []).length > 0;
+    const owns = (slot: FailoverSlot) => sameApi(slots[slot], api);
+    const inChain = (slot: FailoverSlot) => (chains[slot] || []).some(e => sameApi(e, api));
+    // 偏好的槽沒另外設 API（例如朋友圈槽空著、朋友圈用主 API 發）時，它那條鏈照樣是這個功能的備援
+    if (prefer && hasChain(prefer) && (owns(prefer) || inChain(prefer) || !slots[prefer])) return prefer;
+    const owners = FAILOVER_SLOTS.filter(owns);
+    const ownerWithChain = owners.find(hasChain);
+    if (ownerWithChain) return ownerWithChain;
+    if (owners.length) return owners[0];
     for (const slot of FAILOVER_SLOTS) {
-        if (sameApi(slots[slot], api)) return slot;
-    }
-    for (const slot of FAILOVER_SLOTS) {
-        if ((chains[slot] || []).some(e => sameApi(e, api))) return slot;
+        if (inChain(slot)) return slot;
     }
     return null;
 };
+
+/** 從調用記錄的 App 名認出偏好的槽（目前只有朋友圈有專屬的槽） */
+export const preferredSlotForApp = (appName: string | undefined): FailoverSlot | null =>
+    appName === '朋友圈' ? 'moments' : null;
 
 // ── 冷卻與換家記號（記憶體，重開頁面歸零） ──
 

@@ -19,7 +19,8 @@ import { resolveUserProfileForChar } from './userPersona';
 import { addMomentComment, toggleMomentLike } from './momentsStore';
 import {
     buildBatchCommentPrompt, enqueueJobs, nextPostDueAt, parseBatchComments, planAuthorReply, planReactions,
-    readPostSchedule, reconcilePostSchedule, spreadBatchComments, takeDueJobs, writePostSchedule, type MomentJob,
+    planAfterPostFailure, POST_MAX_ATTEMPTS, readPostFailures, readPostSchedule, reconcilePostSchedule, spreadBatchComments, takeDueJobs,
+    writePostFailures, writePostSchedule, type MomentJob,
 } from './momentsAuto';
 import { generateCharacterMoment } from './momentsGenerate';
 import { replyAsAuthor } from './momentsReply';
@@ -30,7 +31,8 @@ import { sceneBondNote } from './bond/scene';
 /**
  * 朋友圈第二批的執行層：OSContext 在 App 開著時每分鐘調一次 runMomentsAutomation，
  * 新貼文發出來時調 scheduleReactionsForPost。純邏輯在 utils/momentsAuto.ts。
- * 生成失敗只記日誌；自動發文失敗的人往後推 30 分鐘，免得每分鐘重試燒 API。
+ * 生成失敗只記日誌；自動發文失敗的人往後推 30 分鐘，連續失敗 3 次就跳過這一篇、照平常的間隔排下一篇
+ * （planAfterPostFailure），免得 API 掛了一直重試燒額度。
  */
 
 export interface MomentsRuntimeContext {
@@ -48,8 +50,6 @@ function graphFor(ctx: MomentsRuntimeContext): FriendGraph {
         : undefined;
     return buildFriendGraph(ctx.characters, knowledge);
 }
-
-const RETRY_LATER_MS = 30 * 60_000;
 
 
 /** 新貼文 → 看得到的角色各擲一次按讚、留言的骰子，排進待辦（主角、配角各一組機率）。 */
@@ -108,10 +108,17 @@ async function maybeAutoPost(ctx: MomentsRuntimeContext): Promise<void> {
         const recent = (await DB.getAllMomentPosts()).filter(p => p.author.id === posterId).slice(0, 5);
         const char = ctx.characters.find(c => c.id === posterId);
         if (char) await generateCharacterMoment({ char, apiConfig: ctx.apiConfig, recent, source: 'auto', userProfileBase: ctx.userProfileBase });
+        const failures = readPostFailures();
+        if (failures[posterId]) { delete failures[posterId]; writePostFailures(failures); }
     } catch (e) {
-        console.warn('[Moments] 自動發文失敗，30 分鐘後再試', posterId, e);
+        const failures = readPostFailures();
+        const plan = planAfterPostFailure(failures[posterId] || 0, Date.now(), intervalOf(posterId));
+        if (plan.skipped) console.warn(`[Moments] 自動發文連續 ${POST_MAX_ATTEMPTS} 次失敗，這篇跳過，照平常的間隔排下一篇`, posterId, e);
+        else console.warn(`[Moments] 自動發文失敗（第 ${plan.failures} 次），30 分鐘後再試`, posterId, e);
+        if (plan.failures) failures[posterId] = plan.failures; else delete failures[posterId];
+        writePostFailures(failures);
         const again = readPostSchedule();
-        again[posterId] = Date.now() + RETRY_LATER_MS;
+        again[posterId] = plan.dueAt;
         writePostSchedule(again);
     }
 }
