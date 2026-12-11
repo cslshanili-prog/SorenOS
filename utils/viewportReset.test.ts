@@ -65,6 +65,11 @@ describe('多量的幾樣', () => {
         expect(viewportBrokenReason({ ...ok, vvOffsetLeft: 40 })).toContain('40');
         expect(viewportBrokenReason({ ...ok, contentWidth: 520 })).toContain('520');
         expect(viewportBrokenReason({ ...ok, rootWidth: 520 })).toContain('520');
+        // 下載頁回來量到假高度、App 被撐住
+        expect(viewportBrokenReason({ ...ok, appHeight: 1984 })).toContain('1984');
+        expect(viewportBrokenReason({ ...ok, appHeight: 874 })).toBeNull();
+        // 全屏 PWA：基線＋底部安全區
+        expect(viewportBrokenReason({ ...ok, appHeight: 874 + 34 })).toBeNull();
     });
 });
 

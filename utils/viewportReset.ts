@@ -18,6 +18,10 @@
  *   掛號只在記憶體裡的話就跟著不見了；存起來，重新載入後（`resumeViewportWatch`）照樣量；
  * - 每次量完把數字記下來（`readViewportDiag`），設置的「備份與恢復」底下看得到、能複製，
  *   還是沒量到的話，拿這些數字就知道差在哪裡，不用再猜。
+ *
+ * 紀錄抓到原因了（2026-12-11 夜）：回來那一下這頁是 980×1984、縮放 0.38 的桌機版面，0.7 秒後才回到手機版面；
+ * `utils/iosStandalone.ts` 剛好在那一刻量高度，全屏 PWA 把 1984 記成基線，App 一直被撐著。那邊改成版面還沒回來就不量
+ * （`isUnsettledLayout`）。這裡多量一樣「App 高比螢幕長」當保險，萬一又被撐住就自動重新整理。
  */
 
 import { isBackupRunning, isRestoreRunning } from './backupRunState';
@@ -103,6 +107,8 @@ export interface ViewportSnapshot {
     contentWidth?: number;
     /** App 根節點（#root）實際的寬 */
     rootWidth?: number;
+    /** App 用的高度（--app-height）；比螢幕還長就是量到假尺寸撐住了 */
+    appHeight?: number;
     dpr?: number;
 }
 
@@ -120,6 +126,9 @@ export function viewportBrokenReason(s: ViewportSnapshot): string | null {
     if ((s.vvOffsetLeft || 0) > 2) return `可視範圍被推到旁邊 ${Math.round(s.vvOffsetLeft || 0)}`;
     if (s.contentWidth && s.contentWidth > s.innerWidth + 2) return `內容寬 ${Math.round(s.contentWidth)}，比畫面的 ${Math.round(s.innerWidth)} 寬`;
     if (s.rootWidth && s.rootWidth > s.innerWidth + 2) return `App 寬 ${Math.round(s.rootWidth)}，比畫面的 ${Math.round(s.innerWidth)} 寬`;
+    const long = Math.max(s.screenWidth, s.screenHeight);
+    // 全屏 PWA 的 App 高＝基線＋底部安全區，本來就可能比螢幕多幾十 px，留 100 的餘地
+    if (long > 0 && s.appHeight && s.appHeight > long + 100) return `App 高 ${Math.round(s.appHeight)}，比螢幕的 ${Math.round(long)} 長`;
     return null;
 }
 
@@ -143,6 +152,7 @@ function readViewport(): ViewportSnapshot {
         vvOffsetTop: vv?.offsetTop,
         contentWidth: document.documentElement?.scrollWidth,
         rootWidth: root ? root.getBoundingClientRect().width : undefined,
+        appHeight: parseFloat(document.documentElement.style.getPropertyValue('--app-height')) || undefined,
         dpr: window.devicePixelRatio,
     };
 }
@@ -198,7 +208,7 @@ export function formatViewportDiag(list: ViewportDiagEntry[]): string {
         const s = e.snap;
         return `${hh} ${e.phase}${e.nav ? `（${e.nav}）` : ''}：${e.reason || '正常'}\n`
             + `  版面 ${r(s.innerWidth)}×${r(s.innerHeight)}  螢幕 ${r(s.screenWidth)}×${r(s.screenHeight)}  縮放 ${r(s.scale)}  橫捲 ${r(s.scrollX)}\n`
-            + `  可視 ${r(s.vvWidth)}×${r(s.vvHeight)} @ ${r(s.vvOffsetLeft)},${r(s.vvOffsetTop)}  內容寬 ${r(s.contentWidth)}  App 寬 ${r(s.rootWidth)}  dpr ${r(s.dpr)}`;
+            + `  可視 ${r(s.vvWidth)}×${r(s.vvHeight)} @ ${r(s.vvOffsetLeft)},${r(s.vvOffsetTop)}  內容寬 ${r(s.contentWidth)}  App 寬 ${r(s.rootWidth)}  App 高 ${r(s.appHeight)}  dpr ${r(s.dpr)}`;
     }).join('\n');
 }
 
