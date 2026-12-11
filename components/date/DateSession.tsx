@@ -38,6 +38,7 @@ import { describeMomentLock } from '../../utils/dateMoment';
 import { buildDateAppearanceCss, resolveDateBackdrop, scopeDateCss } from '../../utils/dateAppearance';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../../utils/meetingPreset/regex';
 import { cleanDisplayText, splitDisplaySegments, type DisplaySegment } from '../../utils/meetingPreset/display';
+import { createDisplayCache, regexUsesDepth } from '../../utils/dateDisplayCache';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
 import type { EmotionState } from '../../utils/emotionApply';
 import { extractObservation, hasObservation, isObserveActive } from '../../utils/dateObserve';
@@ -46,6 +47,8 @@ import ObserveHUD from './ObserveHUD';
 import { withApiCallMeta } from '../../utils/apiCallLog';
 // 用戶輸入的顯示：去掉方括號標記（跟以前一樣），其餘原樣
 const cleanUserTextForDisplay = (text: string) => text.replace(/\[.*?\]/g, '').trim();
+
+type AiDisplayPart = { type: 'html'; html: string } | { type: 'text'; lines: ReturnType<typeof parseDateBody> };
 
 const getSARSurface = (message: Message): string | undefined => {
     const value = message.metadata?.sarModuleSurface?.surface;
@@ -492,6 +495,31 @@ const DateSession: React.FC<DateSessionProps> = ({
         ? applyRegexScripts(text, presetRegex, { placement, stage: 'display', depth: depthById.get(msgId), env: displayEnv })
         : text);
 
+    // 每則訊息的顯示結果算一次就記住（utils/dateDisplayCache.ts）：重畫時不再整串重跑正則、
+    // 也不會因為 {{random}} 之類的巨集每次結果不同，把裝飾卡片的 iframe 拆掉重建
+    const depthMatters = useMemo(() => regexUsesDepth(presetRegex), [presetRegex]);
+    const observeCustomKey = JSON.stringify(char.dateObserve?.custom ?? null);
+    const displayCache = useMemo(
+        () => createDisplayCache(),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [presetRegex, observeActive, observeCustomKey, char.name, userProfile.name],
+    );
+    const depthKey = (msgId: number) => (depthMatters ? String(depthById.get(msgId) ?? '') : '');
+    const userDisplayText = (msg: Message, shown: string): string => displayCache.get(
+        `u|${msg.id}|${depthKey(msg.id)}|${shown}`,
+        () => cleanUserTextForDisplay(presetRegex ? cleanDisplayText(presetDisplay(shown, REGEX_PLACEMENT.userInput, msg.id)) : shown),
+    );
+    const aiDisplay = (msg: Message, source: string) => displayCache.get(`a|${msg.id}|${depthKey(msg.id)}|${source}`, () => {
+        const { observation, rest: shown } = splitObserve(source);
+        const segments: DisplaySegment[] = presetRegex
+            ? splitDisplaySegments(presetDisplay(shown || '', REGEX_PLACEMENT.aiOutput, msg.id))
+            : [{ type: 'text', text: shown || '' }];
+        const parts: AiDisplayPart[] = segments.map(part => (part.type === 'html'
+            ? { type: 'html', html: part.html }
+            : { type: 'text', lines: parseDateBody(presetRegex ? cleanDisplayText(part.text) : part.text) }));
+        return { observation, parts };
+    });
+
     const visibleSessionMessages = React.useMemo(() => {
         return sessionMessages.slice(-novelVisibleCount);
     }, [sessionMessages, novelVisibleCount]);
@@ -698,6 +726,169 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     const menuButton = 'h-9 px-3.5 rounded-full flex items-center gap-2 text-xs font-bold border shadow-lg active:scale-95 transition-all bg-black/40 backdrop-blur-md border-white/15 text-white hover:bg-white/20';
 
+    // 訊息列表另外記住：串流每冒一段字、輸入框每打一個字，整頁都會重畫，列表沒變就不用跟著重畫
+    // （2026-12-11：套了美化正則的見面聊三十則就卡到滑不動）。用到的函式走 h.current 拿最新的，
+    // 列表只在下面這些會改變畫面的值變了才重算。
+    const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment });
+    h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment };
+    const hasOpenMoment = !!onOpenMoment;
+    const messageListNodes = useMemo(() => visibleSessionMessages.map((msg) => (
+                <div
+                    key={msg.id}
+                    className={`date-message ${msg.role === 'user' ? 'date-message-user' : 'date-message-ai'} group relative rounded-xl transition-colors -mx-4 px-4 py-2 ${isBatchSelectMode ? 'pl-10' : ''} ${light ? 'active:bg-stone-100' : 'active:bg-white/5'}`}
+                    onClick={(e) => {
+                        if (!isBatchSelectMode) return;
+                        e.stopPropagation();
+                        h.current.toggleSelectedMsg(msg.id);
+                    }}
+                    onTouchStart={(e) => h.current.handleMsgTouchStart(e, msg)}
+                    onTouchEnd={() => h.current.handleMsgTouchEnd()}
+                    onTouchMove={(e) => h.current.handleMsgTouchMove(e)}
+                    onMouseDown={(e) => h.current.handleMsgTouchStart(e, msg)}
+                    onMouseUp={() => h.current.handleMsgTouchEnd()}
+                    onMouseMove={(e) => h.current.handleMsgTouchMove(e)}
+                    onMouseLeave={() => h.current.handleMsgTouchEnd()}
+                    onContextMenu={(e) => { e.preventDefault(); if (!isBatchSelectMode) { setSelectedMessage(msg); setModalType('options'); } }}
+                >
+                    {isBatchSelectMode && (
+                        <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 flex items-center justify-center ${selectedMsgIds.has(msg.id) ? 'bg-primary border-primary' : 'bg-white border-stone-300'}`}>
+                            {selectedMsgIds.has(msg.id) && <span className="text-white text-[10px]">✓</span>}
+                        </div>
+                    )}
+                    {msg.role === 'user' ? (() => {
+                        const sarSurface = getSARSurface(msg);
+                        const sarRevealed = sarTruthMessageIds.has(msg.id);
+                        const shown = sarSurface && !sarRevealed ? sarSurface : msg.content;
+                        return (
+                        <div className="flex min-w-0 items-start justify-end gap-3">
+                            <p
+                                className={`date-line-user min-w-0 flex-1 whitespace-pre-wrap font-serif text-[16px] text-right leading-loose tracking-wide italic pr-4 ${light ? 'text-stone-400 border-r-2 border-stone-300/50' : 'text-slate-400 border-r-2 border-slate-600/50'}`}
+                            >{userDisplayText(msg, shown)} <span className="date-line-name text-[10px] uppercase font-sans not-italic ml-2 opacity-50">{userProfile.name}</span></p>
+                            {char.dateReadingShowAvatars && (
+                                <ReadingAvatar
+                                    // userProfile 傳進來時已經按角色分身份卡解析過（resolveUserProfileForChar），
+                                    // .avatar 已經是該疊的都疊好的最終結果——這裡不能再疊一次 perCharAvatars，
+                                    // 否則指定了具體身份卡時會被原始整體頭像覆蓋回去。
+                                    src={userProfile.avatar}
+                                    name={userProfile.name}
+                                    light={light}
+                                />
+                            )}
+                        </div>
+                        ); })() : msg.type === 'image' ? (
+                        // 拍下這一刻的照片（utils/dateMoment.ts）：不算一輪回覆，不給重擲／語音
+                        <figure className="date-photo my-2">
+                            <button type="button" className="block w-full p-0 bg-transparent border-0 cursor-zoom-in" aria-label="打開這張照片" data-testid="date-moment-photo"
+                                onClick={hasOpenMoment ? () => h.current.onOpenMoment?.(msg) : undefined}>
+                                <TokenImg value={msg.content} alt="拍下這一刻" className={`w-full rounded-xl object-cover shadow-lg ${light ? 'ring-1 ring-stone-200' : 'ring-1 ring-white/10'}`} />
+                            </button>
+                            {msg.metadata?.dateMoment && (
+                                <figcaption className={`mt-1.5 text-[10px] text-center ${light ? 'text-stone-400' : 'text-white/40'}`}>
+                                    {describeMomentLock(msg.metadata.momentLock, msg.metadata.momentLockError)}
+                                </figcaption>
+                            )}
+                        </figure>
+                        ) : (() => {
+                        const sarSurface = getSARSurface(msg);
+                        const sarRevealed = sarTruthMessageIds.has(msg.id);
+                        const { observation, parts } = aiDisplay(msg, sarSurface && !sarRevealed ? sarSurface : msg.content);
+                        return (
+                        <div className="flex min-w-0 items-start gap-3">
+                            {char.dateReadingShowAvatars && (
+                                <ReadingAvatar src={char.avatar} name={char.name} light={light} />
+                            )}
+                            <div className="min-w-0 flex-1">
+                                <DateReplyTags msg={msg} index={(messageOrdinal.get(msg.id) ?? 0) + 1} light={light} />
+                                {observeCard(observation)}
+                                {parts.map((part, partIdx) => part.type === 'html'
+                                    ? (
+                                        <div key={`html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
+                                            <DecorationFrame html={part.html} light={light && !decorationDarkCard} />
+                                        </div>
+                                    )
+                                    : part.lines.map((line, idx) => {
+                                const lineKey = partIdx === 0 ? `${msg.id}-${idx}` : `${msg.id}-${partIdx}-${idx}`;
+                                // 開場那則現在也是角色自己演出來的（不再是固定的場景說明），台詞一樣能念
+                                const canVoice = voiceEnabled && line.isDialogue && !!line.spoken;
+                                const voiceTarget: DateVoiceFavoriteTarget = {
+                                    lineKey,
+                                    sourceKey: `${char.id}:${lineKey}`,
+                                    originalText: line.spoken,
+                                    sourceTimestamp: msg.timestamp,
+                                    voiceTags: line.tags,
+                                };
+                                return (
+                                    <div
+                                        key={`${partIdx}-${idx}`}
+                                        className="flex items-start gap-1 mb-4 last:mb-0"
+                                        onClick={(e) => {
+                                            if (!voiceFavoriteLongPressTriggered.current) return;
+                                            e.stopPropagation();
+                                            voiceFavoriteLongPressTriggered.current = false;
+                                        }}
+                                        onTouchStart={canVoice ? (e) => h.current.startDateVoiceLongPress(e, voiceTarget) : undefined}
+                                        onTouchMove={canVoice ? (e: React.SyntheticEvent) => h.current.endDateVoiceLongPress(e) : undefined}
+                                        onTouchEnd={canVoice ? (e: React.SyntheticEvent) => h.current.endDateVoiceLongPress(e) : undefined}
+                                        onMouseDown={canVoice ? (e) => e.stopPropagation() : undefined}
+                                        onContextMenu={canVoice ? (e) => { e.preventDefault(); e.stopPropagation(); void h.current.openDateVoiceFavorite(voiceTarget); } : undefined}
+                                    >
+                                        <p
+                                            // 台詞深、旁白淺一階，一眼分得出誰在說話；class 名是之後畫面美化自訂 CSS 的鉤子
+                                            className={`date-line ${line.isDialogue ? 'date-line-dialogue' : 'date-line-narration'} flex-1 whitespace-pre-wrap font-serif text-[18px] text-justify leading-loose tracking-wide pl-4 border-l-2 ${light
+                                                ? `border-stone-200 ${line.isDialogue ? 'text-stone-800' : 'text-stone-500'}`
+                                                : `drop-shadow-md border-white/10 ${line.isDialogue ? 'text-slate-100' : 'text-slate-400'}`}`}
+                                        >{line.text}</p>
+                                        {/* 語音鍵：只給台詞行（開場那則也有） */}
+                                        {canVoice && (
+                                            <button
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    if (voiceFavoriteLongPressTriggered.current) { voiceFavoriteLongPressTriggered.current = false; return; }
+                                                    h.current.handleNovelLinePlay(lineKey, line.spoken, line.tags);
+                                                }}
+                                                onTouchStart={(e) => h.current.startDateVoiceLongPress(e, voiceTarget)}
+                                                onTouchMove={(e) => h.current.endDateVoiceLongPress(e)}
+                                                onTouchEnd={(e) => h.current.endDateVoiceLongPress(e)}
+                                                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); void h.current.openDateVoiceFavorite(voiceTarget); }}
+                                                title="播放；長按可重新生成或收藏"
+                                                className={`shrink-0 mt-2 w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-90 select-none ${
+                                                    novelPlayingId === lineKey
+                                                        ? (light ? 'bg-emerald-100 text-emerald-600' : 'bg-emerald-500/20 text-emerald-300')
+                                                        : (light ? 'bg-stone-100 text-stone-400 hover:bg-stone-200' : 'bg-white/5 text-white/40 hover:bg-white/10')
+                                                }`}
+                                            >
+                                                {novelVoiceLoading.has(lineKey) ? (
+                                                    <svg className="animate-spin h-3 w-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                                                ) : novelPlayingId === lineKey ? (
+                                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M5.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75A.75.75 0 0 0 7.25 3h-1.5ZM12.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75a.75.75 0 0 0-.75-.75h-1.5Z" /></svg>
+                                                ) : (
+                                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z" /></svg>
+                                                )}
+                                            </button>
+                                        )}
+                                    </div>
+                                );
+                                }))}
+                            </div>
+                        </div>
+                        ); })()}
+                    {getSARSurface(msg) && (
+                        <div className="sar-date-speech-control" style={{ color: light ? '#57534e' : '#cbd5e1' }}>
+                            <SARSpeechSwitch truth={sarTruthMessageIds.has(msg.id)} moduleTitle={msg.metadata?.sarModuleSurface?.moduleTitle}
+                                onToggle={() => setSarTruthMessageIds(previous => {
+                                    const next = new Set(previous);
+                                    if (next.has(msg.id)) next.delete(msg.id); else next.add(msg.id);
+                                    return next;
+                                })} />
+                        </div>
+                    )}
+                </div>
+    )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
+        voiceEnabled, novelPlayingId, novelVoiceLoading, messageOrdinal, hasOpenMoment, observeActive, observeCustomKey,
+        char.id, char.name, char.avatar, char.dateReadingShowAvatars, char.dateObserve, userProfile.name, userProfile.avatar]);
+
     return (
         <div className={`h-full w-full relative overflow-hidden font-sans select-none ${light ? 'bg-[#faf8f5]' : 'bg-black'}`} onClick={() => { if (showMenu) closeMenu(); }}>
             {appearanceCss && <style>{appearanceCss}</style>}
@@ -843,7 +1034,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             </div>
 
             {/* Reading View */}
-            <div ref={novelScrollRef} className={`date-reading absolute inset-0 z-20 overflow-y-auto no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
+            <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
                 <div className="min-h-full flex flex-col justify-end">
                     <div className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
                         {isBatchSelectMode && (
@@ -906,161 +1097,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 </button>
                             </div>
                         )}
-                        {visibleSessionMessages.map((msg) => (
-                            <div
-                                key={msg.id}
-                                className={`date-message ${msg.role === 'user' ? 'date-message-user' : 'date-message-ai'} group relative rounded-xl transition-colors -mx-4 px-4 py-2 ${isBatchSelectMode ? 'pl-10' : ''} ${light ? 'active:bg-stone-100' : 'active:bg-white/5'}`}
-                                onClick={(e) => {
-                                    if (!isBatchSelectMode) return;
-                                    e.stopPropagation();
-                                    toggleSelectedMsg(msg.id);
-                                }}
-                                onTouchStart={(e) => handleMsgTouchStart(e, msg)}
-                                onTouchEnd={handleMsgTouchEnd}
-                                onTouchMove={handleMsgTouchMove}
-                                onMouseDown={(e) => handleMsgTouchStart(e, msg)}
-                                onMouseUp={handleMsgTouchEnd}
-                                onMouseMove={handleMsgTouchMove}
-                                onMouseLeave={handleMsgTouchEnd}
-                                onContextMenu={(e) => { e.preventDefault(); if (!isBatchSelectMode) { setSelectedMessage(msg); setModalType('options'); } }}
-                            >
-                                {isBatchSelectMode && (
-                                    <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 flex items-center justify-center ${selectedMsgIds.has(msg.id) ? 'bg-primary border-primary' : 'bg-white border-stone-300'}`}>
-                                        {selectedMsgIds.has(msg.id) && <span className="text-white text-[10px]">✓</span>}
-                                    </div>
-                                )}
-                                {msg.role === 'user' ? (() => {
-                                    const sarSurface = getSARSurface(msg);
-                                    const sarRevealed = sarTruthMessageIds.has(msg.id);
-                                    const shown = sarSurface && !sarRevealed ? sarSurface : msg.content;
-                                    return (
-                                    <div className="flex min-w-0 items-start justify-end gap-3">
-                                        <p
-                                            className={`date-line-user min-w-0 flex-1 whitespace-pre-wrap font-serif text-[16px] text-right leading-loose tracking-wide italic pr-4 ${light ? 'text-stone-400 border-r-2 border-stone-300/50' : 'text-slate-400 border-r-2 border-slate-600/50'}`}
-                                        >{cleanUserTextForDisplay(presetRegex ? cleanDisplayText(presetDisplay(shown, REGEX_PLACEMENT.userInput, msg.id)) : shown)} <span className="date-line-name text-[10px] uppercase font-sans not-italic ml-2 opacity-50">{userProfile.name}</span></p>
-                                        {char.dateReadingShowAvatars && (
-                                            <ReadingAvatar
-                                                // userProfile 傳進來時已經按角色分身份卡解析過（resolveUserProfileForChar），
-                                                // .avatar 已經是該疊的都疊好的最終結果——這裡不能再疊一次 perCharAvatars，
-                                                // 否則指定了具體身份卡時會被原始整體頭像覆蓋回去。
-                                                src={userProfile.avatar}
-                                                name={userProfile.name}
-                                                light={light}
-                                            />
-                                        )}
-                                    </div>
-                                    ); })() : msg.type === 'image' ? (
-                                    // 拍下這一刻的照片（utils/dateMoment.ts）：不算一輪回覆，不給重擲／語音
-                                    <figure className="date-photo my-2">
-                                        <button type="button" className="block w-full p-0 bg-transparent border-0 cursor-zoom-in" aria-label="打開這張照片" data-testid="date-moment-photo"
-                                            onClick={onOpenMoment ? () => onOpenMoment(msg) : undefined}>
-                                            <TokenImg value={msg.content} alt="拍下這一刻" className={`w-full rounded-xl object-cover shadow-lg ${light ? 'ring-1 ring-stone-200' : 'ring-1 ring-white/10'}`} />
-                                        </button>
-                                        {msg.metadata?.dateMoment && (
-                                            <figcaption className={`mt-1.5 text-[10px] text-center ${light ? 'text-stone-400' : 'text-white/40'}`}>
-                                                {describeMomentLock(msg.metadata.momentLock, msg.metadata.momentLockError)}
-                                            </figcaption>
-                                        )}
-                                    </figure>
-                                    ) : (() => {
-                                    const sarSurface = getSARSurface(msg);
-                                    const sarRevealed = sarTruthMessageIds.has(msg.id);
-                                    const { observation, rest: shown } = splitObserve(sarSurface && !sarRevealed ? sarSurface : msg.content);
-                                    const parts: DisplaySegment[] = presetRegex
-                                        ? splitDisplaySegments(presetDisplay(shown || '', REGEX_PLACEMENT.aiOutput, msg.id))
-                                        : [{ type: 'text', text: shown || '' }];
-                                    return (
-                                    <div className="flex min-w-0 items-start gap-3">
-                                        {char.dateReadingShowAvatars && (
-                                            <ReadingAvatar src={char.avatar} name={char.name} light={light} />
-                                        )}
-                                        <div className="min-w-0 flex-1">
-                                            <DateReplyTags msg={msg} index={(messageOrdinal.get(msg.id) ?? 0) + 1} light={light} />
-                                            {observeCard(observation)}
-                                            {parts.map((part, partIdx) => part.type === 'html'
-                                                ? (
-                                                    <div key={`html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
-                                                        <DecorationFrame html={part.html} light={light && !decorationDarkCard} />
-                                                    </div>
-                                                )
-                                                : parseDateBody(presetRegex ? cleanDisplayText(part.text) : part.text).map((line, idx) => {
-                                            const lineKey = partIdx === 0 ? `${msg.id}-${idx}` : `${msg.id}-${partIdx}-${idx}`;
-                                            // 開場那則現在也是角色自己演出來的（不再是固定的場景說明），台詞一樣能念
-                                            const canVoice = voiceEnabled && line.isDialogue && !!line.spoken;
-                                            const voiceTarget: DateVoiceFavoriteTarget = {
-                                                lineKey,
-                                                sourceKey: `${char.id}:${lineKey}`,
-                                                originalText: line.spoken,
-                                                sourceTimestamp: msg.timestamp,
-                                                voiceTags: line.tags,
-                                            };
-                                            return (
-                                                <div
-                                                    key={`${partIdx}-${idx}`}
-                                                    className="flex items-start gap-1 mb-4 last:mb-0"
-                                                    onClick={(e) => {
-                                                        if (!voiceFavoriteLongPressTriggered.current) return;
-                                                        e.stopPropagation();
-                                                        voiceFavoriteLongPressTriggered.current = false;
-                                                    }}
-                                                    onTouchStart={canVoice ? (e) => startDateVoiceLongPress(e, voiceTarget) : undefined}
-                                                    onTouchMove={canVoice ? endDateVoiceLongPress : undefined}
-                                                    onTouchEnd={canVoice ? endDateVoiceLongPress : undefined}
-                                                    onMouseDown={canVoice ? (e) => e.stopPropagation() : undefined}
-                                                    onContextMenu={canVoice ? (e) => { e.preventDefault(); e.stopPropagation(); void openDateVoiceFavorite(voiceTarget); } : undefined}
-                                                >
-                                                    <p
-                                                        // 台詞深、旁白淺一階，一眼分得出誰在說話；class 名是之後畫面美化自訂 CSS 的鉤子
-                                                        className={`date-line ${line.isDialogue ? 'date-line-dialogue' : 'date-line-narration'} flex-1 whitespace-pre-wrap font-serif text-[18px] text-justify leading-loose tracking-wide pl-4 border-l-2 ${light
-                                                            ? `border-stone-200 ${line.isDialogue ? 'text-stone-800' : 'text-stone-500'}`
-                                                            : `drop-shadow-md border-white/10 ${line.isDialogue ? 'text-slate-100' : 'text-slate-400'}`}`}
-                                                    >{line.text}</p>
-                                                    {/* 語音鍵：只給台詞行（開場那則也有） */}
-                                                    {canVoice && (
-                                                        <button
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                if (voiceFavoriteLongPressTriggered.current) { voiceFavoriteLongPressTriggered.current = false; return; }
-                                                                handleNovelLinePlay(lineKey, line.spoken, line.tags);
-                                                            }}
-                                                            onTouchStart={(e) => startDateVoiceLongPress(e, voiceTarget)}
-                                                            onTouchMove={endDateVoiceLongPress}
-                                                            onTouchEnd={endDateVoiceLongPress}
-                                                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); void openDateVoiceFavorite(voiceTarget); }}
-                                                            title="播放；長按可重新生成或收藏"
-                                                            className={`shrink-0 mt-2 w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-90 select-none ${
-                                                                novelPlayingId === lineKey
-                                                                    ? (light ? 'bg-emerald-100 text-emerald-600' : 'bg-emerald-500/20 text-emerald-300')
-                                                                    : (light ? 'bg-stone-100 text-stone-400 hover:bg-stone-200' : 'bg-white/5 text-white/40 hover:bg-white/10')
-                                                            }`}
-                                                        >
-                                                            {novelVoiceLoading.has(lineKey) ? (
-                                                                <svg className="animate-spin h-3 w-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-                                                            ) : novelPlayingId === lineKey ? (
-                                                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M5.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75A.75.75 0 0 0 7.25 3h-1.5ZM12.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75a.75.75 0 0 0-.75-.75h-1.5Z" /></svg>
-                                                            ) : (
-                                                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z" /></svg>
-                                                            )}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            );
-                                            }))}
-                                        </div>
-                                    </div>
-                                    ); })()}
-                                {getSARSurface(msg) && (
-                                    <div className="sar-date-speech-control" style={{ color: light ? '#57534e' : '#cbd5e1' }}>
-                                        <SARSpeechSwitch truth={sarTruthMessageIds.has(msg.id)} moduleTitle={msg.metadata?.sarModuleSurface?.moduleTitle}
-                                            onToggle={() => setSarTruthMessageIds(previous => {
-                                                const next = new Set(previous);
-                                                if (next.has(msg.id)) next.delete(msg.id); else next.add(msg.id);
-                                                return next;
-                                            })} />
-                                    </div>
-                                )}
-                            </div>
-                        ))}
+                        {messageListNodes}
                         {isTyping && liveReply && (liveReply.text || liveReply.reasoning) && <DateLiveReply live={liveReply} light={light} />}
                         {capturingMoment && <DateMomentDeveloping light={light} />}
                     </div>
