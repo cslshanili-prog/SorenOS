@@ -439,3 +439,10 @@ OPFS 要防的事：
 ### 四批做完之後
 
 這份計畫列的都做了。之後新增會打大包或讀大包的地方，直接用 `buildZip`／`openZipWithFallback`，不要再 `new JSZip()` 把東西全部登記進去、或 `JSZip.loadAsync` 整包讀。
+
+## 進度視窗與取消（2026-12-11）
+
+- 設置頁的進度是 `components/settings/BackupProgressDialog.tsx`（照上游）：標題（`sysOperation.message`）、已用時間、`detail`（第幾條／共幾條、第幾張圖）、總進度幾 %、「取消導出」。字和資料表的中文名在 `utils/backupProgress.ts`。
+- 打包前先 `DB.countStoreRows` 數每張表幾筆，資料表那段的進度照筆數分（不再照表數平分，大表不會卡著不動）。
+- 取消：`cancelSysOperation()` 打斷 `exportSystemImpl` 的 AbortController；每一批、每一張圖、每個寫分片的空檔看一次，丟 `AbortError`（`isBackupCancelled` 認），收掉寫到一半的包、清 `backup-` 暫存檔，不走「改用記憶體重跑」。收尾那一步很快，不給取消。
+

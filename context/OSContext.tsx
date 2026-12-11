@@ -26,6 +26,7 @@ import { clearBackupTempFiles, createOpfsSink, isOpfsSinkSupported, type OpfsSin
 import type { BackupZipReader } from '../utils/zipStream/reader';
 import { loadDeflateRaw, openZipWithFallback } from '../utils/zipStream/factory';
 import { assembleV1Stream, blobChunks } from '../utils/backupV1Stream';
+import { backupCancelledError, backupStoreLabel, formatProgressCount, isBackupCancelled } from '../utils/backupProgress';
 import { beginBackupRun, describeInterruptedBackup, endBackupRun, interruptedBackupEventProps, isBackupRunning, isRestoreRunning, beginRestoreRun, endRestoreRun, preferredBackupSink, takeInterruptedBackupRun, updateBackupRun, type BackupRunSink } from '../utils/backupRunState';
 import { isBlobRef, getBlobForRef, restoreBlobRef, migrateDataUrlToRef, migrateAppearancePresetBlobRefs, migrateChatThemeBlobRefs, resolveBlobRefsDeep, resolveRefToDataUrl, BLOBREF_PREFIX, deleteBlobRefIfUnreferenced } from '../utils/blobRef';
 import { resolveBlobRefsInRequestBody } from '../utils/apiBlobRefs';
@@ -444,6 +445,15 @@ export type ResetSystemResult =
   | { status: 'cloud-cleanup-failed'; workerUrl: string; detail: string }
   | { status: 'failed' };
 
+/** 設置頁的進度視窗：message 是標題，detail 是「第幾筆／共幾筆」那行，cancellable 才有「取消導出」 */
+export interface SysOperation {
+    status: 'idle' | 'processing';
+    message: string;
+    progress: number;
+    detail?: string;
+    cancellable?: boolean;
+}
+
 interface OSContextType {
   activeApp: AppID;
   openApp: (appId: AppID) => void;
@@ -612,7 +622,9 @@ interface OSContextType {
   exportSystem: (mode: 'text_only' | 'media_only' | 'full') => Promise<Blob>;
   importSystem: (fileOrJson: File | string) => Promise<void>; // Accept File or String
   resetSystem: (options?: { force?: boolean }) => Promise<ResetSystemResult>;
-  sysOperation: { status: 'idle' | 'processing', message: string, progress: number }; // Progress state
+  sysOperation: SysOperation; // Progress state
+  /** 備份打包中按「取消導出」：停在下一批之前（只有 sysOperation.cancellable 時有作用） */
+  cancelSysOperation: () => void;
 
   // Logs
   systemLogs: SystemLog[];
@@ -1174,7 +1186,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>(() => loadSystemLogs());
   
   // Sys Operation Status
-  const [sysOperation, setSysOperation] = useState<{ status: 'idle' | 'processing', message: string, progress: number }>({ status: 'idle', message: '', progress: 0 });
+  const [sysOperation, setSysOperation] = useState<SysOperation>({ status: 'idle', message: '', progress: 0 });
+  // 備份打包可以取消（components/settings/BackupProgressDialog.tsx 的「取消導出」）
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const cancelSysOperation = useCallback(() => { exportAbortRef.current?.abort(); }, []);
 
   // Cloud Backup Config
   const defaultCloudBackupConfig: CloudBackupConfig = {
@@ -4149,6 +4164,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           endBackupRun();
           void clearBackupTempFiles({ prefixes: ['backup-'] });
           setSysOperation({ status: 'idle', message: '', progress: 0 });
+          if (isBackupCancelled(e)) { addToast('已取消雲端備份', 'info'); return; }
           addToast(`雲端備份失敗: ${e.message}`, 'error');
           trackEvent('上传备份到云端', {
               provider: cloudBackupConfig.provider === 'github' ? 'github' : 'webdav',
@@ -5307,8 +5323,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   const exportSystemImpl = async (mode: 'text_only' | 'media_only' | 'full', forcedSink?: BackupRunSink): Promise<Blob> => {
       let activeZip: ZipStreamWriter | null = null;
       let opfsSink: OpfsSink | null = null;
+      // 進度視窗（components/settings/BackupProgressDialog.tsx）：標題、第幾筆、已用時間、取消。
+      // 取消不硬停：每一批、每一張圖之間看一次，按了就丟 AbortError、清掉暫存檔
+      const exportController = new AbortController();
+      exportAbortRef.current = exportController;
+      const checkCancelled = () => { if (exportController.signal.aborted) throw backupCancelledError(); };
+      const showProgress = (message: string, progress: number, detail?: string, cancellable = true) =>
+          setSysOperation({ status: 'processing', message, progress, detail, cancellable });
       try {
-          setSysOperation({ status: 'processing', message: '正在初始化打包引擎...', progress: 0 });
+          showProgress('正在準備打包', 0);
 
           // 容器：邊壓邊寫的串流寫入器，一個檔案進來就壓好寫出去、寫完不留（plans/backup-streaming.md）。
           // 以前用 JSZip 全部登記、最後一次生成，尾段握著好幾份完整資料，iPhone 上分頁會被系統關掉。
@@ -5727,6 +5750,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   const asset = collaborationAssets[index];
                   const safeId = asset.id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || `asset-${index}`;
                   const path = `collaboration/assets/${String(index).padStart(5, '0')}-${safeId}.bin`;
+                  checkCancelled();
                   zip.file(path, new Uint8Array(await asset.blob.arrayBuffer()), { compression: 'STORE' });
                   backupData.collaborationAssetIndex.push({
                       id: asset.id,
@@ -5740,8 +5764,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               }
           }
 
-          const totalSteps = storesToProcess.length + 3;
           let currentStep = 0;
+          // 先數好每張表幾筆，進度照筆數算（聊天記錄幾萬筆、設定表一筆，照表數平分會卡在大表不動）
+          const rowCounts = await Promise.all(storesToProcess.map(name => DB.countStoreRows(name).catch(() => 0)));
+          const rowBudget = rowCounts.reduce((sum, count) => sum + Math.max(1, count), 0) || 1;
+          let doneWeight = 0;
 
           // Pre-process specialized image fields (Social App, Theme)。processObject 是
           // 原地改，所以這裡按語句調用、不接返回值，讀起來就是「就地處理這個對象」。
@@ -5948,19 +5975,32 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
           for (const storeName of storesToProcess) {
               currentStep++;
-              const tablesPercent = (currentStep / totalSteps) * TABLES_SHARE;
-              setSysOperation({
-                  status: 'processing',
-                  message: `正在打包: ${storeName} ...`,
-                  progress: tablesPercent
-              });
-              updateBackupRun({ phase: 'tables', percent: tablesPercent });
+              checkCancelled();
+              const expectedRows = rowCounts[currentStep - 1] || 0;
+              const startWeight = doneWeight;
+              doneWeight += Math.max(1, expectedRows);
+              let readRows = 0;
+              let lastReportAt = 0;
+              const reportRows = (force = false) => {
+                  const now = performance.now();
+                  if (!force && now - lastReportAt < 200) return;
+                  lastReportAt = now;
+                  const percent = TABLES_SHARE * (startWeight + Math.min(readRows, Math.max(1, expectedRows))) / rowBudget;
+                  showProgress(`正在打包${backupStoreLabel(storeName)}`, percent, expectedRows > 1 ? formatProgressCount(readRows, expectedRows, '條') : undefined);
+                  updateBackupRun({ phase: 'tables', percent });
+              };
+              reportRows(true);
 
               // 4500+ 條記憶若仍是早期 number[] 存儲，getAll 會先在 JS 堆裡膨脹成數百 MB。
               // 兩遍游標逐條掃描只常駐最終 Float32 緊湊 bin；格式仍是原來的單 bin + index。
               if (storeName === 'memory_vectors') {
                   vectorPayload = await encodeVectorsForBackupChunked(async (onBatch) => {
-                      await DB.streamRawStoreData(storeName, item => onBatch([item]));
+                      await DB.streamRawStoreData(storeName, item => {
+                          checkCancelled();
+                          readRows++;
+                          reportRows();
+                          onBatch([item]);
+                      });
                   });
                   await new Promise(resolve => setTimeout(resolve, 0));
                   continue;
@@ -5979,6 +6019,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       },
                   );
                   await DB.streamRawStoreData(storeName, (item) => {
+                      checkCancelled();
+                      readRows++;
+                      reportRows();
                       // characters 也走這條低內存旁路；必須在逐條寫分片前規範化，
                       // 否則 text_only 會繞過下面 getAll 分支，把舊部署的絕對樣板房 URL 原樣帶走。
                       if (storeName === 'characters') normalizeCharacterRoomAssetsInPlace(item);
@@ -6005,6 +6048,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // 這張表裡第幾筆（篩掉的不算）：只用在損壞圖片的位置說明和語音檔名
                   let rowIndex = 0;
                   await DB.getStoreDataChunked(storeName, async (batch: any[]) => {
+                      checkCancelled();
+                      readRows += batch.length;
                       let rows = batch;
 
                       if (storeName === 'characters') {
@@ -6068,6 +6113,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
                       await fieldWriter.append(processed);
                       await zip.drain();
+                      reportRows();
                       await yieldToUi();
                   }, backupBatchSize(storeName));
                   prewrittenStores[streamField] = await fieldWriter.finish();
@@ -6197,7 +6243,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               await new Promise(resolve => setTimeout(resolve, 10));
           }
 
-          setSysOperation({ status: 'processing', message: '正在寫入設定與索引...', progress: TABLES_SHARE });
+          checkCancelled();
+          showProgress('正在寫入設定與索引', TABLES_SHARE);
           updateBackupRun({ phase: 'tables', percent: TABLES_SHARE });
 
           // --- v2 分片序列化（替代老的單根 data.json）---
@@ -6217,7 +6264,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   prewrittenStores,
                   // 剩下還在 backupData 裡的陣列（協同工作的訊息等）也用小分片，一片壓完就寫出去
                   limits: textOnlyShardLimits,
-                  onYield: async () => { await zip.drain(); await yieldToUi(); },
+                  onYield: async () => { checkCancelled(); await zip.drain(); await yieldToUi(); },
                   onSerialized: collectSerialized,
               },
           );
@@ -6226,21 +6273,22 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // base64），附 blobs/index.json。圖已丟的令牌跳過——死令牌留在 JSON 裡，
           // 恢復端渲染為空，與 v2 置空串的用戶可見結果等價。
           if (collectSerialized && referencedBlobTokens.size > 0) {
-              setSysOperation({ status: 'processing', message: '正在寫入圖片...', progress: TABLES_SHARE });
+              showProgress('正在打包圖片和附件', TABLES_SHARE, formatProgressCount(0, referencedBlobTokens.size, '張'));
               updateBackupRun({ phase: 'media', percent: TABLES_SHARE });
-              let lastBlobPercent = -1;
+              let lastBlobReportAt = 0;
               const { missing } = await writeBlobsToZip(
                   zip as unknown as ZipFileWriter,
                   referencedBlobTokens,
                   getBlobForRef,
                   {
                       // 一張讀進來、寫出去、放掉，再讀下一張
-                      onYield: async () => { await zip.drain(); await yieldToUi(); },
+                      onYield: async () => { checkCancelled(); await zip.drain(); await yieldToUi(); },
                       onProgress: (done, total) => {
                           const percent = TABLES_SHARE + (done / Math.max(1, total)) * (MEDIA_END - TABLES_SHARE);
-                          if (Math.floor(percent) === lastBlobPercent && done < total) return;
-                          lastBlobPercent = Math.floor(percent);
-                          setSysOperation({ status: 'processing', message: `正在寫入圖片 ${done}/${total}`, progress: percent });
+                          const now = performance.now();
+                          if (now - lastBlobReportAt < 200 && done < total) return;
+                          lastBlobReportAt = now;
+                          showProgress('正在打包圖片和附件', percent, formatProgressCount(done, total, '張'));
                           updateBackupRun({ phase: 'media', percent });
                       },
                   },
@@ -6263,11 +6311,14 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
 
           // 收尾：寫目錄。前面每個檔案都已經壓好寫出去了，這一步很快，不會再卡在最後幾 %。
-          setSysOperation({ status: 'processing', message: '正在收尾...', progress: MEDIA_END });
+          checkCancelled();
+          // 收尾很快，不給取消了（取消到一半的目錄沒意義）
+          showProgress('正在收尾', MEDIA_END, undefined, false);
           updateBackupRun({ phase: 'finalize', percent: MEDIA_END });
           const content = await zip.finish();
           activeZip = null;
           endBackupRun();
+          if (exportAbortRef.current === exportController) exportAbortRef.current = null;
 
           setSysOperation({ status: 'idle', message: '', progress: 100 });
           // 備份成功 → 推進「該備份啦」提醒的計時（本地導出 / 雲備份都走這裡，一處覆蓋兩條路徑）
@@ -6279,6 +6330,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           return content;
 
       } catch (e: any) {
+          if (exportAbortRef.current === exportController) exportAbortRef.current = null;
+          if (isBackupCancelled(e)) {
+              // 按了取消：收掉寫到一半的包和暫存檔，原樣丟出去讓呼叫的地方說「已取消」
+              try { await activeZip?.abort(); } catch { /* 收不乾淨也算取消了 */ }
+              endBackupRun();
+              void clearBackupTempFiles({ prefixes: ['backup-'] });
+              setSysOperation({ status: 'idle', message: '', progress: 0 });
+              throw e;
+          }
           console.error("Export Failed", e);
           try { await activeZip?.abort(); } catch { /* 已經在報錯了，收不乾淨也不蓋掉原因 */ }
           endBackupRun();
@@ -7133,6 +7193,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
     importSystem,
     resetSystem,
     sysOperation,
+    cancelSysOperation,
     systemLogs,
     markLogsRead,
     deleteAllLogs,

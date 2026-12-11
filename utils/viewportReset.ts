@@ -2,12 +2,12 @@
  * 匯出跳出系統的分享面板／存檔畫面再回來，iOS（尤其「加到主畫面」的 App）偶爾留下放大又偏移的畫面：
  * 時鐘右邊、小組件左邊被切掉，不能兩指縮小、只能左右滑，關掉重開才好（plans/todo.md 第 2 項）。
  *
- * 做法：匯出前先「掛號」，回到 App（visibilitychange／pageshow／focus／resize）和分享結束時，
- * 先把 <meta name="viewport"> 改一下再改回原樣，逼 iOS 重新套用縮放，順手捲回原點。
- * 只動 initial-scale 那一格的寫法、隨即還原整串原文，viewport-fit 等其他設定（docs/ios-status-bar-edge.md）不受影響。
+ * 以前回到 App 時會把 <meta name="viewport"> 改一下再改回來，想逼 iOS 重新套用縮放。
+ * 2026-12-11 Liora 實測：上游同樣跳 Safari 的下載頁，回來畫面是好的，而上游完全不碰 viewport；
+ * 我們這邊改了反而還是放大。最可疑的就是回來那一刻（畫面還在轉場、尺寸還不對）去改 viewport，
+ * 所以拿掉，回來時什麼都不改、只量。
  *
- * 光改 viewport 在下載頁（Safari 的檔案預覽頁）回來的那種情況救不回來（2026-12-11 Liora 回報）。
- * 所以再量一次：畫面真的還放大著、版面比螢幕寬、或被捲到旁邊，就自動重新整理一次——
+ * 量到畫面真的還放大著、版面比螢幕寬、或被捲到旁邊，就自動重新整理一次——
  * 跟「關掉重開就好」同一件事，只是不用自己動手。重新整理前留一張字條，開機後跳一句說明。
  * 只在 iPhone／iPad 上做，60 秒內不重複，備份或還原還在跑就不動。
  */
@@ -36,13 +36,10 @@ const isIosBrowser = (): boolean => {
 const onReturn = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (Date.now() > armedUntil) { stopListening(); return; }
-    resetViewportZoom();
-    // 有的機型回到前景後畫面還在動，晚一點再補一次
-    setTimeout(resetViewportZoom, 400);
     scheduleChecks();
 };
 
-/** 尺寸變了只量、不動手：鍵盤彈出也會觸發，那時候去改 viewport、捲回原點會打擾輸入 */
+/** 下載頁是蓋在 App 上的一層，關掉時不一定有 visibilitychange，尺寸變了也量一次 */
 const onResize = () => {
     if (Date.now() > armedUntil) { stopListening(); return; }
     scheduleChecks();
@@ -56,33 +53,6 @@ function stopListening(): void {
     window.removeEventListener('focus', onReturn);
     window.removeEventListener('resize', onResize);
     window.visualViewport?.removeEventListener('resize', onResize);
-}
-
-/** 換掉 initial-scale 的寫法（數值不變），讓字串不同、iOS 才會重新套用；原本沒寫就補一格 */
-export function nudgedViewportContent(content: string): string {
-    if (/initial-scale\s*=/.test(content)) {
-        return content.replace(/initial-scale\s*=\s*([^,\s]+)/, (_m, v: string) => `initial-scale=${v === '1.0' ? '1' : '1.0'}`);
-    }
-    return `${content}, initial-scale=1`;
-}
-
-/** 重設縮放與水平捲動；沒有 viewport meta 或不在瀏覽器裡就什麼都不做 */
-export function resetViewportZoom(): void {
-    if (typeof document === 'undefined') return;
-    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-    if (meta) {
-        const original = meta.content;
-        meta.content = nudgedViewportContent(original);
-        requestAnimationFrame(() => {
-            // 這中間別人改過（例如 iOS 頂端那套）就不蓋回去
-            if (meta.content === nudgedViewportContent(original)) meta.content = original;
-        });
-    }
-    try {
-        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
-        document.documentElement.scrollLeft = 0;
-        document.body.scrollLeft = 0;
-    } catch { /* 捲不了就算了 */ }
 }
 
 export interface ViewportSnapshot {
@@ -132,8 +102,7 @@ function scheduleChecks(): void {
 function checkAndRescue(): void {
     if (document.visibilityState !== 'visible') return;
     if (!viewportBrokenReason(readViewport())) return;
-    // 先再救一次，隔一下還是壞的才重整
-    resetViewportZoom();
+    // 剛回來畫面可能還在動，隔一下還是壞的才重整
     setTimeout(() => {
         if (document.visibilityState !== 'visible') return;
         const reason = viewportBrokenReason(readViewport());
@@ -164,7 +133,7 @@ export function takeViewportRescueNote(): string | null {
     } catch { return null; }
 }
 
-/** 要跳去系統分享／存檔／下載頁之前呼叫：接下來幾分鐘內回到 App 就重設一次、壞了就救 */
+/** 要跳去系統分享／存檔／下載頁之前呼叫：接下來幾分鐘內回到 App 就量一次、壞了就救 */
 export function armViewportReset(): void {
     if (typeof window === 'undefined') return;
     armedUntil = Date.now() + ARM_MS;
@@ -178,10 +147,8 @@ export function armViewportReset(): void {
     window.visualViewport?.addEventListener('resize', onResize);
 }
 
-/** 分享／下載那一步結束（成功、取消、失敗都算）：馬上和稍後各重設一次 */
+/** 分享／下載那一步結束（成功、取消、失敗都算）：量一次，壞了就救 */
 export function settleViewportReset(): void {
     if (typeof window === 'undefined') return;
-    resetViewportZoom();
-    setTimeout(resetViewportZoom, 350);
     scheduleChecks();
 }

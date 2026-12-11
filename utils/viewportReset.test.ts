@@ -1,41 +1,28 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { nudgedViewportContent, resetViewportZoom, viewportBrokenReason, type ViewportSnapshot } from './viewportReset';
+import { armViewportReset, settleViewportReset, viewportBrokenReason, type ViewportSnapshot } from './viewportReset';
 
-// 匯出回來畫面放大偏移（plans/todo.md 第 2 項）
-describe('viewport 重設', () => {
+// 匯出回來畫面放大偏移（plans/todo.md 第 2 項）：上游完全不碰 viewport、回來是好的（2026-12-11 實測），
+// 我們回來時也不再改 viewport
+describe('回到 App 時不改 viewport', () => {
     afterEach(() => { document.head.innerHTML = ''; vi.useRealTimers(); });
 
-    it('只換 initial-scale 的寫法，其他設定原封不動', () => {
-        const base = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=contain';
-        const nudged = nudgedViewportContent(base);
-        expect(nudged).not.toBe(base);
-        expect(nudged).toContain('initial-scale=1.0');
-        expect(nudged.replace('initial-scale=1.0', 'initial-scale=1')).toBe(base);
-        expect(nudgedViewportContent(nudged)).toBe(base);
-        expect(nudgedViewportContent('width=device-width')).toBe('width=device-width, initial-scale=1');
-    });
-
-    it('改一下再改回原文', async () => {
+    it('掛號、回來、分享結束，viewport 原封不動', () => {
+        vi.useFakeTimers();
         const meta = document.createElement('meta');
         meta.name = 'viewport';
-        meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+        meta.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=contain';
         document.head.appendChild(meta);
-        resetViewportZoom();
-        expect(meta.content).toContain('initial-scale=1.0');
-        await new Promise(r => requestAnimationFrame(() => r(null)));
-        expect(meta.content).toBe('width=device-width, initial-scale=1, viewport-fit=cover');
-    });
-
-    it('中間有人改過（例如 iOS 頂端那套改 viewport-fit）就不蓋回去', async () => {
-        const meta = document.createElement('meta');
-        meta.name = 'viewport';
-        meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
-        document.head.appendChild(meta);
-        resetViewportZoom();
-        meta.content = 'width=device-width, initial-scale=1, viewport-fit=contain';
-        await new Promise(r => requestAnimationFrame(() => r(null)));
-        expect(meta.content).toBe('width=device-width, initial-scale=1, viewport-fit=contain');
+        const seen: string[] = [];
+        new MutationObserver(() => seen.push(meta.content)).observe(meta, { attributes: true });
+        armViewportReset();
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('pageshow'));
+        settleViewportReset();
+        vi.advanceTimersByTime(5000);
+        expect(meta.content).toBe('width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=contain');
+        expect(seen).toEqual([]);
     });
 });
 

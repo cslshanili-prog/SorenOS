@@ -133,7 +133,7 @@ describe('iOS 網頁的大檔不叫分享面板（整包讀進記憶體會閃退
     Object.defineProperty(navigator, 'share', { configurable: true, value: share });
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
     const click = fakeDownloadDom();
-    expect(await shareOrDownloadBlob({ blob: bigBlob(300 * 1024 * 1024), fileName: 'e.zip' })).toBe('downloaded');
+    expect(await shareOrDownloadBlob({ blob: bigBlob(IOS_WEB_SHARE_MAX_BYTES + 1), fileName: 'e.zip' })).toBe('downloaded');
     expect(share).not.toHaveBeenCalled();
     expect(click).toHaveBeenCalledTimes(1);
   });

@@ -12,6 +12,8 @@ import { lastWebShareFailure, shareBlobOnTap, shareOrDownloadBlob, tooBigToShare
 import { clearBackupTempFiles } from '../utils/zipStream/opfsSink';
 import { isBackupRunning, isRestoreRunning } from '../utils/backupRunState';
 import { armViewportReset } from '../utils/viewportReset';
+import BackupProgressDialog from '../components/settings/BackupProgressDialog';
+import { isBackupCancelled } from '../utils/backupProgress';
 import { bucketRetryCount, isAnalyticsConfigured, isAnalyticsEnabled, setAnalyticsEnabled, trackEvent } from '../utils/analytics';
 import Modal from '../components/os/Modal';
 import SettingsTabs from '../components/settings/SettingsTabs';
@@ -502,6 +504,7 @@ const Settings: React.FC = () => {
       exportSystem, importSystem, addToast, showError, resetSystem, updateCharacter,
       apiPresets, addApiPreset, updateApiPreset, removeApiPreset,
       sysOperation, // Get progress state
+      cancelSysOperation,
       realtimeConfig, updateRealtimeConfig, // 實時感知配置
       // 改工具憑據時要連雲端提示詞一起刷（見 syncAmsgToolConfigAndPrompts）
       characters, groups, userProfile, userProfileBase,
@@ -1448,6 +1451,7 @@ const Settings: React.FC = () => {
           if (result === 'needs-tap') setPendingShare({ blob, fileName, title: 'Sully Backup', reason: lastWebShareFailure(), tooBig: tooBigToShareOnIosWeb(blob.size) });
           if (result === 'cancelled') return;
       } catch (e: any) {
+          if (isBackupCancelled(e)) { addToast('已取消導出', 'info'); return; }
           // 只報導出檔位，錯誤文案是動態串不能進屬性
           trackEvent('导出备份失败', { mode });
           addToast(e.message, 'error');
@@ -2054,17 +2058,7 @@ const Settings: React.FC = () => {
 
       {/* GLOBAL PROGRESS OVERLAY */}
       {sysOperation.status === 'processing' && (
-          <div className="absolute inset-0 z-50 bg-black/60 flex items-center justify-center animate-fade-in">
-              <div className="bg-white p-6 rounded-3xl shadow-2xl flex flex-col items-center gap-4 w-64">
-                  <div className="w-12 h-12 border-4 border-slate-200 border-t-primary rounded-full animate-spin"></div>
-                  <div className="text-sm font-bold text-slate-700 text-center leading-relaxed whitespace-pre-wrap break-words max-w-full">{sysOperation.message}</div>
-                  {sysOperation.progress > 0 && (
-                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div className="h-full bg-primary transition-all duration-300" style={{ width: `${sysOperation.progress}%` }}></div>
-                      </div>
-                  )}
-              </div>
-          </div>
+          <BackupProgressDialog op={sysOperation} onCancel={cancelSysOperation} />
       )}
 
       {/* Header */}
