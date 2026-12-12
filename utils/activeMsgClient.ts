@@ -2791,6 +2791,11 @@ export const ActiveMsgClient = {
      * 第一次跑、之後照 recurrenceType 重複。不傳就是「立刻跑一次」。
      */
     recurring?: { firstSendTime: string; recurrenceType: 'daily' | 'weekly'; tzId: string };
+    /**
+     * 晚一點才跑的一次性任務（新的朋友：本人過一陣子才想要不要開小號，plans/new-friends.md 第 4 批）：
+     * 到這個牆鐘時刻（按 tzId）跑一次。跟 recurring 二選一，都不傳就是「立刻跑一次」。
+     */
+    once?: { firstSendTime: string; tzId: string };
   }): Promise<{ uuid: string }> {
     const globalConfig = await ensureWorkerReady();
     const client = await initializeClient(globalConfig);
@@ -2814,7 +2819,9 @@ export const ActiveMsgClient = {
       // 未來某個牆鐘時刻，不受這條影響。
       ...(params.recurring
         ? { firstSendTime: ensureFutureTime(params.recurring.firstSendTime, params.recurring.tzId), recurrenceType: params.recurring.recurrenceType, tzId: params.recurring.tzId }
-        : { immediate: true, recurrenceType: 'none' }),
+        : params.once
+          ? { firstSendTime: ensureFutureTime(params.once.firstSendTime, params.once.tzId), recurrenceType: 'none', tzId: params.once.tzId }
+          : { immediate: true, recurrenceType: 'none' }),
       metadata: {
         charId: params.charId,
         charName: params.charName,

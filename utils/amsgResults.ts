@@ -20,6 +20,7 @@ import { PLATE_CONSOLIDATE_RESULT_KIND } from './amsgPlateJob';
 import { SCHEDULE_CHANGE_RESULT_KIND } from './amsgScheduleResult';
 import { SCHEDULE_GENERATE_RESULT_KIND } from './amsgScheduleJob';
 import { BOND_OUTPUT_RESULT_KIND } from './bond/outputCloudJob';
+import { ALT_DECIDE_RESULT_KIND, STRANGER_ADDS_RESULT_KIND } from './newFriendsCloudJob';
 
 const HEADER = '[amsg2:result]';
 
@@ -128,6 +129,14 @@ const dispatchOne = async (payload: unknown, context?: AmsgResultContext): Promi
       case BOND_OUTPUT_RESULT_KIND: {
         const { applyBondOutputResult } = await import('../components/bond/outputCloud');
         return await applyBondOutputResult(payload, context);
+      }
+      case ALT_DECIDE_RESULT_KIND: {
+        const { applyAltDecideResult } = await import('../components/chat/newFriendsCloud');
+        return await applyAltDecideResult(payload, context);
+      }
+      case STRANGER_ADDS_RESULT_KIND: {
+        const { applyStrangerAddsResult } = await import('../components/chat/newFriendsCloud');
+        return await applyStrangerAddsResult(payload, context);
       }
       default:
         // 認不出來的多半是**前端比 worker 舊**：worker 可以脫開前端單獨更新（fork 的

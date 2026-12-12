@@ -31,10 +31,11 @@
 | 雲端生成（人格模擬／夢境） | `cloudGen` 開著的功能＋Worker 認不認得 `cloud-gen` | 只有「寫好時通知我」靠 | |
 | 日程自動生成（雲端） | `scheduleAuto.cloud` 的角色＋Worker 認不認得 `schedule-generate` | | ✓ |
 | 羈絆主動產出（雲端） | 交給雲端的空間（`bondOutputCloudSpaceCount`）＋Worker 認不認得 `bond-output` | | ✓ |
+| 新的朋友（雲端） | `newFriendsCloud.enabled`＋Worker 認不認得 `alt-decide`、`stranger-adds` | 只有「來的時候彈通知」靠（通知沒開標紅） | ✓ |
 | 後台調用 MCP 工具 | `collectMcpFireServers()` | | |
 
 「沒開」先於「壞了」：沒人開的那行不因 Worker 連不上標紅。紅叉的行點了照原因去（後台任務開關、通知分頁、後台管理），
-灰圈的行點了就地寫去哪開（`CAPABILITY_ELSEWHERE`）。雲端生成那行點了捲到「雲端生成」卡。
+灰圈的行點了就地寫去哪開（`CAPABILITY_ELSEWHERE`）。雲端生成那行點了捲到「雲端生成」卡，新的朋友那行捲到「新的朋友」卡。
 
 ## 後台任務暫停
 
@@ -94,3 +95,15 @@ DeepL 翻譯、新聞 RSS 也借這台 Worker 代抓，但它們是另外開的�
 - 要用戶點一次「更新 Worker」（bundle `2026-12-02`）才有 `cloud-gen` 和 `/job-kick`；沒更新的 Worker 探測不到，自動在本機寫。
 - **沒接真的 Worker 跑過**；本機測試鎖了契約、handler、落地三段。
 
+## 新的朋友：小號與陌生人自己來（新的朋友第 4 批）
+
+詳細設計在 [`plans/new-friends.md`](../plans/new-friends.md) 第 4 批。跟雲端生成一樣**本機拼、雲端代跑**，但不叫 `/job-kick`：
+小號的判斷是一次性任務（10～40 分鐘後），陌生人自己來是每天到點的循環任務，都等 cron。
+
+- 設定：功能總覽的「新的朋友」卡（`components/settings/AmsgNewFriendsCard.tsx`），「交給雲端」＋「來的時候彈通知」，
+  存 `ActiveMsg2GlobalConfig.newFriendsCloud`；**沒設過＝開著、通知開著**（`utils/newFriendsCloudSettings.ts`）。總開關關著時整張卡停用。
+- 交不交得出去：`components/chat/newFriendsCloud.ts` 的 `newFriendsCloudGate`（沒連 Worker／總開關暫停／這張卡關了／沒 API／Worker 不認得）
+  不是 `ok` 就照舊在本機跑。
+- 憑據：小號的判斷用本人的 `friends` 那一行；陌生人自己來，世界裡的人用 TA 的 `friends`、新的路人用 `stranger`（主 API）。
+- 要用戶點一次「更新 Worker」（bundle `2026-12-12`）才有 `alt-decide`／`stranger-adds`；沒更新的 Worker 探測不到，自動在本機跑。
+- **沒接真的 Worker 跑過**；本機測試鎖了契約、handler、客戶端的交出去與落地。

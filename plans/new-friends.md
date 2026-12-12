@@ -1,6 +1,6 @@
 # 陌生人與小號：新的朋友
 
-> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**第 1、2、3 批做完**，第 4 批（雲端）待做。
+> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**四批都做完**（第 4 批雲端 2026-12-12）。
 > 上層：[`persona-line-batch7.md`](./persona-line-batch7.md)（角色自己開小號）、[`persona-line-batch4.md`](./persona-line-batch4.md)（加好友、先加好友才能對話）、[`persona-line-batch6.md`](./persona-line-batch6.md)（配角、AI 生成配角）。
 
 ## 0. 為什麼要做
@@ -71,4 +71,15 @@
   - **回覆 `utils/strangerFriendActions.ts` 的 `answerIncomingRequest`**：通過＝`meetPersona`，招呼和「你通過了」落在那張卡的線上（路人是主線、不寫 personaKey；世界裡的人是新的一條線）；之後照配角或主角原本的規矩聊（新線的主動消息從關開始）。
   - **頁面**：`utils/newFriends.ts` 的 `friendInbox`（取代 `visibleFriendRequests` 給畫面用：小號和陌生人一起、新的在前；總開關關著回空）、`heldFriendRequestCount` 也算陌生人的；入口列、「我的檔案」、新的朋友頁都用它。新的朋友頁多「陌生人多久來一次」（四檔＋兩種來源，總開關開著才顯示）、申請卡片上的「上帝視角：由頭」、「陌生人與配角」一區（誰來加過哪張卡、由頭、狀態，封鎖的可以解除，點進角色頁；通過超過 7 天的不列）；右上「＋」改成先選「叫一個陌生人來加你」或「幫角色開一個小號」（全螢幕），前者是 `components/chat/StrangerCallForm.tsx`（加哪張卡、世界裡的誰（列出由頭）或照誰的世界生路人、方向）。
   - 埋點：`陌生人来加你`（来源、方式、第几次）、`回复陌生人好友申请`（结果、来源）、`改陌生人来加你频率`（频率）。
-- **第 4 批：雲端**（第 2、3 批的判斷變成主動消息 2.0 的後台任務，頁面關著也會來）。
+- **第 4 批：雲端（做完）**——第 2、3 批的判斷變成主動消息 2.0 的後台任務，App 關著也會來，來的時候彈通知。
+  - **原則**：提示詞一律本機組好（跟本機那條路同一份），雲端只負責到點叫模型、把原文送回來；解析、開小號、建路人卡、排申請都回到本機照原本那套做。每日總結還是只在本機寫（雲端不寫總結），所以「小號的判斷」的起點也在本機。
+  - **契約** `utils/newFriendsCloudJob.ts`（零依賴，worker 也用）：兩種任務 `alt-decide`／`stranger-adds` 的 job、結果、通知文字、雲端到點判斷 `decideStrangerAddsFire`、每天幾點 `strangerFireTime`（照卡鍵雜湊到 10:00～22:00）。worker 在 `worker/amsg/src/newFriendsFire.ts`，註冊在 `fireKinds.ts`（`config-check` 的 `backgroundJobKinds` 自動帶上）。
+  - **小號的判斷（一次性）**：`altDecideRun.ts` 拆成 `prepareAltDecide`（組好 messages）＋`applyAltDecision`（落地）。每日總結寫好時先試 `submitAltDecideCloud`：交得出去就排一條 10～40 分鐘後跑一次的後台任務（`scheduleBackgroundJob` 的 `once`），任務掛在本人身上、憑據行是 `charCredId(本人, 'friends')`＝本人的對話 API；交出去還沒回來的記在本機（`soren_alt_decide_cloud_v1`，6 小時內算「雲端在想」），這段時間本機不再想同一筆。到點 worker 叫模型、有小號要來加你就彈通知（標題是小號的網名、內文「想加你好友：招呼」）；結果回來照 `applyAltDecision` 落地，申請當場到（`ALT_ACTION_EVENT` 帶 `arriveNow`）。本機已經照同一筆想過（`altThought.memoryId`）就不再想。
+  - **陌生人自己來（每天到點）**：一份 standing job（`amsg:job` 的 `stranger-adds`）＋一條每天的任務。這一輪誰來、提示詞是本機對帳時照 `planStrangerAuto` 挑好組好的（`strangerRun.ts` 拆成 `prepareSeek`／`applySeek`、`prepareFresh`／`applyFresh`、`planStrangerAuto`／`applyStrangerAuto`）；世界裡的人用 TA 自己的對話 API（憑據 `friends`），新的路人用主 API（憑據 `stranger`，掛在照誰的世界生的那位身上）。對帳 `syncStrangerAddsCloud` 在 OSContext 的 5 分鐘 tick 後、跑完一輪後、離開頁面時跑：設定、這張卡、頻率、nextAt、有沒有沒回的申請、通知開關變了就重挑重傳；job 超過 20 小時一定重傳（amsg:job 只活 3 天）；挑的人不能來了也重挑；任務的角色、憑據、時間、時區、溫度、長度變了才重排任務，不然只換憑據。這張卡還有陌生人的申請沒回、沒人能來、交不出去就撤掉。worker 到點看：沒挑人、任務舊了、還沒到 nextAt、這一份跑過了都安靜跳過；該來就叫模型、送回原文，有人來才彈通知，記一筆「這一份跑過了」。結果回來照 `applyStrangerAuto` 落地（申請的時間＝雲端跑的時間），先排好下一次（`lastAt`／`nextAt`）；這份 job 之後本機已經來過一次、或這段時間你自己叫了一個還沒回，就不再疊一個；同一份送兩次只落一次（`soren_stranger_adds_cloud_landed_v1`）。
+  - **雲端接手時本機不跑「到了」**：`strangerCloudCovers`（雲端那份是這張卡、nextAt 一樣、26 小時內刷過、總開關沒暫停）成立時，OSContext 的陌生人 tick 跳過 `due` 那一步，免得兩邊各來一個；接不了就照舊本機跑。
+  - **能不能交**（`newFriendsCloudGate`）：連上 Worker → 總開關開著（`isAmsg2WorkerActive`）→ `ActiveMsg2GlobalConfig.newFriendsCloud.enabled` 沒關 → 這次的 API 配得齊 → Worker 認得那一種（`probeBackgroundJobKind`）。開關存 `newFriendsCloud {enabled, notify}`，沒設＝都開，讀寫只走 `utils/newFriendsCloudSettings.ts`。總開關暫停時排著的任務不動、本機接手。
+  - **結果落地**：`utils/amsgResults.ts` 把兩種結果交給 `components/chat/newFriendsCloud.ts`；落地要用 OSContext 的角色與寫入（`bindNewFriendsCloud`），開機補收太早還沒綁好就先不銷帳，下次再來。
+  - **畫面**：系統設置主動消息 2.0 頁多一張「新的朋友」卡（`components/settings/AmsgNewFriendsCard.tsx`：交給雲端、來的時候彈通知），能力表多一行「新的朋友（雲端）」（`utils/amsgCapabilities.ts`）。新的朋友頁的頻率那行寫「交給雲端了：每天 HH:MM 看一次，App 關著也會來」或「App 開著才會來」；「角色最近想過」多列雲端正在想的。
+  - **憑據**：`utils/amsgLlmCredentials.ts` 多兩種用途 `friends`、`stranger`（每角色七行）。
+  - 埋點：`新的朋友交给云端`（种类、结果）、`切换新的朋友云端`（which、action）；`角色想过开小号`、`陌生人来加你` 多一個 `跑在`（本机／云端）。
+  - 測試：契約 `utils/newFriendsCloudJob.test.ts`、worker `worker/amsg/src/newFriendsFire.test.ts`、客戶端 `utils/newFriendsCloudClient.test.ts`（能不能交、結果落地的各種擋、對帳排／重傳／撤）。

@@ -172,6 +172,7 @@ import { decideAltsAfterSummary } from '../components/chat/altDecideRun';
 import { friendInbox, strangerAddsOn } from '../utils/newFriends';
 import { nextStrangerAt, strangerAddsSettings, strangerAutoStep } from '../utils/strangerFriend';
 import { runStrangerAuto } from '../components/chat/strangerRun';
+import { bindNewFriendsCloud, strangerCloudCovers, syncStrangerAddsCloud } from '../components/chat/newFriendsCloud';
 import { altDefaultAvatar, buildAltCharacter } from '../utils/charAltGenerate';
 import { newSideBudget, SIDE_ACTION_EVENT, SIDE_MESSAGE_EVENT, type SideActionDetail, type SideMessageDetail } from '../utils/sideMessage';
 import { deliverSideBatch } from '../utils/sideMessageRun';
@@ -4515,8 +4516,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           // 「陌生人與小號」關著（plans/new-friends.md）：照樣可以開小號，只是不排來加你
           const addsOn = strangerAddsOn(userProfileBaseRef.current);
+          // 雲端想的（新的朋友第 4 批）已經彈過通知：申請當場到
+          const arrive = <T extends { at: number } | null>(req: T): T => (req && detail.arriveNow ? { ...req, at: Math.min(req.at, now) } : req);
           if (openAlt && canOpenAlt(owner, all, openAlt.name)) {
-              const req = openAlt.greeting && addsOn ? planAltRequest(undefined, { personaKey: detail.personaKey, greeting: openAlt.greeting, now }) : null;
+              const req = arrive(openAlt.greeting && addsOn ? planAltRequest(undefined, { personaKey: detail.personaKey, greeting: openAlt.greeting, now }) : null);
               const alt: CharacterProfile = {
                   ...buildAltCharacter({ owner, draft: openAlt, avatar: altDefaultAvatar(openAlt.name), createdBy: 'char', now }),
                   ...(req ? { altFriendRequest: req } : {}),
@@ -4539,7 +4542,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           if (altAdd && addsOn) {
               const alt = resolveAltAdd(owner.id, charactersRef.current, altAdd.name);
-              const req = alt ? planAltRequest(alt.altFriendRequest, { personaKey: detail.personaKey, greeting: altAdd.greeting, now }) : null;
+              const req = arrive(alt ? planAltRequest(alt.altFriendRequest, { personaKey: detail.personaKey, greeting: altAdd.greeting, now }) : null);
               if (alt && req) {
                   updateCharacterRef.current(alt.id, { altFriendRequest: req });
                   trackEvent('小号来加你好友', { 第几次: req.rejectCount ? '再来' : '第一次', 时机: altViaLabel(detail.via) });
@@ -4603,14 +4606,27 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       return () => window.clearInterval(t);
   }, []);
 
+  // 新的朋友的雲端那條路（plans/new-friends.md 第 4 批）：結果回來落地要用這裡的角色與寫入
+  useEffect(() => bindNewFriendsCloud({
+      characters: () => charactersRef.current,
+      groups: () => groupsRef.current,
+      profileBase: () => userProfileBaseRef.current,
+      apiConfig: () => apiConfigRef.current,
+      updateCharacter: (id, patch) => updateCharacterRef.current(id, patch),
+      addCharacters: chars => addCharactersRef.current(chars),
+      updateUserProfile: fn => updateUserProfileRef.current(fn),
+  }), []);
+
   // 陌生人與配角照頻率自己來加你（plans/new-friends.md 第 3 批）：頁面開著每 5 分鐘看一次。
-  // 第一次只排下一次（不會一打開就來）；到了先排好下一次再跑，失敗也不會一直重試
+  // 第一次只排下一次（不會一打開就來）；到了先排好下一次再跑，失敗也不會一直重試。
+  // 第 4 批：雲端接手的時候（每天到點看一次，App 關著也會來）本機不跑「到了」那一步，順手跟雲端對帳
   useEffect(() => {
+      const sync = () => { if (!isBackupRunning()) void syncStrangerAddsCloud().catch(e => console.warn('🙋 [陌生人] 雲端對帳失敗', e)); };
       const tick = () => {
           if (isBackupRunning() || !isPersonaLinesEnabled()) return;
           const now = Date.now();
           const step = strangerAutoStep(userProfileBaseRef.current, now);
-          if (step === 'idle' || step === 'wait') return;
+          if (step === 'idle' || step === 'wait' || (step === 'due' && strangerCloudCovers(userProfileBaseRef.current, now))) { sync(); return; }
           void updateUserProfileRef.current(prev => {
               const s = strangerAddsSettings(prev);
               return { strangerAdds: { ...prev.strangerAdds, nextAt: nextStrangerAt(s.frequency, now), ...(step === 'due' ? { lastAt: now } : {}) } };
@@ -4620,11 +4636,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               characters: charactersRef.current, groups: groupsRef.current, profileBase: userProfileBaseRef.current, apiConfig: apiConfigRef.current,
               updateCharacter: (id, patch) => updateCharacterRef.current(id, patch),
               addCharacters: chars => addCharactersRef.current(chars),
-          }, now).then(r => console.log('🙋 [陌生人] 自己來的這一輪：', r)).catch(e => console.warn('🙋 [陌生人] 這一輪沒跑成', e));
+          }, now).then(r => console.log('🙋 [陌生人] 自己來的這一輪：', r)).catch(e => console.warn('🙋 [陌生人] 這一輪沒跑成', e)).finally(sync);
       };
       const first = window.setTimeout(tick, 120_000);
       const timer = window.setInterval(tick, 5 * 60_000);
-      const onVisible = () => { if (document.visibilityState === 'visible') tick(); };
+      const onVisible = () => { if (document.visibilityState === 'visible') tick(); else sync(); };
       document.addEventListener('visibilitychange', onVisible);
       return () => { window.clearTimeout(first); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, []);

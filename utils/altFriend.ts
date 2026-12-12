@@ -24,6 +24,8 @@ export interface AltActionDetail {
     reveal?: { altId: string } | null;
     /** 從哪裡來的（埋點用）：跟你聊天、每日總結之後想的、角色私聊；沒有＝跟你聊天 */
     via?: AltActionVia;
+    /** 雲端想的、已經彈過通知了：申請當場到，不再等 10～40 分鐘（plans/new-friends.md 第 4 批） */
+    arriveNow?: boolean;
 }
 export type AltActionVia = 'chat' | 'summary' | 'pair';
 /** 埋點的「时机」（docs/analytics.md） */

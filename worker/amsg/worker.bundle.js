@@ -42,8 +42,8 @@ function concatBytes(...chunks) {
   }
   return out;
 }
-function utf8(str2) {
-  return TEXT_ENCODER.encode(String(str2));
+function utf8(str3) {
+  return TEXT_ENCODER.encode(String(str3));
 }
 function utf8Decode(buf) {
   return TEXT_DECODER.decode(toUint8(buf));
@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-03";
+var AMSG_BUNDLE_VERSION = "2026-12-12";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -9583,10 +9583,337 @@ var cloudGenHandler = {
   }
 };
 
+// utils/newFriendsCloudJob.ts
+var ALT_DECIDE_KIND = "alt-decide";
+var ALT_DECIDE_RESULT_KIND = "alt-decide";
+var STRANGER_ADDS_KIND = "stranger-adds";
+var STRANGER_ADDS_RESULT_KIND = "stranger-adds";
+var NEW_FRIENDS_LLM_TIMEOUT_MS = 18e4;
+var NOTICE_GREETING_MAX = 60;
+var isObj3 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var parseMessages = (raw) => {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const out = [];
+  for (const m of raw) {
+    if (!isObj3(m) || typeof m.content !== "string" || m.role !== "system" && m.role !== "user") return null;
+    out.push({ role: m.role, content: m.content });
+  }
+  return out;
+};
+var readJson = (raw) => {
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+function looseJsonObject(raw) {
+  const text = String(raw ?? "").replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, "").replace(/```(?:json)?/gi, "");
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        try {
+          const obj = JSON.parse(text.slice(start, i + 1));
+          if (isObj3(obj)) return obj;
+        } catch {
+        }
+        break;
+      }
+    }
+  }
+  return null;
+}
+var str2 = (v, max) => (typeof v === "string" ? v.trim().replace(/^[「『"“]|[」』"”]$/g, "").trim() : "").slice(0, max);
+var noticeBody = (greeting) => {
+  const g = str2(greeting, NOTICE_GREETING_MAX + 1);
+  return g ? `\u60F3\u52A0\u4F60\u597D\u53CB\uFF1A${g.length > NOTICE_GREETING_MAX ? `${g.slice(0, NOTICE_GREETING_MAX)}\u2026` : g}` : "\u60F3\u52A0\u4F60\u597D\u53CB";
+};
+var altDecideJobKey = (jobId) => `alt-decide:${jobId}`;
+function parseAltDecideJob(raw) {
+  const o = readJson(raw);
+  if (!isObj3(o) || o.v !== 1) return null;
+  if (typeof o.jobId !== "string" || !o.jobId || typeof o.ownerId !== "string" || !o.ownerId) return null;
+  if (typeof o.personaKey !== "string" || typeof o.memoryId !== "string" || !o.memoryId) return null;
+  const messages = parseMessages(o.messages);
+  if (!messages) return null;
+  return {
+    v: 1,
+    jobId: o.jobId,
+    ownerId: o.ownerId,
+    ownerName: typeof o.ownerName === "string" ? o.ownerName : "",
+    personaKey: o.personaKey,
+    memoryId: o.memoryId,
+    memoryDate: typeof o.memoryDate === "string" ? o.memoryDate : "",
+    messages,
+    addable: Array.isArray(o.addable) ? o.addable.filter((s) => typeof s === "string") : [],
+    canOpen: o.canOpen === true,
+    addsOn: o.addsOn === true,
+    notify: o.notify !== false,
+    createdAt: typeof o.createdAt === "number" ? o.createdAt : 0
+  };
+}
+function altDecideLooksValid(raw) {
+  const o = looseJsonObject(raw);
+  return !!o && ("thought" in o || "open" in o || "add" in o);
+}
+function altDecideNotice(raw, job) {
+  if (!job.notify || !job.addsOn) return null;
+  const o = looseJsonObject(raw);
+  if (!o) return null;
+  if (Array.isArray(o.add)) {
+    for (const x of o.add) {
+      if (!isObj3(x)) continue;
+      const name = str2(x.alt ?? x.name, 20);
+      if (name && job.addable.includes(name)) return { title: name, body: noticeBody(str2(x.greeting, 200)) };
+    }
+  }
+  if (job.canOpen && isObj3(o.open)) {
+    const name = str2(o.open.name, 20);
+    const greeting = str2(o.open.greeting, 200);
+    if (name && greeting) return { title: name, body: noticeBody(greeting) };
+  }
+  return null;
+}
+function buildAltDecideResult(args) {
+  return { resultKind: ALT_DECIDE_RESULT_KIND, v: 1, ...args };
+}
+var STRANGER_ADDS_JOB_KEY = "stranger-adds";
+var STRANGER_ADDS_LOG_KEY = "stranger-adds-log";
+function parseStrangerAddsJob(raw) {
+  const o = readJson(raw);
+  if (!isObj3(o) || o.v !== 1) return null;
+  if (typeof o.personaKey !== "string" || typeof o.tzId !== "string" || !o.tzId) return null;
+  if (typeof o.refreshedAt !== "number" || typeof o.nextAt !== "number") return null;
+  let plan = null;
+  if (isObj3(o.plan)) {
+    const p = o.plan;
+    const messages = parseMessages(p.messages);
+    if (p.source !== "seen" && p.source !== "new" || typeof p.charId !== "string" || !p.charId || !messages) return null;
+    plan = {
+      source: p.source,
+      charId: p.charId,
+      charName: typeof p.charName === "string" ? p.charName : "",
+      messages,
+      temperature: typeof p.temperature === "number" ? p.temperature : 0.9,
+      maxTokens: typeof p.maxTokens === "number" ? p.maxTokens : 1200,
+      retry: p.retry === true
+    };
+  }
+  return {
+    v: 1,
+    personaKey: o.personaKey,
+    tzId: o.tzId,
+    refreshedAt: o.refreshedAt,
+    nextAt: o.nextAt,
+    ...typeof o.taskUuid === "string" ? { taskUuid: o.taskUuid } : {},
+    plan,
+    notify: o.notify !== false
+  };
+}
+function parseStrangerAddsLog(raw) {
+  const o = readJson(raw);
+  return isObj3(o) && typeof o.refreshedAt === "number" && typeof o.at === "number" ? { refreshedAt: o.refreshedAt, at: o.at } : null;
+}
+function decideStrangerAddsFire(job, taskUuid, nowMs, log) {
+  if (!job.plan) return { ok: false, reason: "no-plan" };
+  if (job.taskUuid && taskUuid && job.taskUuid !== taskUuid) return { ok: false, reason: "stale-task" };
+  if (nowMs < job.nextAt) return { ok: false, reason: "not-due" };
+  if (log && log.refreshedAt === job.refreshedAt) return { ok: false, reason: "already-ran" };
+  return { ok: true };
+}
+function strangerAddsLooksValid(source, raw) {
+  const o = looseJsonObject(raw);
+  if (!o) return false;
+  if (source === "seen") return "come" in o || "greeting" in o;
+  const c = Array.isArray(o.characters) && isObj3(o.characters[0]) ? o.characters[0] : o;
+  return !!str2(c.name, 20) && !!str2(c.greeting ?? c.message ?? o.greeting, 200);
+}
+function strangerAddsNotice(plan, raw, notify) {
+  if (!notify) return null;
+  const o = looseJsonObject(raw);
+  if (!o) return null;
+  if (plan.source === "seen") {
+    const come = o.come === true || o.come === "true" || o.add === true;
+    const greeting2 = str2(o.greeting ?? o.message, 200);
+    return come && greeting2 ? { title: plan.charName, body: noticeBody(greeting2) } : null;
+  }
+  const c = Array.isArray(o.characters) && isObj3(o.characters[0]) ? o.characters[0] : o;
+  const name = str2(c.name, 20);
+  const greeting = str2(c.greeting ?? c.message ?? o.greeting, 200);
+  return name && greeting ? { title: name, body: noticeBody(greeting) } : null;
+}
+function buildStrangerAddsResult(args) {
+  return { resultKind: STRANGER_ADDS_RESULT_KIND, v: 1, ...args };
+}
+
+// worker/amsg/src/newFriendsFire.ts
+var readValue2 = async (rows, key) => {
+  const row = rows.find((r) => r.key === key);
+  if (!row?.value) return null;
+  return unpackStateValue(row.value);
+};
+var stripThink = (text) => (text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+var discardAltJob = async (writeState, jobId) => {
+  if (!writeState) return;
+  try {
+    await writeState(AMSG_JOB_NAMESPACE, [{ key: altDecideJobKey(jobId), value: null }]);
+  } catch (error) {
+    console.warn("[amsg:alt-decide] job \u884C\u6C92\u522A\u6389\uFF08\u7B49 TTL \u515C\u5E95\uFF09", jobId, error);
+  }
+};
+var altDecideHandler = {
+  async beforeFire({ ctx, charId, taskMeta }) {
+    const jobId = taskMeta[AMSG_JOB_ID_KEY];
+    if (typeof jobId !== "string" || !jobId) throw new Error(`\u5C0F\u865F\u5224\u65B7\u4EFB\u52D9\u7684 metadata \u88E1\u6C92\u6709 ${AMSG_JOB_ID_KEY}`);
+    const rows = await ctx.readState(AMSG_JOB_NAMESPACE);
+    let json;
+    try {
+      json = await readValue2(rows, altDecideJobKey(jobId));
+    } catch (error) {
+      await discardAltJob(ctx.writeState, jobId);
+      throw new Error(`\u5C0F\u865F\u5224\u65B7 ${jobId} \u7684\u8F38\u5165\u89E3\u58D3\u5931\u6557\uFF1A${String(error)}`);
+    }
+    if (!json) return { skip: true, reason: `\u5C0F\u865F\u5224\u65B7 ${jobId} \u7684\u8F38\u5165\u5DF2\u4E0D\u5728\uFF08\u64A4\u4E86\u6216\u904E\u671F\uFF09` };
+    const job = parseAltDecideJob(json);
+    if (!job) {
+      await discardAltJob(ctx.writeState, jobId);
+      throw new Error(`\u5C0F\u865F\u5224\u65B7 ${jobId} \u7684\u8F38\u5165\u89E3\u6790\u5931\u6557`);
+    }
+    if (job.ownerId !== charId) {
+      await discardAltJob(ctx.writeState, jobId);
+      throw new Error(`\u5C0F\u865F\u5224\u65B7 ${jobId} \u7684\u89D2\u8272\u8DDF\u4EFB\u52D9\u5C0D\u4E0D\u4E0A`);
+    }
+    return { messages: job.messages, totalTimeoutMs: NEW_FRIENDS_LLM_TIMEOUT_MS, state: { job } };
+  },
+  async llmOutput({ ctx, state }) {
+    const { job } = state;
+    await discardAltJob(ctx.writeState, job.jobId);
+    const raw = stripThink(ctx.llmOutputText);
+    if (!altDecideLooksValid(raw)) {
+      console.warn("[amsg:alt-decide] \u6A21\u578B\u6C92\u5BEB\u51FA\u770B\u5F97\u61C2\u7684 JSON\uFF0C\u9019\u6B21\u4E0D\u9001", job.ownerId);
+      logSkipDiagnostic({ sessionId: ctx.sessionId, reason: "alt-decide-empty-generation", iteration: ctx.iteration, llmResponse: ctx.llmResponse, llmOutputText: ctx.llmOutputText });
+      return { decision: "skip-push", reason: "alt-decide-empty-generation" };
+    }
+    if (typeof ctx.emitResult !== "function") {
+      console.warn("[amsg:alt-decide] \u9019\u53F0 worker \u4E0D\u652F\u6301 emitResult\uFF0C\u9001\u4E0D\u56DE\u53BB", job.ownerId);
+      return { decision: "skip-push", reason: "alt-decide-emit-result-unsupported" };
+    }
+    const notice = altDecideNotice(raw, job);
+    try {
+      await ctx.emitResult({
+        ...buildAltDecideResult({
+          jobId: job.jobId,
+          ownerId: job.ownerId,
+          personaKey: job.personaKey,
+          memoryId: job.memoryId,
+          memoryDate: job.memoryDate,
+          raw,
+          notified: !!notice,
+          generatedAt: Date.now()
+        }),
+        notification: notice || { show: false }
+      });
+    } catch (error) {
+      console.warn("[amsg:alt-decide] \u7D50\u679C\u9001\u4E0D\u9032\u6536\u4EF6\u7BB1", job.ownerId, error);
+      return { decision: "skip-push", reason: "alt-decide-emit-result-failed" };
+    }
+    console.log("[amsg:alt-decide] \u5DF2\u9001\u9032\u6536\u4EF6\u7BB1", { ownerId: job.ownerId, notice: !!notice });
+    return { decision: "skip-push", reason: "alt-decide-result-emitted" };
+  }
+};
+var strangerAddsHandler = {
+  async beforeFire({ ctx, taskMeta }) {
+    if (typeof taskMeta[AMSG_JOB_ID_KEY] !== "string") throw new Error(`\u964C\u751F\u4EBA\u4EFB\u52D9\u7684 metadata \u88E1\u6C92\u6709 ${AMSG_JOB_ID_KEY}`);
+    const rows = await ctx.readState(AMSG_JOB_NAMESPACE);
+    let json;
+    try {
+      json = await readValue2(rows, STRANGER_ADDS_JOB_KEY);
+    } catch (error) {
+      throw new Error(`\u964C\u751F\u4EBA\u4EFB\u52D9\u7684\u8F38\u5165\u89E3\u58D3\u5931\u6557\uFF08\u6578\u64DA\u640D\u58DE\uFF09\uFF1A${String(error)}`);
+    }
+    if (!json) return { skip: true, reason: "\u964C\u751F\u4EBA\u4EFB\u52D9\u7684\u8F38\u5165\u5DF2\u4E0D\u5728\uFF08\u5DF2\u95DC\u6216\u5BA2\u6236\u7AEF\u592A\u4E45\u6C92\u4E0A\u7DDA\uFF09" };
+    const job = parseStrangerAddsJob(json);
+    if (!job) throw new Error("\u964C\u751F\u4EBA\u4EFB\u52D9\u7684\u8F38\u5165\u89E3\u6790\u5931\u6557\uFF08\u6578\u64DA\u640D\u58DE\uFF09");
+    let log = null;
+    try {
+      log = parseStrangerAddsLog(await readValue2(rows, STRANGER_ADDS_LOG_KEY));
+    } catch {
+      log = null;
+    }
+    const taskUuid = typeof ctx.task.uuid === "string" ? ctx.task.uuid : null;
+    const decision = decideStrangerAddsFire(job, taskUuid, ctx.now.getTime(), log);
+    if (!decision.ok) return { skip: true, reason: `\u964C\u751F\u4EBA\u4EFB\u52D9\uFF1A${decision.reason}` };
+    return { messages: job.plan.messages, totalTimeoutMs: NEW_FRIENDS_LLM_TIMEOUT_MS, state: { job } };
+  },
+  async llmOutput({ ctx, state }) {
+    const { job } = state;
+    const plan = job.plan;
+    const raw = stripThink(ctx.llmOutputText);
+    if (!strangerAddsLooksValid(plan.source, raw)) {
+      console.warn("[amsg:stranger-adds] \u6A21\u578B\u6C92\u5BEB\u51FA\u770B\u5F97\u61C2\u7684 JSON\uFF0C\u9019\u6B21\u4E0D\u9001\uFF08\u660E\u5929\u518D\u8A66\uFF09", plan.source, plan.charId);
+      logSkipDiagnostic({ sessionId: ctx.sessionId, reason: "stranger-adds-empty-generation", iteration: ctx.iteration, llmResponse: ctx.llmResponse, llmOutputText: ctx.llmOutputText });
+      return { decision: "skip-push", reason: "stranger-adds-empty-generation" };
+    }
+    if (typeof ctx.emitResult !== "function") {
+      console.warn("[amsg:stranger-adds] \u9019\u53F0 worker \u4E0D\u652F\u6301 emitResult\uFF0C\u9001\u4E0D\u56DE\u53BB");
+      return { decision: "skip-push", reason: "stranger-adds-emit-result-unsupported" };
+    }
+    const notice = strangerAddsNotice(plan, raw, job.notify);
+    const now = Date.now();
+    try {
+      await ctx.emitResult({
+        ...buildStrangerAddsResult({
+          personaKey: job.personaKey,
+          source: plan.source,
+          charId: plan.charId,
+          raw,
+          retry: plan.retry,
+          notified: !!notice,
+          jobRefreshedAt: job.refreshedAt,
+          generatedAt: now
+        }),
+        notification: notice || { show: false }
+      });
+    } catch (error) {
+      console.warn("[amsg:stranger-adds] \u7D50\u679C\u9001\u4E0D\u9032\u6536\u4EF6\u7BB1", error);
+      return { decision: "skip-push", reason: "stranger-adds-emit-result-failed" };
+    }
+    if (typeof ctx.writeState === "function") {
+      try {
+        await ctx.writeState(AMSG_JOB_NAMESPACE, [{ key: STRANGER_ADDS_LOG_KEY, value: JSON.stringify({ refreshedAt: job.refreshedAt, at: now }), updatedAt: now }]);
+      } catch (error) {
+        console.warn("[amsg:stranger-adds] \u5E33\u6C92\u8A18\u4E0A\uFF08\u660E\u5929\u53EF\u80FD\u518D\u8DD1\u4E00\u6B21\uFF0C\u5BA2\u6236\u7AEF\u6703\u4E1F\u6389\u91CD\u8907\u7684\uFF09", error);
+      }
+    }
+    console.log("[amsg:stranger-adds] \u5DF2\u9001\u9032\u6536\u4EF6\u7BB1", { source: plan.source, notice: !!notice });
+    return { decision: "skip-push", reason: "stranger-adds-result-emitted" };
+  }
+};
+
 // worker/amsg/src/fireKinds.ts
 var FIRE_KIND_HANDLERS = Object.assign(
   /* @__PURE__ */ Object.create(null),
-  { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler, [CLOUD_GEN_KIND]: cloudGenHandler }
+  {
+    [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler,
+    [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler,
+    [BOND_OUTPUT_KIND]: bondOutputHandler,
+    [CLOUD_GEN_KIND]: cloudGenHandler,
+    [ALT_DECIDE_KIND]: altDecideHandler,
+    [STRANGER_ADDS_KIND]: strangerAddsHandler
+  }
 );
 var KIND_FIRE_SCRATCH_KEY = "kindFire";
 var putKindFireStash = (scratch, kind, state) => {
@@ -10010,7 +10337,7 @@ var parseToolConfig = (value) => {
 };
 
 // utils/realtimeWorldCore.ts
-var readJson = async (res) => {
+var readJson2 = async (res) => {
   const text = await res.text();
   try {
     return JSON.parse(text);
@@ -10027,7 +10354,7 @@ var geocodeCity = async (city) => {
   if (!geoRes.ok) {
     throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
   }
-  const geoData = await readJson(geoRes);
+  const geoData = await readJson2(geoRes);
   const hit = geoData.results?.[0];
   if (!hit) {
     throw new Error(`Open-Meteo \u627E\u4E0D\u5230\u57CE\u5E02: ${city}`);
@@ -10078,7 +10405,7 @@ var fetchOwmWeather = async (city, apiKey) => {
   if (!response.ok) {
     throw new Error(`OpenWeatherMap HTTP ${response.status}`);
   }
-  const data = await readJson(response);
+  const data = await readJson2(response);
   return {
     temp: Math.round(data.main.temp),
     feelsLike: Math.round(data.main.feels_like),
@@ -10095,7 +10422,7 @@ var fetchOpenMeteoWeather = async (city) => {
   if (!response.ok) {
     throw new Error(`Open-Meteo HTTP ${response.status}`);
   }
-  const data = await readJson(response);
+  const data = await readJson2(response);
   const current = data.current;
   const wmo = WMO_WEATHER_CODES[current.weather_code] || { description: "\u672A\u77E5", icon: "01d" };
   return {
@@ -10302,7 +10629,7 @@ var fetchHotNews = async (platforms, perPlatform = 12, total = 240) => {
         console.warn(`[hot_news] ${label}(${p}) HTTP ${res.status}`);
         return [];
       }
-      const data = await readJson(res);
+      const data = await readJson2(res);
       const items = Array.isArray(data?.data) ? data.data : [];
       const picked = items.filter((it) => it && it.title).slice(0, perPlatform).map((it) => {
         const rawDesc = typeof it.desc === "string" ? it.desc : typeof it.content === "string" ? it.content : "";

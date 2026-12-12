@@ -13,6 +13,7 @@ import {
 import { answerIncomingRequest } from '../../utils/strangerFriendActions';
 import StrangerCallForm from './StrangerCallForm';
 import { altThoughtActionText, recentAltThoughts } from '../../utils/altDecide';
+import { listAltDecidePending, strangerCloudStatus } from './newFriendsCloud';
 import { altSelfRoom, altsOf } from '../../utils/charAlt';
 import { type AltRequestAction } from '../../utils/altFriend';
 import { answerAltRequest } from '../../utils/altFriendActions';
@@ -59,6 +60,9 @@ const NewFriendsPage: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const held = heldFriendRequestCount(characters, userProfileBase);
     const groups = useMemo(() => altOverview(characters), [characters]);
     const thoughts = useMemo(() => recentAltThoughts(characters, Date.now()), [characters]);
+    // 第 4 批：交給雲端、過一陣子才想的（上帝視角）；陌生人那條雲端在不在接手
+    const thinking = useMemo(() => listAltDecidePending(now).filter(p => characters.some(c => c.id === p.ownerId)), [characters, now]);
+    const strangerCloud = strangerCloudStatus(userProfileBase, now);
     const owners = useMemo(() => {
         const q = query.trim().toLowerCase();
         return sortByCast(altOwnerCandidates(characters)).filter(c => !q || c.name.toLowerCase().includes(q) || (c.aliases || []).some(a => a.toLowerCase().includes(q)));
@@ -199,7 +203,7 @@ const NewFriendsPage: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                                     ))}
                                 </div>
                                 {strangerSettings.nextAt && (strangerSettings.seen || strangerSettings.fresh) && (
-                                    <div className="text-[10px] text-slate-400 mt-1">{strangerSettings.nextAt <= now ? '下一次：快了' : `下一次大約在 ${new Date(strangerSettings.nextAt).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' })}`}（頁面開著才會來）</div>
+                                    <div className="text-[10px] text-slate-400 mt-1">{strangerSettings.nextAt <= now ? '下一次：快了' : `下一次大約在 ${new Date(strangerSettings.nextAt).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' })}`}{strangerCloud ? `（交給雲端了：每天 ${strangerCloud.fireAt} 看一次，App 關著也會來）` : '（App 開著才會來）'}</div>
                                 )}
                             </>}
                         </div>
@@ -237,10 +241,22 @@ const NewFriendsPage: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     )}
 
                     {/* 角色最近想過（第 2 批：每日總結之後想一次要不要開小號、要不要來加你） */}
-                    {thoughts.length > 0 && <>
+                    {(thoughts.length > 0 || thinking.length > 0) && <>
                         <h3 className="px-2 pb-1 text-[11px] font-bold tracking-widest text-slate-400">角色最近想過</h3>
                         <p className="px-2 pb-2 text-[10px] text-slate-400 leading-relaxed">每天的總結寫好之後，角色會自己想一次要不要開小號、要不要用小號來加你。</p>
                         <div className="mb-5 space-y-1.5" data-new-friends-thoughts>
+                            {thinking.map(p => {
+                                const c = characters.find(x => x.id === p.ownerId)!;
+                                return (
+                                    <div key={p.jobId} className="bg-white/70 rounded-2xl px-3 py-2 flex items-center gap-2.5" data-new-friends-thinking>
+                                        <TokenImg value={c.avatar} className="w-8 h-8 rounded-full object-cover bg-slate-200 shrink-0" alt="" />
+                                        <div className="min-w-0 flex-1 text-[11px] text-slate-500">
+                                            <span className="font-bold text-slate-700">{c.name}</span>
+                                            {p.fireAt > now ? ` 會在 ${new Date(p.fireAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false })} 左右想一想` : ' 正在想'}（雲端，App 關著也會想）
+                                        </div>
+                                    </div>
+                                );
+                            })}
                             {thoughts.map(c => {
                                 const t = c.altThought!;
                                 return (
