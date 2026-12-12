@@ -87,6 +87,7 @@ role: 'assistant'
 - **代說連發、再讓對方回（2026-12-02，Liora）**：選「代 X 說話」後，送出只存進線（`addImpersonatedPairMessage`，標 `impersonated`，兩邊查手機抄本照線重寫），不叫 AI；可以連發好幾條、也能換人說，發完按「讓 Y 回」才跑一次 Y（`runRealConversation` 的 `aReplyOnly`：只跑 A、把線上已有的對話當成要回的那段；線上沒對話時照常由 A 起頭）。
 - **劇情方向（2026-12-02，照群聊旁觀）**：底部「劇情方向」填一段，下一輪（聊一輪或讓 TA 回）兩邊的提示詞都多一段幕後方向（`pairPlotDirectionNote`，跟群聊 `buildPlotDirectionNote` 同一個口徑：自然往那裡走、不照抄、不提劇情），跑完就清掉；沒填時提示詞一字不差（`relationshipChat.replyModes.test.ts` 鎖著）。
 - **這段私聊的設定（2026-12-02，Liora）**：右上「⋯ → 這段私聊的設定」全螢幕頁三顆開關：可以私下找你（PRIVATE）、可以私訊別的角色（DM）、動作描寫。每一對各一份，存在 id 排前面那位角色卡的 `pairLineSettings[另一位的 id]`（`utils/pairSettings.ts`，跟著角色備份，純文字備份也帶），沒設過照預設（私下找人開、動作描寫關＝以前的樣子）。私下找人不再看兩人聊天設定的 `sideMessagesOff`，關掉的那種就算模型寫了也不送；動作描寫在 `runPairRound` 讀，所以查手機讓他們聊、群聊私訊過去回的那句都照這一對的設定（`runRealConversation` 的 `onlineActions`，沒開時提示詞一字不差）。動作描寫跟私聊同一份寫法（`utils/chatAction.ts` 的 `buildActionNote`：動作單獨一行、整行全形括號），對話頁把動作行畫成斜體淡色、不畫氣泡（`actionSegments`，2026-12-02）。
+- **這段私聊的時間（2026-12-12，Liora）**：設定頁三顆開關底下多一格「時間」，跟私聊的「時間」同一套欄位（`TimeModeFields`：真實／自定義 × 流動／靜止），存在同一份 `pairLineSettings[...].time`（`DateStoryTime`，改的那一刻定 `anchorAt`；真實＋流動存成沒有）。時鐘在 `utils/pairSettings.ts` 的 `pairClockFor`：自定義的牆上時間照存設定那位（id 排前面）的時區和曆法換成一個絕對時刻，兩人共用；不在同一個時區就各自照自己的時區看到自己那邊的鐘點（頁面上兩邊都寫）。`runPairRound` 把時鐘交給 `runRealConversation` 的 `clock`，兩邊的 `buildCoreContext` 改帶 `now`＋`clockNote`（`describeClockNote`），不再帶「多久沒跟用戶聯繫」（那是私聊的時間線，兩把尺放一起會算出怪數字）。**沒設時提示詞一字不差**：本來就照各自時區報現實時間，時間感知三檔照算。訊息時間戳、頁面上顯示的時間照現實；角色私聊的自動日記日期照現實。
 
 ### 2.3 在哪裡看
 

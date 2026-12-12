@@ -11,7 +11,7 @@ import {
 } from './relationshipChat';
 import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript } from './pairLine';
 import { syncPairPhones } from './pairLineEdit';
-import { pairSettingsFor } from './pairSettings';
+import { pairClockFor, pairSettingsFor } from './pairSettings';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
@@ -88,6 +88,8 @@ export async function runPairRound(args: {
         plotDirection: args.plotDirection,
         // 動作描寫照這一對自己的設定（角色私聊頁、查手機、群聊裡私訊過去回的那句都一樣）
         onlineActions: !!pairSettingsFor(a, b).onlineActions,
+        // 時間照這一對自己的設定（沒設＝照現實，跟以前一樣）
+        clock: pairClockFor(a, b, args.now ?? Date.now()),
         sideNoteA: args.sideNoteA,
         sideNoteB: args.aReplyOnly ? undefined : args.sideNoteB,
     });
