@@ -1,6 +1,6 @@
 # 陌生人與小號：新的朋友
 
-> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**第 1 批做完**，第 2～4 批待做。
+> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**第 1、2 批做完**，第 3、4 批待做。
 > 上層：[`persona-line-batch7.md`](./persona-line-batch7.md)（角色自己開小號）、[`persona-line-batch4.md`](./persona-line-batch4.md)（加好友、先加好友才能對話）、[`persona-line-batch6.md`](./persona-line-batch6.md)（配角、AI 生成配角）。
 
 ## 0. 為什麼要做
@@ -30,6 +30,7 @@
 
 ## 2. 資料
 
+- `CharacterProfile.altThought?: AltThought`（第 2 批）：本人最近一次在每日總結之後想過的結果，只留一筆。
 - `UserProfile.strangerAddsEnabled?: boolean`：「陌生人與小號」總開關，沒設＝開。判斷只走 `utils/newFriends.ts` 的 `strangerAddsOn`。
 - 小號的申請照舊存在小號身上 `altFriendRequest`（第 7 批 7c）。
 - 第 3 批：不是小號的角色來加你，存在那個角色身上 `incomingFriendRequests?: Record<personaKey, IncomingFriendRequest>`（一個角色可以分別加你好幾張卡；形狀跟 `AltFriendRequest` 同一套：招呼、到的時間、狀態、拒絕次數、上次的招呼，多一格上帝視角的 `reason` 和 `source`：`seen`（世界裡的人）／`new`（新生的路人））。通過＝那張卡加進它認識的卡（沒有主線就當主線），招呼落在那條線。
@@ -45,6 +46,15 @@
   - 從總覽點小號＝開它的角色頁（`characterLaunch` 的 `backToCaller`），按返回由 `appReturn` 回原本的 App、`newFriendsLaunch` 字條讓那一頁重新打開。
   - 你自己在表單寫了招呼：總開關關著也照排，先擱著、打開才出現（AI 寫的 ALT_ADD 關著時不生效）。
   - 埋點：`改陌生人与小号开关`（开关）、`打开新的朋友页`（来源）、`帮角色开小号` 多一個 `来源`。
-- **第 2 批：角色自己開小號的時機**（每日總結之後判斷一次、被拒的要不要再來、角色私聊也教）。
+- **第 2 批：角色自己開小號的時機（做完）**
+  - **跟你聊天的當下不再教開小號、不再教用小號加你**：私聊的「你的小號」那段只列小號和狀態、教 ALT_REVEAL（親口說出來本來就在跟你說話的時候）。標籤照舊認得，寫了照樣生效（舊的雲端快照、模型自己寫的）。
+  - **每日總結寫好之後想一次**（OSContext 記憶多了一筆那段）：純邏輯 `utils/altDecide.ts`，跑法 `components/chat/altDecideRun.ts`。
+    - 誰會想：不是小號、在戲裡（`isOnStage`）、關係線開著；還能自己開（`altSelfRoom` > 0），或總開關開著而且有小號可以（再）來加你（還沒加過、被拒絕過；等回覆中的、封鎖的、已經是好友的不算）。都沒有就不叫 AI。
+    - 一次補好幾天的總結只看最新那天，而且那天離今天超過 3 天就不想（補舊帳不是「今天」）。同一筆總結只想一次（`altThought.memoryId`）。
+    - 想的時候帶：角色自己的核心上下文（`buildCoreContext`，那條線的你）、那天的總結、最近的朋友圈（`getMomentsContextForChar`）、小號清單與狀態（含上次被拒時說的話）、還能開幾個、上次想的結果和隔了幾天。用角色自己的對話 API（`resolveCharacterChatApi`）。
+    - 輸出 JSON：`thought`（心裡話）、`open`（開一個：網名、簡介、理由、頭像畫什麼、招呼）、`add`（哪個小號、招呼）。照舊走 `ALT_ACTION_EVENT`（同一條路：名額、撞名、總開關、預設頭像、背景畫頭像、排申請都一樣），小號的頭像照 `appearance` 畫。
+    - 結果記在本人身上 `altThought`（只留最新一次：什麼時候、哪天的總結、開了什麼、加了誰、心裡話），新的朋友頁「角色最近想過」上帝視角看得到（7 天內的）。
+  - **角色私聊也教**：`runRealConversation` 多 `altNoteA`／`altNoteB`（`buildOwnerAltPrompt` 的 `scene: 'pair'`：列小號、教 OPEN_ALT 和 ALT_ADD、不教 ALT_REVEAL），兩邊回覆裡的小號標籤一律剝掉，有教才收進 `altA`／`altB`；角色私聊頁和查手機「讓他們聊一輪」送出去（`personaKey` 是那位認識的你那張卡）。被私訊後回的那句不教。
+  - 埋點：`角色想过开小号`（结果：开了／加了／都没有），`角色自己开小号` 多一個 `时机`（每日总结／角色私聊／聊天）。
 - **第 3 批：陌生人與配角來加你**（世界裡不認識你的人＋新生的路人、`incomingFriendRequests`、頁面的「叫一個陌生人來加你」、頻率設定）。
 - **第 4 批：雲端**（第 2、3 批的判斷變成主動消息 2.0 的後台任務，頁面關著也會來）。

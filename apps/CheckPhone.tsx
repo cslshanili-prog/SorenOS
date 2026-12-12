@@ -1,4 +1,5 @@
 import { charAliases, charNameLine, charOneLiner } from '../utils/charIdentity';
+import { dispatchPairAltTags, pairAltNote } from '../components/chat/altDecideRun';
 import { loadCharacterContextMessages } from '../utils/chatContextRange';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
@@ -1947,10 +1948,17 @@ ${olderText}
                 userB: resolveUserProfileForChar(userProfileBase, bView),
                 samePersona: personaKeyForChar(userProfileBase, targetChar) === personaKeyForChar(userProfileBase, bView),
                 asB: replyAsContact,
+                // 你的小號（plans/new-friends.md 第 2 批）：聊一輪時教，你冒充 B 讓 A 回的那句不教
+                ...(replyAsContact ? {} : {
+                    altNoteA: pairAltNote(targetChar, bView, characters, userProfileBase),
+                    altNoteB: pairAltNote(bView, targetChar, characters, userProfileBase),
+                }),
             });
             const result = round.result;
             if (!round.added) { addToast('對方沒有回應…', 'error'); return; }
             const aReplied = round.aReplied;
+            dispatchPairAltTags(targetChar, result.altA, userProfileBase);
+            dispatchPairAltTags(bView, result.altB, userProfileBase);
             const aFull = round.aFull;
             const bFull = round.bFull;
             // A 學到的寫進 A 對 B 的瞭解；B 學到的寫進 B 對 A 的瞭解。

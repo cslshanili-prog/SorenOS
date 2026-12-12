@@ -167,7 +167,8 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { formatBytes } from '../utils/format';
 import { isEmotionEvalSkipped, isPersonaLinesEnabled, subscribeDevDebugAvailability, subscribeDevDebugFlags } from '../utils/devDebug';
-import { ALT_ACTION_EVENT, canOpenAlt, planAltRequest, resolveAltAdd, type AltActionDetail } from '../utils/altFriend';
+import { ALT_ACTION_EVENT, altViaLabel, canOpenAlt, planAltRequest, resolveAltAdd, type AltActionDetail } from '../utils/altFriend';
+import { decideAltsAfterSummary } from '../components/chat/altDecideRun';
 import { strangerAddsOn, visibleFriendRequests } from '../utils/newFriends';
 import { altDefaultAvatar, buildAltCharacter } from '../utils/charAltGenerate';
 import { newSideBudget, SIDE_ACTION_EVENT, SIDE_MESSAGE_EVENT, type SideActionDetail, type SideMessageDetail } from '../utils/sideMessage';
@@ -2854,6 +2855,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         // 拾光片段：那天的對話寫成時間線上的幾個時刻（plans/bond-moments-v2.md）
         void autoFragmentsAfterSummary({ char: c, memory: m, characters, profileBase: userProfileBase, apiConfig: apiConfigRef.current }).catch(e => console.warn('🕰 [BondFragment] 每日自動寫失敗', e));
       }
+      // 新的朋友第 2 批：一天結束，本人想一次要不要開小號、要不要用小號（再）來加你（只看最新那天）
+      if (added.length) {
+        void decideAltsAfterSummary({ char: c, added, characters, profileBase: userProfileBase, apiConfig: apiConfigRef.current, updateCharacter: (id, patch) => updateCharacterRef.current(id, patch) })
+          .catch(e => console.warn('🎭 [AltDecide] 每日想一次失敗', e));
+      }
     }
   }, [characters]);
   // 關係線的雲端 id 名冊：上傳 tool_config 時把 MCP「只給哪些角色」展開到每條線（utils/amsgCloudLine.ts）
@@ -4512,7 +4518,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   ...(req ? { altFriendRequest: req } : {}),
               };
               void DB.saveCharacter(alt).then(() => setCharacters(prev => (prev.some(p => p.id === alt.id) ? prev : [...prev, alt])));
-              trackEvent('角色自己开小号', { 招呼: req ? '有' : '无' });
+              trackEvent('角色自己开小号', { 招呼: req ? '有' : '无', 时机: altViaLabel(detail.via) });
               // 生圖配好了就在背景畫頭像，沒畫成就留預設的
               const imageConfig = apiConfigRef.current.imageGenConfig;
               void (async () => {
@@ -4521,7 +4527,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           import('../utils/imageStyle'), import('../utils/imageGeneration'), import('../utils/castGenerate'),
                       ]);
                       if (!imageConfig || !canGenerateFor(imageConfig, 'avatar')) return;
-                      const { dataUrl } = await generateImage(imageConfig, castAvatarPrompt({ name: openAlt.name, appearance: '', brief: openAlt.brief }), undefined, { feature: 'avatar', char: owner, hasPerson: true });
+                      const { dataUrl } = await generateImage(imageConfig, castAvatarPrompt({ name: openAlt.name, appearance: openAlt.appearance || '', brief: openAlt.brief }), undefined, { feature: 'avatar', char: owner, hasPerson: true });
                       const avatar = await migrateDataUrlToRef(dataUrl);
                       updateCharacterRef.current(alt.id, { avatar });
                   } catch (e) { console.warn('[小號] 頭像沒畫成，留預設的', e); }
@@ -4532,7 +4538,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const req = alt ? planAltRequest(alt.altFriendRequest, { personaKey: detail.personaKey, greeting: altAdd.greeting, now }) : null;
               if (alt && req) {
                   updateCharacterRef.current(alt.id, { altFriendRequest: req });
-                  trackEvent('小号来加你好友', { 第几次: req.rejectCount ? '再来' : '第一次' });
+                  trackEvent('小号来加你好友', { 第几次: req.rejectCount ? '再来' : '第一次', 时机: altViaLabel(detail.via) });
               }
           }
       };

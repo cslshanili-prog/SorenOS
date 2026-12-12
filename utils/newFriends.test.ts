@@ -44,19 +44,21 @@ describe('小號總覽', () => {
     });
 });
 
-describe('本人私聊的「你的小號」跟著總開關', () => {
+describe('角色私聊的「你的小號」跟著總開關', () => {
     const owner = { id: 'o', name: '阿澈', altSelfLimit: 3 };
     const alt = ch({ id: 'a1', altOf: 'o', altCreatedBy: 'char', name: '夜航' });
+    const pair = { scene: 'pair' as const, partnerName: '小林' };
 
-    it('沒給＝開：照舊教 ALT_ADD 與帶招呼的 OPEN_ALT', () => {
-        const p = buildOwnerAltPrompt(owner, [ch(owner), alt], '小星');
+    it('沒給＝開：教 ALT_ADD 與帶招呼的 OPEN_ALT', () => {
+        const p = buildOwnerAltPrompt(owner, [ch(owner), alt], '小星', pair);
         expect(p).toContain('ALT_ADD');
         expect(p).toContain('加小星好友的招呼]]');
-        expect(buildOwnerAltPrompt(owner, [ch(owner), alt], '小星', { addsOn: true })).toBe(p);
+        expect(p).toContain('「小林」也不知道');
+        expect(buildOwnerAltPrompt(owner, [ch(owner), alt], '小星', { ...pair, addsOn: true })).toBe(p);
     });
 
     it('關著：不教 ALT_ADD，OPEN_ALT 不帶招呼', () => {
-        const p = buildOwnerAltPrompt(owner, [ch(owner), alt], '小星', { addsOn: false });
+        const p = buildOwnerAltPrompt(owner, [ch(owner), alt], '小星', { ...pair, addsOn: false });
         expect(p).not.toContain('ALT_ADD');
         expect(p).toContain('[[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開]]');
         expect(p).toContain('不收陌生人的好友申請');

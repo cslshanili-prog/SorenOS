@@ -162,3 +162,15 @@ describe('runRealConversation · 這一對的時間（角色私聊設定）', ()
         }
     });
 });
+
+describe('runRealConversation · 小號標籤（plans/new-friends.md 第 2 批）', () => {
+    it('教了才收、一律剝掉；沒教的那位寫了也不出現在對話裡', async () => {
+        replyWith(['你聽說小星最近的事了嗎\n[[ACTION:OPEN_ALT|晚風|只發夜景|想換個身份看看她|你好呀]]\n[[Δ:0]]', '沒有欸\n[[ACTION:ALT_ADD|夜航|嗨]]\n[[Δ:0]]']);
+        const r = await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, altNoteA: '\n### 你的小號（只有你自己知道）\n…' });
+        expect(prompts[0]).toContain('### 你的小號（只有你自己知道）');
+        expect(prompts[1]).not.toContain('### 你的小號');
+        expect(r.aDetail).toBe('我: 你聽說小星最近的事了嗎\n對方: 沒有欸');
+        expect(r.altA).toEqual({ openAlt: { name: '晚風', brief: '只發夜景', purpose: '想換個身份看看她', greeting: '你好呀' }, altAdd: null });
+        expect(r.altB).toBeUndefined();
+    });
+});

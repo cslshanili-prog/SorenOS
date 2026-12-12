@@ -45,13 +45,26 @@ describe('標籤', () => {
 });
 
 describe('本人私聊「你的小號」', () => {
-    it('列狀態、教 ALT_ADD；有名額才教 OPEN_ALT', () => {
+    it('跟你聊天：列狀態、教 ALT_REVEAL，不教開小號和加你（第 2 批）', () => {
         const p = buildOwnerAltPrompt(owner, [owner, alt({ altPurpose: '接近她', altFriendRequest: { personaKey: 'p', greeting: '嗨', at: 0, status: 'rejected', rejectCount: 2, lastRejectedGreeting: '嗨' } })], '小星');
         expect(p).toContain('「夜航」；你開它是因為：接近她；加小星好友被拒絕了，小星拒絕過 2 次（上次你說「嗨」）');
+        expect(p).toContain('ALT_REVEAL');
+        expect(p).not.toContain('ALT_ADD');
+        expect(p).not.toContain('OPEN_ALT');
+        // 沒有小號：跟你聊天什麼都不說
+        expect(buildOwnerAltPrompt(owner, [owner], '小星')).toBe('');
+    });
+    it('角色私聊：有名額才教 OPEN_ALT、可以加的才教 ALT_ADD、不教 ALT_REVEAL', () => {
+        const rejected = alt({ altFriendRequest: { personaKey: 'p', greeting: '嗨', at: 0, status: 'rejected', rejectCount: 1 } });
+        const p = buildOwnerAltPrompt(owner, [owner, rejected], '小星', { scene: 'pair', partnerName: '小林' });
         expect(p).toContain('ALT_ADD');
         expect(p).toContain('還能開 2 個');
-        expect(buildOwnerAltPrompt({ ...owner, altSelfLimit: 0 }, [owner], '小星')).toBe('');
-        expect(buildOwnerAltPrompt({ ...owner, altSelfLimit: 0 }, [owner, alt()], '小星')).not.toContain('OPEN_ALT');
+        expect(p).not.toContain('ALT_REVEAL');
+        expect(buildOwnerAltPrompt({ ...owner, altSelfLimit: 0 }, [owner], '小星', { scene: 'pair' })).toBe('');
+        expect(buildOwnerAltPrompt({ ...owner, altSelfLimit: 0 }, [owner, alt()], '小星', { scene: 'pair' })).not.toContain('OPEN_ALT');
+        // 等回覆中的、封鎖的不教再加
+        const pending = alt({ altFriendRequest: { personaKey: 'p', greeting: '嗨', at: 0, status: 'pending' } });
+        expect(buildOwnerAltPrompt({ ...owner, altSelfLimit: 0 }, [owner, pending], '小星', { scene: 'pair' })).not.toContain('ALT_ADD');
     });
 });
 

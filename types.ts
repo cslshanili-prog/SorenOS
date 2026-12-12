@@ -3315,6 +3315,8 @@ export interface CharacterProfile {
   altCreatedBy?: 'user' | 'char';
   /** 本人身上：它自己最多開幾個小號（0＝不讓它自己開）；沒有就是 3 */
   altSelfLimit?: number;
+  /** 本人身上：最近一次在每日總結之後想過要不要開小號、要不要用小號（再）加你（plans/new-friends.md 第 2 批，utils/altDecide.ts）；只留最新一筆 */
+  altThought?: AltThought;
   /** 小號：你通過了它的好友申請（朋友圈才算朋友、私聊才出現；第 7 批 7c）。本人不用這個，預設就是朋友 */
   altUserFriend?: boolean;
   /** 小號：加你好友的申請（第 7 批 7c，utils/altFriend.ts）。到了 at 才出現在訊息列表「新的朋友」 */
@@ -4730,6 +4732,23 @@ export interface AltFriendRequest {
     /** 上一次被拒時的招呼 */
     lastRejectedGreeting?: string;
     decidedAt?: number;
+}
+
+/** 本人在每日總結之後想過的結果（新的朋友第 2 批） */
+export interface AltThought {
+    at: number;
+    /** 照哪一筆每日總結想的（同一筆只想一次） */
+    memoryId: string;
+    /** 那筆總結的日期 */
+    date: string;
+    /** 那條線的你 */
+    personaKey?: string;
+    /** 心裡話（上帝視角看得到） */
+    thought: string;
+    /** 開了哪個小號（名字） */
+    opened?: string;
+    /** 用哪幾個小號（再）加你 */
+    added?: string[];
 }
 
 /** 角色對一條小號連結的認知。沒有這筆＝不知道。 */
