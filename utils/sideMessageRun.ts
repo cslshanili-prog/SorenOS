@@ -5,11 +5,14 @@
 import type { APIConfig, CharacterProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { trackEvent } from './analytics';
-import { noteSideSent } from './sideThink';
+import { chainCanContinue, chainOfMeta, nextChain, noteSideSent, noteSideThinkScene } from './sideThink';
 
 /** 埋點的「场合」：從 from 看是群聊、角色私聊還是你的私聊 */
-const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色私聊' | '私聊' =>
-    from?.groupId || from?.fromGroupId ? '群聊' : from?.pairId || (from?.sideFrom as any)?.pairId ? '角色私聊' : '私聊';
+const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色私聊' | '私聊' => {
+    const inner = (from?.sideFrom as Record<string, unknown> | undefined) || {};
+    if (from?.groupId || from?.fromGroupId || inner.groupId || inner.fromGroupId) return '群聊';
+    return from?.pairId || inner.pairId ? '角色私聊' : '私聊';
+};
 /** 回覆的當下順手找的，還是聊完想一想才找的（from.think，plans/side-messages-lively.md 2.3） */
 const isAfterThink = (from: Record<string, unknown> | undefined): boolean => !!(from?.think || (from?.sideFrom as any)?.think);
 import { lineFor } from './chatLine';
@@ -76,7 +79,8 @@ const markDm = (pairId: string, at: number): void => {
 
 /**
  * 私訊別的角色：那句記成它真的說的（不是你冒充的），對方用自己的檔案回；兩邊可以來回幾回合，
- * 誰說完了（[[完]]）或不回了就停（2.0：被找的人真的回）。回完不教私下找人＝不連鎖。
+ * 誰說完了（[[完]]）或不回了就停（2.0：被找的人真的回）。來回當中不教私下找人；回完之後被找的人另外想一次
+ * （第 2 批，聊完想一想的 dm 場合），meta 帶的 chain（或新開一串）決定還能不能傳下一手。
  * 同一對 10 分鐘內私訊過就不送（回 false）。回傳對方有沒有回。
  */
 export async function deliverSideDm(args: {
@@ -130,6 +134,9 @@ export async function deliverSideDm(args: {
     if (added && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<PairUnreadDetail>(PAIR_UNREAD_EVENT, { detail: { pairId, count: added } }));
     }
+    // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手
+    const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
+    if (replied && chainCanContinue(chain)) noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
     trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下' });
     return replied;
 }

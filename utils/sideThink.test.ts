@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { CharacterProfile, UserProfile } from '../types';
 import { sideTargets } from './sideMessage';
 import {
+    chainCanContinue, chainOfMeta, nextChain, noteSideThinkScene, sideMotiveOf, sideThinkKey, SIDE_CHAIN_MAX_HOPS,
     buildSideThinkPrompt, markSideThought, noteSideSent, noteSideThinkReply, parseSideThink, readSideThinkLines, sideLogFor,
     sideThinkCandidates, sideThinkDue, sideThinkLineKey, SIDE_THINK_IDLE_MS, SIDE_THINK_LEAVE_IDLE_MS,
 } from './sideThink';
@@ -46,7 +47,7 @@ describe('登記表', () => {
         const key = sideThinkLineKey('Camille', '__real__');
         expect(readSideThinkLines()[key]).toMatchObject({ replyAt: 2000, sent: ['Julian'] });
         expect(sideThinkCandidates(readSideThinkLines(), 2000 + SIDE_THINK_LEAVE_IDLE_MS).map(l => l.charId)).toEqual(['Camille']);
-        markSideThought('Camille', '__real__', 50_000, '他一定會氣炸');
+        markSideThought(key, 50_000, '他一定會氣炸');
         expect(sideThinkCandidates(readSideThinkLines(), 60_000)).toEqual([]);
         expect(readSideThinkLines()[key].thought).toBe('他一定會氣炸');
         noteSideThinkReply('Camille', '__real__', 70_000);
@@ -142,5 +143,70 @@ describe('記得自己為什麼來（2.5）', () => {
         expect(altMotiveNote({ name: '別的', altOf: 'A' }, owner, DAY)).toBe('');
         expect(altMotiveNote({ name: '夜航', altOf: 'A' }, owner, 15 * DAY)).toBe('');
         expect(altMotiveNote({ name: '夜航' }, owner, DAY)).toBe('');
+    });
+});
+
+describe('第 2 批：別的場合、一串傳幾手', () => {
+    const T = 1_000_000_000;
+    it('鍵：跟你私聊照舊，別的場合帶前綴', () => {
+        expect(sideThinkKey('A', undefined, 'pB')).toBe('A::pB');
+        expect(sideThinkKey('A', { kind: 'pair', pairId: 'pair~A~B', otherId: 'B' })).toBe('pair:pair~A~B:A');
+        expect(sideThinkKey('A', { kind: 'group', groupId: 'g1' })).toBe('group:g1:A');
+    });
+    it('被私訊的人聊完馬上想（不等停下來），排在最前面', () => {
+        const chain = { id: 'c', hop: 1, visited: ['Camille', 'Julian'] };
+        expect(sideThinkDue({ replyAt: T, scene: { kind: 'dm', pairId: 'p', otherId: 'Camille', chain } }, { now: T, lastAt: T, viewing: true })).toBe(true);
+        noteSideThinkScene('小雨', { kind: 'group', groupId: 'g1' }, T - 60_000);
+        noteSideThinkScene('Julian', { kind: 'dm', pairId: 'pair~Camille~Julian', otherId: 'Camille', chain }, T);
+        expect(sideThinkCandidates(readSideThinkLines(), T).map(l => l.charId)).toEqual(['Julian', '小雨']);
+    });
+    it('群聊、角色私聊照停多久（你開著那頁 3 分鐘、離開 30 秒）', () => {
+        const line = { replyAt: T, scene: { kind: 'group' as const, groupId: 'g1' } };
+        expect(sideThinkDue(line, { now: T + SIDE_THINK_LEAVE_IDLE_MS, lastAt: T, viewing: true })).toBe(false);
+        expect(sideThinkDue(line, { now: T + SIDE_THINK_LEAVE_IDLE_MS, lastAt: T, viewing: false })).toBe(true);
+    });
+    it('一串：新開是第 1 手；接著傳 hop+1、碰過的人記著；傳到第 3 手就停', () => {
+        const first = nextChain(null, 'Camille', 'Julian', () => 'c1');
+        expect(first).toEqual({ id: 'c1', hop: 1, visited: ['Camille', 'Julian'] });
+        expect(chainCanContinue(first)).toBe(true);
+        const second = nextChain(first, 'Julian', '阿澈', () => 'x');
+        expect(second).toEqual({ id: 'c1', hop: 2, visited: ['Camille', 'Julian', '阿澈'] });
+        const third = nextChain(second, '阿澈', '老周', () => 'x');
+        expect(third.hop).toBe(SIDE_CHAIN_MAX_HOPS);
+        expect(chainCanContinue(third)).toBe(false);
+    });
+    it('從私訊的 metadata 讀回那一串；格式不對就當沒有', () => {
+        const chain = { id: 'c', hop: 2, visited: ['A', 'B', 'C'] };
+        expect(chainOfMeta({ sideFrom: { think: true, chain } })).toEqual(chain);
+        expect(chainOfMeta({ chain })).toEqual(chain);
+        expect(chainOfMeta({ sideFrom: { chain: { id: 'c' } } })).toBeNull();
+        expect(chainOfMeta(undefined)).toBeNull();
+    });
+    it('提示詞開頭跟著場合換；被私訊時寫出一路傳過來的', () => {
+        const base = { speakerName: 'Julian', userName: '', history: ['Camille：你的小秘密終於接電話了'], targets: minusMe, allowPrivate: true, allowDm: true };
+        const dm = buildSideThinkPrompt({ ...base, where: { kind: 'dm', otherName: 'Camille', path: ['小星', 'Camille'] } });
+        expect(dm).toContain('你（Julian）剛被「Camille」私訊');
+        expect(dm).toContain('「小星」 → 「Camille」 → 你');
+        expect(dm).toContain('私下找你認識的這幾個人');
+        expect(dm).not.toContain('以外、你認識的');
+        expect(buildSideThinkPrompt({ ...base, where: { kind: 'pair', otherName: 'Camille' } })).toContain('剛跟「Camille」私下聊完一段');
+        expect(buildSideThinkPrompt({ ...base, where: { kind: 'group', groupName: '週末群' }, sent: ['小雨'] })).toContain('剛在群「週末群」裡聊完一輪');
+        expect(buildSideThinkPrompt({ ...base, where: { kind: 'group', groupName: '週末群' }, sent: ['小雨'] })).toContain('剛才說話的時候，你已經私下找過：「小雨」');
+    });
+});
+
+
+describe('上帝視角：私訊的那一則', () => {
+    it('聊完想一想找的：帶為什麼、心裡話、第幾手', () => {
+        expect(sideMotiveOf({ sideFrom: { chatOf: 'A', think: true, why: '衝突', thought: '讓他知道', chain: { id: 'c', hop: 2, visited: ['A', 'B', 'C'] } } }))
+            .toEqual({ after: true, why: '衝突', thought: '讓他知道', hop: 2 });
+    });
+    it('說話當下順手找的、群裡私訊的：只標私下找來的', () => {
+        expect(sideMotiveOf({ sideFrom: { pairId: 'p' } })).toEqual({ after: false });
+        expect(sideMotiveOf({ fromGroupId: 'g1' })).toEqual({ after: false });
+    });
+    it('一般訊息：null', () => {
+        expect(sideMotiveOf({ pairSpeakerId: 'A' })).toBeNull();
+        expect(sideMotiveOf(undefined)).toBeNull();
     });
 });

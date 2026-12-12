@@ -12,6 +12,7 @@ import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPe
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDetail } from '../../utils/sideMessageRun';
+import { noteSideThinkScene, sideMotiveOf } from '../../utils/sideThink';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -55,6 +56,8 @@ const PairChatPage: React.FC<{
     const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
     const [selecting, setSelecting] = useState(false);
     const [picks, setPicks] = useState<Set<number>>(new Set());
+    /** 上帝視角：點開看那則私訊為什麼找（plans/side-messages-lively.md 第 2 批） */
+    const [openMotive, setOpenMotive] = useState<Set<number>>(new Set());
     const [headerMenu, setHeaderMenu] = useState(false);
     const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => Promise<void> } | null>(null);
     const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
@@ -137,6 +140,13 @@ const PairChatPage: React.FC<{
             };
             await deliverSideBatch({ ...common, speaker: a, side: allowed(round.result.sideA), excludeCharId: b.id });
             if (!replyTo) await deliverSideBatch({ ...common, speaker: b, side: allowed(round.result.sideB), excludeCharId: a.id });
+            // 聊完一輪也想一想（plans/side-messages-lively.md 第 2 批）：停下來之後各自想要不要再去找誰
+            if (allowPrivate || allowDm) {
+                const pid = pairLineId(a.id, b.id);
+                const sentOf = (side: typeof round.result.sideA) => [...(side?.privates || []).map(x => x.name || ''), ...(side?.dms || []).map(x => x.to)];
+                noteSideThinkScene(a.id, { kind: 'pair', pairId: pid, otherId: b.id }, Date.now(), sentOf(round.result.sideA));
+                if (!replyTo) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: a.id }, Date.now(), sentOf(round.result.sideB));
+            }
             dispatchPairAltTags(a, round.result.altA, userProfileBase);
             if (!replyTo) dispatchPairAltTags(b, round.result.altB, userProfileBase);
             void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, updateCharacter })
@@ -295,6 +305,9 @@ const PairChatPage: React.FC<{
                     const speaker = pairSpeakerOf(m);
                     const isLeft = speaker !== right.id;
                     const who = charOf(speaker || '') || (isLeft ? left : right);
+                    const motive = sideMotiveOf(m.metadata);
+                    const motiveOpen = openMotive.has(m.id);
+                    const target = who.id === left.id ? right : left;
                     return (
                         <div key={m.id} id={`pair-msg-${m.id}`}
                             {...pressHandlers(m)}
@@ -305,7 +318,22 @@ const PairChatPage: React.FC<{
                             className={`flex items-end gap-2 rounded-2xl transition-colors select-none ${isLeft ? '' : 'flex-row-reverse'} ${collecting || selecting ? 'cursor-pointer' : ''} ${chosen.has(m.id) || flashId === m.id ? 'bg-[#ecdcd8]/70' : ''} ${picks.has(m.id) ? 'bg-rose-100/80' : ''}`}>
                             <TokenImg value={who.avatar} className="w-8 h-8 rounded-full object-cover bg-slate-100 shrink-0" alt={who.name} />
                             <div className={`max-w-[72%] ${isLeft ? '' : 'text-right'}`}>
-                                <div className="text-[10px] text-slate-400 mb-0.5">{who.name}{m.metadata?.impersonated ? ' · 你代說的' : ''}</div>
+                                <div className="text-[10px] text-slate-400 mb-0.5">{who.name}{m.metadata?.impersonated ? ' · 你代說的' : ''}{motive ? ` · 私下找來的${motive.hop && motive.hop > 1 ? `（第 ${motive.hop} 手）` : ''}` : ''}</div>
+                                {motive && (motive.why || motive.thought) && !collecting && !selecting && (
+                                    <div className="mb-1">
+                                        <button type="button"
+                                            onClick={e => { e.stopPropagation(); setOpenMotive(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; }); }}
+                                            className="text-[10px] font-bold text-violet-400 active:opacity-60">{motiveOpen ? '收起' : `為什麼找${target.name}`}</button>
+                                        {motiveOpen && (
+                                            <div className={`mt-1 inline-block max-w-full px-2.5 py-1.5 rounded-xl bg-violet-50 text-[11px] leading-relaxed text-slate-500 whitespace-pre-wrap text-left`}>
+                                                {motive.why && <span className="font-bold text-violet-500">{motive.why}</span>}
+                                                {motive.why && motive.thought && '　'}
+                                                {motive.thought && <span className="italic">{motive.thought}</span>}
+                                                <div className="text-[9px] text-slate-400 mt-0.5">{motive.after ? '聊完想了一下才找的' : '說話當下順手找的'}・只有你看得到</div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                                 {/* 動作描寫不畫氣泡：斜體淡色，跟說出口的話分開（utils/chatAction.ts） */}
                                 <div className={`flex flex-col gap-1 ${isLeft ? 'items-start' : 'items-end'}`}>
                                     {actionSegments(String(m.content || '')).map((seg, i) => seg.kind === 'action'

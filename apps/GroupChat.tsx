@@ -6,6 +6,7 @@ import { setDecorationHandoff } from '../utils/decorationHandoff';
 import { avatarDecorationImageStyle, isAnniversaryFrame } from '../utils/anniversaryGifts';
 import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideTargets, type SideBudget } from '../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate } from '../utils/sideMessageRun';
+import { noteSideThinkScene, setViewingGroup } from '../utils/sideThink';
 
 import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
@@ -707,6 +708,23 @@ const GroupChat: React.FC = () => {
     // Selection Mode
     const [selectionMode, setSelectionMode] = useState(false);
     const [selectedMsgIds, setSelectedMsgIds] = useState<Set<number>>(new Set());
+
+    // 私下找人 2.0 第 2 批：正開著的群（一輪結束後，你還在看就等 3 分鐘、離開了 30 秒就想）
+    useEffect(() => {
+        setViewingGroup(activeGroup?.id || null);
+        return () => setViewingGroup(null);
+    }, [activeGroup?.id]);
+    /** 一輪結束：這一輪說過話的成員各自登記，停下來之後想一次要不要私下找人 */
+    const noteGroupThink = (group: GroupProfile, since: number) => {
+        if (!personaLinesEnabled || (group.sidePrivateOff && group.sideDmOff)) return;
+        void DB.getRecentGroupMessagesWithCount(group.id, 60).then(({ messages }) => {
+            const spoke = new Set(messages
+                .filter(m => m.role === 'assistant' && (m.timestamp || 0) >= since && m.charId && group.members.includes(m.charId) && !m.metadata?.puppeted)
+                .map(m => m.charId));
+            const now = Date.now();
+            spoke.forEach(id => noteSideThinkScene(id, { kind: 'group', groupId: group.id }, now));
+        }).catch(e => console.warn('[GroupChat] 想一想沒登記上', e));
+    };
 
     // Data State
     const [emojis, setEmojis] = useState<{name: string, url: string, categoryId?: string}[]>([]);
@@ -1831,6 +1849,7 @@ const GroupChat: React.FC = () => {
             setMcpStatus('');
             abortRef.current = null;
             translateGroupRoundInBackground(activeGroup.id, roundStoredFrom);
+            noteGroupThink(activeGroup, roundStoredFrom);
             // 中途報錯 / 用戶點停也照打：已經落庫的那幾條同樣進了成員的私聊背景
             markGroupMembersDirty(activeGroup.members);
             runGroupTopicArchive();
@@ -2036,6 +2055,7 @@ const GroupChat: React.FC = () => {
             setMcpStatus('');
             abortRef.current = null;
             translateGroupRoundInBackground(activeGroup.id, roundStoredFrom);
+            noteGroupThink(activeGroup, roundStoredFrom);
             // 同導演模式：跑到一半被打斷也要打髒，已發言成員的話已經落庫了
             markGroupMembersDirty(activeGroup.members);
             runGroupTopicArchive();

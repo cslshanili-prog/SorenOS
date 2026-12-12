@@ -20,6 +20,8 @@ import {
 } from '../utils/relationshipChat';
 import { archivePairIfNeeded, loadPairMessages, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
 import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
+import { noteSideThinkScene } from '../utils/sideThink';
+import { pairLineId as pairLineIdOf } from '../utils/pairLine';
 import PersonaSim, { LifeLog, generatePersonaScript, buildPersonaScriptMessages, PERSONA_SCRIPT_TEMPERATURE, PERSONA_SCRIPT_MAX_TOKENS } from './PersonaSim';
 import { cloudGenGate, submitCloudGen } from '../utils/cloudGen/submit';
 import { dropCloudGenPending } from '../utils/cloudGen/pending';
@@ -1966,6 +1968,12 @@ ${olderText}
             await commitConversationSide(targetChar, contact.name, b.id, aFull, result.aDelta, contact.note, result.aLearnedNew, contact.identity);
             await commitConversationSide(b, targetChar.name, targetChar.id, bFull, result.bDelta, bToA?.note, result.bLearnedNew, contact.identity);
             // 聊滿 100 條 → 各自第一人稱總結歸檔進話題盒
+            // 聊完一輪也想一想（plans/side-messages-lively.md 第 2 批）：照這一對自己的私下找人設定
+            {
+                const pid = pairLineIdOf(targetChar.id, b.id);
+                if (aReplied) noteSideThinkScene(targetChar.id, { kind: 'pair', pairId: pid, otherId: b.id }, Date.now());
+                if (!replyAsContact) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: targetChar.id }, Date.now());
+            }
             const mark = await archivePairIfNeeded({ a: targetChar, b, aFull, api: effectiveApiConfig as any, updateCharacter });
             if (mark) addToast(`已把更早的 ${mark} 條聊天歸檔成話題記憶`, 'info');
             addToast(replyAsContact

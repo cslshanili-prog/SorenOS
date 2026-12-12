@@ -1,8 +1,9 @@
 /**
- * 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3）：純邏輯。
+ * 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3、2.4）：純邏輯。
  *
  * 你的私聊停下來（最後一則之後 3 分鐘沒新訊息，或你離開那個聊天頁 30 秒），而這一段裡角色回過你，
  * 就單獨花一次請求讓它想：這段聊完，要不要去找誰（私訊別的角色、私下找你別的身份）。
+ * 第 2 批：角色私聊聊完一輪、群聊一輪結束也照這樣想；被私訊的人聊完馬上想（一串最多傳 3 手）。
  * 一段只想一次。跑法在 components/chat/sideThinkRun.ts，送出去照舊走 utils/sideMessageRun.ts。
  *
  * 這裡放：時機判斷、這一段的登記（localStorage）、最近私下找過誰的紀錄、提示詞、解析。
@@ -33,36 +34,72 @@ const DAY = 24 * 3600_000;
 
 // ─── 這一段的登記 ───
 
-/** 一條私聊線的這一段 */
+/** 一串私下找人傳到第幾手（A 找 B＝1、B 再找 C＝2…），visited＝這串已經碰過的角色 id */
+export interface SideChain {
+    id: string;
+    hop: number;
+    visited: string[];
+}
+/** 一串最多傳幾手（第 2 批，plans/side-messages-lively.md 2.4） */
+export const SIDE_CHAIN_MAX_HOPS = 3;
+
+/**
+ * 在哪裡聊完的（第 2 批）：
+ * - chat：跟你私聊（舊資料沒有 scene 就是這個）
+ * - dm：剛被別的角色私訊、聊了幾句（一串裡的下一手；聊完馬上想）
+ * - pair：角色私聊聊完一輪（你按「讓他們聊一輪」、或查手機）
+ * - group：群聊一輪結束
+ */
+export type SideThinkScene =
+    | { kind: 'chat' }
+    | { kind: 'dm'; pairId: string; otherId: string; chain: SideChain }
+    | { kind: 'pair'; pairId: string; otherId: string }
+    | { kind: 'group'; groupId: string };
+
+/** 一位角色在一個場合的這一段 */
 export interface SideThinkLine {
     charId: string;
-    /** 那條線的你（主線也寫卡鍵） */
+    /** 跟你私聊的那條線的你（主線也寫卡鍵）；別的場合是空字串 */
     personaKey: string;
-    /** 角色最後一次回你 */
+    /** 沒有＝chat */
+    scene?: SideThinkScene;
+    /** 角色最後一次在這個場合說話 */
     replyAt: number;
     /** 上次想過（≥ replyAt＝這一段想過了） */
     thoughtAt?: number;
-    /** 這一段回你的當下已經私下找過的人（名字） */
+    /** 這一段說話的當下已經私下找過的人（名字） */
     sent?: string[];
-    /** 上次想的心裡話（上帝視角，第 2 批給畫面用） */
+    /** 上次想的心裡話（上帝視角） */
     thought?: string;
 }
 
 export const sideThinkLineKey = (charId: string, personaKey: string): string => `${charId}::${personaKey}`;
 
-/** 該不該想了：這一段回過你、還沒想過、停夠久了。lastAt＝這條線最後一則訊息的時間（你說的也算） */
-export function sideThinkDue(line: Pick<SideThinkLine, 'replyAt' | 'thoughtAt'>, args: { now: number; lastAt: number; viewing: boolean }): boolean {
+/** 登記表的鍵：跟你私聊照舊 `charId::卡鍵`，別的場合帶前綴 */
+export function sideThinkKey(charId: string, scene: SideThinkScene | undefined, personaKey = ''): string {
+    if (!scene || scene.kind === 'chat') return sideThinkLineKey(charId, personaKey);
+    if (scene.kind === 'group') return `group:${scene.groupId}:${charId}`;
+    return `${scene.kind}:${scene.pairId}:${charId}`;
+}
+export const sideThinkKeyOf = (l: SideThinkLine): string => sideThinkKey(l.charId, l.scene, l.personaKey);
+
+/** 被私訊的那位聊完馬上想（不等停下來）；其他照停多久 */
+const immediate = (l: Pick<SideThinkLine, 'scene'>) => l.scene?.kind === 'dm';
+
+/** 該不該想了：這一段說過話、還沒想過、停夠久了。lastAt＝那裡最後一則訊息的時間（你說的也算） */
+export function sideThinkDue(line: Pick<SideThinkLine, 'replyAt' | 'thoughtAt' | 'scene'>, args: { now: number; lastAt: number; viewing: boolean }): boolean {
     if (!line.replyAt) return false;
     if (line.thoughtAt && line.thoughtAt >= line.replyAt) return false;
+    if (immediate(line)) return true;
     const idle = args.now - Math.max(args.lastAt, line.replyAt);
     return idle >= (args.viewing ? SIDE_THINK_IDLE_MS : SIDE_THINK_LEAVE_IDLE_MS);
 }
 
-/** 登記表裡粗篩：還沒想、至少停了 30 秒的（細的判斷要等讀到最後一則訊息再用 sideThinkDue） */
+/** 登記表裡粗篩：還沒想、至少停了 30 秒的（被私訊的不用等；細的判斷要等讀到最後一則訊息再用 sideThinkDue）。被私訊的排前面 */
 export function sideThinkCandidates(all: Record<string, SideThinkLine>, now: number): SideThinkLine[] {
     return Object.values(all)
-        .filter(l => l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt) && now - l.replyAt >= SIDE_THINK_LEAVE_IDLE_MS)
-        .sort((a, b) => a.replyAt - b.replyAt);
+        .filter(l => l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt) && (immediate(l) || now - l.replyAt >= SIDE_THINK_LEAVE_IDLE_MS))
+        .sort((a, b) => (immediate(b) ? 1 : 0) - (immediate(a) ? 1 : 0) || a.replyAt - b.replyAt);
 }
 
 const THINK_KEY = 'soren_side_think_v1';
@@ -82,39 +119,95 @@ function writeJson(key: string, value: unknown): void {
 export const readSideThinkLines = (): Record<string, SideThinkLine> => readJson(THINK_KEY, {} as Record<string, SideThinkLine>);
 
 function writeLines(all: Record<string, SideThinkLine>, now: number): void {
-    // 三天沒動的線不留
+    // 三天沒動的不留
     const kept = Object.entries(all).filter(([, l]) => now - Math.max(l.replyAt || 0, l.thoughtAt || 0) < 3 * DAY);
     writeJson(THINK_KEY, Object.fromEntries(kept));
 }
 
 /**
- * 角色回了你一則（後處理呼叫）。上一段已經想過了，這一則就是新的一段：sent 清掉重記。
- * sent：這一則裡私下找了誰。
+ * 角色在某個場合說了話：登記這一段。上一段已經想過了，這次就是新的一段：sent 清掉重記。
+ * sent：這次說話的當下私下找了誰。
  */
-export function noteSideThinkReply(charId: string, personaKey: string, now: number, sent: string[] = []): void {
+export function noteSideThinkScene(charId: string, scene: SideThinkScene, now: number, sent: string[] = [], personaKey = ''): void {
     const all = readSideThinkLines();
-    const key = sideThinkLineKey(charId, personaKey);
+    const key = sideThinkKey(charId, scene, personaKey);
     const prev = all[key];
     const freshSegment = !prev || (prev.thoughtAt != null && prev.thoughtAt >= prev.replyAt);
     const prevSent = freshSegment ? [] : prev?.sent || [];
     const merged = [...prevSent, ...sent].filter((x, i, arr) => x && arr.indexOf(x) === i).slice(-8);
-    all[key] = {
+    const next: SideThinkLine = {
         ...(prev || {}), charId, personaKey, replyAt: now,
-        ...(merged.length ? { sent: merged } : { sent: undefined }),
+        ...(scene.kind === 'chat' ? {} : { scene }),
+        ...(merged.length ? { sent: merged } : {}),
     };
-    if (!merged.length) delete all[key].sent;
+    if (!merged.length) delete next.sent;
+    if (scene.kind === 'chat') delete next.scene;
+    all[key] = next;
     writeLines(all, now);
 }
 
-/** 想過了（不管找沒找人都記，一段只想一次） */
-export function markSideThought(charId: string, personaKey: string, now: number, thought?: string): void {
+/** 角色回了你一則（後處理呼叫） */
+export function noteSideThinkReply(charId: string, personaKey: string, now: number, sent: string[] = []): void {
+    noteSideThinkScene(charId, { kind: 'chat' }, now, sent, personaKey);
+}
+
+/** 想過了（不管找沒找人都記，一段只想一次）。key 用 sideThinkKeyOf */
+export function markSideThought(key: string, now: number, thought?: string): void {
     const all = readSideThinkLines();
-    const key = sideThinkLineKey(charId, personaKey);
     const prev = all[key];
     if (!prev) return;
     all[key] = { ...prev, thoughtAt: now, ...(thought ? { thought } : {}) };
     writeLines(all, now);
 }
+
+// ─── 一串私下找人 ───
+
+/** 這一則私訊帶的那一串（meta.sideFrom.chain 或 meta.chain） */
+export function chainOfMeta(meta: Record<string, unknown> | undefined): SideChain | null {
+    const raw = (meta?.chain || (meta?.sideFrom as Record<string, unknown> | undefined)?.chain) as SideChain | undefined;
+    if (!raw || typeof raw.id !== 'string' || typeof raw.hop !== 'number' || !Array.isArray(raw.visited)) return null;
+    return { id: raw.id, hop: raw.hop, visited: raw.visited.filter(v => typeof v === 'string') };
+}
+
+/** from 私訊 to 這一手：接著 from 所在的那串（沒有就開新的一串，這是第 1 手） */
+export function nextChain(prev: SideChain | null, fromId: string, toId: string, newId: () => string): SideChain {
+    if (!prev) return { id: newId(), hop: 1, visited: [fromId, toId] };
+    const visited = [...prev.visited];
+    for (const id of [fromId, toId]) if (!visited.includes(id)) visited.push(id);
+    return { id: prev.id, hop: prev.hop + 1, visited };
+}
+
+/** 這一手私訊完，被找的人還能不能接著想（再傳下一手） */
+export const chainCanContinue = (chain: SideChain): boolean => chain.hop < SIDE_CHAIN_MAX_HOPS;
+
+// ─── 上帝視角：私訊的那一則為什麼來 ───
+
+export interface SideMotive {
+    /** 聊完想一想才找的（不是說話當下順手） */
+    after: boolean;
+    why?: string;
+    thought?: string;
+    /** 這一串的第幾手 */
+    hop?: number;
+}
+
+/** 角色私聊裡一則訊息是不是私下找來的（DM 落下的第一則），帶著為什麼和心裡話。不是就回 null */
+export function sideMotiveOf(meta: Record<string, unknown> | undefined): SideMotive | null {
+    if (!meta) return null;
+    const inner = meta.sideFrom as Record<string, unknown> | undefined;
+    if (!inner && !meta.fromGroupId) return null;
+    const src = inner || {};
+    const why = typeof src.why === 'string' && src.why ? src.why : undefined;
+    const thought = typeof src.thought === 'string' && src.thought.trim() ? src.thought.trim() : undefined;
+    const chain = chainOfMeta(meta);
+    return { after: !!src.think, ...(why ? { why } : {}), ...(thought ? { thought } : {}), ...(chain ? { hop: chain.hop } : {}) };
+}
+
+// ─── 正開著的群（群聊頁掛上時設） ───
+
+let viewingGroup: string | null = null;
+export function setViewingGroup(groupId: string | null): void { viewingGroup = groupId; }
+export const isViewingGroup = (groupId: string): boolean => viewingGroup === groupId;
 
 // ─── 最近私下找過誰 ───
 
@@ -151,9 +244,19 @@ export function sideLogFor(charId: string, now: number, limit = 8): SideLogEntry
 const personaLine = (p: SideTargets['personas'][number]) => `  · ${nameTag(p)}`;
 const charLine = (c: SideTargets['chars'][number]) => `  · ${charTag(c)}`;
 
+/** 想一想時在哪個場合（提示詞開頭那句跟著換） */
+export type SideThinkWhere =
+    | { kind: 'chat' }
+    | { kind: 'dm'; otherName: string; /** 這一串從誰傳過來（名字，最早的在前，不含自己） */ path?: string[] }
+    | { kind: 'pair'; otherName: string }
+    | { kind: 'group'; groupName: string };
+
 export function buildSideThinkPrompt(args: {
     speakerName: string;
+    /** chat：跟你聊的那張卡的名字；別的場合可以空 */
     userName: string;
+    /** 沒給＝chat */
+    where?: SideThinkWhere;
     /** 這一段最後幾則，已經寫成「名字：內容」 */
     history: string[];
     targets: SideTargets;
@@ -168,9 +271,18 @@ export function buildSideThinkPrompt(args: {
     nowText?: string;
 }): string {
     const { speakerName: me, userName } = args;
+    const where: SideThinkWhere = args.where || { kind: 'chat' };
+    const isChat = where.kind === 'chat';
     const lines: string[] = [];
+    const nowText = args.nowText ? `現在是 ${args.nowText}。` : '';
     lines.push(`## 聊完了，想一想`);
-    lines.push(`你（${me}）剛跟「${userName}」聊完一段，對話停下來了。${args.nowText ? `現在是 ${args.nowText}。` : ''}`);
+    if (where.kind === 'chat') lines.push(`你（${me}）剛跟「${userName}」聊完一段，對話停下來了。${nowText}`);
+    else if (where.kind === 'pair') lines.push(`你（${me}）剛跟「${where.otherName}」私下聊完一段。${nowText}`);
+    else if (where.kind === 'group') lines.push(`你（${me}）剛在群「${where.groupName}」裡聊完一輪。${nowText}`);
+    else {
+        lines.push(`你（${me}）剛被「${where.otherName}」私訊，你們私下聊了幾句。${nowText}`);
+        if (where.path && where.path.length > 1) lines.push(`這件事是一路傳過來的：${where.path.map(n => `「${n}」`).join(' → ')} → 你。`);
+    }
     lines.push(`你是活生生的人：聊完之後，心裡還掛著剛才的事，可能會去找誰——`);
     lines.push(`有衝突就去對質、宣示、挑撥、警告；有戲就去爆料、轉述、說溜嘴；聽到好玩的想分享；搞不懂的想問清楚；擔心想確認；八卦；告狀；炫耀；討救兵；或任何你會去找人的理由。`);
     lines.push(`會惹出麻煩也沒關係，那就是你會做的事。照你的個性、你跟那個人的關係、剛才聊的內容決定；真的沒有想找的就不找。`);
@@ -188,12 +300,14 @@ export function buildSideThinkPrompt(args: {
         args.targets.chars.forEach(c => lines.push(charLine(c)));
     }
     if (args.allowPrivate && args.targets.personas.length) {
-        lines.push(`私下找「${userName}」以外、你認識的這幾個人（type: "private"，落在你跟 TA 的私聊裡；他們彼此是完全不同的人，別把剛才的事當成 TA 也知道）：`);
+        lines.push(isChat
+            ? `私下找「${userName}」以外、你認識的這幾個人（type: "private"，落在你跟 TA 的私聊裡；他們彼此是完全不同的人，別把剛才的事當成 TA 也知道）：`
+            : `私下找你認識的這幾個人（type: "private"，落在你跟 TA 的私聊裡；他們彼此是完全不同的人，剛才的事 TA 不一定知道）：`);
         args.targets.personas.forEach(p => lines.push(personaLine(p)));
     }
     if (args.sent?.length) {
         lines.push('');
-        lines.push(`剛才回「${userName}」的時候，你已經私下找過：${args.sent.map(n => `「${n}」`).join('、')}。同一件事別再找同一個人說一次。`);
+        lines.push(`${isChat ? `剛才回「${userName}」的時候` : '剛才說話的時候'}，你已經私下找過：${args.sent.map(n => `「${n}」`).join('、')}。同一件事別再找同一個人說一次。`);
     }
     if (args.recent?.length) {
         lines.push('');
