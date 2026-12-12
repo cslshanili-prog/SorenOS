@@ -45,6 +45,9 @@ import PushSubscriptionPanel from './PushSubscriptionPanel';
 import AmsgCapabilityTable from './AmsgCapabilityTable';
 import AmsgMasterSwitch from './AmsgMasterSwitch';
 import AmsgCloudGenCard from './AmsgCloudGenCard';
+import AmsgNewFriendsCard from './AmsgNewFriendsCard';
+import { patchNewFriendsCloud, resolveNewFriendsCloud, type NewFriendsCloudSwitches } from '../../utils/newFriendsCloudSettings';
+import { ALT_DECIDE_KIND, STRANGER_ADDS_KIND } from '../../utils/newFriendsCloudJob';
 import { CLOUD_GEN_KIND, CLOUD_GEN_PURPOSES, CLOUD_GEN_PURPOSE_LABEL, type CloudGenPurpose } from '../../utils/amsgCloudGenJob';
 import { patchCloudGenSwitches, resolveCloudGenSwitches, type CloudGenSwitches } from '../../utils/cloudGen/settings';
 import { AMSG_GLOBAL_CONFIG_EVENT, isAmsg2GloballyEnabled } from '../../utils/amsgGlobalGate';
@@ -318,6 +321,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
   const [scheduleJobSupport, setScheduleJobSupport] = useState<AmsgJobSupport>('checking');
   const [bondJobSupport, setBondJobSupport] = useState<AmsgJobSupport>('checking');
   const [cloudGenSupport, setCloudGenSupport] = useState<AmsgJobSupport>('checking');
+  const [newFriendsSupport, setNewFriendsSupport] = useState<AmsgJobSupport>('checking');
   const cronSwitchRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // 換分頁、換步驟都從頂端看起
@@ -512,6 +516,11 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     setCloudGenSupport('checking');
     ActiveMsgClient.probeBackgroundJobKind(CLOUD_GEN_KIND)
       .then(r => { if (live) setCloudGenSupport(r); }).catch(() => { if (live) setCloudGenSupport('unknown'); });
+    // 新的朋友那兩種一起加的（第 4 批）：兩種都認得才算
+    setNewFriendsSupport('checking');
+    Promise.all([ActiveMsgClient.probeBackgroundJobKind(ALT_DECIDE_KIND), ActiveMsgClient.probeBackgroundJobKind(STRANGER_ADDS_KIND)])
+      .then(([a, b]) => { if (live) setNewFriendsSupport(a === 'supported' && b === 'supported' ? 'supported' : a === 'unknown' || b === 'unknown' ? 'unknown' : 'unsupported'); })
+      .catch(() => { if (live) setNewFriendsSupport('unknown'); });
     return () => { live = false; };
   }, [isOpen, config?.initializedAt, config?.workerUrl]);
 
@@ -1077,6 +1086,9 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     cloudGenOn: CLOUD_GEN_PURPOSES.filter(p => resolveCloudGenSwitches(config, p).enabled).map(p => CLOUD_GEN_PURPOSE_LABEL[p]),
     cloudGenNotify: CLOUD_GEN_PURPOSES.some(p => { const sw = resolveCloudGenSwitches(config, p); return sw.enabled && sw.notify; }),
     cloudGenSupport,
+    newFriendsOn: resolveNewFriendsCloud(config).enabled,
+    newFriendsNotify: resolveNewFriendsCloud(config).notify,
+    newFriendsSupport,
   });
   /** 雲端生成的開關：點了就存（不走自動保存的去抖） */
   const changeCloudGen = async (purpose: CloudGenPurpose, patch: Partial<CloudGenSwitches>) => {
@@ -1086,6 +1098,15 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     const cloudGenPatch: Partial<ActiveMsg2GlobalConfig> = { cloudGen };
     await ActiveMsgStore.saveGlobalConfig(cloudGenPatch);
     trackEvent('切换云端生成', { purpose, which: 'enabled' in patch ? 'enabled' : 'notify', action: Object.values(patch)[0] ? '开' : '关' });
+  };
+  /** 新的朋友交給雲端的開關：點了就存 */
+  const changeNewFriendsCloud = async (patch: Partial<NewFriendsCloudSwitches>) => {
+    const newFriendsCloud = patchNewFriendsCloud(config, patch);
+    setConfig(prev => (prev ? { ...prev, newFriendsCloud } : prev));
+    // 只存這一格（saveGlobalConfig 會合併現有的）
+    const newFriendsPatch: Partial<ActiveMsg2GlobalConfig> = { newFriendsCloud };
+    await ActiveMsgStore.saveGlobalConfig(newFriendsPatch);
+    trackEvent('切换新的朋友云端', { which: 'enabled' in patch ? 'enabled' : 'notify', action: Object.values(patch)[0] ? '开' : '关' });
   };
   const scrollTo = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   /** 紅叉照原因去；其餘照這一行自己的位置 */
@@ -1098,6 +1119,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
     else if (target === 'push') setTab('push');
     else if (target === 'instant') { setTab('overview'); window.setTimeout(() => scrollTo(instantRef.current), 30); }
     else if (target === 'cloudGen') { setTab('overview'); window.setTimeout(() => scrollTo(document.getElementById('amsg-cloud-gen')), 30); }
+    else if (target === 'newFriends') { setTab('overview'); window.setTimeout(() => scrollTo(document.getElementById('amsg-new-friends')), 30); }
   };
   const statusLine = !isConnected ? '還沒連上 Worker'
     : !masterOn ? '總開關已暫停 · 設定都留著'
@@ -2075,6 +2097,7 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
               ) : null}
               <div ref={instantRef}>{instantBlock}</div>
               <AmsgCloudGenCard config={config} disabled={!masterOn} onChange={(p, patch) => void changeCloudGen(p, patch)} />
+              <AmsgNewFriendsCard config={config} disabled={!masterOn} onChange={(patch) => void changeNewFriendsCloud(patch)} />
               <AmsgCapabilityTable rows={capabilityRows} hint={capabilityHint} onHint={setCapabilityHint} onSelect={selectCapability} />
               {pendingBlock}
               <AmsgCharacterList views={lineViews} userProfileBase={userProfileBase} cronPaused={cronPaused} onConfigure={setConfiguringId} />

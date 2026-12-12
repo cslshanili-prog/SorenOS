@@ -524,6 +524,11 @@ export interface ActiveMsg2GlobalConfig {
    * 只是「能交就交」：總開關關著、Worker 不認得、憑據配不齊都照舊在本機跑。
    */
   cloudGen?: Partial<Record<'personaSim' | 'dream', { enabled?: boolean; notify?: boolean }>>;
+  /**
+   * 新的朋友交給雲端（plans/new-friends.md 第 4 批）：每日總結後本人想要不要開小號、陌生人照頻率自己來，
+   * App 關著也會來。沒設＝開著、有人來加你時通知；交不出去照舊在本機跑。
+   */
+  newFriendsCloud?: { enabled?: boolean; notify?: boolean };
   enabled?: boolean;
   instantChatEnabled?: boolean;
   /**

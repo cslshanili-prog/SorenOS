@@ -6,6 +6,7 @@ const base: AmsgCapabilityInput = {
   scheduleChars: 2, scheduleGenChars: 1, bondOutputSpaces: 3,
   scheduleJobSupport: 'supported', bondJobSupport: 'supported', mcpServers: 1,
   cloudGenOn: ['人格模擬', '夢境'], cloudGenNotify: true, cloudGenSupport: 'supported',
+  newFriendsOn: true, newFriendsNotify: true, newFriendsSupport: 'supported',
 };
 const byId = (input: Partial<AmsgCapabilityInput>) =>
   Object.fromEntries(buildAmsgCapabilityRows({ ...base, ...input }).map(r => [r.id, r]));
@@ -16,7 +17,7 @@ describe('buildAmsgCapabilityRows', () => {
     expect(Object.values(rows).every(r => r.state === 'ok')).toBe(true);
     expect(rows.schedule.note).toBe('2 位角色開著');
     expect(rows.bondOutput.note).toBe('3 段關係交給雲端');
-    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'mcp']);
+    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'newFriends', 'mcp']);
   });
 
   it('總開關關了：全紅、原因是總開關，即時對話寫回本機', () => {
@@ -81,5 +82,14 @@ describe('buildAmsgCapabilityRows', () => {
     expect(byId({ cloudGenSupport: 'unsupported' }).cloudGen).toMatchObject({ state: 'bad', cause: 'worker' });
     expect(byId({ cloudGenOn: [] }).cloudGen).toMatchObject({ state: 'off', note: '都在本機生成' });
     expect(byId({ cloudGenOn: ['夢境'] }).cloudGen.note).toBe('已開：夢境');
+  });
+
+  it('新的朋友：沒開寫只在 App 開著時來；Worker 不認得要更新；通知沒開只是不彈、靠定時觸發', () => {
+    expect(byId({ newFriendsOn: false }).newFriends).toMatchObject({ state: 'off', note: '只在 App 開著時來' });
+    expect(byId({}).newFriends).toMatchObject({ state: 'ok', note: '小號、陌生人 App 關著也會來' });
+    expect(byId({ newFriendsSupport: 'unsupported' }).newFriends).toMatchObject({ state: 'bad', cause: 'worker' });
+    expect(byId({ push: 'none' }).newFriends).toMatchObject({ state: 'bad', cause: 'push', note: '通知沒開，有人來加你時不會彈通知' });
+    expect(byId({ push: 'none', newFriendsNotify: false }).newFriends.state).toBe('ok');
+    expect(byId({ cronPaused: true }).newFriends).toMatchObject({ state: 'bad', cause: 'cron' });
   });
 });

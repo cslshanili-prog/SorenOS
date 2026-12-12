@@ -70,10 +70,13 @@ export const normalizeChatApiUrl = (baseUrl: string): string =>
  *            一份配置，但照舊按角色存一行：刪角色時跟著一起清，將來真做成分角色也不用動。
  *   cloudgen 「本機拼、雲端代跑」（人格模擬、夢境，utils/cloudGen）：本機那一次本來要用的那份，
  *            每次交任務時順手覆蓋（不靠設定改動重傳）
+ *   friends  新的朋友（plans/new-friends.md 第 4 批）：這個角色自己的對話 API——本人想要不要開小號、
+ *            世界裡的人想要不要來加你。每次交任務、刷新時順手覆蓋
+ *   stranger 新的朋友：照這個角色的世界生一個路人，用的是主 API（跟本機那條路一樣）。掛在當底的那位角色名下
  */
-export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen';
+export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen' | 'friends' | 'stranger';
 
-export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory', 'cloudgen'];
+export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory', 'cloudgen', 'friends', 'stranger'];
 
 /** 角色名下某個用途的 credId。上游只當它是不透明字符串（1–128 字符、不含控制字符）。 */
 export const charCredId = (charId: string, purpose: LlmCredentialPurpose): string =>
@@ -87,7 +90,7 @@ export const charCredIds = (charId: string): string[] =>
 export const parseCharCredId = (
   credId: string,
 ): { charId: string; purpose: LlmCredentialPurpose } | null => {
-  const m = /^char:(.+)\/(chat|instant|emotion|memory|cloudgen)$/.exec(credId || '');
+  const m = /^char:(.+)\/(chat|instant|emotion|memory|cloudgen|friends|stranger)$/.exec(credId || '');
   return m ? { charId: m[1], purpose: m[2] as LlmCredentialPurpose } : null;
 };
 
