@@ -5,6 +5,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { loadStoryActorContext, replaceStoryTheaterReply, STORY_REROLL_INSTRUCTION } from '../../../utils/storyTheaterReply';
 import { bridgeStoryTime, storyTheaterClock, storyTimeNote, storyTimeOwner, storyTimeZoneOf } from '../../../utils/storyTheaterTime';
 import StoryBridgePage, { type StoryBridgeRequest } from './StoryBridgePage';
+import StoryPlayMemoryPage from './StoryPlayMemoryPage';
+import { subscribePlayMemory, writePlayMemory } from './playMemoryRun';
+import { PLAY_RECAP_AUTO_EVERY, playRecapApplies, playRecapAutoOn } from '../../../utils/storyPlayMemory';
 import { buildStoryKnownPeopleNote } from '../../../utils/storyActorView';
 import { applyCastTags, buildCastNote, buildHearsayPrompt, castAutoOf, castChangeLabel, castChangeNote, castChangeOf, extractCastTags, HEARSAY_PREFIX, lastRosterAfter, messageOnStage, offstageFor, onStageIds, returnKnowledgeOf, trailingMissed, undoCastChange, type CastActor, type CastChangeRecord } from '../../../utils/storyCast';
 import { buildStoryActorBlock } from '../../../utils/storyActorContext';
@@ -13,7 +16,7 @@ import { withLineFields } from '../../../utils/chatLine';
 import { memoryLineLabelsFor } from '../../../utils/memoryPalace/lineLabels';
 import { resolveUserProfileForChar } from '../../../utils/userPersona';
 import { defaultWriterKeys, lastRecordedPresent, messageWriters, presenceChangeNote, presenceMetadata, presentStamps, resolveStoryPresence, resolveWriters, storyPromptIdentityName, storyYouLabel } from '../../../utils/storyPresence';
-import { Archive, ArrowBendDownRight, ArrowSquareOut, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, SlidersHorizontal, SpinnerGap, Trash, X } from '@phosphor-icons/react';
+import { Archive, ArrowBendDownRight, Brain, ArrowSquareOut, ArrowClockwise, ArrowLeft, Broadcast, CaretDown, CaretLeft, CaretRight, ChatCircleDots, Clock, Database, DownloadSimple, Eye, EyeSlash, FilmSlate, GearSix, HeartStraight, Key, MapPin, PaperPlaneTilt, PencilSimple, SlidersHorizontal, SpinnerGap, Trash, X } from '@phosphor-icons/react';
 import { useOS } from '../../../context/OSContext';
 import TokenImg from '../../os/TokenImg';
 import ExpandableTextarea from '../../common/ExpandableTextarea';
@@ -298,6 +301,8 @@ const StoryOutput: React.FC<{ content: string; onChoose?: (text: string) => void
 const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, onEdit, onOpenVectorMemory, onEntryChange, onBringToCompanion }) => {
     const { characters, userProfile, userProfileBase, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast, personaLinesEnabled } = useOS();
     const [showBridge, setShowBridge] = useState(false);
+    const [showPlayMemory, setShowPlayMemory] = useState(false);
+    const [playStatus, setPlayStatus] = useState('');
     const threadId = storyTheaterThreadId(entry.id);
     const actors = useMemo(() => characters.filter(char => entry.characterIds.includes(char.id)), [characters, entry.characterIds]);
     const sceneActorNames = useMemo(() => actors.map(a => a.name), [actors]);
@@ -686,6 +691,17 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         await loadMessages();
     }, [apiConfig, characters, entry.characterIds, entry.writesToCharacterMemory, loadMessages, memoryActors, memoryPalaceConfig, updateCharacter, userProfileBase]);
 
+    // 虛構劇場的演後筆記（plans/story-play-memory.md）：自動補寫；背景跑，離開頁面也會寫完
+    const autoPlayMemory = useCallback((minPending: number) => {
+        const current = entryRef.current;
+        if (!playRecapApplies(current) || !playRecapAutoOn(current) || actors.length === 0) return;
+        void writePlayMemory({ entry: current, actors, profileBase: userProfileBase, present, apiConfig, minPending })
+            .then(names => { if (names.length > 0) trackEvent('剧情写进角色记忆', { 方式: '自动' }); })
+            .catch(error => console.warn('[StoryPlayMemory] auto failed', error));
+    }, [actors, apiConfig, present, userProfileBase]);
+    useEffect(() => subscribePlayMemory(entry.id, status => setPlayStatus(status.running && status.actorName ? `${status.actorName}正在寫演後筆記……` : '')), [entry.id]);
+    const leave = useCallback(() => { autoPlayMemory(1); onBack(); }, [autoPlayMemory, onBack]);
+
     const archiveIfNeeded = useCallback(async (): Promise<StoryTheaterEntry | null> => {
         if (entry.writesToCharacterMemory || archiveLock.current) return null;
         archiveLock.current = true;
@@ -1034,7 +1050,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setShowAffinityInput(false);
             await loadMessages();
             if (entry.writesToCharacterMemory) void applyActorMemoryPipeline(turnOnStage);
-            else void archiveIfNeeded();
+            else { void archiveIfNeeded(); autoPlayMemory(PLAY_RECAP_AUTO_EVERY); }
         } catch (error: any) {
             console.error('[StoryTheater] send failed', error);
             const message = String(error?.message || error);
@@ -1077,10 +1093,11 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     return <div className='relative h-full w-full flex flex-col bg-stone-100 text-slate-800'>
         <header className='story-safe-header shrink-0 bg-stone-100/95 backdrop-blur border-b border-slate-200 z-10'>
             <div className='h-16 px-4 flex items-center gap-3'>
-                <button onClick={onBack} className='w-9 h-9 rounded-full grid place-items-center'><ArrowLeft size={20} /></button>
+                <button onClick={leave} className='w-9 h-9 rounded-full grid place-items-center'><ArrowLeft size={20} /></button>
                 <div className='min-w-0 flex-1'><div className='text-[9px] tracking-[.24em] uppercase font-bold text-violet-500'>Story theater</div><h1 className='font-serif font-semibold truncate'>{entry.title}</h1></div>
                 {onOpenVectorMemory && <button onClick={onOpenVectorMemory} className='w-9 h-9 rounded-full grid place-items-center text-violet-600' title='本劇情向量記憶' aria-label='本劇情向量記憶'><Database size={18} /></button>}
                 <button disabled={exporting || messages.length === 0} onClick={() => void exportStory()} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='導出全部劇情原文' aria-label='導出全部劇情原文'>{exporting ? <SpinnerGap size={18} className='animate-spin' /> : <DownloadSimple size={18} />}</button>
+                {playRecapApplies(entry) && actors.length > 0 && <button onClick={() => setShowPlayMemory(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600' title='寫進角色記憶' aria-label='寫進角色記憶' data-testid='story-play-memory-open'><Brain size={18} /></button>}
                 {onBringToCompanion && actors.length > 0 && <button disabled={sending} onClick={() => setShowBridge(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='帶去陪伴' aria-label='帶去陪伴' data-testid='story-bridge-open'><ArrowSquareOut size={18} /></button>}
                 <StoryAppearanceButton />
                 <button onClick={onEdit} className='w-9 h-9 rounded-full grid place-items-center'><GearSix size={19} /></button>
@@ -1119,6 +1136,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 })}
             </div>}
         </header>
+        {showPlayMemory && <StoryPlayMemoryPage
+            entry={entry}
+            actors={actors}
+            present={present}
+            profileBase={userProfileBase}
+            apiConfig={apiConfig}
+            onEntryChange={onEntryChange}
+            onClose={() => setShowPlayMemory(false)}
+        />}
         {showBridge && onBringToCompanion && <StoryBridgePage
             entry={entry}
             actors={actors}
@@ -1129,7 +1155,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             messages={messages}
             callCompletion={payload => callCompletion(payload, { temperature: 0.4, max_tokens: 800 }, undefined, [])}
             onCancel={() => setShowBridge(false)}
-            onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); onBringToCompanion(request); }}
+            onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); autoPlayMemory(1); onBringToCompanion(request); }}
         />}
 
         <main className='story-page-scroll flex-1 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere] px-5 py-7'>
@@ -1196,6 +1222,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         <footer className='story-safe-footer shrink-0 px-4 pt-3 bg-stone-100/95 backdrop-blur border-t border-slate-200'>
             <div className='max-w-2xl mx-auto'>
                 {memoryStatus && <div className='mb-2 flex items-center gap-2 text-[10px] text-violet-600'><SpinnerGap size={13} className='animate-spin' />{memoryStatus}</div>}
+                {!memoryStatus && playStatus && <div className='mb-2 flex items-center gap-2 text-[10px] text-violet-600' data-testid='story-play-memory-status'><SpinnerGap size={13} className='animate-spin' />{playStatus}</div>}
                 {!sending && !memoryStatus && !input.trim() && pendingRetryInput && <div className='mb-2 text-[10px] text-violet-600'>上次續寫可能中斷了，點擊推進即可繼續</div>}
                 {!sending && !memoryStatus && canWriteOpening && <div className='mb-2 text-[10px] text-violet-600'>準備好了，點擊推進讓故事寫下第一幕</div>}
                 {affinityEnabled && <div className='mb-2 overflow-hidden rounded-2xl border border-rose-200 bg-rose-50/70'>

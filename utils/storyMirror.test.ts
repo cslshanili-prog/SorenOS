@@ -81,10 +81,10 @@ describe('鏡像上記的東西', () => {
         expect(mirrorKeyCharId('c1::elder')).toBe('c1');
         expect(mirrorKeyCharId('c1')).toBe('c1');
     });
-    it('提取記憶時：帶上同場的說明，你寫的那段標真正執筆的人；一般訊息不變', () => {
+    it('提取記憶時：帶上同場的說明，你寫的那段標真正執筆的人、說明裡面的「我」是誰', () => {
         expect(formatMessageForPrompt(mirror(1, { theaterSceneNote: '同場還有你也認識的「姊姊」', theaterWriterLabel: '姊姊' }), '阿澈', '妹妹'))
-            .toBe('[姊姊]: 〔線下劇情：同場還有你也認識的「姊姊」〕第 1 段');
-        expect(formatMessageForPrompt(mirror(1), '阿澈', '妹妹')).toBe('[妹妹]: 第 1 段');
+            .toBe('[姊姊]: 〔線下劇情：姊姊寫的段落，裡面的「我」是姊姊，不是阿澈；同場還有你也認識的「姊姊」〕第 1 段');
+        expect(formatMessageForPrompt(mirror(1), '阿澈', '妹妹')).toBe('[妹妹]: 〔線下劇情：妹妹寫的段落，裡面的「我」是妹妹，不是阿澈〕第 1 段');
     });
 });
 
