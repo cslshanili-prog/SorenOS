@@ -10,7 +10,7 @@ import PerWorldPersonaPicker from './PerWorldPersonaPicker';
 import PerGroupPersonaPicker from './PerGroupPersonaPicker';
 import UserPersonaEditor from './UserPersonaEditor';
 import { friendRequestRequired } from '../../utils/friendRequest';
-import { strangerAddsOn, visibleFriendRequests } from '../../utils/newFriends';
+import { friendInbox, strangerAddsOn } from '../../utils/newFriends';
 import { newFriendsLaunch } from '../../utils/appLaunch';
 import NewFriendsPage from '../chat/NewFriendsPage';
 import MomentsInteractionSettingsPanel from './MomentsInteractionSettingsPanel';
@@ -39,7 +39,7 @@ const UserProfileHome: React.FC<{
     const { userProfile, userProfileBase, updateUserProfile, addToast, apiConfig, characters } = useOS();
     const friendGate = friendRequestRequired(userProfileBase);
     const addsOn = strangerAddsOn(userProfileBase);
-    const pendingFriends = visibleFriendRequests(characters, Date.now(), userProfileBase).length;
+    const pendingFriends = friendInbox(characters, Date.now(), userProfileBase).length;
     // 自己開的時候：從「新的朋友」跳去角色頁、按返回回來時重新打開
     const [newFriendsOpen, setNewFriendsOpen] = useState(() => !onOpenNewFriends && !!newFriendsLaunch.peek());
     useEffect(() => { if (!onOpenNewFriends) newFriendsLaunch.consume(); }, [onOpenNewFriends]);

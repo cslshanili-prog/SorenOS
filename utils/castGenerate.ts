@@ -55,7 +55,7 @@ export const CAST_PERSONA_MAX_LENGTH = 4000;
  * 人設的段落（Liora 2026-11-30 給的模板）。開頭的 nickname／tag／identity／bio 四行不在這裡，
  * AI 另外給欄位、建立時照欄位拼（castPersonaText），預覽改了別名或身份也會跟著。
  */
-const CAST_PERSONA_SECTIONS_GUIDE = `【隱而不宣的秘密】／【資訊邊界】（選填）
+export const CAST_PERSONA_SECTIONS_GUIDE = `【隱而不宣的秘密】／【資訊邊界】（選填）
 TA 不對外說的事寫在【隱而不宣的秘密】；TA 知道什麼、不知道什麼、哪些不能說出口寫在【資訊邊界】。兩種都有就兩段都寫，都沒有就整段不寫，不要硬編。
 【個性與說話方式】
 性格、在意什麼、想要什麼；說話的語氣、口頭禪、對不同人的態度差別。
@@ -137,7 +137,7 @@ ${CAST_PERSONA_SECTIONS_GUIDE}
 {"name":"名字","gender":"性別（男／女，或照世界寫）","nationality":"國籍或出身地","birthday":"MM-DD","nickname":["TA 的其他名字：綽號、英文名、本名；沒有就給空陣列"],"tag":"三到五個關鍵詞，用頓號分開，例如「毒舌、護短、工作狂」","identity":"一行的身份或職位，例如「刑警隊長」「花店老闆」","bio":"一句話介紹（別人眼中的 TA）","persona":"照上面段落寫的人設，段落之間空一行","appearance":"外觀（給畫頭像用）：年紀感、髮型、五官、穿著、氛圍，一兩句","relations":[{"target":"對象名字","relation":"對象是這個人的什麼人（站在這個人的角度寫對方是誰，例如：家裡安排的聯姻對象、從小一起長大的妹妹）"}]}`;
 }
 
-function normalizeDraft(raw: any): CastDraft | null {
+export function normalizeDraft(raw: any): CastDraft | null {
     if (!raw || typeof raw !== 'object') return null;
     const name = clip(raw.name, 20);
     if (!name) return null;

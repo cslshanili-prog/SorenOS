@@ -7,7 +7,7 @@
  */
 import type { APIConfig, CharacterProfile, FriendRequestRecord, UserProfile } from '../types';
 import { ContextBuilder } from './context';
-import { knowsPersona } from './chatLine';
+import { knowsPersona, meetPersona } from './chatLine';
 import { globalPersonaKey } from './userPersona';
 import { resolveCharacterChatApi } from './characterApi';
 import { extractContent, extractJson, safeResponseJson } from './safeApi';
@@ -110,7 +110,19 @@ export function strangerAction(
     return friendRequestRequired(profileBase) ? 'befriend' : 'direct';
 }
 
-/** 直接認識：這張卡加進他認識的卡（不送申請、不寫系統訊息；那條線是空的，開場白會自己送） */
-export const knowPersonaDirectly = (prev: Pick<CharacterProfile, 'knownPersonaKeys'>, personaKey: string): Pick<CharacterProfile, 'knownPersonaKeys'> => ({
-    knownPersonaKeys: (prev.knownPersonaKeys || []).includes(personaKey) ? prev.knownPersonaKeys : [...(prev.knownPersonaKeys || []), personaKey],
-});
+/**
+ * 直接認識：這張卡加進他認識的卡（不送申請、不寫系統訊息；那條線是空的，開場白會自己送）。
+ * 新生的路人（誰都不認識）就把這張當主線；它正好排著要來加這張卡的申請算通過（plans/new-friends.md 第 3 批）。
+ */
+export const knowPersonaDirectly = (
+    prev: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'> & Partial<Pick<CharacterProfile, 'knowsNobody' | 'incomingFriendRequests'>>,
+    personaKey: string,
+    now: number = Date.now(),
+): Partial<CharacterProfile> => {
+    const met = meetPersona(prev, personaKey) || { knownPersonaKeys: prev.knownPersonaKeys };
+    const req = prev.incomingFriendRequests?.[personaKey];
+    return {
+        ...met,
+        ...(req && req.status !== 'accepted' ? { incomingFriendRequests: { ...prev.incomingFriendRequests, [personaKey]: { ...req, status: 'accepted' as const, decidedAt: now } } } : {}),
+    };
+};

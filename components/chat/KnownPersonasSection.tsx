@@ -6,6 +6,7 @@ import SettingsGroup from './SettingsGroup';
 import { personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
 import { altKnowledgeOf } from '../../utils/personaLinks';
 import { revealAltToChar } from '../../utils/personaRevealActions';
+import { knowPersonaDirectly } from '../../utils/friendRequest';
 import type { AltKnowledge, CharacterProfile, PersonaLink } from '../../types';
 
 /**
@@ -18,14 +19,17 @@ const KnownPersonasSection: React.FC<{ char: CharacterProfile }> = ({ char }) =>
     if (!personaLinesEnabled) return null;
     // 拿原角色卡（頁面拿到的 char 可能是某條線的視圖）
     const raw = characters.find(c => c.id === char.id) || char;
-    const primary = raw.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
-    const known = raw.knownPersonaKeys?.length ? raw.knownPersonaKeys : [primary];
+    // 新生的路人（plans/new-friends.md 第 3 批）誰都不認識：勾第一張就是主線
+    const nobody = !!raw.knowsNobody;
+    const primary = nobody ? '' : raw.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
+    const known = nobody ? [] : raw.knownPersonaKeys?.length ? raw.knownPersonaKeys : [primary];
     const cards = [
         { key: REAL_IDENTITY_PERSONA_ID, name: userProfileBase.name || '我', avatar: userProfileBase.avatar },
         ...(userProfileBase.personas || []).map(p => ({ key: p.id, name: p.name, avatar: p.avatar })),
     ];
 
     const toggle = (key: string) => {
+        if (nobody) { updateCharacter(raw.id, prev => knowPersonaDirectly(prev, key)); return; }
         if (key === primary) return;
         const next = known.includes(key) ? known.filter(k => k !== key) : [...known, key];
         updateCharacter(raw.id, { knownPersonaKeys: next.includes(primary) ? next : [primary, ...next] });
@@ -51,7 +55,7 @@ const KnownPersonasSection: React.FC<{ char: CharacterProfile }> = ({ char }) =>
 
     return (
         <SettingsGroup id="known-personas" title="認識的你"
-            summary={`${cards.filter(c => known.includes(c.key)).map(c => c.name).join('、')}（${known.length} 張）`}>
+            summary={nobody ? '還不認識你（勾一張就認識，那張是主線）' : `${cards.filter(c => known.includes(c.key)).map(c => c.name).join('、')}（${known.length} 張）`}>
             <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] divide-y divide-slate-100">
                 {cards.map(card => {
                     const on = known.includes(card.key);

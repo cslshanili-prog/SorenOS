@@ -1,6 +1,6 @@
 # 陌生人與小號：新的朋友
 
-> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**第 1、2 批做完**，第 3、4 批待做。
+> 狀態：設計定案 2026-12-12（Liora：「沒問題，按照你建議」）。**第 1、2、3 批做完**，第 4 批（雲端）待做。
 > 上層：[`persona-line-batch7.md`](./persona-line-batch7.md)（角色自己開小號）、[`persona-line-batch4.md`](./persona-line-batch4.md)（加好友、先加好友才能對話）、[`persona-line-batch6.md`](./persona-line-batch6.md)（配角、AI 生成配角）。
 
 ## 0. 為什麼要做
@@ -56,5 +56,19 @@
     - 結果記在本人身上 `altThought`（只留最新一次：什麼時候、哪天的總結、開了什麼、加了誰、心裡話），新的朋友頁「角色最近想過」上帝視角看得到（7 天內的）。
   - **角色私聊也教**：`runRealConversation` 多 `altNoteA`／`altNoteB`（`buildOwnerAltPrompt` 的 `scene: 'pair'`：列小號、教 OPEN_ALT 和 ALT_ADD、不教 ALT_REVEAL），兩邊回覆裡的小號標籤一律剝掉，有教才收進 `altA`／`altB`；角色私聊頁和查手機「讓他們聊一輪」送出去（`personaKey` 是那位認識的你那張卡）。被私訊後回的那句不教。
   - 埋點：`角色想过开小号`（结果：开了／加了／都没有），`角色自己开小号` 多一個 `时机`（每日总结／角色私聊／聊天）。
-- **第 3 批：陌生人與配角來加你**（世界裡不認識你的人＋新生的路人、`incomingFriendRequests`、頁面的「叫一個陌生人來加你」、頻率設定）。
+- **第 3 批：陌生人與配角來加你（做完）**
+  - **資料**：申請存在來的那個角色身上 `incomingFriendRequests[personaKey]`（`IncomingFriendRequest`：招呼、由頭 `reason`（上帝視角）、來源 `source`（`seen` 世界裡的人／`new` 新的路人）、`trigger`（`auto` 照頻率／`manual` 你叫的）、到的時間、狀態、拒絕次數、上次的招呼）。頻率存 `UserProfile.strangerAdds`（`frequency`：off／rare／sometimes／often，沒設＝rare；`seen`／`fresh` 兩種來源，沒設＝開；`nextAt`／`lastAt`），讀一律走 `strangerAddsSettings`。
+  - **新生的路人誰都不認識**：`CharacterProfile.knowsNobody`。有這格時 `withLineFields` 不補主線（不然讀取時會被塞成現在那張卡）、`knowsPersona` 一律不認識、朋友圈 `buildFriendGraph` 不算你的朋友（看不到你朋友可見的貼文和你的留言）。開始認識一張卡一律走 `utils/chatLine.ts` 的 `meetPersona`：誰都不認識就把那張當主線，不然加一條線；`knowPersonaDirectly`（你自己去加它：加好友頁它通過了、直接聊、聊天設定「認識的你」勾一張、角色頁「主線是跟誰」選一張）也走它，而且它正好排著要來加那張卡的申請算通過；加好友頁通過時那幾則訊息落的線照 `meetPersona` 之後的主線算。
+  - **純邏輯 `utils/strangerFriend.ts`**：
+    - 誰能來 `canSeekPersona`：不是小號、在戲裡（`isOnStage`）、還不認識這張卡；沒有等你回的、沒被封鎖、沒加過（拒絕過的可以再來）。
+    - 由頭 `strangerClues`（只算它看得到的，近 60 天）：同一個群且那張卡在場（3）、它在你那張卡的貼文底下留言／按讚（4）、你在它的貼文底下留言（4）／按讚（3）、你那張卡公開的貼文（2，最多兩則）、你在它朋友的貼文底下的留言（2，最多兩則）、認識你的共同朋友（1，最多三位）、它關係清單裡寫著跟你有關的那條（1，提示詞註明不一定是這一位）。
+    - 自動走哪個來源 `pickAutoSource`：世界裡有由頭分量 ≥ 2 的人就六成是 TA，不然生路人；只開一種就只走那種。挑人 `pickSeenCandidate` 照分量加權、被拒過的減半、沒由頭的不挑。
+    - 提示詞：世界裡的人 `buildSeekPrompt`（system 只給它的角色設定 `buildRoleSettingsContext`，它還不認識你；user 給這張卡對外的樣子（名字、別名、性別、簡介）、由頭、被拒過幾次與上次的招呼；自動時它自己決定來不來，你叫的一定來）；新的路人 `buildFreshStrangerPrompt`（跟「AI 生成配角」同一份人設段落 `CAST_PERSONA_SECTIONS_GUIDE`，帶那位角色的世界、同一個世界的人、這張卡在世界留下的痕跡 `personaTraces`；不寫跟你的關係、人設裡不寫成已經認識你；多一格 `reason`、`greeting`）。解析兩層容錯：`parseSeekDecision`（要有招呼才算來；你叫的寫了招呼就算）、`parseFreshStranger`（走 `normalizeDraft`）。
+    - 申請 `planIncomingRequest`：自動第一次 10～40 分鐘後到、被拒之後再來 5～20 分鐘、你叫的馬上到；加過、封鎖了不排；還在等的換招呼不動時間。`decideIncomingRequest`／`unblockIncomingRequest` 跟小號同一套。
+    - 頻率 `strangerAutoStep`：總開關關、頻率關、兩種來源都關＝不跑；還沒排過先排（`nextStrangerAt`：偶爾 10～18 天、有時 4～8 天、常常 1.5～3 天），不會一打開就來；到了才來。
+  - **跑法 `components/chat/strangerRun.ts`**：`runSeek`（用它自己的對話 API）、`runFresh`（主 API，`buildCastCharacters` 建卡後拿掉主角的線、標 `knowsNobody`、帶申請；關係照名字連到世界裡的人、兩邊通訊錄各加一筆；頭像在背景照它住的世界的畫風畫，沒畫成留預設的）、`runStrangerAuto`（照頻率那一輪，目標是現在用的那張卡；那張卡還有陌生人的申請沒回就先不叫新的）。生路人照誰的世界 `pickFreshLead`：認識這張卡的角色優先（路人才碰得到你），沒有就一位在戲裡的主角。
+  - **OSContext**：每 5 分鐘看一次 `strangerAutoStep`，到了先把下一次排好再跑（失敗也不會一直重試）；到了提一聲那段改用 `friendInbox`（小號和陌生人一起）。
+  - **回覆 `utils/strangerFriendActions.ts` 的 `answerIncomingRequest`**：通過＝`meetPersona`，招呼和「你通過了」落在那張卡的線上（路人是主線、不寫 personaKey；世界裡的人是新的一條線）；之後照配角或主角原本的規矩聊（新線的主動消息從關開始）。
+  - **頁面**：`utils/newFriends.ts` 的 `friendInbox`（取代 `visibleFriendRequests` 給畫面用：小號和陌生人一起、新的在前；總開關關著回空）、`heldFriendRequestCount` 也算陌生人的；入口列、「我的檔案」、新的朋友頁都用它。新的朋友頁多「陌生人多久來一次」（四檔＋兩種來源，總開關開著才顯示）、申請卡片上的「上帝視角：由頭」、「陌生人與配角」一區（誰來加過哪張卡、由頭、狀態，封鎖的可以解除，點進角色頁；通過超過 7 天的不列）；右上「＋」改成先選「叫一個陌生人來加你」或「幫角色開一個小號」（全螢幕），前者是 `components/chat/StrangerCallForm.tsx`（加哪張卡、世界裡的誰（列出由頭）或照誰的世界生路人、方向）。
+  - 埋點：`陌生人来加你`（来源、方式、第几次）、`回复陌生人好友申请`（结果、来源）、`改陌生人来加你频率`（频率）。
 - **第 4 批：雲端**（第 2、3 批的判斷變成主動消息 2.0 的後台任務，頁面關著也會來）。

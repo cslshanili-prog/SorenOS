@@ -169,7 +169,9 @@ import { formatBytes } from '../utils/format';
 import { isEmotionEvalSkipped, isPersonaLinesEnabled, subscribeDevDebugAvailability, subscribeDevDebugFlags } from '../utils/devDebug';
 import { ALT_ACTION_EVENT, altViaLabel, canOpenAlt, planAltRequest, resolveAltAdd, type AltActionDetail } from '../utils/altFriend';
 import { decideAltsAfterSummary } from '../components/chat/altDecideRun';
-import { strangerAddsOn, visibleFriendRequests } from '../utils/newFriends';
+import { friendInbox, strangerAddsOn } from '../utils/newFriends';
+import { nextStrangerAt, strangerAddsSettings, strangerAutoStep } from '../utils/strangerFriend';
+import { runStrangerAuto } from '../components/chat/strangerRun';
 import { altDefaultAvatar, buildAltCharacter } from '../utils/charAltGenerate';
 import { newSideBudget, SIDE_ACTION_EVENT, SIDE_MESSAGE_EVENT, type SideActionDetail, type SideMessageDetail } from '../utils/sideMessage';
 import { deliverSideBatch } from '../utils/sideMessageRun';
@@ -4437,6 +4439,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       for (const c of chars) await DB.saveCharacter(c);
       setCharacters(prev => [...prev, ...chars.filter(c => !prev.some(p => p.id === c.id))]);
   };
+  const addCharactersRef = useRef(addCharacters);
+  addCharactersRef.current = addCharacters;
 
   const setCharBenched = async (id: string, benched: boolean) => {
       const char = charactersRef.current.find(c => c.id === id);
@@ -4581,23 +4585,48 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       return () => window.removeEventListener(SIDE_MESSAGE_EVENT, onSide);
   }, []);
 
-  // 小號的好友申請到了：提一聲（訊息列表頂端「新的朋友」那裡回）。同一份申請只提一次
+  // 好友申請到了（小號的、陌生人與配角的）：提一聲（訊息列表頂端「新的朋友」那裡回）。同一份申請只提一次
   const altRequestToastedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
       const check = () => {
           if (!isPersonaLinesEnabled()) return;
-          for (const alt of visibleFriendRequests(charactersRef.current, Date.now(), userProfileBaseRef.current)) {
-              const key = `${alt.id}:${alt.altFriendRequest!.at}`;
-              if (altRequestToastedRef.current.has(key)) continue;
-              altRequestToastedRef.current.add(key);
-              const id = `alt-req-${key}`;
-              setToasts(prev => [...prev, { id, message: `「${alt.name}」想加你好友`, type: 'info' }]);
+          for (const item of friendInbox(charactersRef.current, Date.now(), userProfileBaseRef.current)) {
+              if (altRequestToastedRef.current.has(item.key)) continue;
+              altRequestToastedRef.current.add(item.key);
+              const id = `friend-req-${item.key}`;
+              setToasts(prev => [...prev, { id, message: `「${item.char.name}」想加你好友`, type: 'info' }]);
               window.setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3000);
           }
       };
       check();
       const t = window.setInterval(check, 60_000);
       return () => window.clearInterval(t);
+  }, []);
+
+  // 陌生人與配角照頻率自己來加你（plans/new-friends.md 第 3 批）：頁面開著每 5 分鐘看一次。
+  // 第一次只排下一次（不會一打開就來）；到了先排好下一次再跑，失敗也不會一直重試
+  useEffect(() => {
+      const tick = () => {
+          if (isBackupRunning() || !isPersonaLinesEnabled()) return;
+          const now = Date.now();
+          const step = strangerAutoStep(userProfileBaseRef.current, now);
+          if (step === 'idle' || step === 'wait') return;
+          void updateUserProfileRef.current(prev => {
+              const s = strangerAddsSettings(prev);
+              return { strangerAdds: { ...prev.strangerAdds, nextAt: nextStrangerAt(s.frequency, now), ...(step === 'due' ? { lastAt: now } : {}) } };
+          });
+          if (step !== 'due') return;
+          void runStrangerAuto({
+              characters: charactersRef.current, groups: groupsRef.current, profileBase: userProfileBaseRef.current, apiConfig: apiConfigRef.current,
+              updateCharacter: (id, patch) => updateCharacterRef.current(id, patch),
+              addCharacters: chars => addCharactersRef.current(chars),
+          }, now).then(r => console.log('🙋 [陌生人] 自己來的這一輪：', r)).catch(e => console.warn('🙋 [陌生人] 這一輪沒跑成', e));
+      };
+      const first = window.setTimeout(tick, 120_000);
+      const timer = window.setInterval(tick, 5 * 60_000);
+      const onVisible = () => { if (document.visibilityState === 'visible') tick(); };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => { window.clearTimeout(first); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, []);
 
   // 角色用 [[ACTION:BLOCK_USER|…]] 拉黑了用戶（後處理、背景主動消息都會發這個事件）：

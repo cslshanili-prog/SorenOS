@@ -3,11 +3,13 @@
  *
  * - 總開關 `UserProfile.strangerAddsEnabled`：沒設＝開。關著＝誰都不來：新的申請不排、
  *   已經排著的先擱著不出現（不跳提示、不列），打開就照原本的時間出現。角色照樣可以開小號。
- * - 申請本身照舊存在小號身上（`altFriendRequest`，utils/altFriend.ts）。
+ * - 申請本身照舊存在小號身上（`altFriendRequest`，utils/altFriend.ts）；第 3 批起陌生人與配角的申請存在它自己身上
+ *   （`incomingFriendRequests`，utils/strangerFriend.ts）。兩種一起列用 friendInbox。
  */
-import type { CharacterProfile, UserProfile } from '../types';
+import type { CharacterProfile, IncomingFriendRequest, UserProfile } from '../types';
 import { dueAltRequests } from './altFriend';
 import { altsOf } from './charAlt';
+import { dueIncomingEntries } from './strangerFriend';
 
 /** 「陌生人與小號：角色可以主動來加你」：沒設就是開 */
 export const strangerAddsOn = (profile: Pick<UserProfile, 'strangerAddsEnabled'> | null | undefined): boolean =>
@@ -20,10 +22,36 @@ export function visibleFriendRequests<T extends Pick<CharacterProfile, 'altOf' |
     return strangerAddsOn(profile) ? dueAltRequests(chars, now) : [];
 }
 
-/** 總開關關著時擱著的申請（已經到了的＋還在路上的） */
-export function heldFriendRequestCount(chars: Array<Pick<CharacterProfile, 'altOf' | 'altFriendRequest'>>, profile: Pick<UserProfile, 'strangerAddsEnabled'> | null | undefined): number {
+/** 總開關關著時擱著的申請（已經到了的＋還在路上的；小號和陌生人都算） */
+export function heldFriendRequestCount(
+    chars: Array<Pick<CharacterProfile, 'altOf' | 'altFriendRequest'> & Partial<Pick<CharacterProfile, 'incomingFriendRequests'>>>,
+    profile: Pick<UserProfile, 'strangerAddsEnabled'> | null | undefined,
+): number {
     if (strangerAddsOn(profile)) return 0;
-    return chars.filter(c => c.altOf && c.altFriendRequest?.status === 'pending').length;
+    const alts = chars.filter(c => c.altOf && c.altFriendRequest?.status === 'pending').length;
+    const strangers = chars.reduce((n, c) => n + Object.values(c.incomingFriendRequests || {}).filter(r => r.status === 'pending').length, 0);
+    return alts + strangers;
+}
+
+/** 「新的朋友」的一則申請：小號的（存在小號身上），或陌生人／配角的（存在它身上、照卡分） */
+export type FriendInboxItem<T> =
+    | { kind: 'alt'; char: T; personaKey: string; greeting: string; at: number; key: string }
+    | { kind: 'incoming'; char: T; personaKey: string; greeting: string; at: number; key: string; req: IncomingFriendRequest };
+
+/** 到了、等你回的申請（小號和陌生人一起，新的在前）；總開關關著就一則都不給 */
+export function friendInbox<T extends Pick<CharacterProfile, 'id' | 'altOf' | 'altFriendRequest'> & Partial<Pick<CharacterProfile, 'incomingFriendRequests'>>>(
+    chars: T[], now: number, profile: Pick<UserProfile, 'strangerAddsEnabled'> | null | undefined,
+): FriendInboxItem<T>[] {
+    if (!strangerAddsOn(profile)) return [];
+    const alts: FriendInboxItem<T>[] = dueAltRequests(chars, now).map(c => ({
+        kind: 'alt', char: c, personaKey: c.altFriendRequest!.personaKey, greeting: c.altFriendRequest!.greeting,
+        at: c.altFriendRequest!.at, key: `alt:${c.id}:${c.altFriendRequest!.at}`,
+    }));
+    const strangers: FriendInboxItem<T>[] = dueIncomingEntries(chars, now).map(({ char, req }) => ({
+        kind: 'incoming', char, personaKey: req.personaKey, greeting: req.greeting, at: req.at, req,
+        key: `in:${char.id}:${req.personaKey}:${req.at}`,
+    }));
+    return [...alts, ...strangers].sort((a, b) => b.at - a.at);
 }
 
 export interface AltOverviewGroup<T> {

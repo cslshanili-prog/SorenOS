@@ -17,6 +17,8 @@ type FriendChar = Pick<CharacterProfile, 'id'> & {
     chatBlock?: CharacterProfile['chatBlock'];
     altOf?: string;
     altUserFriend?: boolean;
+    /** 新生的路人還不認識你（plans/new-friends.md 第 3 批）：通過它的申請之前不是你的朋友 */
+    knowsNobody?: boolean;
     /** 配角（多半從舊 NPC 搬來）的關係清單：寫了誰就算認識誰 */
     relationships?: Array<{ targetId: string }>;
 };
@@ -49,7 +51,7 @@ export interface PersonaKnowledge {
 
 /**
  * 朋友關係（定案：角色之間單向就算）：
- * - 用戶 ↔ 角色：一律是朋友（小號要你通過它的好友申請才是）
+ * - 用戶 ↔ 角色：一律是朋友（小號要你通過它的好友申請才是；還不認識你的新路人不是）
  * - 角色 ↔ 角色：任一方的查手機通訊錄把對方標成 friend，或任一方的關係清單寫了對方
  *   （配角多半從舊 NPC 搬來，以前靠 NPC 的關係清單認朋友，搬來後照舊算）
  * 任何一方的通訊錄把另一方拉黑或刪掉，就不是朋友（優先於上面所有規則）。
@@ -76,7 +78,9 @@ export function buildFriendGraph(characters: FriendChar[], personas?: PersonaKno
         if (isBlocked(a, b)) return false;
         if (a === USER_ID || b === USER_ID) {
             const other = charById.get(a === USER_ID ? b : a);
-            // 角色預設跟你是朋友；小號（關係線第 7 批）要你通過它的好友申請才是
+            // 角色預設跟你是朋友；小號（關係線第 7 批）要你通過它的好友申請才是；
+            // 新生的路人（新的朋友第 3 批）還不認識你，也還不是
+            if (other?.knowsNobody) return false;
             return other?.altOf ? !!other.altUserFriend : true;
         }
         return listsFriend(a, b) || listsFriend(b, a) || knows(a, b) || knows(b, a);
