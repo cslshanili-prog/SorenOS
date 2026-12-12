@@ -12,7 +12,7 @@ import { distinctPersonaNote } from './personaSpeaker';
  * 由 OSContext 在清單變化時登記到這裡——跟 utils/charNameRegistry.ts 同一個做法。
  */
 
-type GraphChar = Pick<CharacterProfile, 'id' | 'name' | 'chatBlock' | 'groupId' | 'relationships' | 'altOf' | 'altUserFriend'> & { phoneState?: { contacts?: PhoneContact[] } };
+type GraphChar = Pick<CharacterProfile, 'id' | 'name' | 'chatBlock' | 'groupId' | 'relationships' | 'altOf' | 'altUserFriend' | 'knowsNobody'> & { phoneState?: { contacts?: PhoneContact[] } };
 
 let registered: { characters: GraphChar[]; graph: FriendGraph } | null = null;
 let lastInputs: Parameters<typeof setMomentsGraphInputs> | null = null;
@@ -29,7 +29,7 @@ export function setMomentsGraphInputs(
     lastInputs = [characters, personas];
     const slimChars = characters.map(c => ({
         id: c.id, name: c.name, groupId: c.groupId, chatBlock: c.chatBlock, phoneState: { contacts: c.phoneState?.contacts },
-        relationships: c.relationships, altOf: c.altOf, altUserFriend: c.altUserFriend,
+        relationships: c.relationships, altOf: c.altOf, altUserFriend: c.altUserFriend, knowsNobody: c.knowsNobody,
     }));
     const knowledge = personas ? buildPersonaKnowledge(personas.profileBase, slimChars, personas.groups) : undefined;
     registered = { characters: slimChars, graph: buildFriendGraph(slimChars, knowledge) };

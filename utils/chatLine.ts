@@ -73,6 +73,8 @@ export function linePersonaKey(char: Pick<CharacterProfile, 'primaryPersonaKey'>
  * 已經有就原樣回傳（同一個物件），呼叫端可以拿 === 判斷要不要存回去。
  */
 export function withLineFields(profileBase: UserProfile, char: CharacterProfile, opts: { resync?: boolean } = {}): CharacterProfile {
+    // 新生的路人（plans/new-friends.md 第 3 批）還不認識你任何一張卡：不補，等你通過它的申請
+    if (char.knowsNobody) return char;
     // resync：關係線預覽關著時，主線照舊跟著指定優先級走；只有一條線的角色把 primaryPersonaKey
     // 對齊成現在算出來的那張，之後打開預覽時，主線才是你一直在用的那個身份。
     if (opts.resync && (!char.knownPersonaKeys || char.knownPersonaKeys.length <= 1) && !Object.keys(char.lines || {}).length) {
@@ -179,7 +181,8 @@ export function lineMsgFields(char: Pick<CharacterProfile, 'id'>): { charId: str
 }
 
 /** 角色認不認識這張卡（有沒有這條線）。還沒補欄位的舊角色只認識主線。 */
-export function knowsPersona(char: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'>, personaKey: string): boolean {
+export function knowsPersona(char: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'> & Partial<Pick<CharacterProfile, 'knowsNobody'>>, personaKey: string): boolean {
+    if (char.knowsNobody) return false;
     const known = char.knownPersonaKeys?.length ? char.knownPersonaKeys : (char.primaryPersonaKey ? [char.primaryPersonaKey] : []);
     return known.includes(personaKey);
 }
@@ -217,4 +220,19 @@ export function switchPrimaryPersona(
     const known = char.knownPersonaKeys?.length ? char.knownPersonaKeys : (prev ? [prev] : []);
     if (known.includes(nextKey)) return null;
     return { primaryPersonaKey: nextKey, knownPersonaKeys: [nextKey, ...known.filter(k => k !== prev && k !== nextKey)] };
+}
+
+/**
+ * 角色開始認識某張卡（你通過它的好友申請、你去加它、或直接聊）：加進認識的卡；
+ * 它本來誰都不認識（新生的路人、`knowsNobody`）就當主線。已經認識就回 null。
+ */
+export function meetPersona(
+    char: Pick<CharacterProfile, 'primaryPersonaKey' | 'knownPersonaKeys'> & Partial<Pick<CharacterProfile, 'knowsNobody'>>,
+    personaKey: string,
+): Pick<CharacterProfile, 'primaryPersonaKey' | 'knownPersonaKeys' | 'knowsNobody'> | null {
+    if (!personaKey) return null;
+    const known = char.knowsNobody ? [] : char.knownPersonaKeys?.length ? char.knownPersonaKeys : (char.primaryPersonaKey ? [char.primaryPersonaKey] : []);
+    if (!known.length) return { primaryPersonaKey: personaKey, knownPersonaKeys: [personaKey], knowsNobody: undefined };
+    if (known.includes(personaKey)) return null;
+    return { ...(char.primaryPersonaKey ? { primaryPersonaKey: char.primaryPersonaKey } : {}), knownPersonaKeys: [...known, personaKey] };
 }

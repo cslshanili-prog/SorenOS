@@ -5,7 +5,7 @@ import { CaretLeft, UserPlus } from '@phosphor-icons/react';
 import type { CharacterProfile, FriendRequestRecord } from '../../types';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
-import { knowsPersona, lineFor } from '../../utils/chatLine';
+import { knowsPersona, lineFor, meetPersona } from '../../utils/chatLine';
 import { globalPersonaKey, personaAvatarForKey, REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
 import { faceForPersona, FRIEND_GREETING_MAX, knowPersonaDirectly, sendFriendRequest } from '../../utils/friendRequest';
 import { DB } from '../../utils/db';
@@ -38,11 +38,10 @@ const AddFriendPage: React.FC<{
         try {
             const decision = await sendFriendRequest({ char, face, greeting, history, apiConfig });
             const record: FriendRequestRecord = { at: Date.now(), greeting: greeting.trim(), accepted: decision.accepted, ...(decision.reply ? { reply: decision.reply } : {}) };
+            // 通過＝直接認識這張卡（誰都不認識的路人就當主線、它排著要來加這張卡的申請算通過；plans/new-friends.md 第 3 批）
             updateCharacter(char.id, prev => ({
                 friendRequests: { ...(prev.friendRequests || {}), [personaKey]: [...(prev.friendRequests?.[personaKey] || []), record] },
-                ...(decision.accepted ? {
-                    knownPersonaKeys: (prev.knownPersonaKeys || []).includes(personaKey) ? prev.knownPersonaKeys : [...(prev.knownPersonaKeys || []), personaKey],
-                } : {}),
+                ...(decision.accepted ? knowPersonaDirectly(prev, personaKey) : {}),
             }));
             trackEvent('送出好友申请', { 结果: decision.accepted ? '通过' : '被拒' });
             if (!decision.accepted) {
@@ -51,7 +50,7 @@ const AddFriendPage: React.FC<{
                 return;
             }
             // 新的那條線：你的招呼 → 成為好友 → 他的第一句話
-            const line = lineFor({ id: char.id, primaryPersonaKey: char.primaryPersonaKey }, personaKey);
+            const line = lineFor({ id: char.id, primaryPersonaKey: meetPersona(char, personaKey)?.primaryPersonaKey ?? char.primaryPersonaKey }, personaKey);
             const fields = { charId: char.id, ...(line.personaKey ? { personaKey: line.personaKey } : {}) };
             const now = Date.now();
             if (record.greeting) await DB.saveMessage({ ...fields, role: 'user', type: 'text', content: record.greeting, timestamp: now, metadata: { friendRequest: true } });

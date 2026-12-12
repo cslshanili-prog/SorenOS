@@ -9,6 +9,7 @@ import type { CharacterProfile, NPCRelationship } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { switchPrimaryPersona } from '../../utils/chatLine';
+import { knowPersonaDirectly } from '../../utils/friendRequest';
 import { personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../../utils/userPersona';
 import { personaTargetId, relationPersonaKey } from '../../utils/castRelations';
 
@@ -18,15 +19,23 @@ const genId = () => `rel-${Date.now().toString(36)}-${Math.random().toString(36)
 
 export const PrimaryPersonaField: React.FC<{ char: CharacterProfile; onChange: ChangeFn }> = ({ char, onChange }) => {
     const { userProfileBase, addToast } = useOS();
-    const primary = char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
-    const known = char.knownPersonaKeys?.length ? char.knownPersonaKeys : [primary];
+    // 新生的路人（plans/new-friends.md 第 3 批）還不認識你任何一張卡：選一張＝直接認識，那張就是主線
+    const nobody = !!char.knowsNobody;
+    const primary = nobody ? '' : char.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID;
+    const known = nobody ? [] : char.knownPersonaKeys?.length ? char.knownPersonaKeys : [primary];
     const cards = [
         { key: REAL_IDENTITY_PERSONA_ID, name: userProfileBase.name || '我' },
         ...(userProfileBase.personas || []).map(p => ({ key: p.id, name: p.name })),
     ];
 
     const pick = async (key: string) => {
-        if (key === primary) return;
+        if (!key || key === primary) return;
+        if (nobody) {
+            const patch = knowPersonaDirectly(char, key);
+            for (const [field, value] of Object.entries(patch)) onChange(field as keyof CharacterProfile, value);
+            addToast(`${char.name} 現在認識「${personaNameForKey(userProfileBase, key)}」了，這張就是主線`, 'success');
+            return;
+        }
         // 藏起來的舊線還有紀錄：換過去會跟主線疊在一起，先擋
         const hidden = await DB.getRecentMessagesByCharId({ charId: char.id, personaKey: key } as any, 1).catch(() => []);
         if (hidden.length) {
@@ -49,6 +58,7 @@ export const PrimaryPersonaField: React.FC<{ char: CharacterProfile; onChange: C
                 aria-label="主線是跟誰"
                 className="w-full bg-white rounded-2xl px-4 py-2.5 text-sm shadow-sm border border-slate-100"
             >
+                {nobody && <option value="">還不認識你（等 TA 的好友申請，或在這裡直接選一張）</option>}
                 {cards.map(c => {
                     const otherLine = c.key !== primary && known.includes(c.key);
                     return (

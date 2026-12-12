@@ -3317,6 +3317,16 @@ export interface CharacterProfile {
   altSelfLimit?: number;
   /** 本人身上：最近一次在每日總結之後想過要不要開小號、要不要用小號（再）加你（plans/new-friends.md 第 2 批，utils/altDecide.ts）；只留最新一筆 */
   altThought?: AltThought;
+  /**
+   * 不是小號的角色來加你（plans/new-friends.md 第 3 批）：鍵是它想加的那張身份卡。
+   * 世界裡還不認識那張卡的人（seen），或 AI 新生的路人（new）。純邏輯在 utils/strangerFriend.ts。
+   */
+  incomingFriendRequests?: Record<string, IncomingFriendRequest>;
+  /**
+   * 新生的路人還不認識你任何一張卡（通過它的申請、或你自己去加它之後拿掉）。
+   * 有這格時讀取不補 primaryPersonaKey（utils/chatLine.ts 的 withLineFields），朋友圈也不算你的朋友。
+   */
+  knowsNobody?: boolean;
   /** 小號：你通過了它的好友申請（朋友圈才算朋友、私聊才出現；第 7 批 7c）。本人不用這個，預設就是朋友 */
   altUserFriend?: boolean;
   /** 小號：加你好友的申請（第 7 批 7c，utils/altFriend.ts）。到了 at 才出現在訊息列表「新的朋友」 */
@@ -4384,6 +4394,11 @@ export interface UserProfile {
      */
     strangerAddsEnabled?: boolean;
     /**
+     * 陌生人與配角多久來加你一次（plans/new-friends.md 第 3 批）：頻率、兩種來源、下一次什麼時候。
+     * 讀一律走 utils/strangerFriend.ts 的 strangerAddsSettings（沒設＝偶爾、兩種來源都開）。
+     */
+    strangerAdds?: StrangerAddsSettings;
+    /**
      * 預設 App 的「場景預設」（plans/preset-library.md）：場景 → 預設 id，或 'builtin'（內建）。
      * 角色沒自己選的就跟這裡；這裡也沒設就是內建。見 utils/presetBinding.ts。
      */
@@ -4732,6 +4747,38 @@ export interface AltFriendRequest {
     /** 上一次被拒時的招呼 */
     lastRejectedGreeting?: string;
     decidedAt?: number;
+}
+
+/** 不是小號的角色來加你（新的朋友第 3 批）：形狀跟 AltFriendRequest 同一套，多上帝視角的由頭和來源 */
+export interface IncomingFriendRequest {
+    /** 加的是哪張卡 */
+    personaKey: string;
+    greeting: string;
+    /** 上帝視角：為什麼來加你（你看得到，TA 不會說出這一句） */
+    reason: string;
+    /** seen：世界裡本來就有、還不認識這張卡的人；new：AI 照世界新生的路人 */
+    source: 'seen' | 'new';
+    /** auto：照頻率自己來的；manual：你在新的朋友頁叫來的 */
+    trigger?: 'auto' | 'manual';
+    /** 什麼時候到；之前你看不到 */
+    at: number;
+    status: 'pending' | 'accepted' | 'rejected' | 'blocked';
+    rejectCount?: number;
+    lastRejectedGreeting?: string;
+    decidedAt?: number;
+}
+
+/** 陌生人與配角多久來加你一次（新的朋友第 3 批） */
+export interface StrangerAddsSettings {
+    /** off：不自己來（你還是可以叫）；rare 偶爾；sometimes 有時；often 常常。沒設＝rare */
+    frequency?: 'off' | 'rare' | 'sometimes' | 'often';
+    /** 世界裡不認識你的人會來（沒設＝開） */
+    seen?: boolean;
+    /** AI 新生的路人會來（沒設＝開） */
+    fresh?: boolean;
+    /** 下一次自己來的時間（第一次看到時才排，不會一打開就來） */
+    nextAt?: number;
+    lastAt?: number;
 }
 
 /** 本人在每日總結之後想過的結果（新的朋友第 2 批） */
