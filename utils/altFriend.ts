@@ -139,7 +139,11 @@ export function resolveAltAdd<T extends Pick<CharacterProfile, 'id' | 'altOf' | 
 }
 
 /** 本人私聊的「你的小號」那段：列出小號跟你的好友狀態，教 ALT_ADD；還有名額就教 OPEN_ALT。沒東西可說回空字串。 */
-export function buildOwnerAltPrompt(owner: Pick<CharacterProfile, 'id' | 'name' | 'altSelfLimit'>, chars: Array<Pick<CharacterProfile, 'id' | 'altOf' | 'altCreatedBy' | 'name' | 'description' | 'altPurpose' | 'altFriendRequest' | 'altUserFriend' | 'altRevealed' | 'altDenied'>>, userName: string): string {
+export function buildOwnerAltPrompt(owner: Pick<CharacterProfile, 'id' | 'name' | 'altSelfLimit'>, chars: Array<Pick<CharacterProfile, 'id' | 'altOf' | 'altCreatedBy' | 'name' | 'description' | 'altPurpose' | 'altFriendRequest' | 'altUserFriend' | 'altRevealed' | 'altDenied'>>, userName: string, opts: {
+    /** 「陌生人與小號」總開關（plans/new-friends.md）：關著不教來加你、開小號不帶招呼；沒給＝開 */
+    addsOn?: boolean;
+} = {}): string {
+    const addsOn = opts.addsOn !== false;
     const alts = altsOf(owner.id, chars);
     const room = altSelfRoom(owner, chars);
     if (!alts.length && room <= 0) return '';
@@ -158,11 +162,13 @@ export function buildOwnerAltPrompt(owner: Pick<CharacterProfile, 'id' | 'name' 
     if (alts.length) {
         lines.push(`除非下面寫了${userName}已經知道，${userName}不知道這些帳號是你。`);
         for (const a of alts) lines.push(`- 「${a.name}」${a.description ? `（簡介：${a.description}）` : ''}${a.altPurpose ? `；你開它是因為：${a.altPurpose}` : ''}；${status(a)}`);
-        lines.push(`想用小號（再）加${userName}好友：在回覆最後另起一行寫 [[ACTION:ALT_ADD|小號名|加好友時的招呼]]，過一陣子${userName}會收到申請；要不要再來、隔多久，照你的性格。`);
+        if (addsOn) lines.push(`想用小號（再）加${userName}好友：在回覆最後另起一行寫 [[ACTION:ALT_ADD|小號名|加好友時的招呼]]，過一陣子${userName}會收到申請；要不要再來、隔多久，照你的性格。`);
         if (alts.some(a => !a.altRevealed)) lines.push(`你決定親口告訴${userName}某個小號就是你時：說完之後另起一行寫 [[ACTION:ALT_REVEAL|小號名]]。`);
     }
     if (room > 0) {
-        lines.push(`你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開|加${userName}好友的招呼]]。這很少用：只有你真的有理由（想用別人的身份接近誰、說不敢用本名說的話……）才開；開了${userName}不會知道是你。招呼留空就先不加${userName}。不要在對話裡提到你開了小號。`);
+        lines.push(addsOn
+            ? `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開|加${userName}好友的招呼]]。這很少用：只有你真的有理由（想用別人的身份接近誰、說不敢用本名說的話……）才開；開了${userName}不會知道是你。招呼留空就先不加${userName}。不要在對話裡提到你開了小號。`
+            : `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開]]。這很少用：只有你真的有理由（說不敢用本名說的話……）才開；開了${userName}不會知道是你。${userName}現在不收陌生人的好友申請，小號加不了${userName}。不要在對話裡提到你開了小號。`);
     }
     return `${lines.join('\n')}\n`;
 }

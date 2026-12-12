@@ -11,7 +11,7 @@ import { messageLogText } from '../utils/groupChat/format';
 import { formatChatListTimestamp } from '../utils/chatListTime';
 import { isSupporting } from '../utils/castRole';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
-import { appReturn, bondLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { appReturn, bondLaunch, newFriendsLaunch, pairChatLaunch } from '../utils/appLaunch';
 import { trackEvent } from '../utils/analytics';
 import { knowsPersona, lineArgOf, lineFor, lineKey, lineView } from '../utils/chatLine';
 import AddFriendPage from '../components/chat/AddFriendPage';
@@ -23,7 +23,8 @@ import { markAmsgStateDirty } from '../utils/amsgStateSync';
 import { resolveUserProfileForChar } from '../utils/userPersona';
 import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/PhoneChatImport';
 import { knowPersonaDirectly, strangerAction } from '../utils/friendRequest';
-import AltRequestsBlock from '../components/chat/AltRequestsBlock';
+import NewFriendsEntry from '../components/chat/NewFriendsEntry';
+import NewFriendsPage from '../components/chat/NewFriendsPage';
 import { pairSpeakerOf, parsePairLineId } from '../utils/pairLine';
 import { globalPersonaKey, personaAvatarForKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import {
@@ -111,6 +112,9 @@ const ChatHub: React.FC = () => {
     const [showAddMenu, setShowAddMenu] = useState(false);
     // 加好友（plans/persona-line-batch4.md 第 3 節）：'list' = 先挑人；角色 id = 直接加他
     const [addFriendFor, setAddFriendFor] = useState<string | null>(null);
+    // 「新的朋友」（plans/new-friends.md）：從那頁跳去角色頁、按返回回來時重新打開
+    const [newFriendsOpen, setNewFriendsOpen] = useState(() => !!newFriendsLaunch.peek());
+    useEffect(() => { newFriendsLaunch.consume(); }, []);
     const strangerIds = useMemo(() => new Set(personaLinesEnabled
         ? characters.filter(c => !knowsPersona(c, activePersonaKey)).map(c => c.id)
         : []), [characters, personaLinesEnabled, activePersonaKey]);
@@ -328,6 +332,7 @@ const ChatHub: React.FC = () => {
 
     return (
         <div className="h-full w-full bg-slate-50 flex flex-col animate-fade-in">
+            {newFriendsOpen && <NewFriendsPage onClose={() => setNewFriendsOpen(false)} />}
             {addFriendFor && (
                 <AddFriendPage
                     char={addFriendFor === 'list' ? null : characters.find(c => c.id === addFriendFor) || null}
@@ -444,7 +449,7 @@ const ChatHub: React.FC = () => {
             {/* Body：主頁分頁（個人檔案）自己管捲動和底部的「我的檔案／生活記錄」Tab */}
             {tab === 'profile' && (
                 <div className="flex-1 min-h-0">
-                    <UserProfileHome />
+                    <UserProfileHome onOpenNewFriends={() => { setNewFriendsOpen(true); trackEvent('打开新的朋友页', { 来源: '我的档案' }); }} />
                 </div>
             )}
             <div className={`flex-1 min-h-0 overflow-y-auto ${tab === 'profile' ? 'hidden' : ''}`}>
@@ -472,21 +477,8 @@ const ChatHub: React.FC = () => {
                             ))}
                         </div>
 
-                        {msgFilter !== 'group' && msgFilter !== 'pair' && (
-                            <AltRequestsBlock
-                                activePersonaKey={activePersonaKey}
-                                onAccepted={async (alt, personaKey) => {
-                                    // 加的是別張卡：先切成那張卡，再打開它的私聊
-                                    if (personaKey !== activePersonaKey) {
-                                        await setActivePersonaId(personaKey === REAL_IDENTITY_PERSONA_ID ? undefined : personaKey);
-                                        addToast(`已切換成 ${personaNameForKey(userProfileBase, personaKey)}`, 'info');
-                                    }
-                                    setRowsVersion(v => v + 1);
-                                    setActiveCharacterId(alt.id);
-                                    chatReturnTarget.set(AppID.ChatHub);
-                                    openApp(AppID.Chat);
-                                }}
-                            />
+                        {personaLinesEnabled && msgFilter !== 'group' && msgFilter !== 'pair' && (
+                            <NewFriendsEntry onOpen={() => { setNewFriendsOpen(true); trackEvent('打开新的朋友页', { 来源: '消息列表' }); }} />
                         )}
                         {rows === null ? (
                             <div className="py-16 text-center text-xs text-slate-300">加載中…</div>

@@ -4375,6 +4375,11 @@ export interface UserProfile {
      */
     friendRequestRequired?: boolean;
     /**
+     * 「陌生人與小號：角色可以主動來加你」（plans/new-friends.md）：沒設＝開。關著＝誰都不來：
+     * 新的申請不排、已經排著的先擱著不出現。判斷走 utils/newFriends.ts 的 strangerAddsOn。
+     */
+    strangerAddsEnabled?: boolean;
+    /**
      * 預設 App 的「場景預設」（plans/preset-library.md）：場景 → 預設 id，或 'builtin'（內建）。
      * 角色沒自己選的就跟這裡；這裡也沒設就是內建。見 utils/presetBinding.ts。
      */

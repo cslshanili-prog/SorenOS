@@ -53,6 +53,7 @@ import { isWorkerReachableUrl } from './amsgToolPack';
 import { isAmsg2EnabledForChar } from './amsg2Tasks';
 import { getCharNameById, getCharRefs, getRegisteredCharacters, getCharRelations, getRegisteredCharacter } from './charNameRegistry';
 import { buildAltSelfRevealPrompt, buildOwnerAltPrompt } from './altFriend';
+import { strangerAddsOn } from './newFriends';
 import { buildSideMessagePrompt, sideTargets } from './sideMessage';
 import { isPersonaLinesEnabled } from './devDebug';
 import { getMomentsContextForChar } from './momentsContext';
@@ -476,7 +477,7 @@ export const ChatPrompts = {
         // 羈絆 · 珍藏：有空間時教角色可以偷偷準備禮物（plans/bond-batch5.md 2.4）
         add('interact', buildGiftPlanPrompt(char, bondForChar(char), userProfile.name));
         // 關係線第 7 批 · 本人私聊教「你的小號」：小號加你好友（ALT_ADD）、自己開小號（OPEN_ALT），見 utils/altFriend.ts
-        if (isPersonaLinesEnabled() && !char.altOf) add('interact', buildOwnerAltPrompt(char, getRegisteredCharacters<CharacterProfile>(), userProfile.name));
+        if (isPersonaLinesEnabled() && !char.altOf) add('interact', buildOwnerAltPrompt(char, getRegisteredCharacters<CharacterProfile>(), userProfile.name, { addsOn: strangerAddsOn(userProfile) }));
         if (isPersonaLinesEnabled() && char.altOf) add('interact', buildAltSelfRevealPrompt(char, getCharNameById(char.altOf) || '本人', userProfile.name));
         // 私下找人（plans/side-messages.md）：聊到某件事想私下問你別的身份、或去問別的角色；正在跟你說話的這張卡不列
         if (isPersonaLinesEnabled() && !char.sideMessagesOff) {

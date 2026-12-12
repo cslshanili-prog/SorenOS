@@ -167,7 +167,8 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { formatBytes } from '../utils/format';
 import { isEmotionEvalSkipped, isPersonaLinesEnabled, subscribeDevDebugAvailability, subscribeDevDebugFlags } from '../utils/devDebug';
-import { ALT_ACTION_EVENT, canOpenAlt, dueAltRequests, planAltRequest, resolveAltAdd, type AltActionDetail } from '../utils/altFriend';
+import { ALT_ACTION_EVENT, canOpenAlt, planAltRequest, resolveAltAdd, type AltActionDetail } from '../utils/altFriend';
+import { strangerAddsOn, visibleFriendRequests } from '../utils/newFriends';
 import { altDefaultAvatar, buildAltCharacter } from '../utils/charAltGenerate';
 import { newSideBudget, SIDE_ACTION_EVENT, SIDE_MESSAGE_EVENT, type SideActionDetail, type SideMessageDetail } from '../utils/sideMessage';
 import { deliverSideBatch } from '../utils/sideMessageRun';
@@ -4502,8 +4503,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   trackEvent('小号被认出来', { 方式: '自己说的' });
               }
           }
+          // 「陌生人與小號」關著（plans/new-friends.md）：照樣可以開小號，只是不排來加你
+          const addsOn = strangerAddsOn(userProfileBaseRef.current);
           if (openAlt && canOpenAlt(owner, all, openAlt.name)) {
-              const req = openAlt.greeting ? planAltRequest(undefined, { personaKey: detail.personaKey, greeting: openAlt.greeting, now }) : null;
+              const req = openAlt.greeting && addsOn ? planAltRequest(undefined, { personaKey: detail.personaKey, greeting: openAlt.greeting, now }) : null;
               const alt: CharacterProfile = {
                   ...buildAltCharacter({ owner, draft: openAlt, avatar: altDefaultAvatar(openAlt.name), createdBy: 'char', now }),
                   ...(req ? { altFriendRequest: req } : {}),
@@ -4524,7 +4527,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   } catch (e) { console.warn('[小號] 頭像沒畫成，留預設的', e); }
               })();
           }
-          if (altAdd) {
+          if (altAdd && addsOn) {
               const alt = resolveAltAdd(owner.id, charactersRef.current, altAdd.name);
               const req = alt ? planAltRequest(alt.altFriendRequest, { personaKey: detail.personaKey, greeting: altAdd.greeting, now }) : null;
               if (alt && req) {
@@ -4577,7 +4580,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   useEffect(() => {
       const check = () => {
           if (!isPersonaLinesEnabled()) return;
-          for (const alt of dueAltRequests(charactersRef.current, Date.now())) {
+          for (const alt of visibleFriendRequests(charactersRef.current, Date.now(), userProfileBaseRef.current)) {
               const key = `${alt.id}:${alt.altFriendRequest!.at}`;
               if (altRequestToastedRef.current.has(key)) continue;
               altRequestToastedRef.current.add(key);
