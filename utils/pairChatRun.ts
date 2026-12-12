@@ -69,6 +69,8 @@ export async function runPairRound(args: {
     aReplyOnly?: boolean;
     /** 幕後劇情方向（只管這一輪） */
     plotDirection?: string;
+    /** 私訊的來回（plans/side-messages-lively.md 2.4）：教 A 說完了寫 [[完]]，回傳 aEnded */
+    endNote?: boolean;
     now?: number;
 }): Promise<PairRoundResult> {
     const { a, b } = args;
@@ -97,6 +99,7 @@ export async function runPairRound(args: {
         sideNoteB: args.aReplyOnly ? undefined : args.sideNoteB,
         altNoteA: args.altNoteA,
         altNoteB: args.aReplyOnly ? undefined : args.altNoteB,
+        endNote: args.endNote,
     });
     const now = args.now ?? Date.now();
     const fresh = newPairMessages({ pairId, aId: a.id, bId: b.id, aDetail: result.aDetail, existingLines: recent.length, now });

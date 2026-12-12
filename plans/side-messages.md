@@ -39,6 +39,7 @@
 - 一輪（群聊一輪、角色私聊一輪、你的私聊一則回覆）**PRIVATE 最多落 1 條**、**DM 最多 1 條**，多的剝掉不送。
 - **拉黑**：它跟那張卡在拉黑中（誰拉黑誰都算）就不落，剝掉；它在群裡說的話照常。
 - **不連鎖**：被 DM 的人回的那一句、收到 PRIVATE 後的任何東西，都不會再觸發 DM／PRIVATE（深度 1，免得兩個角色互相私訊停不下來、一直燒 API）。
+  （2026-12-12 起 DM 變成最多 3 回合的一段來回、聊完還會想一想，見 [`side-messages-lively.md`](./side-messages-lively.md)；連鎖是那份的第 2 批。）
 - 開關關著：不教，寫了也剝掉。
 
 ## 5. 雲端
@@ -53,6 +54,8 @@
 4. 一輪 PRIVATE 1、DM 1。
 
 ## 7. 實況
+
+> 2.0（更活潑、聊完想一想、DM 來回、未讀氣泡）的實況見 [`side-messages-lively.md`](./side-messages-lively.md) 第 5 節；下面是第 1 版。
 
 - 純邏輯 `utils/sideMessage.ts`：`sideTargets`（名單；關係線開關關著只認主線那張、不能 DM）、`buildSideMessagePrompt`（一個人的那段）、`buildGroupSideMessageNote`（群聊導演模式每位成員一行）、`extractSideMessages`、`resolvePrivateTarget`（照名字；沒名字用群裡在場那張、再不行只認識一張時那張；拉黑中那條回 null）、`resolveDmTarget`、`newSideBudget`。
 - 遞送 `utils/sideMessageRun.ts`：`deliverSidePrivate`（寫進那條線、發 `SIDE_MESSAGE_EVENT`，OSContext 加那條線的未讀、提示「X 悄悄對「卡名」說」）、`deliverSideDm`（`runPairRound`，不給 side 提示＝深度 1）、`deliverSideBatch`（照額度送一位說話的人寫的全部）。

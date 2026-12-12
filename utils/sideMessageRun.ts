@@ -5,13 +5,17 @@
 import type { APIConfig, CharacterProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { trackEvent } from './analytics';
+import { noteSideSent } from './sideThink';
 
 /** 埋點的「场合」：從 from 看是群聊、角色私聊還是你的私聊 */
 const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色私聊' | '私聊' =>
     from?.groupId || from?.fromGroupId ? '群聊' : from?.pairId || (from?.sideFrom as any)?.pairId ? '角色私聊' : '私聊';
+/** 回覆的當下順手找的，還是聊完想一想才找的（from.think，plans/side-messages-lively.md 2.3） */
+const isAfterThink = (from: Record<string, unknown> | undefined): boolean => !!(from?.think || (from?.sideFrom as any)?.think);
 import { lineFor } from './chatLine';
 import { personaKeyForChar, resolveUserProfileForChar } from './userPersona';
-import { commitPairToPhones, runPairRound } from './pairChatRun';
+import { commitPairToPhones, runPairRound, type PairRoundResult } from './pairChatRun';
+import { pairLineId } from './pairLine';
 import { resolveDmTarget, resolvePrivateTarget, sideTargets, SIDE_MESSAGE_EVENT, type SideBudget, type SideMessageDetail, type SideMessages } from './sideMessage';
 
 /** 落進它跟那張卡的私聊線 */
@@ -30,7 +34,9 @@ export async function deliverSidePrivate(args: {
         role: 'assistant', type: 'text', content: args.content,
         ...(args.from ? { metadata: { sideFrom: args.from } } : {}),
     });
-    trackEvent('角色私下找人', { 方式: '私聊你', 场合: whereOf(args.from) });
+    const after = isAfterThink(args.from);
+    trackEvent('角色私下找人', { 方式: '私聊你', 场合: whereOf(args.from), 时机: after ? '聊完' : '当下' });
+    noteSideSent({ from: args.speaker.id, kind: 'private', toName: args.toName, gist: args.content, at: Date.now(), timing: after ? 'after' : 'now' });
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SideMessageDetail>(SIDE_MESSAGE_EVENT, {
             detail: { charId: line.charId, ...(line.personaKey ? { personaKey: line.personaKey } : {}), charName: args.speaker.name, toName: args.toName, content: args.content },
@@ -38,9 +44,40 @@ export async function deliverSidePrivate(args: {
     }
 }
 
+/** 私訊落下之後發的事件：那段角色私聊多了幾則（OSContext 加那一列的未讀；正開著那段就不加） */
+export const PAIR_UNREAD_EVENT = 'soren-pair-unread';
+export interface PairUnreadDetail { pairId: string; count: number }
+
+/** 正開著的那段角色私聊（PairChatPage 掛上時設、卸下時清）：落在這段的不算未讀 */
+let viewingPair: string | null = null;
+export function setViewingPair(pairId: string | null): void { viewingPair = pairId; }
+export const isViewingPair = (pairId: string): boolean => viewingPair === pairId;
+
+/** 私訊來回最多幾回合（被找的人回幾次；plans/side-messages-lively.md 2.4） */
+export const SIDE_DM_MAX_ROUNDS = 3;
+/** 同一對角色之間的私訊至少隔多久（不然兩個人會在同一件事上一直對講） */
+export const SIDE_DM_PAIR_GAP_MS = 10 * 60_000;
+const DM_LAST_KEY = 'soren_side_dm_last_v1';
+
+const readDmLast = (): Record<string, number> => {
+    try { return JSON.parse(localStorage.getItem(DM_LAST_KEY) || '{}') || {}; } catch { return {}; }
+};
+/** 這一對上次私訊是什麼時候（沒有回 0） */
+export const lastSideDmAt = (pairId: string): number => readDmLast()[pairId] || 0;
+const markDm = (pairId: string, at: number): void => {
+    try {
+        const all = readDmLast();
+        all[pairId] = at;
+        // 只留最近 200 對
+        const kept = Object.entries(all).sort((x, y) => y[1] - x[1]).slice(0, 200);
+        localStorage.setItem(DM_LAST_KEY, JSON.stringify(Object.fromEntries(kept)));
+    } catch { /* 存不了就不擋 */ }
+};
+
 /**
- * 私訊別的角色：那句記成它真的說的（不是你冒充的），對方用自己的檔案回一句（深度 1：回的那句不教私下找人）。
- * 回傳對方有沒有回。
+ * 私訊別的角色：那句記成它真的說的（不是你冒充的），對方用自己的檔案回；兩邊可以來回幾回合，
+ * 誰說完了（[[完]]）或不回了就停（2.0：被找的人真的回）。回完不教私下找人＝不連鎖。
+ * 同一對 10 分鐘內私訊過就不送（回 false）。回傳對方有沒有回。
  */
 export async function deliverSideDm(args: {
     from: CharacterProfile;
@@ -50,17 +87,51 @@ export async function deliverSideDm(args: {
     profileBase: UserProfile;
     updateCharacter: (id: string, updates: Partial<CharacterProfile> | ((prev: CharacterProfile) => Partial<CharacterProfile>)) => void;
     meta?: Record<string, unknown>;
+    /** 來回最多幾回合（預設 SIDE_DM_MAX_ROUNDS；1＝對方回一次就停） */
+    maxRounds?: number;
+    now?: number;
 }): Promise<boolean> {
     const { from, to, profileBase } = args;
-    const round = await runPairRound({
-        a: to, b: from, api: args.apiConfig as any,
-        userA: resolveUserProfileForChar(profileBase, to), userB: resolveUserProfileForChar(profileBase, from),
-        samePersona: personaKeyForChar(profileBase, to) === personaKeyForChar(profileBase, from),
-        asB: args.content, asBImpersonated: false, ...(args.meta ? { asBMeta: args.meta } : {}),
+    const pairId = pairLineId(from.id, to.id);
+    const now = args.now ?? Date.now();
+    const last = lastSideDmAt(pairId);
+    if (last && now - last < SIDE_DM_PAIR_GAP_MS) {
+        console.log(`[私下找人] ${from.name} → ${to.name}：10 分鐘內私訊過，這次不送`);
+        return false;
+    }
+    markDm(pairId, now);
+    const after = isAfterThink(args.meta);
+    noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at: now, timing: after ? 'after' : 'now' });
+    const userOf = (c: CharacterProfile) => resolveUserProfileForChar(profileBase, c);
+    const samePersona = personaKeyForChar(profileBase, to) === personaKeyForChar(profileBase, from);
+    const maxRounds = Math.max(1, args.maxRounds ?? SIDE_DM_MAX_ROUNDS);
+    let added = 0;
+    const commit = (a: CharacterProfile, b: CharacterProfile, round: PairRoundResult) => {
+        added += round.added;
+        commitPairToPhones({ a, b, round, updateCharacter: args.updateCharacter });
+    };
+    // 第一回合：私訊那幾句記成 from 說的，to 回
+    const first = await runPairRound({
+        a: to, b: from, api: args.apiConfig as any, userA: userOf(to), userB: userOf(from), samePersona,
+        asB: args.content, asBImpersonated: false, ...(args.meta ? { asBMeta: args.meta } : {}), endNote: maxRounds > 1,
     });
-    commitPairToPhones({ a: to, b: from, round, updateCharacter: args.updateCharacter });
-    trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta) });
-    return round.aReplied;
+    commit(to, from, first);
+    const replied = first.aReplied;
+    let ended = !first.aReplied || !!first.result.aEnded;
+    for (let i = 1; i < maxRounds && !ended; i++) {
+        // 找人的那位接著回
+        const back = await runPairRound({ a: from, b: to, api: args.apiConfig as any, userA: userOf(from), userB: userOf(to), samePersona, aReplyOnly: true, endNote: true });
+        commit(from, to, back);
+        if (!back.aReplied || back.result.aEnded) break;
+        const again = await runPairRound({ a: to, b: from, api: args.apiConfig as any, userA: userOf(to), userB: userOf(from), samePersona, aReplyOnly: true, endNote: true });
+        commit(to, from, again);
+        ended = !again.aReplied || !!again.result.aEnded;
+    }
+    if (added && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent<PairUnreadDetail>(PAIR_UNREAD_EVENT, { detail: { pairId, count: added } }));
+    }
+    trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下' });
+    return replied;
 }
 
 /**

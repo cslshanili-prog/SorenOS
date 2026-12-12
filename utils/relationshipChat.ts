@@ -382,6 +382,8 @@ export interface RealConversationResult {
     /** 小號（plans/new-friends.md 第 2 批）：A、B 這次寫的 OPEN_ALT／ALT_ADD（已剝掉；給了 altNote 才會有） */
     altA?: AltTagsOut;
     altB?: AltTagsOut;
+    /** 給了 endNote 時：A 這次回完寫了 [[完]]（說完了、不想再理），私訊的來回就停在這裡 */
+    aEnded?: boolean;
 }
 
 export interface AltTagsOut { openAlt: OpenAltTag | null; altAdd: AltAddTag | null }
@@ -436,7 +438,17 @@ interface RunRealConversationParams {
     onlineActions?: boolean;
     /** 這一對的時鐘（角色私聊設定的「時間」）；沒有＝照現實，提示詞一字不差 */
     clock?: DateClock | null;
+    /**
+     * 私訊的來回（plans/side-messages-lively.md 2.4）：教 A 回完之後，說完了就另起一行寫 [[完]]，
+     * 結果的 aEnded 告訴呼叫的人這段要不要繼續。沒給時提示詞一字不差。
+     */
+    endNote?: boolean;
 }
+
+/** 私訊來回的「說完了」記號 */
+const END_MARK_RE = /\[\[\s*(?:完|END|結束|结束)\s*\]\]/gi;
+const PAIR_END_NOTE = (otherName: string) => `
+如果這段私訊你已經說完了、或你不想再理「${otherName}」了，回完之後另起一行寫 [[完]]；還想繼續聊就不寫。`;
 
 /** 角色私聊的劇情方向那段（跟群聊旁觀的 buildPlotDirectionNote 同一個口徑）；沒給是空字串 */
 export const pairPlotDirectionNote = (direction: string | undefined, otherName: string): string => {
@@ -497,8 +509,11 @@ export async function runRealConversation(
     const sideB: Pick<SideMessages, 'privates' | 'dms'> = { privates: [], dms: [] };
     const altA: AltTagsOut = { openAlt: null, altAdd: null };
     const altB: AltTagsOut = { openAlt: null, altAdd: null };
-    const extract = (raw: string, selfName: string, side?: Pick<SideMessages, 'privates' | 'dms'>, alt?: AltTagsOut): { text: string; delta: number; learned: string } => {
+    let aEnded = false;
+    const extract = (raw: string, selfName: string, side?: Pick<SideMessages, 'privates' | 'dms'>, alt?: AltTagsOut): { text: string; delta: number; learned: string; ended: boolean } => {
         let delta = 0;
+        let ended = false;
+        raw = raw.replace(END_MARK_RE, () => { ended = true; return ''; });
         const learnedParts: string[] = [];
         // 私下找人的標記一律剝掉（沒教的時候寫了也不會出現在對話裡）；有教才收下來
         const sm = extractSideMessages(raw);
@@ -519,7 +534,7 @@ export async function runRealConversation(
             .replace(/^[「"']|[」"']$/g, '')
             .replace(new RegExp(`^\\s*(我|${selfName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\s*[:：]\\s*`), '')
             .trim();
-        return { text, delta: Math.max(-20, Math.min(20, delta)), learned: learnedParts.join('；') };
+        return { text, delta: Math.max(-20, Math.min(20, delta)), learned: learnedParts.join('；'), ended };
     };
 
     let aDelta = 0;
@@ -577,7 +592,7 @@ ${replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活�
 任務：以「${a.name}」的身份，${replyMode ? `回覆「${b.name}」剛說的話` : `發給「${b.name}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
 只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
 然後另起一行，用 [[Δ:+N]] 標註說完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
-如果這次交流讓你對「${b.name}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNoteA || ''}${p.altNoteA || ''}`;
+如果這次交流讓你對「${b.name}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNoteA || ''}${p.altNoteA || ''}${p.endNote && replyMode ? PAIR_END_NOTE(b.name) : ''}`;
         let aRaw = '';
         try {
             aRaw = await chatCompletion(api, aPrompt, undefined, { appName: '角色私聊', charId: a.id, charName: a.name, purpose: `跟「${b.name}」聊天` });
@@ -585,6 +600,7 @@ ${replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活�
             break;
         }
         const aParsed = extract(aRaw, a.name, p.sideNoteA ? sideA : undefined, p.altNoteA ? altA : undefined);
+        if (aParsed.ended) aEnded = true;
         aDelta += aParsed.delta;
         if (aParsed.learned) aLearnedNew = appendLearned(aLearnedNew, aParsed.learned);
         if (aParsed.text) turns.push({ speaker: 'A', text: aParsed.text });
@@ -666,6 +682,7 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
         ...(p.sideNoteB ? { sideB } : {}),
         ...(p.altNoteA ? { altA } : {}),
         ...(p.altNoteB ? { altB } : {}),
+        ...(p.endNote ? { aEnded } : {}),
     };
 }
 

@@ -471,3 +471,32 @@ export function incomingStatusText(req: IncomingFriendRequest, now: number): str
 
 /** 通過的系統訊息 */
 export const incomingAcceptedNote = (name: string): string => `[系統: 你通過了「${name}」的好友申請，可以開始聊天了]`;
+
+// ─── 通過之後：記得自己為什麼來（plans/side-messages-lively.md 2.5） ───
+
+/** 通過之後多久內還帶著「當初為什麼加 TA」 */
+export const STRANGER_MOTIVE_DAYS = 14;
+
+/**
+ * 你通過了它的申請、還在 14 天內：它跟這張卡私聊時多一段「你當初為什麼主動加 TA」。
+ * 這是它自己的動機（不是上帝視角洩漏）：它本人當然知道自己為什麼來。沒有就回空字串（提示詞一字不差）。
+ */
+export function strangerMotiveNote(
+    char: Pick<CharacterProfile, 'incomingFriendRequests'>,
+    personaKey: string | undefined,
+    userName: string,
+    now: number,
+): string {
+    if (!personaKey) return '';
+    const req = char.incomingFriendRequests?.[personaKey];
+    const reason = req?.reason?.trim();
+    if (!req || req.status !== 'accepted' || !reason) return '';
+    const since = req.decidedAt ?? req.at;
+    if (now - since > STRANGER_MOTIVE_DAYS * DAY) return '';
+    return `
+### 你當初為什麼加「${userName}」
+是你主動加 TA 好友的（TA 通過了）。你心裡的原因：${reason}
+這是你自己的盤算，不用說破；但你接下來怎麼跟 TA 相處、會不會去找別人說這件事，都跟著這個走。
+`;
+}
+

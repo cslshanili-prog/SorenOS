@@ -64,6 +64,7 @@ import { extractSideMessages, SIDE_ACTION_EVENT, type SideActionDetail, type Sid
 import { writeAltRevealNotes } from './altRevealActions';
 import { getRegisteredCharacter, getRegisteredCharacters } from './charNameRegistry';
 import { REAL_IDENTITY_PERSONA_ID } from './userPersona';
+import { noteSideThinkReply } from './sideThink';
 import { canCharCallNow, describeCharCall, extractCharCall, INCOMING_CHAR_CALL_EVENT, markCharCallAttempt, shouldRingNow, type CharCallMeta, type CharCallMode, type IncomingCharCallDetail } from './charCall';
 import { buildNoReplyNarration, extractNoReplyDirective, pickAutoReplyText } from './readNoReply';
 import { getReadNoReplyDecision } from './readNoReplyRuntime';
@@ -2607,6 +2608,11 @@ export async function applyAssistantPostProcessing(
         }
     }
 
+    // 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3）：記下這條線剛回過你、這一則順手找了誰
+    if (isPersonaLinesEnabled() && !char.sideMessagesOff && !char.altOf) {
+        noteSideThinkReply(char.id, lineViewPersonaKey(char) || char.primaryPersonaKey || '', Date.now(),
+            [...pendingSide.privates.map(p => p.name || ''), ...pendingSide.dms.map(d => d.to)]);
+    }
     if ((pendingSide.privates.length || pendingSide.dms.length) && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SideActionDetail>(SIDE_ACTION_EVENT, {
             detail: { speakerId: char.id, personaKey: lineViewPersonaKey(char) || char.primaryPersonaKey, side: pendingSide },

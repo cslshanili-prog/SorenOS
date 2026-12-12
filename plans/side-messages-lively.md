@@ -1,6 +1,6 @@
 # 私下找人 2.0：角色自己去找人、自己惹事
 
-> 狀態：設計草稿 2026-12-12，等 Liora 看。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
+> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**第 1 批做完**（見文末「第 1 批實況」），第 2、3 批還沒做。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
 
 ## 0. 為什麼要改
 
@@ -104,3 +104,21 @@ Liora 的定調（2026-12-12）：
 ## 4. 要 Liora 決定的數字（先照括號裡的做）
 
 - 停多久算聊完（3 分鐘）；一串最多幾手（3）；DM 來回最多幾回合（3）；同一對 DM 間隔（10 分鐘）；陌生人記得由頭多久（14 天）。
+
+## 5. 第 1 批實況（2026-12-12）
+
+- **提示詞**（`utils/sideMessage.ts`）：`buildSideMessagePrompt`／`buildGroupSideMessageNote` 拿掉「罕見」「默認 0」，改成活潑的寫法；
+  名單一人一行帶關係（`relationOf`：關係清單的描述＞手機聯繫人的備註，最多 60 字），`charTag`／`nameTag` 匯出給想一想用。
+- **聊完想一想**：純邏輯 `utils/sideThink.ts`（時機 `sideThinkDue`、登記表 `soren_side_think_v1` 以 `charId::卡鍵` 為鍵、
+  最近私下找過誰 `soren_side_log_v1`（7 天）、提示詞 `buildSideThinkPrompt`、寬鬆解析 `parseSideThink`）；
+  跑法 `components/chat/sideThinkRun.ts`（`runDueSideThink`：一次一條，先記想過了再叫 API，私下找你一則一則落、私訊角色併成一段送；
+  小號、下戲、拉黑中、關了開關的不想）。登記：`applyAssistantPostProcessing` 每次回你都記 `noteSideThinkReply`（順手找過誰也記），
+  送出去時 `sideMessageRun` 記 `noteSideSent`。OSContext 每 30 秒 tick 一次，「你開著那條線」照 `activeApp`＋`activeLineFor` 判斷。
+- **DM 變成一段來回**：`deliverSideDm` 最多 `SIDE_DM_MAX_ROUNDS`（3）回合，`runPairRound`／`runRealConversation` 的 `endNote` 教 `[[完]]`、
+  回 `aEnded`；同一對 `SIDE_DM_PAIR_GAP_MS`（10 分鐘）內不再送（`soren_side_dm_last_v1`）。
+- **記得自己為什麼來**：`strangerFriend.ts` 的 `strangerMotiveNote`（通過後 14 天）、`altDecide.ts` 的 `altMotiveNote`（本人 `altThought.opened` 是它、14 天），
+  接在私聊 `volatileState`，想一想也帶；沒有時提示詞一字不差。
+- **看得到**：`PAIR_UNREAD_EVENT`（`sideMessageRun.ts`）→ OSContext 加那段角色私聊的未讀（正開著那段就不加，`setViewingPair`）；
+  訊息列表角色私聊那一列顯示未讀、「角色私聊」篩選鈕帶總數；群聊、角色私聊頁原本「X 回了 Y 的私訊」的提示拿掉。
+- **埋點**：`角色私下找人` 多 `时机`（当下／聊完）；新的 `角色聊完想找人`（结果）。
+

@@ -11,7 +11,7 @@ import { addImpersonatedPairMessage, archivePairIfNeeded, commitPairToPhones, lo
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
-import { deliverSideBatch } from '../../utils/sideMessageRun';
+import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDetail } from '../../utils/sideMessageRun';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -34,7 +34,7 @@ const PairChatPage: React.FC<{
     /** 按「收存到羈絆」之後怎麼回到這頁（ChatHub 會重開這條私聊） */
     onCollect?: (pairId: string, messageIds: number[]) => void;
 }> = ({ pairId: initialPairId, onClose, focusMessageId, onCollect }) => {
-    const { characters, apiConfig, userProfileBase, updateCharacter, addToast } = useOS();
+    const { characters, apiConfig, userProfileBase, updateCharacter, addToast, clearUnread } = useOS();
     // 收存到羈絆：點「收存」進入挑選，點訊息勾選
     const [collecting, setCollecting] = useState(false);
     const [chosen, setChosen] = useState<Set<number>>(new Set());
@@ -70,6 +70,18 @@ const PairChatPage: React.FC<{
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pairId]);
     useEffect(() => { void reload(); }, [reload]);
+    // 正開著這段：私訊落在這裡不算未讀、有新的就重讀（plans/side-messages-lively.md 2.7）
+    useEffect(() => {
+        if (!pairId) return;
+        setViewingPair(pairId);
+        clearUnread(pairId);
+        const onUnread = (e: Event) => {
+            if ((e as CustomEvent<PairUnreadDetail>).detail?.pairId === pairId) void reload();
+        };
+        window.addEventListener(PAIR_UNREAD_EVENT, onUnread);
+        return () => { setViewingPair(null); window.removeEventListener(PAIR_UNREAD_EVENT, onUnread); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- clearUnread 穩定
+    }, [pairId, reload]);
     // 跳回某一則：訊息載好後捲過去、閃一下
     useEffect(() => {
         if (!focusMessageId || !msgs.some(m => m.id === focusMessageId)) return;
@@ -118,7 +130,7 @@ const PairChatPage: React.FC<{
             if (!round.added) { addToast(replyTo ? `${a.name} 沒回，再試一次` : '他們沒說話，再試一次', 'error'); return; }
             commitPairToPhones({ a, b, round, updateCharacter });
             const budget = newSideBudget();
-            const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) }, onDmReplied: (to: CharacterProfile) => addToast(`${to.name} 回了私訊`, 'info') };
+            const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) } };
             // 關掉的那種就算模型自己寫了也不送
             const allowed = (side: typeof round.result.sideA) => side && {
                 privates: allowPrivate ? side.privates : [], dms: allowDm ? side.dms : [],
@@ -518,12 +530,12 @@ const PairSettingsPage: React.FC<{
     const rows: Array<{ key: '私下找你' | '私讯别的角色' | '动作描写'; label: string; hint: string; on: boolean; patch: (on: boolean) => PairLineSettings }> = [
         {
             key: '私下找你', label: '可以私下找你', on: !settings.sidePrivateOff,
-            hint: `他們聊到你的某張身份卡時，${left.name} 或 ${right.name} 可以直接私訊那張卡（只找得到他們認識的）。一輪最多一則。`,
+            hint: `${left.name} 或 ${right.name} 會自己私下找你的某張身份卡（只找得到他們認識的），可能惹出事情：聊到你、有事想問、想爆料都算。一輪最多一則。`,
             patch: on => ({ sidePrivateOff: !on }),
         },
         {
             key: '私讯别的角色', label: '可以私訊別的角色', on: !settings.sideDmOff,
-            hint: '聊到別的角色時（同一個世界的、關係清單上的），可以去私訊那個角色，對方會回一句；那段會出現在他們之間的角色私聊裡。一輪最多一則。',
+            hint: '他們會自己去私訊別的角色（同一個世界的、關係清單上的），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句，那段會出現在他們之間的角色私聊裡、列表有未讀數字。一輪最多一則。',
             patch: on => ({ sideDmOff: !on }),
         },
         {
