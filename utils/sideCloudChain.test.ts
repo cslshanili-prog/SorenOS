@@ -100,6 +100,14 @@ describe('runSideCloudChain', () => {
         expect(sideCloudNotice(out.events, job.names, false)).toBeNull();
     });
 
+    it('拉黑中的那張卡寫了也不落', async () => {
+        const out = await runSideCloudChain({
+            job: { ...job, blocked: ['p1'] }, cards, llm: async () => '', now: clock(), startedAt: 10_000, newId: () => 'x',
+            firstRaw: JSON.stringify({ thought: '想找她', actions: [{ type: 'private', to: '小月', messages: ['在嗎'] }] }),
+        });
+        expect(out.events).toEqual([expect.objectContaining({ type: 'thought', acted: 0 })]);
+    });
+
     it('第一次就看不懂', async () => {
         const out = await runSideCloudChain({ job, cards, llm: async () => '', firstRaw: '嗯……', now: clock(), startedAt: 10_000, newId: () => 'x' });
         expect(out).toMatchObject({ unreadable: true, events: [] });

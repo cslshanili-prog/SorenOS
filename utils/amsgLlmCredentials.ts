@@ -73,10 +73,12 @@ export const normalizeChatApiUrl = (baseUrl: string): string =>
  *   friends  新的朋友（plans/new-friends.md 第 4 批）：這個角色自己的對話 API——本人想要不要開小號、
  *            世界裡的人想要不要來加你。每次交任務、刷新時順手覆蓋
  *   stranger 新的朋友：照這個角色的世界生一個路人，用的是主 API（跟本機那條路一樣）。掛在當底的那位角色名下
+ *   side     私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：私訊的來回用的主 API（跟本機那條路一樣）。
+ *            掛在想一想的那位名下，每次交任務時順手覆蓋；想一想本身用 friends（這個角色自己的對話 API）
  */
-export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen' | 'friends' | 'stranger';
+export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen' | 'friends' | 'stranger' | 'side';
 
-export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory', 'cloudgen', 'friends', 'stranger'];
+export const ALL_CREDENTIAL_PURPOSES: readonly LlmCredentialPurpose[] = ['chat', 'instant', 'emotion', 'memory', 'cloudgen', 'friends', 'stranger', 'side'];
 
 /** 角色名下某個用途的 credId。上游只當它是不透明字符串（1–128 字符、不含控制字符）。 */
 export const charCredId = (charId: string, purpose: LlmCredentialPurpose): string =>
@@ -90,7 +92,7 @@ export const charCredIds = (charId: string): string[] =>
 export const parseCharCredId = (
   credId: string,
 ): { charId: string; purpose: LlmCredentialPurpose } | null => {
-  const m = /^char:(.+)\/(chat|instant|emotion|memory|cloudgen|friends|stranger)$/.exec(credId || '');
+  const m = /^char:(.+)\/(chat|instant|emotion|memory|cloudgen|friends|stranger|side)$/.exec(credId || '');
   return m ? { charId: m[1], purpose: m[2] as LlmCredentialPurpose } : null;
 };
 

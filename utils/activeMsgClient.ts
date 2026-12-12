@@ -1,3 +1,4 @@
+import { SIDE_CLOUD_NAMESPACE } from './sideCloudJob';
 import { createAmsgGlobalDisabledError, isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { hasTimeAwareness } from './timeAwareness';
 import { isOnlinePaused } from './dateOffline';
@@ -2887,6 +2888,22 @@ export const ActiveMsgClient = {
       value: await packStateValue(JSON.stringify(jobInput)),
       updatedAt: stampStateUpdatedAt(),
     }], '上傳後台任務輸入');
+  },
+
+  /**
+   * 私下找人的角色名片（plans/side-messages-lively.md 第 3 批，`amsg:side` 命名空間）：整份 JSON 壓過再傳，
+   * json 給 null 就寫空（worker 讀到空值當沒有這張）。一批最多 8 張，名片大、一次塞太多容易超時。
+   */
+  async putSideCards(cards: Array<{ key: string; json: string | null }>): Promise<void> {
+    if (!cards.length) return;
+    const globalConfig = await ensureWorkerReady();
+    const client = await initializeClient(globalConfig);
+    const entries = await Promise.all(cards.map(async (c) => ({
+      namespace: SIDE_CLOUD_NAMESPACE, key: c.key, value: c.json ? await packStateValue(c.json) : '', updatedAt: stampStateUpdatedAt(),
+    })));
+    for (let i = 0; i < entries.length; i += 8) {
+      await putClientStateOrThrow(client, entries.slice(i, i + 8), '上傳私下找人的角色名片');
+    }
   },
 
   /** 把一份後台任務的輸入寫空（HTTP 那側沒有刪除語義；worker 讀到空值就當撤了） */

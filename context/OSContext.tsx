@@ -4648,6 +4648,22 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       updateUserProfile: fn => updateUserProfileRef.current(fn),
   }), []);
 
+  // 私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：交任務、名片、結果落地要用這裡的角色與寫入
+  useEffect(() => {
+      let unbind: (() => void) | null = null;
+      let alive = true;
+      void import('../components/chat/sideCloud').then(m => {
+          if (!alive) return;
+          unbind = m.bindSideCloud({
+              characters: () => charactersRef.current,
+              profileBase: () => userProfileBaseRef.current,
+              apiConfig: () => apiConfigRef.current,
+              updateCharacter: (id, patch) => updateCharacterRef.current(id, patch),
+          });
+      }).catch(e => console.warn('💌 [私下找人:雲端] 沒綁上', e));
+      return () => { alive = false; unbind?.(); };
+  }, []);
+
   // 陌生人與配角照頻率自己來加你（plans/new-friends.md 第 3 批）：頁面開著每 5 分鐘看一次。
   // 第一次只排下一次（不會一打開就來）；到了先排好下一次再跑，失敗也不會一直重試。
   // 第 4 批：雲端接手的時候（每天到點看一次，App 關著也會來）本機不跑「到了」那一步，順手跟雲端對帳

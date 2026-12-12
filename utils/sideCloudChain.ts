@@ -41,6 +41,7 @@ export interface SideChainOutcome {
 }
 
 const DAY = 86_400_000;
+const unblocked = (key: string | null, blocked: string[] | undefined): string | null => (key && !(blocked || []).includes(key) ? key : null);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /** 第一次想（跟你私聊那段）要送的兩段 */
@@ -199,7 +200,7 @@ export async function runSideCloudChain(args: {
             return;
         }
         const result = interpretSideThink(looseJsonObject(raw), {
-            targets, allowPrivate: true, allowDm: true, resolvePrivate: name => resolvePrivateInList(targets, name),
+            targets, allowPrivate: true, allowDm: true, resolvePrivate: name => unblocked(resolvePrivateInList(targets, name), card.blocked),
         });
         if (!result) {
             events.push({ type: 'thought', scene, thought: '', acted: 0, at: now(), outcome: 'unreadable' });
@@ -210,7 +211,7 @@ export async function runSideCloudChain(args: {
 
     const first = interpretSideThink(looseJsonObject(args.firstRaw), {
         targets: job.prompt.targets, allowPrivate: job.prompt.allowPrivate, allowDm: job.prompt.allowDm,
-        resolvePrivate: name => resolvePrivateInList(job.prompt.targets, name),
+        resolvePrivate: name => unblocked(resolvePrivateInList(job.prompt.targets, name), job.blocked),
     });
     if (!first) return { events, unreadable: true, truncated: false, calls };
     await act(job.charId, { kind: 'chat', charId: job.charId, personaKey: job.personaKey }, first, null);

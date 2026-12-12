@@ -10,13 +10,17 @@ import type { ChatLine } from '../types';
 // 查手機「人際關係」模塊的純邏輯 + LLM 鏈路：真假甄別、好感、雙 LLM 私下對話（A 發 B 回）、AI 玩 AI。
 // UI 層（CheckPhone.tsx）負責把這裡的結果落庫 / 鏡像到對方角色，本文件只產數據，不碰 React。
 
-import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence } from '../types';
+import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence, type Message } from '../types';
 import { ContextBuilder } from './context';
 import { describeClockNote, type DateClock } from './dateStoryTime';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { DB } from './db';
 import { safeResponseJson } from './safeApi';
 import { crossPersonaNote } from './personaSpeaker';
+import { SIDE_PALACE_TOKEN, SIDE_PLATES_TOKEN, SIDE_TIME_TOKEN, type SideTimeSpec } from './sideCloudJob';
+import { resolveTimeAwareness } from './timeAwareness';
+import { resolveCharTimeZone } from './timezone';
+import { resolveCharCalendar } from './worldCalendar';
 import { appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairPlotDirectionNote, parsePairReply } from './pairSpeakerCore';
 
 import { withApiCallMeta, type ApiCallMeta } from './apiCallLog';
@@ -300,6 +304,11 @@ async function buildSpeakerContext(
         : { lastInteractionTs: await lastUserInteractionTs(lineArgOf(speaker)) };
     const core = ContextBuilder.buildCoreContext(speaker, user, true, undefined, undefined, timeOptions);
     if (!otherId) return core;
+    return `${core}${pairBondSuffix(speaker, otherName, otherId)}`;
+}
+
+/** 兩個角色之間的羈絆段與最後的底線（接在核心上下文後面；沒有空間是空字串） */
+export function pairBondSuffix(speaker: CharacterProfile, otherName: string, otherId: string): string {
     const pairBond = bondForPair(speaker.id, otherId);
     const block = bondPromptBlock({
         bond: pairBond, selfName: speaker.name, otherName, selfIsCharId: pairBond ? pairBond.charId === speaker.id : undefined,
@@ -309,7 +318,50 @@ async function buildSpeakerContext(
         pair: { selfId: speaker.id, otherId, isA: parseBondId(pairBondId(speaker.id, otherId))?.charId === speaker.id },
     });
     const lock = bondFinalLock(pairBond, otherName);
-    return `${core}${block ? `\n${block}` : ''}${lock ? `\n${lock}\n` : ''}`;
+    return `${block ? `\n${block}` : ''}${lock ? `\n${lock}\n` : ''}`;
+}
+
+/**
+ * 私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：一位角色私訊回一句時的核心上下文，做成模板——
+ * 「當前時間」和記憶宮殿兩段換成記號（雲端到點照每一對填），其餘跟 buildSpeakerContext 組出來的一字不差。
+ * time 是照現實、帶「多久沒跟用戶聯繫」那一份（一對設了自訂時鐘的在 sideCloudCard 換掉）。
+ */
+export async function speakerCloudBase(speaker: CharacterProfile, user: UserProfile): Promise<{
+    template: string; time: SideTimeSpec | null; recent: string; recentMsgs: Message[];
+}> {
+    const lastTs = await lastUserInteractionTs(lineArgOf(speaker));
+    const timeOptions = { lastInteractionTs: lastTs };
+    const view = { ...speaker, memoryPalaceInjection: SIDE_PALACE_TOKEN, roomPlatesInjection: SIDE_PLATES_TOKEN };
+    // 兩次各算一遍時間：剛好跨過一分鐘的話對不上，重來一次
+    let timeBlock = '';
+    let core = '';
+    for (let i = 0; i < 3; i++) {
+        timeBlock = ContextBuilder.buildTimeAwarenessBlock(view, { ...timeOptions, userTz: user.timezone });
+        core = ContextBuilder.buildCoreContext(view, user, true, undefined, undefined, timeOptions);
+        if (!timeBlock || core.includes(timeBlock)) break;
+    }
+    const level = resolveTimeAwareness(speaker);
+    const recentMsgs = speaker.memoryPalaceEnabled ? await loadCharacterContextMessages(speaker).catch(() => []) : [];
+    return {
+        template: timeBlock && core.includes(timeBlock) ? core.replace(timeBlock, () => SIDE_TIME_TOKEN) : core,
+        time: level === 'none' || !timeBlock || !core.includes(timeBlock) ? null : {
+            level, tz: resolveCharTimeZone(speaker), timeline: resolveCharCalendar(speaker), userTz: user.timezone,
+            ...(lastTs ? { lastInteractionTs: lastTs } : {}),
+        },
+        recent: await recentContextText(speaker, speaker.name, user.name),
+        recentMsgs,
+    };
+}
+
+/** 用對方名字召回的記憶宮殿兩段（buildSpeakerContext 那一次 injectMemoryPalace 的結果；在副本上跑，不動角色本身） */
+export async function speakerPalaceFor(speaker: CharacterProfile, recentMsgs: Message[], otherName: string, userName: string): Promise<{ palace: string; plates: string }> {
+    const copy = { ...speaker };
+    try {
+        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName);
+    } catch {
+        /* 記憶宮殿失敗不阻塞 */
+    }
+    return { palace: copy.memoryPalaceInjection || '', plates: copy.roomPlatesInjection || '' };
 }
 
 /** 取該角色與用戶最後一次互動的時間戳（最近一條消息）。失敗/無消息返回 undefined。 */

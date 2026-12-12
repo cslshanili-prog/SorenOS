@@ -14,7 +14,7 @@
 
 export type AmsgCapabilityState = 'ok' | 'bad' | 'off' | 'checking';
 
-export type AmsgCapabilityId = 'worker' | 'push' | 'schedule' | 'instant' | 'cloudGen' | 'scheduleGen' | 'bondOutput' | 'newFriends' | 'mcp';
+export type AmsgCapabilityId = 'worker' | 'push' | 'schedule' | 'instant' | 'cloudGen' | 'scheduleGen' | 'bondOutput' | 'newFriends' | 'side' | 'mcp';
 
 /** 紅叉的原因落在哪個開關或頁面上，點這一行就去那裡。 */
 export type AmsgCapabilityCause = 'master' | 'worker' | 'push' | 'cron';
@@ -69,6 +69,12 @@ export interface AmsgCapabilityInput {
   newFriendsNotify?: boolean;
   /** 這台 Worker 認不認得新的朋友那兩種後台任務 */
   newFriendsSupport?: AmsgJobSupport;
+  /** 私下找人交給雲端（聊完想一想、私訊來回）開著沒；沒帶＝沒開 */
+  sideOn?: boolean;
+  /** 有人私下找你時通知 */
+  sideNotify?: boolean;
+  /** 這台 Worker 認不認得 side-think */
+  sideSupport?: AmsgJobSupport;
 }
 
 const LABELS: Record<AmsgCapabilityId, string> = {
@@ -80,10 +86,11 @@ const LABELS: Record<AmsgCapabilityId, string> = {
   scheduleGen: '日程自動生成（雲端）',
   bondOutput: '羈絆主動產出（雲端）',
   newFriends: '新的朋友（雲端）',
+  side: '私下找人（雲端）',
   mcp: '後台調用 MCP 工具',
 };
 
-const ORDER: AmsgCapabilityId[] = ['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'newFriends', 'mcp'];
+const ORDER: AmsgCapabilityId[] = ['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'newFriends', 'side', 'mcp'];
 
 export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabilityRow[] {
   const row = (id: AmsgCapabilityId, state: AmsgCapabilityState, note = '', cause?: AmsgCapabilityCause): AmsgCapabilityRow =>
@@ -93,7 +100,7 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
   if (!input.enabled) {
     return ORDER.map(id => row(id, 'bad',
       id === 'instant' ? '總開關已暫停 · 聊天在本機生成'
-        : id === 'scheduleGen' || id === 'bondOutput' || id === 'cloudGen' || id === 'newFriends' ? '總開關已暫停 · 改在本機跑'
+        : id === 'scheduleGen' || id === 'bondOutput' || id === 'cloudGen' || id === 'newFriends' || id === 'side' ? '總開關已暫停 · 改在本機跑'
           : '總開關已暫停', 'master'));
   }
 
@@ -157,6 +164,14 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
     newFriends = input.push === 'checking' ? row('newFriends', 'checking', '正在檢查') : row('newFriends', 'bad', '通知沒開，有人來加你時不會彈通知', 'push');
   }
 
+  /** 私下找人：角色回你 3 分鐘後到點（靠定時觸發）；通知沒開結果照樣回來，只是「有人私下找你」彈不出來 */
+  let side = job(dependent('side', input.sideOn ? 1 : 0, {
+    offNote: '只在 App 開著時想', okNote: 'App 關著角色聊完也會想、會找人', needsCron: true,
+  }), input.sideSupport ?? 'checking');
+  if (side.state === 'ok' && input.sideNotify && input.push !== 'ok') {
+    side = input.push === 'checking' ? row('side', 'checking', '正在檢查') : row('side', 'bad', '通知沒開，有人私下找你時不會彈通知', 'push');
+  }
+
   return [
     workerRow,
     pushRow,
@@ -173,6 +188,7 @@ export function buildAmsgCapabilityRows(input: AmsgCapabilityInput): AmsgCapabil
       offNote: '都在本機產出', okNote: `${input.bondOutputSpaces} 段關係交給雲端`, needsCron: true,
     }), input.bondJobSupport),
     newFriends,
+    side,
     dependent('mcp', input.mcpServers, { offNote: '還沒有能上雲的伺服器', okNote: `${input.mcpServers} 台伺服器` }),
   ];
 }

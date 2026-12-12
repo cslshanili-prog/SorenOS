@@ -125,8 +125,10 @@ export interface SideCard {
     speakerCore: string;
     /** 這位跟你最近的私聊（壓成純文本） */
     recent: string;
-    /** 能私下找的人（拉黑中的線已經拿掉） */
+    /** 能私下找的人（照本機名單，提示詞上列的就是這些） */
     targets: SideTargets;
+    /** 名單上這幾張卡的線拉黑中：寫了也不落（跟本機 resolvePrivateTarget 一樣） */
+    blocked?: string[];
     /** 最近私下找過誰 */
     log: SideLogEntry[];
     /** 對方角色 id → 這一對 */
@@ -155,6 +157,8 @@ export interface SideThinkJob {
     tz?: string;
     /** 提示詞除了「現在是」以外的參數 */
     prompt: Omit<SideThinkPromptArgs, 'nowText'>;
+    /** 名單上拉黑中的那幾張卡 */
+    blocked?: string[];
     /** 每一對上次私訊是什麼時候（10 分鐘內不再私訊） */
     dmLast: Record<string, number>;
     /** 角色 id → 名字（一串碰過誰的那句用） */

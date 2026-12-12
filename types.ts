@@ -529,6 +529,8 @@ export interface ActiveMsg2GlobalConfig {
    * App 關著也會來。沒設＝開著、有人來加你時通知；交不出去照舊在本機跑。
    */
   newFriendsCloud?: { enabled?: boolean; notify?: boolean };
+  /** 私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：沒設＝開著、有人私下找你時通知。判斷只走 utils/sideCloudSettings.ts */
+  sideCloud?: { enabled?: boolean; notify?: boolean };
   enabled?: boolean;
   instantChatEnabled?: boolean;
   /**

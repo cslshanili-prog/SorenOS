@@ -2610,8 +2610,12 @@ export async function applyAssistantPostProcessing(
 
     // 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3）：記下這條線剛回過你、這一則順手找了誰
     if (isPersonaLinesEnabled() && !char.sideMessagesOff && !char.altOf) {
-        noteSideThinkReply(char.id, lineViewPersonaKey(char) || char.primaryPersonaKey || '', Date.now(),
+        const sidePersonaKey = lineViewPersonaKey(char) || char.primaryPersonaKey || '';
+        noteSideThinkReply(char.id, sidePersonaKey, Date.now(),
             [...pendingSide.privates.map(p => p.name || ''), ...pendingSide.dms.map(d => d.to)]);
+        // 第 3 批：交一份給雲端，App 關著也會想（交不出去本機照舊想）
+        void import('../components/chat/sideCloud').then(m => m.queueSideThinkCloud(char.id, sidePersonaKey))
+            .catch(e => console.warn('[私下找人:雲端] 沒交成', e));
     }
     if ((pendingSide.privates.length || pendingSide.dms.length) && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SideActionDetail>(SIDE_ACTION_EVENT, {

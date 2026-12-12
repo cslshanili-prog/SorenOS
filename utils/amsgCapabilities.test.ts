@@ -7,6 +7,7 @@ const base: AmsgCapabilityInput = {
   scheduleJobSupport: 'supported', bondJobSupport: 'supported', mcpServers: 1,
   cloudGenOn: ['人格模擬', '夢境'], cloudGenNotify: true, cloudGenSupport: 'supported',
   newFriendsOn: true, newFriendsNotify: true, newFriendsSupport: 'supported',
+  sideOn: true, sideNotify: true, sideSupport: 'supported',
 };
 const byId = (input: Partial<AmsgCapabilityInput>) =>
   Object.fromEntries(buildAmsgCapabilityRows({ ...base, ...input }).map(r => [r.id, r]));
@@ -17,7 +18,7 @@ describe('buildAmsgCapabilityRows', () => {
     expect(Object.values(rows).every(r => r.state === 'ok')).toBe(true);
     expect(rows.schedule.note).toBe('2 位角色開著');
     expect(rows.bondOutput.note).toBe('3 段關係交給雲端');
-    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'newFriends', 'mcp']);
+    expect(Object.keys(rows)).toEqual(['worker', 'push', 'schedule', 'instant', 'cloudGen', 'scheduleGen', 'bondOutput', 'newFriends', 'side', 'mcp']);
   });
 
   it('總開關關了：全紅、原因是總開關，即時對話寫回本機', () => {
@@ -91,5 +92,14 @@ describe('buildAmsgCapabilityRows', () => {
     expect(byId({ push: 'none' }).newFriends).toMatchObject({ state: 'bad', cause: 'push', note: '通知沒開，有人來加你時不會彈通知' });
     expect(byId({ push: 'none', newFriendsNotify: false }).newFriends.state).toBe('ok');
     expect(byId({ cronPaused: true }).newFriends).toMatchObject({ state: 'bad', cause: 'cron' });
+  });
+
+  it('私下找人（雲端）：沒開、能用、Worker 不認得、通知沒開、後台暫停', () => {
+    expect(byId({ sideOn: false }).side).toMatchObject({ state: 'off', note: '只在 App 開著時想' });
+    expect(byId({}).side).toMatchObject({ state: 'ok', note: 'App 關著角色聊完也會想、會找人' });
+    expect(byId({ sideSupport: 'unsupported' }).side).toMatchObject({ state: 'bad', cause: 'worker' });
+    expect(byId({ push: 'none' }).side).toMatchObject({ state: 'bad', cause: 'push', note: '通知沒開，有人私下找你時不會彈通知' });
+    expect(byId({ push: 'none', sideNotify: false }).side.state).toBe('ok');
+    expect(byId({ cronPaused: true }).side).toMatchObject({ state: 'bad', cause: 'cron' });
   });
 });

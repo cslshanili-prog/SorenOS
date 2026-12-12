@@ -18,6 +18,7 @@ vi.mock('./activeMsgClient', () => ({
     deleteLlmCredentials: vi.fn(async () => undefined),
     clearClientStateValue: vi.fn(async () => undefined),
     cancelTask: vi.fn(async (uuid: string) => ({ uuid, alreadyGone: false })),
+    putSideCards: vi.fn(async () => undefined),
   },
 }));
 
@@ -180,14 +181,15 @@ describe('purgeCharCloudState', () => {
       .resolves.toEqual({ status: 'cleared', keys: [] });
   });
 
-  it('默認走全量清單：七行憑據全刪（含雲端生成、新的朋友那幾行）、在飛的門牌整理也撤', async () => {
+  it('默認走全量清單：八行憑據全刪（含雲端生成、新的朋友、私下找人那幾行）、在飛的門牌整理也撤、名片寫空', async () => {
     inFlight.current = { jobId: 'job-1', at: Date.now(), snapshotAt: Date.now(), uuid: 'u-plate' };
     await purgeCharCloudState(charWith({ enabled: true }));
 
     expect(ActiveMsgClient.deleteLlmCredentials).toHaveBeenCalledWith({
-      credIds: ['char:char-1/chat', 'char:char-1/instant', 'char:char-1/emotion', 'char:char-1/memory', 'char:char-1/cloudgen', 'char:char-1/friends', 'char:char-1/stranger'],
+      credIds: ['char:char-1/chat', 'char:char-1/instant', 'char:char-1/emotion', 'char:char-1/memory', 'char:char-1/cloudgen', 'char:char-1/friends', 'char:char-1/stranger', 'char:char-1/side'],
     });
     expect(ActiveMsgClient.cancelTask).toHaveBeenCalledWith('u-plate');
+    expect(ActiveMsgClient.putSideCards).toHaveBeenCalledWith([{ key: 'side-card:char-1', json: null }]);
   });
 });
 

@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-12";
+var AMSG_BUNDLE_VERSION = "2026-12-12.2";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -10446,6 +10446,7 @@ ${seg.text}`;
 
 // utils/sideCloudChain.ts
 var DAY2 = 864e5;
+var unblocked = (key, blocked) => key && !(blocked || []).includes(key) ? key : null;
 var oneLine = (s) => s.replace(/\s+/g, " ").trim();
 function sideThinkMessages(job, nowMs) {
   return [
@@ -10606,7 +10607,7 @@ async function runSideCloudChain(args) {
       targets,
       allowPrivate: true,
       allowDm: true,
-      resolvePrivate: (name) => resolvePrivateInList(targets, name)
+      resolvePrivate: (name) => unblocked(resolvePrivateInList(targets, name), card.blocked)
     });
     if (!result) {
       events.push({ type: "thought", scene, thought: "", acted: 0, at: now(), outcome: "unreadable" });
@@ -10618,7 +10619,7 @@ async function runSideCloudChain(args) {
     targets: job.prompt.targets,
     allowPrivate: job.prompt.allowPrivate,
     allowDm: job.prompt.allowDm,
-    resolvePrivate: (name) => resolvePrivateInList(job.prompt.targets, name)
+    resolvePrivate: (name) => unblocked(resolvePrivateInList(job.prompt.targets, name), job.blocked)
   });
   if (!first) return { events, unreadable: true, truncated: false, calls };
   await act(job.charId, { kind: "chat", charId: job.charId, personaKey: job.personaKey }, first, null);

@@ -1,0 +1,177 @@
+/**
+ * 私下找人交給雲端的「角色名片」（plans/side-messages-lively.md 第 3 批；契約 utils/sideCloudJob.ts）：本機這一半。
+ *
+ * 一張名片＝一位角色在雲端想一想、私訊回一句要用的東西，照本機那幾條路原本組的方式組
+ * （想一想的核心上下文、私訊回一句的核心上下文、跟每位能私訊的角色之間那段：記憶宮殿召回、羈絆、備註、瞭解、好感、
+ * 這一對的時鐘與動作描寫、還沒歸檔的對話），「現在幾點」和記憶宮殿兩段換成記號，雲端到點照每一對填。
+ *
+ * 誰要名片：想一想的那位，加上一串私訊可能傳到的人（從他的私訊名單往外三層）。內容變了才重傳，
+ * 兩天沒重傳的也重傳一次（雲端那邊放 7 天沒人碰就清掉）。記憶宮殿召回每一對最多一小時重找一次、說話那位跟你的私聊動了就重找。
+ */
+import type { CharacterProfile, UserProfile } from '../../types';
+import { ContextBuilder } from '../../utils/context';
+import { isOnStage } from '../../utils/castRole';
+import { isChatBlocked } from '../../utils/chatBlock';
+import { lineFor, lineView } from '../../utils/chatLine';
+import { describeClockNote } from '../../utils/dateStoryTime';
+import { isPersonaLinesEnabled } from '../../utils/devDebug';
+import { DB } from '../../utils/db';
+import { charCredId } from '../../utils/amsgLlmCredentials';
+import { pairLineId, pairSpeakerOf, pairTranscript } from '../../utils/pairLine';
+import { contactOf, loadPairMessages } from '../../utils/pairChatRun';
+import { crossPersonaNote } from '../../utils/pairSpeakerCore';
+import { PAIR_ONLINE_ACTIONS_NOTE, pairClockFor, pairSettingsFor } from '../../utils/pairSettings';
+import { pairBondSuffix, parseTranscript, speakerCloudBase, speakerPalaceFor, topicText } from '../../utils/relationshipChat';
+import { sideTargets } from '../../utils/sideMessage';
+import { sideLogFor } from '../../utils/sideThink';
+import { SIDE_CHAIN_MAX_HOPS } from '../../utils/sideThinkCore';
+import { resolveTimeAwareness } from '../../utils/timeAwareness';
+import { resolveCharTimeZone } from '../../utils/timezone';
+import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
+import { SIDE_TIME_TOKEN, type SideCard, type SideEdge, type SideTimeSpec } from '../../utils/sideCloudJob';
+
+/** 能有名片的人：關係線開著、在戲上、不是小號（私訊名單本來就不列小號） */
+export const sideCardEligible = (c: CharacterProfile | undefined): c is CharacterProfile =>
+    !!c && isPersonaLinesEnabled() && !c.altOf && isOnStage(c);
+
+/** 一串私訊可能碰到的人：從想一想的那位沿著私訊名單往外三層（含他自己） */
+export function sideCloudReach(thinker: CharacterProfile, characters: CharacterProfile[], profileBase: UserProfile): CharacterProfile[] {
+    const seen = new Map<string, CharacterProfile>([[thinker.id, thinker]]);
+    let frontier = [thinker];
+    for (let hop = 0; hop < SIDE_CHAIN_MAX_HOPS && frontier.length; hop++) {
+        const next: CharacterProfile[] = [];
+        for (const c of frontier) {
+            for (const t of sideTargets(c, { characters, profileBase, multiPersona: true }).chars) {
+                const other = characters.find(x => x.id === t.id);
+                if (!sideCardEligible(other) || seen.has(other.id)) continue;
+                seen.set(other.id, other);
+                next.push(other);
+            }
+        }
+        frontier = next;
+    }
+    return [...seen.values()];
+}
+
+/**
+ * 想一想的系統段（ContextBuilder.buildCoreContext(view, user, true)）做成模板：「當前時間」換成記號。
+ * 剛好跨過一分鐘兩次算的對不上就重來；真的對不上就照原樣（時間停在組的那一刻）。
+ */
+export function thinkCoreTemplate(view: CharacterProfile, user: UserProfile): { template: string; time: SideTimeSpec | null } {
+    let block = '';
+    let core = '';
+    for (let i = 0; i < 3; i++) {
+        block = ContextBuilder.buildTimeAwarenessBlock(view, { userTz: user.timezone });
+        core = ContextBuilder.buildCoreContext(view, user, true);
+        if (!block || core.includes(block)) break;
+    }
+    const level = resolveTimeAwareness(view);
+    if (!block || level === 'none' || !core.includes(block)) return { template: core, time: null };
+    return {
+        template: core.replace(block, () => SIDE_TIME_TOKEN),
+        time: { level, tz: resolveCharTimeZone(view), timeline: resolveCharCalendar(view), userTz: user.timezone },
+    };
+}
+
+// ─── 記憶宮殿召回的快取（每一對一份） ───────────────────
+
+const PALACE_TTL_MS = 60 * 60_000;
+const palaceCache = new Map<string, { sig: string; at: number; palace: string; plates: string }>();
+
+/** 測試用 */
+export const clearSidePalaceCache = (): void => palaceCache.clear();
+
+type SpeakerBase = Awaited<ReturnType<typeof speakerCloudBase>>;
+
+async function palaceFor(a: CharacterProfile, b: CharacterProfile, userA: UserProfile, base: SpeakerBase, now: number) {
+    if (!a.memoryPalaceEnabled) return { palace: '', plates: '' };
+    const last = base.recentMsgs[base.recentMsgs.length - 1];
+    const sig = `${base.recentMsgs.length}:${last?.id ?? ''}:${last?.timestamp ?? ''}`;
+    const key = `${a.id}>${b.id}`;
+    const hit = palaceCache.get(key);
+    if (hit && hit.sig === sig && now - hit.at < PALACE_TTL_MS) return hit;
+    const fresh = await speakerPalaceFor(a, base.recentMsgs, b.name, userA.name);
+    palaceCache.set(key, { sig, at: now, ...fresh });
+    return fresh;
+}
+
+/** a 私訊 b 時 a 那一段（runPairRound → runRealConversation 給 A 的那些） */
+export async function buildSideEdge(args: {
+    a: CharacterProfile;
+    b: CharacterProfile;
+    userA: UserProfile;
+    profileBase: UserProfile;
+    base: SpeakerBase;
+    now: number;
+}): Promise<SideEdge> {
+    const { a, b, userA, base, now } = args;
+    const userB = resolveUserProfileForChar(args.profileBase, b);
+    const samePersona = personaKeyForChar(args.profileBase, b) === personaKeyForChar(args.profileBase, a);
+    const contact = contactOf(a, b);
+    const clock = pairClockFor(a, b, now);
+    const time: SideTimeSpec | null = !base.time ? null : clock
+        ? {
+            level: base.time.level, tz: base.time.tz, timeline: base.time.timeline, userTz: userA.timezone, clockNote: describeClockNote(clock),
+            ...(clock.frozen ? { frozenAt: clock.now } : { offsetMs: clock.now - now }),
+        }
+        : base.time;
+    const pairId = pairLineId(a.id, b.id);
+    const msgs = await loadPairMessages(a.id, b.id);
+    const aAll = parseTranscript(pairTranscript(msgs, a.id));
+    const archived = Math.min(contact?.archivedThru ?? 0, aAll.length);
+    // 被私訊後想一想讀的那幾則（本機 sideThinkRun 的 dm 場合：最近 40 則裡有字的、最後 20 則）
+    const recent = (await DB.getRecentMessagesByCharId(pairId, 40)).filter(m => typeof m.content === 'string' && m.content.trim());
+    const { palace, plates } = await palaceFor(a, b, userA, base, now);
+    const summary = topicText(contact?.topicBox);
+    return {
+        pairId, otherName: b.name, time, palace, plates,
+        bond: pairBondSuffix(a, b.name, b.id),
+        crossNote: samePersona ? '' : `\n${crossPersonaNote(userA.name, b.name, userB.name)}`,
+        ...(contact?.note ? { note: contact.note } : {}),
+        ...(contact?.learned ? { learned: contact.learned } : {}),
+        ...(summary ? { summary } : {}),
+        affinity: contact?.affinity ?? 0,
+        ...(pairSettingsFor(a, b).onlineActions ? { actionsNote: PAIR_ONLINE_ACTIONS_NOTE } : {}),
+        tail: aAll.slice(archived),
+        history: recent.slice(-20).map(m => ({ isMe: pairSpeakerOf(m) === a.id, text: String(m.content) })),
+    };
+}
+
+/** 一位角色的名片 */
+export async function buildSideCard(args: {
+    char: CharacterProfile;
+    characters: CharacterProfile[];
+    profileBase: UserProfile;
+    now: number;
+}): Promise<SideCard> {
+    const { char: c, characters, profileBase, now } = args;
+    const user = resolveUserProfileForChar(profileBase, c);
+    const think = thinkCoreTemplate(c, user);
+    const base = await speakerCloudBase(c, user);
+    const targets = sideTargets(c, { characters, profileBase, multiPersona: true });
+    const blocked = targets.personas.filter(p => isChatBlocked(lineView(c, lineFor(c, p.key)))).map(p => p.key);
+    const edges: Record<string, SideEdge> = {};
+    for (const t of targets.chars) {
+        const other = characters.find(x => x.id === t.id);
+        if (!other) continue;
+        edges[other.id] = await buildSideEdge({ a: c, b: other, userA: user, profileBase, base, now });
+    }
+    const tz = resolveCharTimeZone(c);
+    return {
+        v: 1, charId: c.id, name: c.name, refreshedAt: now, credId: charCredId(c.id, 'friends'),
+        canThink: !c.sideMessagesOff, ...(tz ? { tz } : {}),
+        thinkCore: think.template, thinkTime: think.time, userName: user.name,
+        speakerCore: base.template, recent: base.recent,
+        targets, ...(blocked.length ? { blocked } : {}),
+        log: sideLogFor(c.id, now), edges,
+    };
+}
+
+/** 名片的指紋（不看 refreshedAt）：一樣就不用重傳 */
+export function sideCardHash(card: SideCard): string {
+    const text = JSON.stringify({ ...card, refreshedAt: 0 });
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `${text.length.toString(36)}-${(h >>> 0).toString(36)}`;
+}
