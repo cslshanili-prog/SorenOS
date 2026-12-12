@@ -1,10 +1,11 @@
 /**
  * 角色的小號加你好友、角色自己開小號（關係線第 7 批 7c，plans/persona-line-batch7.md）。純邏輯，不碰資料庫。
  *
- * - 小號加你：`altFriendRequest` 存在小號身上，到了 `at` 才出現在訊息列表「新的朋友」；
- *   你通過／拒絕／封鎖。拒絕不冷卻，要不要再來由本人決定（本人私聊裡寫 ALT_ADD）；封鎖了就不會再來。
- * - 角色自己開：本人私聊裡寫 OPEN_ALT，在 `altSelfRoom` 之內才開；招呼有寫就順便排一次加你。
- * - 兩個標籤都只在本人私聊裡教（「你的小號」那段），雲端生成的照樣送回來、由後處理消化。
+ * - 小號加你：`altFriendRequest` 存在小號身上，到了 `at` 才出現在「新的朋友」；
+ *   你通過／拒絕／封鎖。拒絕不冷卻，要不要再來由本人決定（ALT_ADD）；封鎖了就不會再來。
+ * - 角色自己開：OPEN_ALT，在 `altSelfRoom` 之內才開；招呼有寫就順便排一次加你。
+ * - 什麼時候決定（plans/new-friends.md 第 2 批）：每日總結之後想一次（utils/altDecide.ts），角色私聊裡也教；
+ *   跟你聊天的當下不教這兩個（只教 ALT_REVEAL）。標籤照舊認得，雲端或模型自己寫的照樣由後處理消化。
  */
 import type { AltFriendRequest, CharacterProfile } from '../types';
 import { altSelfRoom, altsOf } from './charAlt';
@@ -21,7 +22,12 @@ export interface AltActionDetail {
     altAdd: AltAddTag | null;
     /** 說出來了（7d）：本人寫的帶小號名，小號自己寫的不帶名字＝就是這個小號（altId 由後處理填） */
     reveal?: { altId: string } | null;
+    /** 從哪裡來的（埋點用）：跟你聊天、每日總結之後想的、角色私聊；沒有＝跟你聊天 */
+    via?: AltActionVia;
 }
+export type AltActionVia = 'chat' | 'summary' | 'pair';
+/** 埋點的「时机」（docs/analytics.md） */
+export const altViaLabel = (via: AltActionVia | undefined): '每日总结' | '角色私聊' | '聊天' => (via === 'summary' ? '每日总结' : via === 'pair' ? '角色私聊' : '聊天');
 export const ALT_GREETING_MAX = 120;
 
 /** 第一次來加你：10～40 分鐘後；被拒之後再來：5～20 分鐘後 */
@@ -93,7 +99,7 @@ const ALT_ADD_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:ALT_ADD|ALT_FRIEND|小號加
 
 const splitFields = (raw: string | undefined): string[] => (raw || '').split(/[|｜]/).slice(1);
 
-export interface OpenAltTag { name: string; brief: string; purpose: string; greeting: string }
+export interface OpenAltTag { name: string; brief: string; purpose: string; greeting: string; /** 頭像畫什麼（每日總結之後想的才有；沒有就照簡介畫） */ appearance?: string }
 export interface AltAddTag { name: string; greeting: string }
 
 /** 兩種標籤一律剝掉；各以第一個為準（一則回覆最多開一個、加一次）。沒寫名字的當作沒寫。 */
@@ -138,38 +144,58 @@ export function resolveAltAdd<T extends Pick<CharacterProfile, 'id' | 'altOf' | 
     return alt;
 }
 
-/** 本人私聊的「你的小號」那段：列出小號跟你的好友狀態，教 ALT_ADD；還有名額就教 OPEN_ALT。沒東西可說回空字串。 */
-export function buildOwnerAltPrompt(owner: Pick<CharacterProfile, 'id' | 'name' | 'altSelfLimit'>, chars: Array<Pick<CharacterProfile, 'id' | 'altOf' | 'altCreatedBy' | 'name' | 'description' | 'altPurpose' | 'altFriendRequest' | 'altUserFriend' | 'altRevealed' | 'altDenied'>>, userName: string, opts: {
+type OwnerAltChar = Pick<CharacterProfile, 'id' | 'altOf' | 'altCreatedBy' | 'name' | 'description' | 'altPurpose' | 'altFriendRequest' | 'altUserFriend' | 'altRevealed' | 'altDenied'>;
+
+/** 本人眼中某個小號跟你的狀態（提示詞用；私聊、角色私聊、每日總結之後想的那次都用它） */
+export function altStatusForOwner(a: Omit<OwnerAltChar, 'id' | 'altOf' | 'altCreatedBy' | 'name' | 'description' | 'altPurpose'>, userName: string): string {
+    const r = a.altFriendRequest;
+    if (a.altRevealed) return `${userName}已經知道它是你了`;
+    const denied = a.altDenied?.times ? `；${userName}懷疑過 ${a.altDenied.times} 次它就是你，你都沒認` : '';
+    if (a.altUserFriend || r?.status === 'accepted') return `已經是${userName}的好友${denied}`;
+    if (!r) return `還沒加${userName}好友`;
+    if (r.status === 'blocked') return `被${userName}封鎖了，加不了`;
+    const tried = r.rejectCount ? `，${userName}拒絕過 ${r.rejectCount} 次${r.lastRejectedGreeting ? `（上次你說「${r.lastRejectedGreeting}」）` : ''}` : '';
+    if (r.status === 'rejected') return `加${userName}好友被拒絕了${tried}`;
+    return `已經送出好友申請，等${userName}回覆${tried}`;
+}
+
+/** 小號清單那幾行（「- 「網名」（簡介：…）；你開它是因為：…；狀態」） */
+export function ownerAltLines(alts: OwnerAltChar[], userName: string): string[] {
+    return alts.map(a => `- 「${a.name}」${a.description ? `（簡介：${a.description}）` : ''}${a.altPurpose ? `；你開它是因為：${a.altPurpose}` : ''}；${altStatusForOwner(a, userName)}`);
+}
+
+/**
+ * 本人的「你的小號」那段。沒東西可說回空字串。
+ * - `chat`（跟你的私聊，預設）：列出小號和狀態、教 ALT_REVEAL；不教開小號和用小號加你（第 2 批：那是每日總結之後想的事）。
+ * - `pair`（角色私聊）：列出小號、教 OPEN_ALT 和 ALT_ADD（聊到某件事起了念頭）；不教 ALT_REVEAL（你不在這裡）。
+ */
+export function buildOwnerAltPrompt(owner: Pick<CharacterProfile, 'id' | 'name' | 'altSelfLimit'>, chars: OwnerAltChar[], userName: string, opts: {
     /** 「陌生人與小號」總開關（plans/new-friends.md）：關著不教來加你、開小號不帶招呼；沒給＝開 */
     addsOn?: boolean;
+    scene?: 'chat' | 'pair';
+    /** 角色私聊：正在聊的那位（「不要讓 TA 知道」） */
+    partnerName?: string;
 } = {}): string {
     const addsOn = opts.addsOn !== false;
+    const scene = opts.scene || 'chat';
     const alts = altsOf(owner.id, chars);
-    const room = altSelfRoom(owner, chars);
+    const room = scene === 'pair' ? altSelfRoom(owner, chars) : 0;
     if (!alts.length && room <= 0) return '';
-    const status = (a: typeof alts[number]): string => {
-        const r = a.altFriendRequest;
-        if (a.altRevealed) return `${userName}已經知道它是你了`;
-        const denied = a.altDenied?.times ? `；${userName}懷疑過 ${a.altDenied.times} 次它就是你，你都沒認` : '';
-        if (a.altUserFriend || r?.status === 'accepted') return `已經是${userName}的好友${denied}`;
-        if (!r) return `還沒加${userName}好友`;
-        if (r.status === 'blocked') return `被${userName}封鎖了，加不了`;
-        const tried = r.rejectCount ? `，${userName}拒絕過 ${r.rejectCount} 次${r.lastRejectedGreeting ? `（上次你說「${r.lastRejectedGreeting}」）` : ''}` : '';
-        if (r.status === 'rejected') return `加${userName}好友被拒絕了${tried}`;
-        return `已經送出好友申請，等${userName}回覆${tried}`;
-    };
     const lines = [`\n### 你的小號（只有你自己知道）`];
     if (alts.length) {
         lines.push(`除非下面寫了${userName}已經知道，${userName}不知道這些帳號是你。`);
-        for (const a of alts) lines.push(`- 「${a.name}」${a.description ? `（簡介：${a.description}）` : ''}${a.altPurpose ? `；你開它是因為：${a.altPurpose}` : ''}；${status(a)}`);
-        if (addsOn) lines.push(`想用小號（再）加${userName}好友：在回覆最後另起一行寫 [[ACTION:ALT_ADD|小號名|加好友時的招呼]]，過一陣子${userName}會收到申請；要不要再來、隔多久，照你的性格。`);
-        if (alts.some(a => !a.altRevealed)) lines.push(`你決定親口告訴${userName}某個小號就是你時：說完之後另起一行寫 [[ACTION:ALT_REVEAL|小號名]]。`);
+        lines.push(...ownerAltLines(alts, userName));
+        if (scene === 'chat' && alts.some(a => !a.altRevealed)) lines.push(`你決定親口告訴${userName}某個小號就是你時：說完之後另起一行寫 [[ACTION:ALT_REVEAL|小號名]]。`);
+        if (scene === 'pair' && addsOn && alts.some(a => !a.altUserFriend && a.altFriendRequest?.status !== 'accepted' && a.altFriendRequest?.status !== 'blocked' && a.altFriendRequest?.status !== 'pending')) {
+            lines.push(`聊著聊著真的起了念頭、想用某個小號（再）加${userName}好友：在回覆最後另起一行寫 [[ACTION:ALT_ADD|小號名|加好友時的招呼]]，過一陣子${userName}會收到申請。被拒絕過的要不要再來，照你的性格。`);
+        }
     }
     if (room > 0) {
         lines.push(addsOn
-            ? `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開|加${userName}好友的招呼]]。這很少用：只有你真的有理由（想用別人的身份接近誰、說不敢用本名說的話……）才開；開了${userName}不會知道是你。招呼留空就先不加${userName}。不要在對話裡提到你開了小號。`
-            : `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開]]。這很少用：只有你真的有理由（說不敢用本名說的話……）才開；開了${userName}不會知道是你。${userName}現在不收陌生人的好友申請，小號加不了${userName}。不要在對話裡提到你開了小號。`);
+            ? `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開|加${userName}好友的招呼]]。這很少用：只有這段對話真的讓你起了念頭（聽到關於${userName}的事、想換個身份看看${userName}、想說用本名說不出口的話……）才開；開了${userName}不會知道是你。招呼留空就先不加${userName}。`
+            : `你也可以自己開一個新的小號（還能開 ${room} 個）：在回覆最後另起一行寫 [[ACTION:OPEN_ALT|網名|帳號簡介|為什麼開]]。這很少用：只有這段對話真的讓你起了念頭才開；開了${userName}不會知道是你。${userName}現在不收陌生人的好友申請，小號加不了${userName}。`);
     }
+    if (scene === 'pair') lines.push(`小號的事不要在對話裡說出來，${opts.partnerName ? `「${opts.partnerName}」` : '對方'}也不知道。`);
     return `${lines.join('\n')}\n`;
 }
 

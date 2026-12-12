@@ -476,7 +476,7 @@ export const ChatPrompts = {
         add('interact', buildPactProposalPrompt(char, bondForChar(char), userProfile.name));
         // 羈絆 · 珍藏：有空間時教角色可以偷偷準備禮物（plans/bond-batch5.md 2.4）
         add('interact', buildGiftPlanPrompt(char, bondForChar(char), userProfile.name));
-        // 關係線第 7 批 · 本人私聊教「你的小號」：小號加你好友（ALT_ADD）、自己開小號（OPEN_ALT），見 utils/altFriend.ts
+        // 關係線第 7 批 · 本人私聊的「你的小號」：列出小號和狀態、教親口說出來（ALT_REVEAL）；開小號、用小號加你改在每日總結之後和角色私聊（plans/new-friends.md 第 2 批）
         if (isPersonaLinesEnabled() && !char.altOf) add('interact', buildOwnerAltPrompt(char, getRegisteredCharacters<CharacterProfile>(), userProfile.name, { addsOn: strangerAddsOn(userProfile) }));
         if (isPersonaLinesEnabled() && char.altOf) add('interact', buildAltSelfRevealPrompt(char, getCharNameById(char.altOf) || '本人', userProfile.name));
         // 私下找人（plans/side-messages.md）：聊到某件事想私下問你別的身份、或去問別的角色；正在跟你說話的這張卡不列

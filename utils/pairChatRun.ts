@@ -62,6 +62,9 @@ export async function runPairRound(args: {
     /** 私下找人那段（只在你按「讓他們聊一輪」時給；被私訊後回的那句不給＝不連鎖） */
     sideNoteA?: string;
     sideNoteB?: string;
+    /** 你的小號那段（plans/new-friends.md 第 2 批；只在「讓他們聊一輪」時給，跟私下找人一樣不連鎖） */
+    altNoteA?: string;
+    altNoteB?: string;
     /** 只讓 A 回線上已經有的對話（你代 B 連發了幾條之後按「讓 A 回」）；B 不說話 */
     aReplyOnly?: boolean;
     /** 幕後劇情方向（只管這一輪） */
@@ -92,6 +95,8 @@ export async function runPairRound(args: {
         clock: pairClockFor(a, b, args.now ?? Date.now()),
         sideNoteA: args.sideNoteA,
         sideNoteB: args.aReplyOnly ? undefined : args.sideNoteB,
+        altNoteA: args.altNoteA,
+        altNoteB: args.aReplyOnly ? undefined : args.altNoteB,
     });
     const now = args.now ?? Date.now();
     const fresh = newPairMessages({ pairId, aId: a.id, bId: b.id, aDetail: result.aDetail, existingLines: recent.length, now });

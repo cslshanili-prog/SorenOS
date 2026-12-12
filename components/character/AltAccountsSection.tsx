@@ -44,7 +44,7 @@ const AltAccountsSection: React.FC<{
                     ))}
                 </div>
             </div>
-            <p className="text-[9px] text-slate-400 mt-1">0 ＝ 不讓它自己開；你幫它開的不算在裡面。</p>
+            <p className="text-[9px] text-slate-400 mt-1">它每天的總結寫好之後、跟別的角色私聊時，會自己想要不要開。0 ＝ 不讓它自己開；你幫它開的不算在裡面。</p>
         </div>
     );
 };

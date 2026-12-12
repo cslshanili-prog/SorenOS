@@ -12,6 +12,7 @@ import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPe
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch } from '../../utils/sideMessageRun';
+import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
 import { formatStoryClock } from '../../utils/dateStoryTime';
@@ -110,6 +111,9 @@ const PairChatPage: React.FC<{
                 plotDirection: plot,
                 sideNoteA: noteFor(a, b),
                 sideNoteB: replyTo ? '' : noteFor(b, a),
+                // 你的小號（plans/new-friends.md 第 2 批）：聊著聊著起了念頭可以開小號、用小號（再）加你
+                altNoteA: pairAltNote(a, b, characters, userProfileBase),
+                altNoteB: replyTo ? '' : pairAltNote(b, a, characters, userProfileBase),
             });
             if (!round.added) { addToast(replyTo ? `${a.name} 沒回，再試一次` : '他們沒說話，再試一次', 'error'); return; }
             commitPairToPhones({ a, b, round, updateCharacter });
@@ -121,6 +125,8 @@ const PairChatPage: React.FC<{
             };
             await deliverSideBatch({ ...common, speaker: a, side: allowed(round.result.sideA), excludeCharId: b.id });
             if (!replyTo) await deliverSideBatch({ ...common, speaker: b, side: allowed(round.result.sideB), excludeCharId: a.id });
+            dispatchPairAltTags(a, round.result.altA, userProfileBase);
+            if (!replyTo) dispatchPairAltTags(b, round.result.altB, userProfileBase);
             void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, updateCharacter })
                 .then(mark => { if (mark) addToast(`更早的 ${mark} 條已經整理成兩邊的話題記憶`, 'info'); });
             trackEvent('让他们聊一轮', { 方式: replyTo ? '代说后回复' : '聊一轮' });
