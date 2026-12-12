@@ -10,6 +10,9 @@ import PerWorldPersonaPicker from './PerWorldPersonaPicker';
 import PerGroupPersonaPicker from './PerGroupPersonaPicker';
 import UserPersonaEditor from './UserPersonaEditor';
 import { friendRequestRequired } from '../../utils/friendRequest';
+import { strangerAddsOn, visibleFriendRequests } from '../../utils/newFriends';
+import { newFriendsLaunch } from '../../utils/appLaunch';
+import NewFriendsPage from '../chat/NewFriendsPage';
 import MomentsInteractionSettingsPanel from './MomentsInteractionSettingsPanel';
 import { ensureRealBalanceState } from '../../utils/realBalance';
 import { computeNetWorth, formatMoneyDisplay } from '../../utils/finance';
@@ -29,9 +32,22 @@ const cardClass = 'bg-white rounded-[1.75rem] shadow-[0_10px_30px_-12px_rgba(80,
  * - 我的檔案：目前身份的名片、Real Balance（Net Worth）、朋友圈互動、分角色與群聊身份（三塊收進二級頁，點了才開）。
  * - 二級頁（餘額管理／朋友圈互動／分角色與群聊身份）打開時底部 Tab 收起，返回鍵回到這裡。
  */
-const UserProfileHome: React.FC = () => {
-    const { userProfile, userProfileBase, updateUserProfile, addToast, apiConfig } = useOS();
+const UserProfileHome: React.FC<{
+    /** 「新的朋友」由外層開（Chat 的主頁分頁）；沒給就自己開（桌面「檔案」App） */
+    onOpenNewFriends?: () => void;
+}> = ({ onOpenNewFriends }) => {
+    const { userProfile, userProfileBase, updateUserProfile, addToast, apiConfig, characters } = useOS();
     const friendGate = friendRequestRequired(userProfileBase);
+    const addsOn = strangerAddsOn(userProfileBase);
+    const pendingFriends = visibleFriendRequests(characters, Date.now(), userProfileBase).length;
+    // 自己開的時候：從「新的朋友」跳去角色頁、按返回回來時重新打開
+    const [newFriendsOpen, setNewFriendsOpen] = useState(() => !onOpenNewFriends && !!newFriendsLaunch.peek());
+    useEffect(() => { if (!onOpenNewFriends) newFriendsLaunch.consume(); }, [onOpenNewFriends]);
+    const openNewFriends = () => {
+        if (onOpenNewFriends) { onOpenNewFriends(); return; }
+        setNewFriendsOpen(true);
+        trackEvent('打开新的朋友页', { 来源: '我的档案' });
+    };
     const [tab, setTab] = useState<'profile' | 'life'>('profile');
     const [view, setView] = useState<ProfileView>('home');
     const [editingCurrent, setEditingCurrent] = useState(false);
@@ -101,6 +117,7 @@ const UserProfileHome: React.FC = () => {
 
     return (
         <div className="flex flex-col h-full min-h-0">
+            {newFriendsOpen && <NewFriendsPage onClose={() => setNewFriendsOpen(false)} />}
             <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-5 pb-8 space-y-4">
                 {tab === 'life' && <>
                     <p className="text-[11px] leading-relaxed text-slate-400 px-1">生理期、藥盒、記帳與鍛鍊，也可以讓角色幫你記。</p>
@@ -169,24 +186,17 @@ const UserProfileHome: React.FC = () => {
                             </div>
                             <CaretRight size={16} className="text-slate-300 shrink-0" />
                         </button>
-                        {/* 先加好友才能對話（沒設＝開；utils/friendRequest.ts 的 strangerAction） */}
-                        <button
-                            type="button"
-                            role="switch"
-                            aria-checked={friendGate}
-                            onClick={() => updateUserProfile({ friendRequestRequired: !friendGate })}
-                            className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-b-[1.75rem]"
-                        >
+                        {/* 新的朋友（plans/new-friends.md）：「先加好友才能對話」和「陌生人與小號」都搬到那一頁 */}
+                        <button type="button" onClick={openNewFriends} data-profile-new-friends
+                            className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-b-[1.75rem]">
                             <span className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-500 flex items-center justify-center shrink-0"><UserPlus size={20} /></span>
                             <div className="min-w-0 flex-1">
-                                <div className="text-sm font-bold text-slate-700">先加好友才能對話</div>
+                                <div className="text-sm font-bold text-slate-700">新的朋友</div>
                                 <div className="text-[11px] text-slate-400">
-                                    {friendGate ? '找還不認識這張身份卡的角色，會先跳加好友（頁面上也能直接聊）' : '關著：找還不認識你的角色就直接聊，他會直接認識這張卡'}
+                                    {pendingFriends ? `${pendingFriends} 個人想加你好友` : `先加好友才能對話：${friendGate ? '開' : '關'}・陌生人與小號：${addsOn ? '開' : '關'}`}
                                 </div>
                             </div>
-                            <span className={`w-10 h-6 rounded-full p-1 flex items-center shrink-0 transition-colors ${friendGate ? 'bg-primary' : 'bg-slate-200'}`}>
-                                <span className={`w-4 h-4 bg-white rounded-full shadow-sm transition-transform ${friendGate ? 'translate-x-4' : ''}`} />
-                            </span>
+                            <CaretRight size={16} className="text-slate-300 shrink-0" />
                         </button>
                     </div>
                 </>}

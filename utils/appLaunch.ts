@@ -52,6 +52,8 @@ export const bondLaunch = oneShot<{ bondId: string; page?: 'home' | 'route' | 'm
  */
 export const chatJumpLaunch = oneShot<{ charId: string; messageId: number }>();
 /** 角色私聊（訊息列表裡那頁）：打開這兩人的私聊；有 messageId 就捲到那則（收存回來、拾光跳回來都用它） */
+/** 「新的朋友」那頁（plans/new-friends.md）：從那頁跳去角色頁、再按返回時重新打開它 */
+export const newFriendsLaunch = oneShot<true>();
 export const pairChatLaunch = oneShot<{ pairId: string; messageId?: number }>();
 /** 帶去聊聊（plans/bond-batch2.md 6.2）：打開私聊時輸入框上方掛著這張卡；線由呼叫端先切好 */
 export const chatBondRefLaunch = oneShot<{ charId: string; ref: BondRefMeta }>();
