@@ -7,11 +7,38 @@
  * 掛掉的記冷卻，這段時間直接跳過。
  *
  * 換過家之後，雲端那幾行憑據要跟著指到活著的那家：amsgLlmCredentials 的建行函數經 applyFailoverOverride 問一聲。
+ *
+ * 2026-12-12 加了兩個槽：向量化（/embeddings）、重排（/rerank），記憶宮殿召回用的。它們跟對話的槽分開認
+ * （同一把 Key 打 /chat/completions 不能被認成向量化），預設和鏈存在記憶宮殿設定裡（memoryPalaceConfig）。
+ * 兩點不一樣：Key 錯（401／403）也換——召回失敗是悄悄的，用戶看不到，等發現時記憶已經好幾天沒召回；
+ * 向量化的鏈只收同一個模型、同一個維度（embeddingPresetBlock），不同模型算的向量跟已經存好的記憶對不上。
  */
 
-export type FailoverSlot = 'chat' | 'memory' | 'meter' | 'amsg' | 'moments';
-export const FAILOVER_SLOTS: FailoverSlot[] = ['chat', 'memory', 'meter', 'amsg', 'moments'];
-export const FAILOVER_SLOT_LABEL: Record<FailoverSlot, string> = { chat: '主 API', memory: '記憶副 API', meter: '情緒／日程 API', amsg: '主動消息單獨 API', moments: '朋友圈 API' };
+/** 對話那幾個槽（打 /chat/completions；鏈存在 apiConfig.failoverChains） */
+export type ChatFailoverSlot = 'chat' | 'memory' | 'meter' | 'amsg' | 'moments';
+/** 記憶宮殿召回用的兩個槽（鏈存在 memoryPalaceConfig.embeddingChain／rerankChain） */
+export type RetrievalFailoverSlot = 'embedding' | 'rerank';
+export type FailoverSlot = ChatFailoverSlot | RetrievalFailoverSlot;
+export const CHAT_FAILOVER_SLOTS: ChatFailoverSlot[] = ['chat', 'memory', 'meter', 'amsg', 'moments'];
+export const FAILOVER_SLOTS: FailoverSlot[] = [...CHAT_FAILOVER_SLOTS, 'embedding', 'rerank'];
+export const FAILOVER_SLOT_LABEL: Record<FailoverSlot, string> = {
+    chat: '主 API', memory: '記憶副 API', meter: '情緒／日程 API', amsg: '主動消息單獨 API', moments: '朋友圈 API',
+    embedding: '向量化 API', rerank: '重排 API',
+};
+export const isRetrievalSlot = (slot: FailoverSlot): slot is RetrievalFailoverSlot => slot === 'embedding' || slot === 'rerank';
+
+/** 請求打的是哪一種端點：對話、向量化、重排；別的不管 */
+export type FailoverRequestKind = 'chat' | 'embedding' | 'rerank';
+const ENDPOINT_RE = /^(.*?)(\/(chat\/completions|embeddings|rerank)(?:[?#].*)?)$/i;
+export const failoverRequestKind = (url: string): FailoverRequestKind | null => {
+    const m = ENDPOINT_RE.exec(url || '');
+    if (!m) return null;
+    const ep = m[3].toLowerCase();
+    return ep === 'embeddings' ? 'embedding' : ep === 'rerank' ? 'rerank' : 'chat';
+};
+/** 這種請求可能屬於哪幾個槽 */
+export const slotsForRequestKind = (kind: FailoverRequestKind): FailoverSlot[] =>
+    kind === 'chat' ? CHAT_FAILOVER_SLOTS : [kind];
 
 export interface SlotApi { baseUrl: string; apiKey: string; model: string }
 export interface ChainEntry extends SlotApi { presetId: string; name: string }
@@ -19,7 +46,9 @@ export interface ChainEntry extends SlotApi { presetId: string; name: string }
 /** 掛掉的 API 冷卻多久（這段時間內鏈裡直接跳過它） */
 export const FAILOVER_COOLDOWN_MS = 5 * 60_000;
 
-export const normalizeBase = (url: string): string => (url || '').trim().replace(/\/+$/, '').toLowerCase();
+/** 硅基流動的 ai.siliconflow.cn 跟 api.siliconflow.cn 是同一家（向量化那頭發請求前會換成 api.），認 API 時當成一樣 */
+export const fixSiliconflowHost = (url: string): string => (url || '').replace(/\/\/ai\.siliconflow\.cn/i, '//api.siliconflow.cn');
+export const normalizeBase = (url: string): string => fixSiliconflowHost((url || '').trim().replace(/\/+$/, '').toLowerCase());
 export const apiKeyOf = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>): string => `${normalizeBase(api.baseUrl)}|${(api.apiKey || '').trim()}`;
 export const sameApi = (a: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined, b: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined): boolean =>
     !!a && !!b && apiKeyOf(a) === apiKeyOf(b);
@@ -44,6 +73,14 @@ export const isQuotaExhausted = (status: number | undefined, bodyText = ''): boo
     return QUOTA_RE.test(bodyText || '');
 };
 
+/**
+ * 向量化、重排的 Key 被拒（401／403）也換家：召回失敗是悄悄的（只進錯誤記錄），
+ * 不換的話記憶會好幾天召回不到都沒人發現（2026-12-12 Liora：硅基流動 Key 失效，13:03 起一直 401）。
+ * 對話的槽照舊不換——那邊 Key 錯用戶馬上看得到。
+ */
+export const isKeyRejected = (kind: FailoverRequestKind | null, status: number | undefined): boolean =>
+    (kind === 'embedding' || kind === 'rerank') && (status === 401 || status === 403);
+
 /** 回應的狀態碼可能是額度用完、要讀內容才分得出來（401／402／403） */
 export const mayBeQuotaStatus = (status: number | undefined): boolean => status === 401 || status === 402 || status === 403;
 
@@ -66,9 +103,16 @@ export const failoverInit = (init: RequestInit | undefined): RequestInit | undef
     return rest;
 };
 
+/**
+ * 「測試連線」不換家：測的是這一組本身好不好，壞掉的那組被備援頂過去會測成「成功」。
+ * 掛在 fetch 的 init 上（跟 __sullyMeta 一樣，瀏覽器不認識的欄位會忽略），攔截器看到就不換家、也不記冷卻。
+ */
+export const NO_FAILOVER_FLAG = '__sullyNoFailover';
+export const skipsFailover = (init: unknown): boolean => !!(init && typeof init === 'object' && (init as Record<string, unknown>)[NO_FAILOVER_FLAG]);
+
 /** 從請求的 URL 和 Authorization 認出它是打給哪組 API */
 export const requestApiIdentity = (url: string, headers: HeadersInit | undefined): Pick<SlotApi, 'baseUrl' | 'apiKey'> | null => {
-    const m = /^(.*?)\/chat\/completions(?:[?#].*)?$/i.exec(url || '');
+    const m = ENDPOINT_RE.exec(url || '');
     if (!m) return null;
     let auth = '';
     if (headers) {
@@ -97,11 +141,13 @@ export const identifySlot = (
     const inChain = (slot: FailoverSlot) => (chains[slot] || []).some(e => sameApi(e, api));
     // 偏好的槽沒另外設 API（例如朋友圈槽空著、朋友圈用主 API 發）時，它那條鏈照樣是這個功能的備援
     if (prefer && hasChain(prefer) && (owns(prefer) || inChain(prefer) || !slots[prefer])) return prefer;
-    const owners = FAILOVER_SLOTS.filter(owns);
+    // 只在傳進來的槽裡找（攔截器照端點只傳那一種的槽：/embeddings 不會被認成主 API）
+    const among = FAILOVER_SLOTS.filter(slot => slot in slots || slot in chains);
+    const owners = among.filter(owns);
     const ownerWithChain = owners.find(hasChain);
     if (ownerWithChain) return ownerWithChain;
     if (owners.length) return owners[0];
-    for (const slot of FAILOVER_SLOTS) {
+    for (const slot of among) {
         if (inChain(slot)) return slot;
     }
     return null;
@@ -162,8 +208,10 @@ export const rewriteRequestForApi = (
     from: Pick<SlotApi, 'baseUrl'>,
     to: SlotApi,
 ): [string, RequestInit] => {
-    const m = /^(.*?)(\/chat\/completions(?:[?#].*)?)$/i.exec(url);
-    const nextUrl = m ? `${to.baseUrl.replace(/\/+$/, '')}${m[2]}` : url;
+    const m = ENDPOINT_RE.exec(url);
+    // 向量化、重排跟 embedding.ts 一樣把 ai.siliconflow.cn 換成 api.（ai. 那個不收 /embeddings）
+    const toBase = m && m[3].toLowerCase() !== 'chat/completions' ? fixSiliconflowHost(to.baseUrl) : to.baseUrl;
+    const nextUrl = m ? `${toBase.replace(/\/+$/, '')}${m[2]}` : url;
     const headers = new Headers(init?.headers || {});
     headers.set('Authorization', `Bearer ${to.apiKey}`);
     let body = init?.body;
@@ -209,3 +257,29 @@ export const failureReason = (status?: number, err?: unknown): string => {
 /** 給調用記錄和日誌看的一句；認不出預設名字時寫網址和模型，不拿同一家的別的預設冒名 */
 export const describeSwitch = (slot: FailoverSlot, from: Pick<SlotApi, 'baseUrl'> & { name?: string; model?: string }, to: ChainEntry): string =>
     `${FAILOVER_SLOT_LABEL[slot]}：${from.name || `${normalizeBase(from.baseUrl)}${from.model ? `（${from.model}）` : ''}`} → ${to.name}`;
+
+// ── 向量化：同一個模型、同一個維度才能互相頂 ──
+
+/** 模型名比的是最後一段（硅基流動寫 BAAI/bge-m3、Pro/BAAI/bge-m3，別家可能只寫 bge-m3：是同一個模型） */
+export const embeddingModelKey = (model: string): string => {
+    const parts = (model || '').trim().toLowerCase().split('/').filter(Boolean);
+    return parts[parts.length - 1] || '';
+};
+
+/**
+ * 這個向量化預設能不能排進鏈：回 null＝可以；不行就回一句為什麼。
+ * 不同模型算出來的向量不在同一個空間，拿來跟已經存好的記憶比，召回會變成亂抓（還不會報錯）。
+ */
+export const embeddingPresetBlock = (
+    preset: { model: string; dimensions?: number },
+    current: { model: string; dimensions?: number },
+): string | null => {
+    const a = embeddingModelKey(preset.model);
+    const b = embeddingModelKey(current.model);
+    if (!a) return '沒填模型';
+    if (a !== b) return `模型不同（${preset.model.trim()}，現在用的是 ${current.model.trim() || '沒填'}）`;
+    const pd = Number(preset.dimensions) || 0;
+    const cd = Number(current.dimensions) || 0;
+    if (pd && cd && pd !== cd) return `維度不同（${pd}，現在用的是 ${cd}）`;
+    return null;
+};

@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, CaretLeft, Check } from '@phosphor-icons/react';
 import type { ApiPreset } from '../../types';
-import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, sameApi, type FailoverSlot } from '../../utils/apiFailover';
+import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, sameApi, type ChatFailoverSlot } from '../../utils/apiFailover';
 
 /**
  * 備援鏈的全螢幕頁（plans/api-center-failover.md 第 2 批；不要半窗）：勾預設、排順序，旁邊只在出事時標（剛掛過／正在代班）。
  */
 const FailoverChainPage: React.FC<{
-    slot: FailoverSlot;
+    slot: ChatFailoverSlot;
     /** 這個槽目前主用的那組（標出來、排在鏈外） */
     current: { baseUrl: string; apiKey: string } | null;
     value: string[];
@@ -52,12 +52,12 @@ const FailoverChainPage: React.FC<{
             <div className="shrink-0 bg-white/90 backdrop-blur-md border-b border-slate-100" style={{ paddingTop: 'var(--safe-top)' }}>
                 <div className="relative flex items-center justify-between px-3 py-3">
                     <button type="button" onClick={onClose} aria-label="返回" className="p-1.5 rounded-full hover:bg-black/5"><CaretLeft size={22} weight="bold" className="text-slate-600" /></button>
-                    <h1 className="absolute left-1/2 -translate-x-1/2 text-base font-bold text-slate-800">{FAILOVER_SLOT_LABEL[slot]}的備援鏈</h1>
+                    <h1 className="absolute left-1/2 -translate-x-1/2 text-base font-bold text-slate-800">{FAILOVER_SLOT_LABEL[slot]} 的備援鏈</h1>
                     <button type="button" onClick={() => { onSave(ids); onClose(); }} className="rounded-full bg-slate-800 px-3 py-1.5 text-[12px] font-bold text-white">存</button>
                 </div>
             </div>
             <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-4 space-y-4" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}>
-                <p className="text-[11px] text-slate-500 leading-relaxed">這格現在用的那組掛了（網路錯、逾時、429、5xx）就照這個順序換下一家再發一次。Key 錯（401／403）不算掛，不換。換了家會在 API 調用記錄的用途後面標出來。</p>
+                <p className="text-[11px] text-slate-500 leading-relaxed">這格現在用的那組掛了（網路錯、逾時、429、5xx、額度或餘額用完）就照這個順序換下一家再發一次。單純 Key 錯（401／403、沒寫額度不足）不算掛，不換。換了家會在 API 調用記錄的用途後面標出來。</p>
                 <div className="rounded-2xl bg-white border border-slate-100 px-3 py-2.5 text-[11px] text-slate-500 leading-relaxed space-y-1">
                     <div><span className="rounded-full bg-slate-100 px-1.5 text-[9px] font-bold text-slate-500">這格現在用的</span>：副 API 中心那格選的就是它，平常都先用它，不用再排進鏈裡。</div>
                     <div><span className="font-bold text-rose-500">剛掛過，n 分內先跳過</span>：它剛剛失敗，5 分鐘內不再試它，直接換下一家。</div>

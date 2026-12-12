@@ -16,7 +16,7 @@
 
 - **改成上游的根治（2026-11-26）**：Liora 試了上游，那邊早就修好（上游 commit 8c9cdf174）：Tailwind 執行檔放本地 `public/vendor/tailwind-3.4.17.js`，裡面打了一處補丁讓每次編譯排隊一個一個來，編譯途中的畫面變動併到下一輪、失敗後下一輪整份重掃。照搬過來（含 `scripts/tailwind-runtime.test.ts`，用真的編譯器測排隊、連續更新、改設定、失敗恢復），`index.html` 改讀本地這份，B 的 `utils/tailwindRepair.ts` 拿掉。A（打包時編好）還是可以以後再談，但現在不是 bug 了。換或升級這份 vendor 檔時要保留排隊那段，跑那支測試。
 
-### 2. 匯出 ZIP 之後首頁破格
+### 2. ~~匯出 ZIP 之後首頁破格~~（2026-12-11 修好，Liora 在 iPhone 加到主畫面的 App 上確認，#357）
 
 - 現象：iPhone 17、「加到主畫面」的 App，存完「備份與恢復（ZIP）」的匯出後，首頁整個被放大又偏移（時鐘右邊、小組件左邊被切掉），**不能兩指縮小，只能左右滑**；關掉重開就好。樣式本身都在（玻璃圖示、時鐘字體正常），所以跟第 1 項不是同一個原因，比較像 iOS 存檔或分享後跳回來留下了縮放狀態。
 - **補了（2026-11-26），等 Liora 在 iPhone 上試**：`utils/viewportReset.ts`。所有匯出都經過 `shareOrDownloadBlob`／`shareOrDownloadFile`，那裡先掛號，分享／存檔結束、和之後 3 分鐘內回到 App（`visibilitychange`／`pageshow`／`focus`）時，把 viewport 的 `initial-scale` 換個寫法再改回原文，逼 iOS 重新套用縮放，順手捲回原點；備份頁「點擊手動下載 .zip」那個連結也掛號。只動那一格、隨即還原整串，`viewport-fit=contain`（`docs/ios-status-bar-edge.md`）不受影響。這邊沒有 iPhone 重現不了，試了還會出現就再查。
@@ -36,7 +36,7 @@
 - **紀錄抓到原因（2026-12-11 夜）**：Liora 用 #357 試完貼回紀錄——回來那一下（visibilitychange、從快取回來）版面是 **980×1984、縮放 0.38**，0.7 秒後才回到 375×759；之後量的都正常，但畫面已經放大。也就是 Safari 下載頁回來時，這頁短暫用桌機版面排；`utils/iosStandalone.ts` 回到 App 時會馬上重量高度，全屏 PWA 的高度基線「取見過的最大值」，把 1984 記進去就一直撐著。模擬器把 screen 設成 375×812、回來時短暫變 980×1984 重現了（`--app-height` 卡在 1984）。
   - 修：`setViewportVars` 先過 `isUnsettledLayout`（版面比螢幕寬、比螢幕長、或被縮小就是還沒回來），整次不量、250ms 後再量；只在 iPhone／iPad 擋，最多等約 5 秒。模擬器修好後回來 `--app-height` 是 759。
   - 保險：`viewportReset` 多量「App 高比螢幕長 100 以上」，萬一又被撐住就自動重新整理。
-  - **等 Liora 在 iPhone 上確認**：加到主畫面的 App 照這個解；Safari 分頁裡模擬不出卡住，如果分頁還會放大，再貼一次紀錄。
+  - **Liora 確認修好（2026-12-11）**：只有加到主畫面的 App 會卡，Chrome／Safari 分頁本來就沒事；預覽站加到主畫面實測不再放大。「下載回來的畫面紀錄」先留著，以後畫面再跑掉可以直接複製。
   - 分享面板門檻 200 MB → 450 MB（上游 431 MB 能分享、我們 633 MB 會閃退）。
   - 備份進度改成上游那種視窗（`components/settings/BackupProgressDialog.tsx`）：在打包哪一塊、第幾條／共幾條（先數好每張表幾筆，進度照筆數算）、總進度幾 %、已用時間、「取消導出」（每一批之間看一次，停下後清掉暫存檔）。
 

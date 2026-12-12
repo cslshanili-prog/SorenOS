@@ -4,13 +4,16 @@ import { useOS } from '../../context/OSContext';
 import ApiConnectionTest from '../chat/ApiConnectionTest';
 import { isUsableSecondaryApi } from '../../utils/apiCenter';
 import FailoverChainPage from './FailoverChainPage';
-import { apiCooldownMinutes, type FailoverSlot } from '../../utils/apiFailover';
+import RetrievalChainPage from './RetrievalChainPage';
+import { apiCooldownMinutes, type ChatFailoverSlot, type RetrievalFailoverSlot } from '../../utils/apiFailover';
+import { chainIdsOfSlot } from '../../utils/retrievalFailover';
 import { CaretDown, CaretUp } from '@phosphor-icons/react';
 
 /**
  * 系統設置 → API 中心（plans/api-center-failover.md）：四個全局副槽各自從「我的預設」選或手填。
  * 記憶那格就是 memoryPalaceConfig.lightLLM（搬 UI 不搬資料）；情緒／日程、主動消息、朋友圈存 apiConfig.meterApi／amsgApi／momentsApi。
  * 情緒／日程、主動消息：角色自己的 > 這裡 > 主 API。朋友圈反過來：這裡設了就蓋過角色自己的對話模型。
+ * 底下另有向量化、重排兩格（2026-12-12）：API 本身在記憶宮殿設，這裡只排備援鏈（預設也在鏈的頁面新增）。
  */
 
 type SlotKey = 'memory' | 'meter' | 'amsg' | 'moments';
@@ -125,9 +128,16 @@ const ApiCenterPanel: React.FC = () => {
         amsg: apiConfig.amsgApi,
         moments: apiConfig.momentsApi,
     };
-    const [chainOf, setChainOf] = useState<FailoverSlot | null>(null);
+    const [chainOf, setChainOf] = useState<ChatFailoverSlot | null>(null);
+    const [retrievalOf, setRetrievalOf] = useState<RetrievalFailoverSlot | null>(null);
     const chains = apiConfig.failoverChains || {};
-    const saveChain = (slot: FailoverSlot, ids: string[]) => updateApiConfig({ failoverChains: { ...chains, [slot]: ids } });
+    const saveChain = (slot: ChatFailoverSlot, ids: string[]) => updateApiConfig({ failoverChains: { ...chains, [slot]: ids } });
+    const emb = memoryPalaceConfig.embedding;
+    const rr = memoryPalaceConfig.rerank;
+    const retrievalCards: Array<{ slot: RetrievalFailoverSlot; title: string; who: string; api: { baseUrl: string; apiKey: string }; line: string }> = [
+        { slot: 'embedding', title: '向量化 API', who: '記憶宮殿把記憶和你說的話變成向量、找相關的記憶。掛了或 Key 失效，角色就想不起以前的事（不會報錯）。', api: emb, line: emb.baseUrl ? `${emb.model} · ${emb.dimensions} 維` : '' },
+        { slot: 'rerank', title: '重排 API', who: '記憶宮殿召回後再排一次順序（有開才用）。', api: rr, line: rr.baseUrl ? `${rr.model}${rr.enabled ? '' : '（沒開）'}` : '' },
+    ];
     const mainApi = { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey };
     const save = (key: SlotKey, next: SecondaryApi | undefined) => {
         if (key === 'memory') updateMemoryPalaceConfig({ lightLLM: { baseUrl: next?.baseUrl || '', apiKey: next?.apiKey || '', model: next?.model || '' } });
@@ -137,13 +147,27 @@ const ApiCenterPanel: React.FC = () => {
     };
     return (
         <div className="space-y-3">
-            <p className="text-[10px] text-slate-400 leading-relaxed px-1">四組「副 API」都在這裡填一次就好。每格可以從上面「API 配置」存的預設裡選，也能手填。角色頁裡自己設的照角色的。每格底下的「備援鏈」：主用的掛了就換下一家再發一次。</p>
+            <p className="text-[10px] text-slate-400 leading-relaxed px-1">四組「副 API」都在這裡填一次就好。每格可以從上面「API 配置」存的預設裡選，也能手填。角色頁裡自己設的照角色的。每格底下的「備援鏈」：主用的掛了就換下一家再發一次。最下面是記憶宮殿的向量化、重排，也能排備援。</p>
             <div className="rounded-2xl border border-slate-200 bg-white/70 p-3.5 space-y-2" data-api-slot="chat">
                 <div className="text-xs font-bold text-slate-700">主 API</div>
                 <p className="text-[10px] text-slate-500 leading-relaxed">就是上面「API 配置」那組；這裡只排它的備援鏈。</p>
                 <ChainButton count={(chains.chat || []).length} cooling={apiCooldownMinutes(mainApi) > 0} onClick={() => setChainOf('chat')} />
             </div>
             {SLOTS.map(slot => <SlotEditor key={slot.key} slot={slot} value={values[slot.key]} presets={apiPresets} onSave={next => save(slot.key, next)} chainCount={(chains[slot.key] || []).length} onChain={() => setChainOf(slot.key)} />)}
+            {retrievalCards.map(c => (
+                <div key={c.slot} className="rounded-2xl border border-slate-200 bg-white/70 p-3.5 space-y-2" data-api-slot={c.slot}>
+                    <div className="flex items-start justify-between gap-2">
+                        <div>
+                            <div className="text-xs font-bold text-slate-700">{c.title}</div>
+                            <p className="text-[10px] text-slate-500 mt-1 leading-relaxed">{c.who}</p>
+                            <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">API 本身在記憶宮殿設，這裡只排備援鏈。</p>
+                        </div>
+                        <span className={`shrink-0 text-[9px] font-bold px-2 py-1 rounded-full ${c.line ? 'bg-slate-100 text-slate-600' : 'bg-slate-100 text-slate-400'}`}>{c.line ? '已設' : '沒設'}</span>
+                    </div>
+                    {c.line && <div className="text-[11px] text-slate-500 truncate">{c.line}</div>}
+                    <ChainButton count={chainIdsOfSlot(memoryPalaceConfig, c.slot).length} cooling={!!c.api.baseUrl && apiCooldownMinutes(c.api) > 0} onClick={() => setRetrievalOf(c.slot)} />
+                </div>
+            ))}
             <p className="text-[10px] text-slate-400 leading-relaxed px-1">雲端（主動消息 2.0 到點、即時對話、後台任務）用的是本機現在用的那家，到點掛了不會自己換下一家。</p>
             {chainOf && (
                 <FailoverChainPage
@@ -155,6 +179,7 @@ const ApiCenterPanel: React.FC = () => {
                     onClose={() => setChainOf(null)}
                 />
             )}
+            {retrievalOf && <RetrievalChainPage slot={retrievalOf} onClose={() => setRetrievalOf(null)} />}
         </div>
     );
 };
