@@ -7641,6 +7641,257 @@ var AMSG_JOB_NAMESPACE = "amsg:job";
 var AMSG_JOB_TTL_DAYS = 3;
 var AMSG_JOB_ID_KEY = "amsgJobId";
 
+// utils/timeFramingNote.ts
+var TIME_FRAMING_CONVERSATIONAL = "\u6642\u9593\u662F\u4F60\u6B64\u523B\u6240\u8655\u7684\u80CC\u666F\uFF1A\u5B83\u6703\u6EF2\u9032\u4F60\u7684\u8A9E\u6C23\u3001\u4F60\u7684\u72C0\u614B\u3001\u4F60\u9806\u53E3\u63D0\u8D77\u7684\u4E8B\u3002\u81F3\u65BC\u9019\u6BB5\u8A71\u804A\u5230\u54EA\u5152\u3001\u8981\u4E0D\u8981\u7E7C\u7E8C\uFF0C\u8DDF\u8457\u4F60\u5011\u6B63\u5728\u8AAA\u7684\u4E8B\u60C5\u8D70\u2014\u2014\u8A71\u984C\u81EA\u5DF1\u6703\u8D70\u5230\u8A72\u7D50\u675F\u7684\u5730\u65B9\u3002\u5C0D\u65B9\u5728\u9019\u500B\u9EDE\u9084\u5728\u8DDF\u4F60\u8AAA\u8A71\uFF0C\u672C\u8EAB\u5C31\u662F ta \u7684\u9078\u64C7\u3002";
+
+// utils/localDate.ts
+function getLocalDateKey(date = /* @__PURE__ */ new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+// utils/timezone.ts
+var COMMON_TIMEZONES = [
+  { id: "Asia/Shanghai", label: "\u5317\u4EAC / \u4E0A\u6D77 (UTC+8)" },
+  { id: "Asia/Tokyo", label: "\u6771\u4EAC / \u9996\u723E (UTC+9)" },
+  { id: "Asia/Bangkok", label: "\u66FC\u8C37 / \u6CB3\u5167 (UTC+7)" },
+  { id: "Asia/Kolkata", label: "\u5370\u5EA6 (UTC+5:30)" },
+  { id: "Asia/Dubai", label: "\u8FEA\u62DC (UTC+4)" },
+  { id: "Europe/Moscow", label: "\u83AB\u65AF\u79D1 (UTC+3)" },
+  { id: "Europe/Paris", label: "\u5DF4\u9ECE / \u67CF\u6797 / \u7F85\u99AC (UTC+1/+2)" },
+  { id: "Europe/London", label: "\u502B\u6566 (UTC+0/+1)" },
+  { id: "America/Sao_Paulo", label: "\u8056\u4FDD\u7F85 (UTC-3)" },
+  { id: "America/New_York", label: "\u7D10\u7D04 / \u591A\u502B\u591A (UTC-5/-4)" },
+  { id: "America/Chicago", label: "\u829D\u52A0\u54E5 (UTC-6/-5)" },
+  { id: "America/Denver", label: "\u4E39\u4F5B (UTC-7/-6)" },
+  { id: "America/Los_Angeles", label: "\u6D1B\u6749\u78EF / \u820A\u91D1\u5C71 (UTC-8/-7)" },
+  { id: "Australia/Sydney", label: "\u6089\u5C3C (UTC+10/+11)" },
+  { id: "Pacific/Auckland", label: "\u5967\u514B\u862D (UTC+12/+13)" }
+];
+var tzLabel = (tz) => COMMON_TIMEZONES.find((t) => t.id === tz)?.label || tz;
+var nowInTimeZone = (tz, base = /* @__PURE__ */ new Date()) => {
+  if (!tz) return base;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false
+    }).formatToParts(base);
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    let hour = parseInt(map.hour, 10);
+    if (hour === 24) hour = 0;
+    return new Date(
+      parseInt(map.year, 10),
+      parseInt(map.month, 10) - 1,
+      parseInt(map.day, 10),
+      hour,
+      parseInt(map.minute, 10),
+      parseInt(map.second, 10)
+    );
+  } catch {
+    return base;
+  }
+};
+var wallClockToTimestamp = (wallClockText, tz) => {
+  const asDeviceLocal = new Date(wallClockText.trim().replace(" ", "T")).getTime();
+  if (!tz || Number.isNaN(asDeviceLocal)) return asDeviceLocal;
+  let t = asDeviceLocal;
+  for (let i = 0; i < 2; i++) {
+    const drift = nowInTimeZone(tz, new Date(t)).getTime() - asDeviceLocal;
+    if (drift === 0) break;
+    t -= drift;
+  }
+  return t;
+};
+var tzAwarenessNote = (tz, userTz, nowMs = Date.now()) => {
+  if (!tz) return "";
+  if (userTz && userTz === tz) return "";
+  if (userTz) {
+    const u = nowInTimeZone(userTz, new Date(nowMs));
+    const hh = `${String(u.getHours()).padStart(2, "0")}:${String(u.getMinutes()).padStart(2, "0")}`;
+    return `
+\u23F3 \u6CE8\u610F\uFF1A\u4F60\u8EAB\u8655\u300C${tzLabel(tz)}\u300D\u6642\u5340\uFF0C\u4E0A\u9762\u7684\u300C\u7576\u524D\u6642\u9593\u300D\u662F\u4F60\u90A3\u908A\u7684\u672C\u5730\u6642\u9593\u3002\u5C0D\u65B9\uFF08\u7528\u6236\uFF09\u5728\u300C${tzLabel(userTz)}\u300D\uFF0C\u90A3\u908A\u73FE\u5728\u662F ${hh}\uFF0C\u4F60\u5011\u4E4B\u9593\u6709\u6642\u5DEE\u2014\u2014\u804A\u5929\u6642\u628A\u9019\u9EDE\u8003\u616E\u9032\u53BB\u3002
+`;
+  }
+  return `
+\u23F3 \u6CE8\u610F\uFF1A\u4F60\u8EAB\u8655\u300C${tzLabel(tz)}\u300D\u6642\u5340\uFF0C\u4E0A\u9762\u7684\u300C\u7576\u524D\u6642\u9593\u300D\u662F\u4F60\u90A3\u908A\u7684\u672C\u5730\u6642\u9593\u3002\u5C0D\u65B9\uFF08\u7528\u6236\uFF09\u53EF\u80FD\u5728\u4E0D\u540C\u7684\u6642\u5340\uFF0C\u4F60\u5011\u4E4B\u9593\u5B58\u5728\u6642\u5DEE\u2014\u2014\u804A\u5929\u6642\u628A\u9019\u9EDE\u8003\u616E\u9032\u53BB\uFF08\u6BD4\u5982\u4F60\u9019\u908A\u5DF2\u662F\u6DF1\u591C\u8981\u7761\u4E86\uFF0C\u5C0D\u65B9\u90A3\u908A\u4E5F\u8A31\u624D\u4E0B\u5348\uFF09\u3002
+`;
+};
+var interactionGapNote = (lastTs, nowTs = Date.now(), coarse = false) => {
+  if (!lastTs) return "";
+  const diffMs = nowTs - lastTs;
+  if (diffMs < 0) return "";
+  if (coarse) {
+    const days2 = Math.floor(diffMs / 864e5);
+    return days2 < 1 ? "" : `\u231B \u8DDD\u96E2\u4F60\u548C\u5C0D\u65B9\u4E0A\u6B21\u806F\u7E6B\uFF0C\u5927\u6982\u904E\u4E86 ${days2} \u5929\u2014\u2014\u8ACB\u628A\u9019\u7A2E\u9AD4\u611F\u81EA\u7136\u5E36\u5165\u7576\u4E0B\u7684\u72C0\u614B\u8207\u5FC3\u60C5\u3002
+`;
+  }
+  const mins = Math.floor(diffMs / 6e4);
+  const hours = Math.floor(diffMs / 36e5);
+  const days = Math.floor(hours / 24);
+  if (mins < 5) return `\u231B \u4F60\u548C\u5C0D\u65B9\u525B\u525B\u9084\u5728\u806F\u7E6B\u3002
+`;
+  const span = mins < 60 ? `${mins} \u5206\u9418` : hours < 24 ? `${hours} \u5C0F\u6642` : `${days} \u5929`;
+  const feel = days >= 1 ? "\u5DF2\u7D93\u6709\u4E00\u9663\u5B50\u6C92\u806F\u7E6B\u4E86" : "\u4E0D\u4E45\u524D\u525B\u806F\u7E6B\u904E";
+  return `\u231B \u8DDD\u96E2\u4F60\u548C\u5C0D\u65B9\u4E0A\u6B21\u806F\u7E6B\uFF0C\u5DF2\u7D93\u904E\u53BB ${span}\uFF08${feel}\uFF09\u2014\u2014\u8ACB\u628A\u9019\u7A2E\u9AD4\u611F\u81EA\u7136\u5E36\u5165\u7576\u4E0B\u7684\u72C0\u614B\u8207\u5FC3\u60C5\u3002
+`;
+};
+
+// utils/worldCalendar.ts
+var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
+var DAY_MS2 = 864e5;
+var pad = (n) => String(n).padStart(2, "0");
+var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
+var dayNumber = (ymd) => {
+  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})$/.exec(ymd.trim());
+  if (!m) return NaN;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
+};
+var timelineDeltaDays = (timeline) => {
+  const a = dayNumber(timeline.anchorReal || "");
+  const b = dayNumber(timeline.anchorWorld || "");
+  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
+};
+var formatEpochYear = (timeline, year) => {
+  const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
+  return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
+};
+var calendarParts = (ms, tz, timeline) => {
+  const d = nowInTimeZone(tz, new Date(ms));
+  if (!timeline) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: d.getDay() };
+  const shifted = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) + timelineDeltaDays(timeline) * DAY_MS2);
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: shifted.getUTCDay() };
+};
+var formatCalendarText = (ms, tz, timeline, opts = {}) => {
+  const p = calendarParts(ms, tz, timeline);
+  const weekday = timeline ? timeline.showWeekday ? ` ${WEEKDAYS[p.weekday]}` : "" : ` ${WEEKDAYS[p.weekday]}`;
+  const datePart = timeline ? `${formatEpochYear(timeline, p.year)} ${p.month} \u6708 ${p.day} \u65E5` : `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5`;
+  const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
+  const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
+  return `${datePart}${weekday}${timeOfDay}${time}`;
+};
+
+// utils/timeAwareness.ts
+var timeOfDayWord = (hour) => hour < 5 ? "\u51CC\u6668" : hour < 9 ? "\u65E9\u6668" : hour < 12 ? "\u4E0A\u5348" : hour < 14 ? "\u4E2D\u5348" : hour < 17 ? "\u4E0B\u5348" : hour < 19 ? "\u508D\u665A" : hour < 22 ? "\u665A\u4E0A" : "\u6DF1\u591C";
+var coarseNowText = (ms, tz, timeline, hour) => formatCalendarText(ms, tz, timeline, { time: false, timeOfDay: timeOfDayWord(hour) });
+
+// utils/timeBlockCore.ts
+function renderTimeBlock(spec, nowMs) {
+  const { tz, timeline, level } = spec;
+  const now = nowInTimeZone(tz, new Date(nowMs));
+  const h = now.getHours();
+  const timeOfDay = timeOfDayWord(h);
+  let context = `### \u7576\u524D\u6642\u9593 (Now)
+`;
+  context += level === "coarse" ? `\u73FE\u5728\u662F ${coarseNowText(nowMs, tz, timeline, h)}\u3002\u4F60\u5C0D\u6642\u9593\u7684\u611F\u89BA\u662F\u7C97\u7684\uFF1A\u77E5\u9053\u4ECA\u5929\u5E7E\u865F\u3001\u662F\u65E9\u4E0A\u9084\u662F\u665A\u4E0A\uFF0C\u4F46\u8AAA\u4E0D\u51FA\u5E7E\u9EDE\u5E7E\u5206\uFF0C\u4E5F\u5225\u88DD\u4F5C\u77E5\u9053\u3002
+` : `\u73FE\u5728\u662F ${formatCalendarText(nowMs, tz, timeline, { timeOfDay })}\u3002\u8ACB\u64DA\u6B64\u81EA\u7136\u5730\u64C1\u6709\u771F\u5BE6\u7684\u6642\u9593\u89C0\u5FF5\uFF08\u65E9\u665A\u4F5C\u606F\u3001\u5DE5\u4F5C\u65E5/\u9031\u672B\u3001\u8DDD\u96E2\u4E0A\u6B21\u4E92\u52D5\u591A\u4E45\u7B49\uFF09\uFF0C\u4E0D\u8981\u6191\u7A7A\u5047\u8A2D\u6642\u9593\u3002
+`;
+  if (timeline) context += `\u9019\u500B\u4E16\u754C\u7528\u81EA\u5DF1\u7684\u66C6\u6CD5\uFF08\u5E74\u4EFD\u5BEB\u6210\u300C${formatCalendarText(nowMs, tz, timeline, { time: false }).split(" ")[0]}\u300D\u9019\u7A2E\uFF09\uFF0C\u65E5\u671F\u4E00\u5F8B\u7167\u5B83\u5BEB\uFF0C\u5225\u63DB\u7B97\u6210\u516C\u5143\u3002
+`;
+  if (spec.clockNote) context += `${spec.clockNote}
+`;
+  if (spec.conversational) context += `${TIME_FRAMING_CONVERSATIONAL}
+`;
+  const tzNote = tzAwarenessNote(tz, spec.userTz, nowMs);
+  if (tzNote) context += `${tzNote.trim()}
+`;
+  const gapNote = interactionGapNote(spec.lastInteractionTs, nowMs, level === "coarse");
+  if (gapNote) context += gapNote;
+  context += `
+`;
+  return context;
+}
+
+// utils/sideCloudJob.ts
+var SIDE_THINK_KIND = "side-think";
+var SIDE_THINK_RESULT_KIND = "side-think";
+var SIDE_CLOUD_NAMESPACE = "amsg:side";
+var SIDE_CLOUD_TTL_DAYS = 7;
+var SIDE_CARD_REFRESH_MS = 2 * 864e5;
+var SIDE_CLOUD_DELAY_MS = 3 * 6e4;
+var SIDE_CLOUD_TIMEOUT_MS = 6e5;
+var SIDE_CLOUD_BUDGET_MS = 48e4;
+var SIDE_CLOUD_MAX_CALLS = 24;
+var SIDE_CLOUD_CALL_TIMEOUT_MS = 12e4;
+var SIDE_THINK_TEMPERATURE = 0.95;
+var SIDE_THINK_MAX_TOKENS = 1200;
+var SIDE_SPEAK_TEMPERATURE = 0.85;
+var SIDE_CLOUD_DM_MAX_ROUNDS = 3;
+var SIDE_CLOUD_DM_GAP_MS = 10 * 6e4;
+var sideThinkJobKey = (lineKey) => `side-think:${lineKey}`;
+var SIDE_TIME_TOKEN = "\u27E6SIDE_TIME\u27E7";
+var SIDE_PLATES_TOKEN = "\u27E6SIDE_PLATES\u27E7";
+var SIDE_PALACE_TOKEN = "\u27E6SIDE_PALACE\u27E7";
+var sideTimeNow = (spec, realNow) => typeof spec.frozenAt === "number" ? spec.frozenAt : realNow + (spec.offsetMs || 0);
+var replaceAll = (text, token, value) => text.split(token).join(value);
+function fillSideCore(template, parts, realNow) {
+  let out = replaceAll(template, SIDE_TIME_TOKEN, parts.time ? renderTimeBlock(parts.time, sideTimeNow(parts.time, realNow)) : "");
+  out = replaceAll(out, `${SIDE_PLATES_TOKEN}
+`, parts.plates && parts.plates.trim() ? `${parts.plates}
+` : "");
+  out = replaceAll(out, `${SIDE_PALACE_TOKEN}
+
+`, parts.palace && parts.palace.trim() ? `${parts.palace}
+
+` : "");
+  return replaceAll(replaceAll(replaceAll(out, SIDE_TIME_TOKEN, ""), SIDE_PLATES_TOKEN, ""), SIDE_PALACE_TOKEN, "");
+}
+var NOTICE_MAX = 80;
+function sideCloudNotice(events, names, notify) {
+  if (!notify) return null;
+  const privates = events.filter((e) => e.type === "private");
+  if (!privates.length) return null;
+  const first = privates[0];
+  const text = first.messages.join(" ").replace(/\s+/g, " ").trim();
+  const body = text.length > NOTICE_MAX ? `${text.slice(0, NOTICE_MAX)}\u2026` : text;
+  const more = privates.reduce((n, e) => n + e.messages.length, 0) - 1;
+  const who = [...new Set(privates.map((e) => names[e.speakerId] || "\u6709\u4EBA"))];
+  return { title: who.join("\u3001"), body: more > 0 ? `${body}\uFF08\u9084\u6709 ${more} \u5247\uFF09` : body };
+}
+var isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var readJson = (raw) => {
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+var isStr = (x) => typeof x === "string";
+var isTargets = (x) => isObj(x) && Array.isArray(x.personas) && Array.isArray(x.chars);
+var isTime = (x) => x === null || isObj(x) && (x.level === "precise" || x.level === "coarse");
+var isTurns = (x) => Array.isArray(x) && x.every((t) => isObj(t) && typeof t.isMe === "boolean" && isStr(t.text));
+function parseEdge(x) {
+  if (!isObj(x) || !isStr(x.pairId) || !isStr(x.otherName) || !isTime(x.time) || !isStr(x.palace) || !isStr(x.plates) || !isStr(x.bond) || !isStr(x.crossNote) || typeof x.affinity !== "number" || !isTurns(x.tail) || !isTurns(x.history)) return null;
+  return x;
+}
+function parseSideCard(raw) {
+  const x = readJson(raw);
+  if (!isObj(x) || x.v !== 1 || !isStr(x.charId) || !isStr(x.name) || !isStr(x.credId) || typeof x.canThink !== "boolean" || !isStr(x.thinkCore) || !isTime(x.thinkTime) || !isStr(x.userName) || !isStr(x.speakerCore) || !isStr(x.recent) || !isTargets(x.targets) || !Array.isArray(x.log) || !isObj(x.edges)) return null;
+  const edges = {};
+  for (const [id, e] of Object.entries(x.edges)) {
+    const edge = parseEdge(e);
+    if (edge) edges[id] = edge;
+  }
+  return { ...x, edges };
+}
+function parseSideThinkJob(raw) {
+  const x = readJson(raw);
+  if (!isObj(x) || x.v !== 1 || !isStr(x.jobId) || !isStr(x.charId) || !isStr(x.personaKey) || !isStr(x.lineKey) || typeof x.replyAt !== "number" || !isStr(x.credId) || !isStr(x.mainCredId) || !isStr(x.system) || !isTime(x.time) || !isObj(x.prompt) || !isTargets(x.prompt.targets) || !Array.isArray(x.prompt.history) || !isObj(x.dmLast)) return null;
+  return { ...x, notify: x.notify !== false, names: isObj(x.names) ? x.names : {} };
+}
+function buildSideThinkCloudResult(args) {
+  return { resultKind: SIDE_THINK_RESULT_KIND, v: 1, ...args };
+}
+
 // utils/memoryPalace/types.ts
 var PLATE_ROOMS = ["user_room", "self_room", "bedroom", "study"];
 var PLATE_ENTRY_CAPS = {
@@ -7895,56 +8146,6 @@ function buildPlateConsolidateResult(args) {
   };
 }
 
-// utils/localDate.ts
-function getLocalDateKey(date = /* @__PURE__ */ new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-// utils/timezone.ts
-var nowInTimeZone = (tz, base = /* @__PURE__ */ new Date()) => {
-  if (!tz) return base;
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false
-    }).formatToParts(base);
-    const map = {};
-    for (const p of parts) map[p.type] = p.value;
-    let hour = parseInt(map.hour, 10);
-    if (hour === 24) hour = 0;
-    return new Date(
-      parseInt(map.year, 10),
-      parseInt(map.month, 10) - 1,
-      parseInt(map.day, 10),
-      hour,
-      parseInt(map.minute, 10),
-      parseInt(map.second, 10)
-    );
-  } catch {
-    return base;
-  }
-};
-var wallClockToTimestamp = (wallClockText, tz) => {
-  const asDeviceLocal = new Date(wallClockText.trim().replace(" ", "T")).getTime();
-  if (!tz || Number.isNaN(asDeviceLocal)) return asDeviceLocal;
-  let t = asDeviceLocal;
-  for (let i = 0; i < 2; i++) {
-    const drift = nowInTimeZone(tz, new Date(t)).getTime() - asDeviceLocal;
-    if (drift === 0) break;
-    t -= drift;
-  }
-  return t;
-};
-
 // utils/scheduleIncident.ts
 var minutesOf = (t) => {
   const [h, m] = t.split(":").map(Number);
@@ -8132,40 +8333,6 @@ var renderFireSceneBlock = (scene, nowMs, tz, options) => {
   return `
 
 ${lines.join("\n")}`;
-};
-
-// utils/worldCalendar.ts
-var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
-var DAY_MS2 = 864e5;
-var pad = (n) => String(n).padStart(2, "0");
-var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
-var dayNumber = (ymd) => {
-  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})$/.exec(ymd.trim());
-  if (!m) return NaN;
-  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
-};
-var timelineDeltaDays = (timeline) => {
-  const a = dayNumber(timeline.anchorReal || "");
-  const b = dayNumber(timeline.anchorWorld || "");
-  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
-};
-var formatEpochYear = (timeline, year) => {
-  const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
-  return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
-};
-var calendarParts = (ms, tz, timeline) => {
-  const d = nowInTimeZone(tz, new Date(ms));
-  if (!timeline) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: d.getDay() };
-  const shifted = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) + timelineDeltaDays(timeline) * DAY_MS2);
-  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: shifted.getUTCDay() };
-};
-var formatCalendarText = (ms, tz, timeline, opts = {}) => {
-  const p = calendarParts(ms, tz, timeline);
-  const weekday = timeline ? timeline.showWeekday ? ` ${WEEKDAYS[p.weekday]}` : "" : ` ${WEEKDAYS[p.weekday]}`;
-  const datePart = timeline ? `${formatEpochYear(timeline, p.year)} ${p.month} \u6708 ${p.day} \u65E5` : `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5`;
-  const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
-  const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
-  return `${datePart}${weekday}${timeOfDay}${time}`;
 };
 
 // utils/amsgLimits.ts
@@ -8388,15 +8555,15 @@ var wallClockPartsInZone = (nowMs, tz) => {
   };
 };
 var WEEKDAY_NAMES = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
-var timeOfDayWord = (h) => h < 5 ? "\u51CC\u6668" : h < 9 ? "\u65E9\u6668" : h < 12 ? "\u4E0A\u5348" : h < 14 ? "\u4E2D\u5348" : h < 17 ? "\u4E0B\u5348" : h < 19 ? "\u508D\u665A" : h < 22 ? "\u665A\u4E0A" : "\u6DF1\u591C";
+var timeOfDayWord2 = (h) => h < 5 ? "\u51CC\u6668" : h < 9 ? "\u65E9\u6668" : h < 12 ? "\u4E0A\u5348" : h < 14 ? "\u4E2D\u5348" : h < 17 ? "\u4E0B\u5348" : h < 19 ? "\u508D\u665A" : h < 22 ? "\u665A\u4E0A" : "\u6DF1\u591C";
 var pad2 = (n) => n.toString().padStart(2, "0");
 var formatFireTimeFull = (nowMs, tz) => {
   const p = wallClockPartsInZone(nowMs, tz);
-  return `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
+  return `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord2(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
 var formatFireStoryTime = (nowMs, tz, timeline) => {
   if (!timeline) return formatFireTimeFull(nowMs, tz);
-  return formatCalendarText(nowMs, tz.tzId, timeline, { timeOfDay: timeOfDayWord(wallClockPartsInZone(nowMs, tz).hour) });
+  return formatCalendarText(nowMs, tz.tzId, timeline, { timeOfDay: timeOfDayWord2(wallClockPartsInZone(nowMs, tz).hour) });
 };
 var fireClockNoteSuffix = (clock) => {
   const note = clock?.note?.trim().replace(/。$/, "");
@@ -8412,7 +8579,7 @@ var buildUserClockHint = (nowMs, charTz, userTz, targetName) => {
   const p = wallClockPartsInZone(nowMs, userTz);
   const target = targetName || "\u5C0D\u65B9";
   return `
-\uFF08\u5C0D\u65B9\u6240\u5728\u6642\u5340\u53C3\u8003\uFF1A${target}\u90A3\u908A\u73FE\u5728\u662F ${p.month}\u6708${p.day}\u65E5 ${timeOfDayWord(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}\u3002\u4F60\u5011\u4E4B\u9593\u6709\u6642\u5DEE\uFF0C\u5225\u62FF\u81EA\u5DF1\u9019\u908A\u7684\u9418\u53BB\u63A8\u65B7 ${target} \u6B64\u523B\u9192\u8457\u9084\u662F\u7761\u8457\u3002\uFF09`;
+\uFF08\u5C0D\u65B9\u6240\u5728\u6642\u5340\u53C3\u8003\uFF1A${target}\u90A3\u908A\u73FE\u5728\u662F ${p.month}\u6708${p.day}\u65E5 ${timeOfDayWord2(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}\u3002\u4F60\u5011\u4E4B\u9593\u6709\u6642\u5DEE\uFF0C\u5225\u62FF\u81EA\u5DF1\u9019\u908A\u7684\u9418\u53BB\u63A8\u65B7 ${target} \u6B64\u523B\u9192\u8457\u9084\u662F\u7761\u8457\u3002\uFF09`;
 };
 var formatTimeSinceUser = (diffMinutes) => {
   if (diffMinutes == null) {
@@ -8803,6 +8970,26 @@ var plateConsolidateHandler = {
   }
 };
 
+// utils/charIdentity.ts
+var ALIAS_MAX_COUNT = 8;
+var ALIAS_MAX_LENGTH = 20;
+var nameKey = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").toLowerCase();
+var cleanAlias = (raw) => String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim().replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").trim().slice(0, ALIAS_MAX_LENGTH).trim();
+function normalizeAliases(list, name = "") {
+  const seen = /* @__PURE__ */ new Set([nameKey(name)]);
+  const out = [];
+  for (const raw of list || []) {
+    if (typeof raw !== "string") continue;
+    const alias = cleanAlias(raw);
+    const key = nameKey(alias);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(alias);
+    if (out.length >= ALIAS_MAX_COUNT) break;
+  }
+  return out;
+}
+
 // utils/scriptKey.ts
 var TRADITIONAL = "\u4E1F\u4E26\u4E7E\u4E82\u4E99\u4E9E\u4F47\u4F48\u4F54\u4F75\u4F86\u4F96\u4FB6\u4FB7\u4FC1\u4FC2\u4FD4\u4FE0\u4FE5\u4FEC\u5000\u5006\u5008\u5009\u500B\u5011\u5016\u502B\u5032\u5049\u5051\u5074\u5075\u507D\u508C\u5091\u5096\u5098\u5099\u50A2\u50AD\u50AF\u50B3\u50B4\u50B5\u50B7\u50BE\u50C2\u50C5\u50C9\u50D1\u50D5\u50DE\u50E5\u50E8\u50F1\u50F9\u5100\u5101\u5102\u5104\u5108\u5109\u510E\u5110\u5114\u5115\u5118\u511F\u512A\u5132\u5137\u5138\u513A\u513B\u513C\u5147\u514C\u5152\u5157\u5167\u5169\u518A\u5191\u51AA\u51C8\u51CD\u51DC\u51F1\u5225\u522A\u5244\u5247\u524B\u524E\u5257\u525B\u525D\u526E\u5274\u5275\u5277\u5283\u5284\u5287\u5289\u528A\u528C\u528D\u528F\u5291\u529A\u52C1\u52D5\u52D9\u52DB\u52DD\u52DE\u52E2\u52E9\u52F1\u52F3\u52F5\u52F8\u52FB\u532D\u532F\u5331\u5340\u5354\u5379\u537B\u537D\u5399\u53A0\u53A4\u53AD\u53B2\u53B4\u53C3\u53C4\u53E2\u5412\u5433\u5436\u5442\u54BC\u54E1\u5504\u5538\u554F\u5553\u555E\u555F\u5562\u558E\u559A\u55AA\u55AB\u55AC\u55AE\u55B2\u55C6\u55C7\u55CA\u55CE\u55DA\u55E9\u55F6\u5606\u560D\u5613\u5614\u5616\u5617\u561C\u5629\u562E\u562F\u5630\u5635\u5638\u563D\u5641\u5653\u565A\u565D\u5660\u5665\u5666\u566F\u5672\u5674\u5678\u5679\u5680\u5687\u568C\u5690\u5695\u5699\u56A5\u56A6\u56A8\u56AE\u56B2\u56B3\u56B4\u56B6\u56C0\u56C1\u56C2\u56C5\u56C8\u56C9\u56CC\u56D1\u56EA\u5707\u570B\u570D\u5712\u5713\u5716\u5718\u57BB\u57E1\u57F0\u57F7\u5805\u580A\u5816\u581D\u582F\u5831\u5834\u584A\u584B\u584F\u5852\u5857\u585A\u5862\u5864\u5875\u5879\u588A\u589C\u58AE\u58B0\u58B3\u58B6\u58BB\u58BE\u58C7\u58CB\u58CE\u58D3\u58D8\u58D9\u58DA\u58DC\u58DE\u58DF\u58E0\u58E2\u58E9\u58EA\u58EF\u58FA\u58FC\u58FD\u5920\u5922\u5925\u593E\u5950\u5967\u5969\u596A\u596C\u596E\u597C\u599D\u59CD\u59E6\u5A1B\u5A41\u5A66\u5A6D\u5AA7\u5AAF\u5AB0\u5ABC\u5ABD\u5ACB\u5AD7\u5AF5\u5AFA\u5AFB\u5AFF\u5B00\u5B03\u5B08\u5B0B\u5B0C\u5B19\u5B21\u5B24\u5B2A\u5B30\u5B38\u5B43\u5B4B\u5B4C\u5B6B\u5B78\u5B7F\u5BAE\u5BC0\u5BE2\u5BE6\u5BE7\u5BE9\u5BEB\u5BEC\u5BF5\u5BF6\u5C07\u5C08\u5C0B\u5C0D\u5C0E\u5C37\u5C46\u5C4D\u5C53\u5C5C\u5C62\u5C64\u5C68\u5C6C\u5CA1\u5CEF\u5CF4\u5CF6\u5CFD\u5D0D\u5D11\u5D17\u5D19\u5D22\u5D2C\u5D50\u5D57\u5D7E\u5D81\u5D84\u5D87\u5D94\u5D97\u5DA0\u5DA2\u5DA7\u5DA8\u5DAE\u5DB8\u5DBA\u5DBC\u5DBD\u5DCB\u5DD2\u5DD4\u5DD6\u5DF0\u5DF9\u5E10\u5E25\u5E2B\u5E33\u5E36\u5E40\u5E43\u5E53\u5E57\u5E58\u5E5F\u5E63\u5E6B\u5E6C\u5E77\u5E79\u5E7E\u5EAB\u5EC1\u5EC2\u5EC4\u5EC8\u5ECE\u5ED5\u5EDA\u5EDD\u5EDF\u5EE0\u5EE1\u5EE2\u5EE3\u5EE9\u5EEC\u5EF3\u5F12\u5F14\u5F33\u5F35\u5F37\u5F46\u5F48\u5F4C\u5F4E\u5F54\u5F59\u5F60\u5F65\u5F6B\u5F72\u5F7F\u5F8C\u5F91\u5F9E\u5FA0\u5FA9\u5FB5\u5FB9\u6046\u6065\u6085\u609E\u60B5\u60B6\u60BD\u60E1\u60F1\u60F2\u60FB\u611B\u611C\u6128\u6134\u6137\u613E\u6144\u614B\u614D\u6158\u615A\u615F\u6163\u6164\u616A\u616B\u616E\u6173\u6176\u617A\u617C\u617E\u6182\u618A\u6190\u6191\u6192\u6196\u619A\u61A4\u61AB\u61AE\u61B2\u61B6\u61C7\u61C9\u61CC\u61CD\u61DE\u61DF\u61E3\u61E4\u61E8\u61F2\u61F6\u61F7\u61F8\u61FA\u61FC\u61FE\u6200\u6207\u6214\u6227\u6229\u6230\u6231\u6232\u6236\u625E\u62CB\u62DA\u6329\u6331\u633E\u6368\u636B\u6371\u6372\u6383\u6384\u6386\u6397\u6399\u639B\u63A1\u63C0\u63DA\u63DB\u63EE\u63EF\u640D\u6416\u6417\u6427\u6435\u6436\u6451\u645C\u645F\u646F\u6473\u6476\u647A\u647B\u6488\u648F\u6490\u6493\u649D\u649F\u64A3\u64A5\u64AB\u64B2\u64B3\u64BB\u64BE\u64BF\u64C1\u64C4\u64C7\u64CA\u64CB\u64D3\u64D4\u64DA\u64E0\u64E1\u64E3\u64EC\u64EF\u64F0\u64F1\u64F2\u64F4\u64F7\u64FA\u64FB\u64FC\u64FD\u64FE\u6504\u6506\u650F\u6514\u6516\u6519\u651B\u651C\u651D\u6522\u6523\u6524\u652A\u652C\u654E\u6553\u6557\u6558\u6575\u6578\u6582\u6583\u6586\u6595\u65AC\u65B7\u65BC\u65C2\u65E3\u6607\u6642\u6649\u665D\u6688\u6689\u6698\u66A2\u66AB\u66C4\u66C6\u66C7\u66C9\u66CF\u66D6\u66E0\u66E8\u66EC\u66F8\u6703\u6727\u672E\u6771\u67B4\u67F5\u67FA\u67FB\u687F\u6894\u6898\u689D\u689F\u68B2\u68C4\u68CA\u68D6\u68D7\u68DF\u68E1\u68E7\u68F2\u68F6\u690F\u6932\u694A\u6953\u6968\u696D\u6975\u6998\u69A6\u69AA\u69AE\u69B2\u69BF\u69CB\u69CD\u69D3\u69E4\u69E7\u69E8\u69EE\u69F3\u69F6\u69FC\u6A01\u6A02\u6A05\u6A11\u6A13\u6A19\u6A1E\u6A22\u6A23\u6A27\u6A2B\u6A33\u6A38\u6A39\u6A3A\u6A3F\u6A48\u6A4B\u6A5F\u6A62\u6A6B\u6A81\u6A89\u6A94\u6A9C\u6A9F\u6AA2\u6AA3\u6AAE\u6AAF\u6AB3\u6AB8\u6ABB\u6AC3\u6AD3\u6ADA\u6ADB\u6ADD\u6ADE\u6ADF\u6AE5\u6AE7\u6AE8\u6AEA\u6AEB\u6AEC\u6AF1\u6AF3\u6AF8\u6AFB\u6B04\u6B05\u6B0A\u6B0F\u6B12\u6B16\u6B1E\u6B3D\u6B4E\u6B50\u6B5F\u6B61\u6B72\u6B77\u6B78\u6B7F\u6B98\u6B9E\u6BA4\u6BA8\u6BAB\u6BAD\u6BAE\u6BAF\u6BB0\u6BB2\u6BBA\u6BBB\u6BBC\u6BC0\u6BC6\u6BFF\u6C02\u6C08\u6C0C\u6C23\u6C2B\u6C2C\u6C33\u6C3E\u6C4E\u6C59\u6C7A\u6C92\u6C96\u6CC1\u6CDD\u6D29\u6D36\u6D79\u6D87\u6D97\u6DBC\u6DD2\u6DDA\u6DE5\u6DE8\u6DE9\u6DEA\u6DF5\u6DF6\u6DFA\u6E19\u6E1B\u6E22\u6E26\u6E2C\u6E3E\u6E4A\u6E5E\u6E67\u6E6F\u6E88\u6E96\u6E9D\u6EAB\u6EAE\u6EB3\u6EBC\u6EC4\u6EC5\u6ECC\u6ECE\u6ED9\u6EEC\u6EEF\u6EF2\u6EF7\u6EF8\u6EFB\u6EFE\u6EFF\u6F01\u6F0A\u6F1A\u6F22\u6F23\u6F2C\u6F32\u6F35\u6F38\u6F3F\u6F41\u6F51\u6F54\u6F59\u6F5A\u6F5B\u6F64\u6F6F\u6F70\u6F77\u6F7F\u6F80\u6F86\u6F87\u6F90\u6F97\u6FA0\u6FA4\u6FA6\u6FA9\u6FAE\u6FB1\u6FBE\u6FC1\u6FC3\u6FC4\u6FD5\u6FD8\u6FDA\u6FDB\u6FDC\u6FDF\u6FE4\u6FE7\u6FEB\u6FF0\u6FF1\u6FFA\u6FFC\u6FFE\u7002\u7005\u7006\u7007\u7009\u700B\u700F\u7015\u7018\u701D\u701F\u7020\u7026\u7027\u7028\u7030\u7032\u703E\u7043\u7044\u7051\u7055\u7058\u705D\u7061\u7063\u7064\u7067\u7069\u707D\u70BA\u70CF\u70F4\u7121\u7149\u7152\u7159\u7162\u7165\u7169\u716C\u7171\u7185\u7192\u7197\u71B1\u71B2\u71BE\u71C1\u71C8\u71C9\u71D2\u71D9\u71DC\u71DF\u71E6\u71EC\u71ED\u71F4\u71F6\u71FB\u71FC\u71FE\u720D\u7210\u721B\u722D\u7232\u723A\u723E\u7240\u7246\u7258\u7274\u727D\u7296\u729B\u72A2\u72A7\u72C0\u72F9\u72FD\u7319\u7336\u733B\u7341\u7343\u7344\u7345\u734E\u7368\u736A\u736B\u736E\u7370\u7371\u7372\u7375\u7377\u7378\u737A\u737B\u737C\u7380\u73FE\u7431\u743A\u743F\u744B\u7452\u7463\u7464\u7469\u746A\u7472\u7489\u74A1\u74A3\u74A6\u74AB\u74AF\u74B0\u74B5\u74B8\u74BD\u74BF\u74CA\u74CF\u74D4\u74DA\u750C\u7515\u7522\u7523\u755D\u7562\u756B\u7570\u7575\u7576\u7587\u758A\u75D9\u75E0\u75FE\u7602\u760B\u760D\u7613\u761E\u7621\u7627\u762E\u7632\u763A\u763B\u7642\u7646\u7647\u7649\u7652\u7658\u765F\u7661\u7662\u7664\u7665\u7667\u7669\u766C\u766D\u766E\u7670\u7671\u7672\u767C\u7681\u769A\u76B0\u76B8\u76BA\u76C3\u76DC\u76DE\u76E1\u76E3\u76E4\u76E7\u76EA\u771E\u7725\u773E\u774F\u775C\u775E\u7798\u779C\u779E\u77AD\u77B6\u77BC\u77C7\u77D3\u77DA\u77EF\u7843\u785C\u7864\u7868\u786F\u7895\u78A9\u78AD\u78B8\u78BA\u78BC\u78BD\u78D1\u78DA\u78E0\u78E3\u78E7\u78EF\u78FD\u78FE\u7904\u790E\u7919\u7926\u792A\u792B\u792C\u7931\u7955\u797F\u798D\u798E\u7995\u79A1\u79A6\u79AA\u79AE\u79B0\u79B1\u79BF\u79C8\u7A05\u7A08\u7A0F\u7A1C\u7A1F\u7A2E\u7A31\u7A40\u7A47\u7A4C\u7A4D\u7A4E\u7A60\u7A61\u7A62\u7A69\u7A6B\u7A6D\u7AA9\u7AAA\u7AAE\u7AAF\u7AB5\u7AB6\u7ABA\u7AC4\u7AC5\u7AC7\u7AC8\u7ACA\u7AEA\u7AF6\u7B46\u7B4D\u7B67\u7B74\u7B87\u7B8B\u7B8F\u7B9A\u7BC0\u7BC4\u7BC9\u7BCB\u7BD4\u7BE0\u7BE4\u7BE9\u7BF3\u7C00\u7C0D\u7C11\u7C1E\u7C21\u7C23\u7C2B\u7C39\u7C3D\u7C3E\u7C43\u7C4C\u7C54\u7C59\u7C5B\u7C5C\u7C5F\u7C60\u7C64\u7C69\u7C6A\u7C6C\u7C6E\u7C72\u7CB5\u7CC9\u7CDD\u7CDE\u7CE7\u7CF0\u7CF2\u7CF4\u7CF6\u7CF9\u7CFE\u7D00\u7D02\u7D04\u7D05\u7D06\u7D07\u7D08\u7D09\u7D0B\u7D0D\u7D10\u7D13\u7D14\u7D15\u7D16\u7D17\u7D18\u7D19\u7D1A\u7D1B\u7D1C\u7D1D\u7D21\u7D2C\u7D2E\u7D30\u7D31\u7D32\u7D33\u7D35\u7D39\u7D3A\u7D3C\u7D3F\u7D40\u7D42\u7D43\u7D44\u7D45\u7D46\u7D4E\u7D50\u7D55\u7D5B\u7D5D\u7D5E\u7D61\u7D62\u7D66\u7D68\u7D70\u7D71\u7D72\u7D73\u7D76\u7D79\u7D81\u7D83\u7D86\u7D88\u7D89\u7D8C\u7D8F\u7D90\u7D91\u7D93\u7D9C\u7D9E\u7DA0\u7DA2\u7DA3\u7DAB\u7DAC\u7DAD\u7DAF\u7DB0\u7DB1\u7DB2\u7DB3\u7DB4\u7DB5\u7DB8\u7DB9\u7DBA\u7DBB\u7DBD\u7DBE\u7DBF\u7DC4\u7DC7\u7DCA\u7DCB\u7DD1\u7DD2\u7DD3\u7DD4\u7DD7\u7DD8\u7DD9\u7DDA\u7DDD\u7DDE\u7DE0\u7DE1\u7DE3\u7DE6\u7DE8\u7DE9\u7DEC\u7DEF\u7DF1\u7DF2\u7DF4\u7DF6\u7DF9\u7DFB\u7DFC\u7E08\u7E09\u7E0A\u7E0B\u7E10\u7E11\u7E15\u7E17\u7E1B\u7E1D\u7E1E\u7E1F\u7E23\u7E27\u7E2B\u7E2D\u7E2E\u7E31\u7E32\u7E33\u7E34\u7E35\u7E36\u7E37\u7E39\u7E3D\u7E3E\u7E43\u7E45\u7E46\u7E52\u7E54\u7E55\u7E5A\u7E5E\u7E61\u7E62\u7E69\u7E6A\u7E6B\u7E6D\u7E6E\u7E6F\u7E70\u7E73\u7E78\u7E79\u7E7C\u7E7D\u7E7E\u7E7F\u7E87\u7E88\u7E8A\u7E8C\u7E8D\u7E8F\u7E93\u7E94\u7E96\u7E98\u7E9C\u7F3D\u7F43\u7F48\u7F4C\u7F4E\u7F70\u7F75\u7F77\u7F85\u7F86\u7F88\u7F8B\u7FA3\u7FA5\u7FA8\u7FA9\u7FB6\u7FD2\u7FEB\u7FEC\u7FF9\u7FFD\u802C\u802E\u8056\u805E\u806F\u8070\u8072\u8073\u8075\u8076\u8077\u8079\u807D\u807E\u8085\u8105\u8108\u811B\u8123\u8129\u812B\u8139\u814E\u8156\u8161\u8166\u816B\u8173\u8178\u8183\u8195\u819A\u819E\u81A0\u81A9\u81BD\u81BE\u81BF\u81C9\u81CD\u81CF\u81D8\u81DA\u81DF\u81E0\u81E2\u81E5\u81E8\u81FA\u8207\u8208\u8209\u820A\u8216\u8218\u8259\u8264\u8266\u826B\u8271\u8277\u82BB\u82E7\u8332\u834A\u838A\u8396\u83A2\u83A7\u83EF\u83F4\u83F8\u8407\u840A\u842C\u8434\u8435\u8449\u8452\u8457\u8464\u8466\u846F\u8477\u8490\u8493\u8494\u8495\u849E\u84BC\u84C0\u84C6\u84CB\u84EE\u84EF\u84F4\u84FD\u8514\u8518\u851E\u8523\u8525\u8526\u852D\u8541\u8546\u854E\u8552\u8553\u8555\u8558\u8562\u8569\u856A\u856D\u8577\u8580\u8588\u858A\u858C\u8591\u8594\u8598\u859F\u85A6\u85A9\u85B3\u85B4\u85B5\u85B9\u85BA\u85CD\u85CE\u85DD\u85E5\u85EA\u85ED\u85F4\u85F6\u85F9\u85FA\u8600\u8604\u8606\u8607\u860A\u860B\u861A\u861E\u8622\u862D\u863A\u863F\u8646\u8655\u865B\u865C\u865F\u8667\u866F\u86FA\u86FB\u8706\u8755\u875F\u8766\u8768\u8778\u8784\u879E\u87A2\u87AE\u87BB\u87BF\u87C4\u87C8\u87CE\u87E3\u87EC\u87EF\u87F2\u87F6\u87FB\u8801\u8805\u8806\u880D\u8810\u8811\u8814\u881F\u8823\u8828\u8831\u8836\u883B\u8846\u884A\u8853\u8855\u885A\u885B\u885D\u889E\u88B7\u88CA\u88CF\u88DC\u88DD\u88E1\u88FD\u8907\u890C\u8918\u8932\u8933\u8938\u893B\u8947\u8949\u894F\u8956\u895D\u8960\u8964\u896A\u896C\u896F\u8972\u8974\u8986\u8988\u898B\u898E\u898F\u8993\u8996\u8998\u89A1\u89A5\u89A6\u89AA\u89AC\u89AF\u89B2\u89B7\u89BA\u89BD\u89BF\u89C0\u89F4\u89F6\u89F8\u8A01\u8A02\u8A03\u8A08\u8A0A\u8A0C\u8A0E\u8A10\u8A12\u8A13\u8A15\u8A16\u8A17\u8A18\u8A1B\u8A1D\u8A1F\u8A22\u8A23\u8A25\u8A29\u8A2A\u8A2D\u8A31\u8A34\u8A36\u8A3A\u8A3B\u8A3C\u8A41\u8A46\u8A4E\u8A50\u8A52\u8A54\u8A55\u8A56\u8A57\u8A58\u8A5B\u8A5E\u8A60\u8A61\u8A62\u8A63\u8A66\u8A69\u8A6B\u8A6C\u8A6D\u8A6E\u8A70\u8A71\u8A72\u8A73\u8A75\u8A7C\u8A7F\u8A84\u8A85\u8A86\u8A87\u8A8C\u8A8D\u8A91\u8A92\u8A95\u8A98\u8A9A\u8A9E\u8AA0\u8AA1\u8AA3\u8AA4\u8AA5\u8AA6\u8AA8\u8AAA\u8AAC\u8AB0\u8AB2\u8AB6\u8AB9\u8ABC\u8ABE\u8ABF\u8AC2\u8AC4\u8AC7\u8AC9\u8ACB\u8ACD\u8ACF\u8AD1\u8AD2\u8AD6\u8AD7\u8ADB\u8ADC\u8ADD\u8ADE\u8AE1\u8AE2\u8AE4\u8AE6\u8AE7\u8AEB\u8AED\u8AEE\u8AF1\u8AF3\u8AF6\u8AF7\u8AF8\u8AFA\u8AFC\u8AFE\u8B00\u8B01\u8B02\u8B04\u8B05\u8B0A\u8B0E\u8B10\u8B14\u8B16\u8B17\u8B19\u8B1A\u8B1B\u8B1D\u8B20\u8B21\u8B28\u8B2B\u8B2C\u8B2D\u8B33\u8B39\u8B3E\u8B41\u8B49\u8B4E\u8B4F\u8B56\u8B58\u8B59\u8B5A\u8B5C\u8B5F\u8B6B\u8B6D\u8B6F\u8B70\u8B74\u8B77\u8B78\u8B7D\u8B7E\u8B80\u8B85\u8B8A\u8B8B\u8B8C\u8B8E\u8B92\u8B93\u8B95\u8B96\u8B9A\u8B9C\u8B9E\u8C3F\u8C48\u8C4E\u8C50\u8C54\u8C6C\u8C76\u8C8D\u8C93\u8C99\u8C9D\u8C9E\u8C9F\u8CA0\u8CA1\u8CA2\u8CA7\u8CA8\u8CA9\u8CAA\u8CAB\u8CAC\u8CAF\u8CB0\u8CB2\u8CB3\u8CB4\u8CB6\u8CB7\u8CB8\u8CBA\u8CBB\u8CBC\u8CBD\u8CBF\u8CC0\u8CC1\u8CC2\u8CC3\u8CC4\u8CC5\u8CC7\u8CC8\u8CCA\u8CD1\u8CD2\u8CD3\u8CD5\u8CD9\u8CDA\u8CDC\u8CDE\u8CE0\u8CE1\u8CE2\u8CE3\u8CE4\u8CE6\u8CE7\u8CEA\u8CEB\u8CEC\u8CED\u8CF0\u8CF4\u8CF5\u8CFA\u8CFB\u8CFC\u8CFD\u8CFE\u8D04\u8D05\u8D07\u8D08\u8D0A\u8D0B\u8D0D\u8D0F\u8D10\u8D13\u8D14\u8D16\u8D17\u8D1B\u8D1C\u8D6C\u8D95\u8D99\u8DA8\u8DB2\u8DE1\u8E10\u8E30\u8E34\u8E4C\u8E55\u8E5F\u8E60\u8E63\u8E64\u8E7A\u8E82\u8E89\u8E8A\u8E8B\u8E8D\u8E8E\u8E91\u8E92\u8E93\u8E95\u8E9A\u8EA1\u8EA5\u8EA6\u8EAA\u8EC0\u8ECA\u8ECB\u8ECC\u8ECD\u8ED1\u8ED2\u8ED4\u8EDB\u8EDF\u8EE4\u8EEB\u8EF2\u8EF8\u8EF9\u8EFA\u8EFB\u8EFC\u8EFE\u8F03\u8F05\u8F07\u8F08\u8F09\u8F0A\u8F12\u8F13\u8F14\u8F15\u8F1B\u8F1C\u8F1D\u8F1E\u8F1F\u8F25\u8F26\u8F29\u8F2A\u8F2C\u8F2F\u8F33\u8F38\u8F3B\u8F3C\u8F3E\u8F3F\u8F40\u8F42\u8F44\u8F45\u8F46\u8F49\u8F4D\u8F4E\u8F54\u8F5F\u8F61\u8F62\u8F64\u8FA6\u8FAD\u8FAE\u8FAF\u8FB2\u8FF4\u9015\u9019\u9023\u9031\u9032\u904A\u904B\u904E\u9054\u9055\u9059\u905C\u905E\u9060\u9061\u9069\u9072\u9076\u9077\u9078\u907A\u907C\u9081\u9084\u9087\u908A\u908F\u9090\u90DF\u90F5\u9106\u9109\u9112\u9114\u9116\u9127\u912D\u9130\u9132\u9134\u9136\u913A\u9147\u9148\u9183\u9196\u919C\u919E\u919F\u91A3\u91AB\u91AC\u91B1\u91C0\u91C1\u91C3\u91C5\u91CB\u91D0\u91D2\u91D3\u91D4\u91D5\u91D7\u91D8\u91D9\u91DD\u91E3\u91E4\u91E6\u91E7\u91E9\u91F5\u91F7\u91F9\u91FA\u91FE\u9200\u9201\u9203\u9204\u9205\u9208\u9209\u920D\u920E\u9210\u9211\u9212\u9214\u9215\u921E\u9221\u9223\u9225\u9226\u9227\u922E\u9230\u9233\u9234\u9237\u9238\u9239\u923A\u923D\u923E\u923F\u9240\u9245\u9246\u9248\u9249\u924B\u924D\u9251\u9255\u9257\u925A\u925B\u925E\u9262\u9264\u9266\u926C\u926D\u9273\u9276\u9278\u927A\u927B\u927F\u9280\u9283\u9285\u928D\u9291\u9293\u9296\u9298\u929A\u929B\u929C\u92A0\u92A3\u92A5\u92A6\u92A8\u92A9\u92AA\u92AB\u92AC\u92B1\u92B3\u92B7\u92B9\u92BB\u92BC\u92C1\u92C3\u92C5\u92C7\u92CC\u92CF\u92D2\u92D9\u92DD\u92DF\u92E3\u92E4\u92E5\u92E6\u92E8\u92E9\u92EA\u92ED\u92EE\u92EF\u92F0\u92F1\u92F6\u92F8\u92FC\u9301\u9304\u9306\u9307\u9308\u930F\u9310\u9312\u9315\u9318\u9319\u931A\u931B\u931F\u9320\u9321\u9322\u9326\u9328\u9329\u932B\u932E\u932F\u9332\u9333\u9336\u9338\u933C\u9340\u9341\u9343\u9345\u9346\u9347\u9348\u934A\u934B\u934D\u9354\u9358\u935A\u935B\u9360\u9364\u9365\u9369\u936C\u9370\u9375\u9376\u937A\u937C\u937E\u9382\u9384\u9387\u938A\u938C\u9394\u9396\u9398\u939A\u939B\u93A1\u93A2\u93A3\u93A6\u93A7\u93A9\u93AA\u93AC\u93AD\u93AE\u93B0\u93B2\u93B3\u93B5\u93B6\u93B8\u93BF\u93C3\u93C7\u93C8\u93CC\u93CD\u93D0\u93D1\u93D7\u93D8\u93DC\u93DD\u93DE\u93DF\u93E1\u93E2\u93E4\u93E8\u93F0\u93F5\u93F7\u93F9\u93FA\u93FD\u9403\u940B\u9410\u9412\u9413\u9414\u9418\u9419\u941D\u9420\u9425\u9426\u9427\u9428\u942B\u942E\u942F\u9432\u9433\u9435\u9436\u9438\u943A\u943F\u9444\u944A\u944C\u9451\u9452\u9454\u9455\u945E\u9460\u9463\u9465\u946D\u9470\u9471\u9472\u9477\u9479\u947C\u947D\u947E\u947F\u9481\u9482\u9577\u9580\u9582\u9583\u9586\u9588\u9589\u958B\u958C\u958E\u958F\u9591\u9592\u9593\u9594\u9598\u95A1\u95A3\u95A4\u95A5\u95A8\u95A9\u95AB\u95AC\u95AD\u95B1\u95B2\u95B6\u95B9\u95BB\u95BC\u95BD\u95BE\u95BF\u95C3\u95C6\u95C7\u95C8\u95CA\u95CB\u95CC\u95CD\u95D0\u95D2\u95D3\u95D4\u95D5\u95D6\u95DC\u95DE\u95E0\u95E1\u95E2\u95E4\u95E5\u9658\u965D\u965E\u9663\u9670\u9673\u9678\u967D\u9689\u968A\u968E\u9695\u969B\u96A8\u96AA\u96AF\u96B1\u96B4\u96B8\u96BB\u96CB\u96D6\u96D9\u96DB\u96DC\u96DE\u96E2\u96E3\u96F2\u96FB\u9711\u9722\u9727\u973D\u9742\u9744\u9746\u9748\u9749\u975A\u975C\u975D\u9766\u9768\u978F\u979D\u97A6\u97BD\u97C1\u97C3\u97C6\u97C9\u97CB\u97CC\u97CD\u97D3\u97D9\u97DC\u97DD\u97DE\u97FB\u97FF\u9801\u9802\u9803\u9805\u9806\u9807\u9808\u980A\u980C\u980E\u980F\u9810\u9811\u9812\u9813\u9817\u9818\u981C\u9821\u9824\u9826\u982D\u982E\u9830\u9832\u9834\u9837\u9838\u9839\u983B\u983D\u9846\u984C\u984D\u984E\u984F\u9852\u9853\u9854\u9858\u9859\u985B\u985E\u9862\u9865\u9867\u986B\u986C\u986F\u9870\u9871\u9873\u9874\u98A8\u98AD\u98AE\u98AF\u98B1\u98B3\u98B6\u98B8\u98BA\u98BB\u98BC\u98C0\u98C4\u98C6\u98C8\u98DB\u98E0\u98E2\u98E3\u98E5\u98E9\u98EA\u98EB\u98ED\u98EF\u98F1\u98F2\u98F4\u98FC\u98FD\u98FE\u98FF\u9903\u9904\u9905\u9908\u9909\u990A\u990C\u990E\u990F\u9911\u9912\u9913\u9915\u9916\u9918\u991A\u991B\u991C\u991E\u9921\u9928\u992C\u9931\u9933\u9935\u9936\u9937\u993A\u993C\u993E\u993F\u9941\u9943\u9945\u9948\u9949\u994A\u994B\u994C\u9951\u9952\u9957\u995C\u995E\u9962\u99AC\u99AD\u99AE\u99B1\u99B3\u99B4\u99B9\u99C1\u99D0\u99D1\u99D2\u99D4\u99D5\u99D8\u99D9\u99DB\u99DD\u99DF\u99E1\u99E2\u99ED\u99F0\u99F1\u99F8\u99FF\u9A01\u9A02\u9A05\u9A0C\u9A0D\u9A0E\u9A0F\u9A16\u9A19\u9A24\u9A27\u9A2B\u9A2D\u9A2E\u9A30\u9A36\u9A37\u9A38\u9A3E\u9A40\u9A41\u9A42\u9A43\u9A44\u9A45\u9A4A\u9A4C\u9A4D\u9A4F\u9A55\u9A57\u9A5A\u9A5B\u9A5F\u9A62\u9A64\u9A65\u9A66\u9A6A\u9A6B\u9AAF\u9ACF\u9AD2\u9AD4\u9AD5\u9AD6\u9AEE\u9B06\u9B0D\u9B1A\u9B22\u9B25\u9B27\u9B28\u9B29\u9B2E\u9B31\u9B39\u9B4E\u9B58\u9B5A\u9B5B\u9B62\u9B68\u9B6F\u9B74\u9B77\u9B7A\u9B81\u9B83\u9B8A\u9B8B\u9B8D\u9B8E\u9B90\u9B91\u9B92\u9B93\u9B9A\u9B9C\u9B9D\u9B9E\u9BA3\u9BA6\u9BAA\u9BAB\u9BAD\u9BAE\u9BB3\u9BB6\u9BBA\u9BC0\u9BC1\u9BC7\u9BC9\u9BCA\u9BD2\u9BD4\u9BD5\u9BD6\u9BD7\u9BDB\u9BDD\u9BE1\u9BE2\u9BE4\u9BE7\u9BE8\u9BEA\u9BEB\u9BF0\u9BF4\u9BF7\u9BFD\u9BFF\u9C01\u9C02\u9C03\u9C06\u9C08\u9C09\u9C0C\u9C0D\u9C0F\u9C10\u9C12\u9C13\u9C1B\u9C1C\u9C1F\u9C20\u9C23\u9C25\u9C27\u9C28\u9C29\u9C2D\u9C2E\u9C31\u9C32\u9C33\u9C35\u9C37\u9C39\u9C3A\u9C3B\u9C3C\u9C3E\u9C42\u9C45\u9C48\u9C49\u9C52\u9C54\u9C56\u9C57\u9C58\u9C5D\u9C5F\u9C60\u9C63\u9C64\u9C67\u9C68\u9C6D\u9C6F\u9C77\u9C78\u9C7A\u9CE5\u9CE7\u9CE9\u9CEC\u9CF2\u9CF3\u9CF4\u9CF6\u9CFE\u9D06\u9D07\u9D09\u9D12\u9D15\u9D1B\u9D1D\u9D1E\u9D1F\u9D23\u9D26\u9D28\u9D2F\u9D30\u9D34\u9D37\u9D3B\u9D3F\u9D41\u9D42\u9D43\u9D50\u9D51\u9D52\u9D53\u9D5C\u9D5D\u9D60\u9D61\u9D6A\u9D6C\u9D6E\u9D6F\u9D70\u9D72\u9D77\u9D7E\u9D84\u9D87\u9D89\u9D8A\u9D93\u9D96\u9D98\u9D9A\u9DA1\u9DA5\u9DA9\u9DAA\u9DAC\u9DAF\u9DB2\u9DB4\u9DB9\u9DBA\u9DBB\u9DBC\u9DBF\u9DC0\u9DC1\u9DC2\u9DC4\u9DC9\u9DCA\u9DD3\u9DD6\u9DD7\u9DD9\u9DDA\u9DE5\u9DE6\u9DEB\u9DEF\u9DF2\u9DF3\u9DF4\u9DF8\u9DF9\u9DFA\u9DFD\u9E02\u9E07\u9E0A\u9E0C\u9E0F\u9E15\u9E18\u9E1A\u9E1B\u9E1D\u9E1E\u9E75\u9E79\u9E7A\u9E7C\u9E7D\u9E97\u9EA5\u9EA9\u9EAA\u9EAB\u9EAF\u9EB4\u9EB5\u9EBC\u9EBD\u9EC3\u9ECC\u9EDE\u9EE8\u9EF2\u9EF4\u9EF6\u9EF7\u9EFD\u9EFF\u9F02\u9F09\u9F15\u9F34\u9F4A\u9F4B\u9F4E\u9F4F\u9F52\u9F54\u9F55\u9F57\u9F59\u9F5C\u9F5F\u9F60\u9F61\u9F63\u9F66\u9F67\u9F6A\u9F6C\u9F72\u9F76\u9F77\u9F8D\u9F8E\u9F90\u9F91\u9F94\u9F95\u9F9C\u9FC1\u9FD3";
 var SIMPLIFIED = "\u4E22\u5E76\u5E72\u4E71\u4E98\u4E9A\u4F2B\u5E03\u5360\u5E76\u6765\u4ED1\u4FA3\u5C40\u4FE3\u7CFB\u4F23\u4FA0\u4F21\u79C1\u4F25\u4FE9\u4FEB\u4ED3\u4E2A\u4EEC\u5E78\u4F26\u3448\u4F1F\u343D\u4FA7\u4FA6\u4F2A\u3437\u6770\u4F27\u4F1E\u5907\u5BB6\u4F63\u506C\u4F20\u4F1B\u503A\u4F24\u503E\u507B\u4EC5\u4F65\u4FA8\u4EC6\u4F2A\u4FA5\u507E\u96C7\u4EF7\u4EEA\u4FCA\u4FAC\u4EBF\u4FA9\u4FED\u50A4\u50A7\u4FE6\u4FAA\u5C3D\u507F\u4F18\u50A8\u4FEA\u3469\u50A9\u50A5\u4FE8\u51F6\u5151\u513F\u5156\u5185\u4E24\u518C\u80C4\u5E42\u51C0\u51BB\u51DB\u51EF\u522B\u5220\u522D\u5219\u514B\u5239\u522C\u521A\u5265\u5250\u5240\u521B\u94F2\u5212\u672D\u5267\u5218\u523D\u523F\u5251\u34E5\u5242\u3509\u52B2\u52A8\u52A1\u52CB\u80DC\u52B3\u52BF\u52DA\u52A2\u52CB\u52B1\u529D\u5300\u5326\u6C47\u532E\u533A\u534F\u6064\u5374\u5373\u538D\u5395\u5386\u538C\u5389\u53A3\u53C2\u53C1\u4E1B\u54A4\u5434\u5450\u5415\u5459\u5458\u5457\u5FF5\u95EE\u542F\u54D1\u542F\u5521\u359E\u5524\u4E27\u5403\u4E54\u5355\u54DF\u545B\u556C\u551D\u5417\u545C\u5522\u54D4\u53F9\u55BD\u556F\u5455\u5567\u5C1D\u551B\u54D7\u5520\u5578\u53FD\u54D3\u5452\u5574\u6076\u5618\u358A\u549D\u54D2\u54DD\u54D5\u55F3\u54D9\u55B7\u5428\u5F53\u549B\u5413\u54DC\u5C1D\u565C\u556E\u54BD\u5456\u5499\u5411\u4EB8\u55BE\u4E25\u5624\u556D\u55EB\u56A3\u5181\u5453\u5570\u82CF\u5631\u56F1\u56F5\u56FD\u56F4\u56ED\u5706\u56FE\u56E2\u575D\u57AD\u91C7\u6267\u575A\u57A9\u57B4\u57DA\u5C27\u62A5\u573A\u5757\u8314\u57B2\u57D8\u6D82\u51A2\u575E\u57D9\u5C18\u5811\u57AB\u5760\u5815\u575B\u575F\u57AF\u5899\u57A6\u575B\u57B1\u57D9\u538B\u5792\u5739\u5786\u575B\u574F\u5784\u5785\u575C\u575D\u5846\u58EE\u58F6\u58F8\u5BFF\u591F\u68A6\u4F19\u5939\u5942\u5965\u5941\u593A\u5956\u594B\u59F9\u5986\u59D7\u5978\u5A31\u5A04\u5987\u5A05\u5A32\u59AB\u36C0\u5AAA\u5988\u8885\u59AA\u59A9\u5A34\u5A34\u5A73\u59AB\u5AAD\u5A06\u5A75\u5A07\u5AF1\u5AD2\u5B37\u5AD4\u5A74\u5A76\u5A18\u36E4\u5A08\u5B59\u5B66\u5B6A\u5BAB\u91C7\u5BDD\u5B9E\u5B81\u5BA1\u5199\u5BBD\u5BA0\u5B9D\u5C06\u4E13\u5BFB\u5BF9\u5BFC\u5C34\u5C4A\u5C38\u5C43\u5C49\u5C61\u5C42\u5C66\u5C5E\u5188\u5CF0\u5C98\u5C9B\u5CE1\u5D03\u6606\u5C97\u4ED1\u5CE5\u5CBD\u5C9A\u5C81\u37E5\u5D5D\u5D2D\u5C96\u5D5A\u5D02\u5CE4\u5CE3\u5CC4\u5CC3\u5D04\u5D58\u5CAD\u5C7F\u5CB3\u5CBF\u5CE6\u5DC5\u5CA9\u5DEF\u537A\u8D26\u5E05\u5E08\u8D26\u5E26\u5E27\u5E0F\u384E\u5E3C\u5E3B\u5E1C\u5E01\u5E2E\u5E31\u5E76\u5E72\u51E0\u5E93\u5395\u53A2\u53A9\u53A6\u5EBC\u836B\u53A8\u53AE\u5E99\u5382\u5E91\u5E9F\u5E7F\u5EEA\u5E90\u5385\u5F11\u540A\u5F2A\u5F20\u5F3A\u522B\u5F39\u5F25\u5F2F\u5F55\u6C47\u5F5F\u5F66\u96D5\u5F68\u4F5B\u540E\u5F84\u4ECE\u5F95\u590D\u5F81\u5F7B\u6052\u803B\u60A6\u60AE\u6005\u95F7\u51C4\u6076\u607C\u607D\u607B\u7231\u60EC\u60AB\u6006\u607A\u5FFE\u6817\u6001\u6120\u60E8\u60ED\u6078\u60EF\u60AB\u6004\u6002\u8651\u60AD\u5E86\u396A\u621A\u6B32\u5FE7\u60EB\u601C\u51ED\u6126\u616D\u60EE\u6124\u60AF\u6003\u5BAA\u5FC6\u6073\u5E94\u603F\u61D4\u8499\u603C\u61D1\u393D\u6079\u60E9\u61D2\u6000\u60AC\u5FCF\u60E7\u6151\u604B\u6206\u620B\u6217\u622C\u6218\u622F\u620F\u6237\u634D\u629B\u62FC\u635D\u6332\u631F\u820D\u626A\u6328\u5377\u626B\u62A1\u39CF\u631C\u6323\u6302\u91C7\u62E3\u626C\u6362\u6325\u6404\u635F\u6447\u6363\u6247\u63FE\u62A2\u63B4\u63BC\u6402\u631A\u62A0\u629F\u6298\u63BA\u635E\u6326\u6491\u6320\u39D1\u6322\u63B8\u62E8\u629A\u6251\u63FF\u631E\u631D\u6361\u62E5\u63B3\u62E9\u51FB\u6321\u39DF\u62C5\u636E\u6324\u62AC\u6363\u62DF\u6448\u62E7\u6401\u63B7\u6269\u64B7\u6446\u64DE\u64B8\u39F0\u6270\u6445\u64B5\u62E2\u62E6\u6484\u6400\u64BA\u643A\u6444\u6512\u631B\u644A\u6405\u63FD\u6559\u655A\u8D25\u53D9\u654C\u6570\u655B\u6BD9\u6569\u6593\u65A9\u65AD\u4E8E\u65D7\u65E2\u5347\u65F6\u664B\u663C\u6655\u6656\u65F8\u7545\u6682\u6654\u5386\u6619\u6653\u5411\u66A7\u65F7\u663D\u6652\u4E66\u4F1A\u80E7\u672F\u4E1C\u62D0\u6805\u62D0\u67E5\u6746\u6800\u67A7\u6761\u67AD\u68C1\u5F03\u68CB\u67A8\u67A3\u680B\u3B4E\u6808\u6816\u68BE\u6860\u3B4F\u6768\u67AB\u6862\u4E1A\u6781\u77E9\u5E72\u6769\u8363\u6985\u6864\u6784\u67AA\u6760\u68BF\u6920\u6901\u692E\u6868\u6922\u691D\u6869\u4E50\u679E\u6881\u697C\u6807\u67A2\u3B64\u6837\u699D\u3B74\u686A\u6734\u6811\u6866\u692B\u6861\u6865\u673A\u692D\u6A2A\u6AA9\u67FD\u6863\u6867\u69DA\u68C0\u6A2F\u68BC\u53F0\u69DF\u67E0\u69DB\u67DC\u6A79\u6988\u6809\u691F\u6A7C\u680E\u6A71\u69E0\u680C\u67A5\u6A65\u6987\u8616\u680A\u6989\u6A31\u680F\u6989\u6743\u6924\u683E\u6984\u68C2\u94A6\u53F9\u6B27\u6B24\u6B22\u5C81\u5386\u5F52\u6B81\u6B8B\u6B92\u6B87\u3C6E\u6B9A\u50F5\u6B93\u6BA1\u3C69\u6B7C\u6740\u58F3\u58F3\u6BC1\u6BB4\u6BF5\u7266\u6BE1\u6C07\u6C14\u6C22\u6C29\u6C32\u6CDB\u6CDB\u6C61\u51B3\u6CA1\u51B2\u51B5\u6EAF\u6CC4\u6C79\u6D43\u6CFE\u6D9A\u51C9\u51C4\u6CEA\u6E0C\u51C0\u51CC\u6CA6\u6E0A\u6D9E\u6D45\u6DA3\u51CF\u6CA8\u6DA1\u6D4B\u6D51\u51D1\u6D48\u6D8C\u6C64\u6CA9\u51C6\u6C9F\u6E29\u6D49\u6DA2\u6E7F\u6CA7\u706D\u6DA4\u8365\u6C47\u6CAA\u6EDE\u6E17\u5364\u6D52\u6D50\u6EDA\u6EE1\u6E14\u6E87\u6CA4\u6C49\u6D9F\u6E0D\u6DA8\u6E86\u6E10\u6D46\u988D\u6CFC\u6D01\u6CA9\u3D0B\u6F5C\u6DA6\u6D54\u6E83\u6ED7\u6DA0\u6DA9\u6D47\u6D9D\u6C84\u6DA7\u6E11\u6CFD\u6EEA\u6CF6\u6D4D\u6DC0\u3CE0\u6D4A\u6D53\u3CE1\u6E7F\u6CDE\u6E81\u8499\u6D55\u6D4E\u6D9B\u3CD4\u6EE5\u6F4D\u6EE8\u6E85\u6CFA\u6EE4\u6F9B\u6EE2\u6E0E\u3CBF\u6CFB\u6C88\u6D4F\u6FD2\u6CF8\u6CA5\u6F47\u6F46\u6F74\u6CF7\u6FD1\u5F25\u6F4B\u6F9C\u6CA3\u6EE0\u6D12\u6F13\u6EE9\u704F\u3CD5\u6E7E\u6EE6\u6EDF\u6EDF\u707E\u4E3A\u4E4C\u70C3\u65E0\u70BC\u709C\u70DF\u8315\u7115\u70E6\u7080\u3DBD\u7174\u8367\u709D\u70ED\u988E\u70BD\u70E8\u706F\u7096\u70E7\u70EB\u7116\u8425\u707F\u6BC1\u70DB\u70E9\u3DB6\u718F\u70EC\u7118\u70C1\u7089\u70C2\u4E89\u4E3A\u7237\u5C14\u5E8A\u5899\u724D\u62B5\u7275\u8366\u7266\u728A\u727A\u72B6\u72ED\u72C8\u72F0\u72B9\u72F2\u72B8\u5446\u72F1\u72EE\u5956\u72EC\u72EF\u7303\u72DD\u72DE\u3E8D\u83B7\u730E\u72B7\u517D\u736D\u732E\u7315\u7321\u73B0\u96D5\u73D0\u73F2\u73AE\u739A\u7410\u7476\u83B9\u739B\u73B1\u740F\u740E\u7391\u7477\u73F0\u3EC5\u73AF\u7399\u7478\u73BA\u7487\u743C\u73D1\u748E\u74D2\u74EF\u74EE\u4EA7\u4EA7\u4EA9\u6BD5\u753B\u5F02\u753B\u5F53\u7574\u53E0\u75C9\u9178\u75B4\u75D6\u75AF\u75A1\u75EA\u7617\u75AE\u759F\u7606\u75AD\u7618\u7618\u7597\u75E8\u75EB\u7605\u6108\u75A0\u762A\u75F4\u75D2\u7596\u75C7\u75AC\u765E\u7663\u763F\u763E\u75C8\u762B\u766B\u53D1\u7682\u7691\u75B1\u76B2\u76B1\u676F\u76D7\u76CF\u5C3D\u76D1\u76D8\u5362\u8361\u771F\u7726\u4F17\u56F0\u7741\u7750\u770D\u4056\u7792\u4E86\u7786\u7751\u8499\u772C\u77A9\u77EB\u6731\u7841\u7856\u7817\u781A\u57FC\u7855\u7800\u781C\u786E\u7801\u40B5\u7859\u7816\u7875\u789C\u789B\u77F6\u7857\u40C5\u785A\u7840\u788D\u77FF\u783A\u783E\u77FE\u783B\u79D8\u7984\u7978\u796F\u794E\u7943\u5FA1\u7985\u793C\u7962\u7977\u79C3\u7C7C\u7A0E\u79C6\u4149\u68F1\u7980\u79CD\u79F0\u8C37\u415F\u7A23\u79EF\u9896\u79FE\u7A51\u79FD\u7A33\u83B7\u7A5E\u7A9D\u6D3C\u7A77\u7A91\u7A8E\u7AAD\u7AA5\u7A9C\u7A8D\u7AA6\u7076\u7A83\u7AD6\u7ADE\u7B14\u7B0B\u7B15\u41F2\u4E2A\u7B3A\u7B5D\u672D\u8282\u8303\u7B51\u7BA7\u7B7C\u7B7F\u7B03\u7B5B\u7B5A\u7BA6\u7BD3\u84D1\u7BAA\u7B80\u7BD1\u7BAB\u7B5C\u7B7E\u5E18\u7BEE\u7B79\u4264\u7B93\u7BEF\u7BA8\u7C41\u7B3C\u7B7E\u7B3E\u7C16\u7BF1\u7BA9\u5401\u7CA4\u7CBD\u7CC1\u7CAA\u7CAE\u56E2\u7C9D\u7C74\u7C9C\u7E9F\u7EA0\u7EAA\u7EA3\u7EA6\u7EA2\u7EA1\u7EA5\u7EA8\u7EAB\u7EB9\u7EB3\u7EBD\u7EBE\u7EAF\u7EB0\u7EBC\u7EB1\u7EAE\u7EB8\u7EA7\u7EB7\u7EAD\u7EB4\u7EBA\u4337\u624E\u7EC6\u7EC2\u7EC1\u7EC5\u7EBB\u7ECD\u7EC0\u7ECB\u7ED0\u7ECC\u7EC8\u5F26\u7EC4\u4339\u7ECA\u7ED7\u7ED3\u7EDD\u7EE6\u7ED4\u7EDE\u7EDC\u7EDA\u7ED9\u7ED2\u7ED6\u7EDF\u4E1D\u7EDB\u7EDD\u7EE2\u7ED1\u7EE1\u7EE0\u7EE8\u7EE3\u7EE4\u7EE5\u433C\u6346\u7ECF\u7EFC\u7F0D\u7EFF\u7EF8\u7EFB\u7EBF\u7EF6\u7EF4\u7EF9\u7EFE\u7EB2\u7F51\u7EF7\u7F00\u5F69\u7EB6\u7EFA\u7EEE\u7EFD\u7EF0\u7EEB\u7EF5\u7EF2\u7F01\u7D27\u7EEF\u7EFF\u7EEA\u7EEC\u7EF1\u7F03\u7F04\u7F02\u7EBF\u7F09\u7F0E\u7F14\u7F17\u7F18\u7F0C\u7F16\u7F13\u7F05\u7EAC\u7F11\u7F08\u7EC3\u7F0F\u7F07\u81F4\u7F0A\u8426\u7F19\u7F22\u7F12\u7EC9\u7F23\u7F0A\u7F1E\u7F1A\u7F1C\u7F1F\u7F1B\u53BF\u7EE6\u7F1D\u7F21\u7F29\u7EB5\u7F27\u4338\u7EA4\u7F26\u7D77\u7F15\u7F25\u603B\u7EE9\u7EF7\u7F2B\u7F2A\u7F2F\u7EC7\u7F2E\u7F2D\u7ED5\u7EE3\u7F0B\u7EF3\u7ED8\u7CFB\u8327\u7F30\u7F33\u7F32\u7F34\u4341\u7ECE\u7EE7\u7F24\u7F31\u4340\u98A3\u7F2C\u7EA9\u7EED\u7D2F\u7F20\u7F28\u624D\u7EA4\u7F35\u7F06\u94B5\u44E8\u575B\u7F42\u575B\u7F5A\u9A82\u7F62\u7F57\u7F74\u7F81\u8288\u7FA4\u7F9F\u7FA1\u4E49\u81BB\u4E60\u73A9\u7FDA\u7FD8\u7FD9\u8027\u8022\u5723\u95FB\u8054\u806A\u58F0\u8038\u8069\u8042\u804C\u804D\u542C\u804B\u8083\u80C1\u8109\u80EB\u5507\u4FEE\u8131\u80C0\u80BE\u80E8\u8136\u8111\u80BF\u811A\u80A0\u817D\u8158\u80A4\u43DD\u80F6\u817B\u80C6\u810D\u8113\u8138\u8110\u8191\u814A\u80EA\u810F\u8114\u81DC\u5367\u4E34\u53F0\u4E0E\u5174\u4E3E\u65E7\u94FA\u9986\u8231\u8223\u8230\u823B\u8270\u8273\u520D\u82CE\u5179\u8346\u5E84\u830E\u835A\u82CB\u534E\u5EB5\u70DF\u82CC\u83B1\u4E07\u835D\u83B4\u53F6\u836D\u7740\u836E\u82C7\u836F\u8364\u641C\u83BC\u83B3\u8480\u8385\u82CD\u836A\u5E2D\u76D6\u83B2\u82C1\u83BC\u835C\u535C\u53C2\u848C\u848B\u8471\u8311\u836B\u8368\u8487\u835E\u836C\u82B8\u83B8\u835B\u8489\u8361\u829C\u8427\u84E3\u8570\u835F\u84DF\u8297\u59DC\u8537\u8359\u83B6\u8350\u8428\u44D5\u82E7\u44D3\u82D4\u8360\u84DD\u8369\u827A\u836F\u85AE\u44D6\u8574\u82C8\u853C\u853A\u841A\u8572\u82A6\u82CF\u8574\u82F9\u85D3\u8539\u830F\u5170\u84E0\u841D\u8502\u5904\u865A\u864F\u53F7\u4E8F\u866C\u86F1\u8715\u86AC\u8680\u732C\u867E\u8671\u8717\u86F3\u8682\u8424\u45D6\u877C\u8780\u86F0\u8748\u87A8\u866E\u8749\u86F2\u866B\u86CF\u8681\u8683\u8747\u867F\u874E\u86F4\u877E\u869D\u8721\u86CE\u87CF\u86CA\u8695\u86EE\u4F17\u8511\u672F\u540C\u80E1\u536B\u51B2\u886E\u5939\u8885\u91CC\u8865\u88C5\u91CC\u5236\u590D\u88C8\u8886\u88E4\u88E2\u891B\u4EB5\u88E5\u88E5\u88AF\u8884\u88E3\u88C6\u8934\u889C\u6446\u886C\u88AD\u8955\u590D\u6838\u89C1\u89C3\u89C4\u89C5\u89C6\u89C7\u89CB\u89CD\u89CE\u4EB2\u89CA\u89CF\u89D0\u89D1\u89C9\u89C8\u89CC\u89C2\u89DE\u89EF\u89E6\u8BA0\u8BA2\u8BA3\u8BA1\u8BAF\u8BA7\u8BA8\u8BA6\u8BB1\u8BAD\u8BAA\u8BAB\u6258\u8BB0\u8BB9\u8BB6\u8BBC\u4723\u8BC0\u8BB7\u8BBB\u8BBF\u8BBE\u8BB8\u8BC9\u8BC3\u8BCA\u6CE8\u8BC1\u8BC2\u8BCB\u8BB5\u8BC8\u8BD2\u8BCF\u8BC4\u8BD0\u8BC7\u8BCE\u8BC5\u8BCD\u548F\u8BE9\u8BE2\u8BE3\u8BD5\u8BD7\u8BE7\u8BDF\u8BE1\u8BE0\u8BD8\u8BDD\u8BE5\u8BE6\u8BDC\u8BD9\u8BD6\u8BD4\u8BDB\u8BD3\u5938\u5FD7\u8BA4\u8BF3\u8BF6\u8BDE\u8BF1\u8BEE\u8BED\u8BDA\u8BEB\u8BEC\u8BEF\u8BF0\u8BF5\u8BF2\u8BF4\u8BF4\u8C01\u8BFE\u8C07\u8BFD\u8C0A\u8A1A\u8C03\u8C04\u8C06\u8C08\u8BFF\u8BF7\u8BE4\u8BF9\u8BFC\u8C05\u8BBA\u8C02\u8C00\u8C0D\u8C1E\u8C1D\u8C25\u8BE8\u8C14\u8C1B\u8C10\u8C0F\u8C15\u54A8\u8BB3\u8C19\u8C0C\u8BBD\u8BF8\u8C1A\u8C16\u8BFA\u8C0B\u8C12\u8C13\u8A8A\u8BCC\u8C0E\u8C1C\u8C27\u8C11\u8C21\u8C24\u8C26\u8C25\u8BB2\u8C22\u8C23\u8C23\u8C1F\u8C2A\u8C2C\u8C2B\u8BB4\u8C28\u8C29\u54D7\u8BC1\u8C32\u8BA5\u8C2E\u8BC6\u8C2F\u8C2D\u8C31\u566A\u8C35\u6BC1\u8BD1\u8BAE\u8C34\u62A4\u8BEA\u8A89\u8C2B\u8BFB\u8C09\u53D8\u8A5F\u4729\u96E0\u8C17\u8BA9\u8C30\u8C36\u8D5E\u8C20\u8C33\u6EAA\u5C82\u7AD6\u4E30\u8273\u732A\u8C6E\u72F8\u732B\u4759\u8D1D\u8D1E\u8D20\u8D1F\u8D22\u8D21\u8D2B\u8D27\u8D29\u8D2A\u8D2F\u8D23\u8D2E\u8D33\u8D40\u8D30\u8D35\u8D2C\u4E70\u8D37\u8D36\u8D39\u8D34\u8D3B\u8D38\u8D3A\u8D32\u8D42\u8D41\u8D3F\u8D45\u8D44\u8D3E\u8D3C\u8D48\u8D4A\u5BBE\u8D47\u8D52\u8D49\u8D50\u8D4F\u8D54\u8D53\u8D24\u5356\u8D31\u8D4B\u8D55\u8D28\u8D4D\u8D26\u8D4C\u4790\u8D56\u8D57\u8D5A\u8D59\u8D2D\u8D5B\u8D5C\u8D3D\u8D58\u8D5F\u8D60\u8D5E\u8D5D\u8D61\u8D62\u8D46\u8D43\u8D51\u8D4E\u8D5D\u8D63\u8D43\u8D6A\u8D76\u8D75\u8D8B\u8DB1\u8FF9\u8DF5\u903E\u8E0A\u8DC4\u8DF8\u8FF9\u8DD6\u8E52\u8E2A\u8DF7\u8DF6\u8DB8\u8E0C\u8DFB\u8DC3\u47E2\u8E2F\u8DDE\u8E2C\u8E70\u8DF9\u8E51\u8E7F\u8E9C\u8E8F\u8EAF\u8F66\u8F67\u8F68\u519B\u8F6A\u8F69\u8F6B\u8F6D\u8F6F\u8F77\u8F78\u8F71\u8F74\u8F75\u8F7A\u8F72\u8F76\u8F7C\u8F83\u8F82\u8F81\u8F80\u8F7D\u8F7E\u8F84\u633D\u8F85\u8F7B\u8F86\u8F8E\u8F89\u8F8B\u8F8D\u8F8A\u8F87\u8F88\u8F6E\u8F8C\u8F91\u8F8F\u8F93\u8F90\u8F92\u8F97\u8206\u8F92\u6BC2\u8F96\u8F95\u8F98\u8F6C\u8F99\u8F7F\u8F9A\u8F70\u8F94\u8F79\u8F73\u529E\u8F9E\u8FAB\u8FA9\u519C\u56DE\u5F84\u8FD9\u8FDE\u5468\u8FDB\u6E38\u8FD0\u8FC7\u8FBE\u8FDD\u9065\u900A\u9012\u8FDC\u6EAF\u9002\u8FDF\u7ED5\u8FC1\u9009\u9057\u8FBD\u8FC8\u8FD8\u8FE9\u8FB9\u903B\u9026\u90CF\u90AE\u90D3\u4E61\u90B9\u90AC\u90E7\u9093\u90D1\u90BB\u90F8\u90BA\u90D0\u909D\u9142\u90E6\u814C\u915D\u4E11\u915D\u848F\u7CD6\u533B\u9171\u9166\u917F\u8845\u917E\u917D\u91CA\u5398\u9485\u9486\u9487\u948C\u948A\u9489\u948B\u9488\u9493\u9490\u6263\u948F\u9492\u9497\u948D\u9495\u948E\u497A\u94AF\u94AB\u9498\u94AD\u94A5\u949A\u94A0\u949D\u94A9\u94A4\u94A3\u9491\u949E\u94AE\u94A7\u949F\u9499\u94AC\u949B\u94AA\u94CC\u94C8\u94B6\u94C3\u94B4\u94B9\u94CD\u94B0\u94B8\u94C0\u94BF\u94BE\u5DE8\u94BB\u94CA\u94C9\u94C7\u94CB\u94C2\u94B7\u94B3\u94C6\u94C5\u94BA\u94B5\u94A9\u94B2\u94BC\u94BD\u952B\u94CF\u94F0\u94D2\u94EC\u94EA\u94F6\u94F3\u94DC\u94DA\u94E3\u94E8\u94E2\u94ED\u94EB\u94E6\u8854\u94D1\u94F7\u94F1\u94DF\u94F5\u94E5\u94D5\u94EF\u94D0\u94DE\u9510\u9500\u9508\u9511\u9509\u94DD\u9512\u950C\u94A1\u94E4\u94D7\u950B\u94FB\u950A\u9513\u94D8\u9504\u9503\u9514\u9507\u94D3\u94FA\u9510\u94D6\u9506\u9502\u94FD\u950D\u952F\u94A2\u951E\u5F55\u9516\u952B\u9529\u94D4\u9525\u9515\u951F\u9524\u9531\u94EE\u951B\u952C\u952D\u951C\u94B1\u9526\u951A\u9520\u9521\u9522\u9519\u5F55\u9530\u8868\u94FC\u954E\u951D\u9528\u952A\u94AB\u9494\u9534\u9533\u70BC\u9505\u9540\u9537\u94E1\u9496\u953B\u953D\u9538\u9532\u9518\u9539\u953E\u952E\u9536\u9517\u9488\u949F\u9541\u953F\u9545\u9551\u9570\u9555\u9501\u9549\u9524\u9548\u9543\u94A8\u84E5\u954F\u94E0\u94E9\u953C\u9550\u9547\u9547\u9552\u954B\u954D\u9553\u9FD4\u954C\u954E\u955E\u65CB\u94FE\u9546\u9559\u9560\u955D\u94FF\u9535\u9557\u9558\u955B\u94F2\u955C\u9556\u9542\u933E\u955A\u94E7\u9564\u956A\u497D\u9508\u94D9\u94F4\u9563\u94F9\u9566\u9561\u949F\u956B\u9562\u9568\u4985\u950E\u950F\u9544\u954C\u9570\u4983\u956F\u956D\u94C1\u956E\u94CE\u94DB\u9571\u94F8\u956C\u9554\u9274\u9274\u9572\u9527\u9574\u94C4\u9573\u9565\u9567\u94A5\u9575\u9576\u954A\u9569\u9523\u94BB\u92AE\u51FF\u9562\u954B\u957F\u95E8\u95E9\u95EA\u95EB\u95EC\u95ED\u5F00\u95F6\u95F3\u95F0\u95F2\u95F2\u95F4\u95F5\u95F8\u9602\u9601\u5408\u9600\u95FA\u95FD\u9603\u9606\u95FE\u9605\u9605\u960A\u9609\u960E\u960F\u960D\u9608\u960C\u9612\u677F\u6697\u95F1\u9614\u9615\u9611\u9607\u9617\u9618\u95FF\u9616\u9619\u95EF\u5173\u961A\u9613\u9610\u8F9F\u961B\u95FC\u9649\u9655\u5347\u9635\u9634\u9648\u9646\u9633\u9667\u961F\u9636\u9668\u9645\u968F\u9669\u9666\u9690\u9647\u96B6\u53EA\u96BD\u867D\u53CC\u96CF\u6742\u9E21\u79BB\u96BE\u4E91\u7535\u6CBE\u9721\u96FE\u9701\u96F3\u972D\u53C7\u7075\u53C6\u9753\u9759\u9754\u817C\u9765\u5DE9\u7EF1\u79CB\u9792\u7F30\u9791\u5343\u97AF\u97E6\u97E7\u97E8\u97E9\u97EA\u97EC\u97B2\u97EB\u97F5\u54CD\u9875\u9876\u9877\u9879\u987A\u9878\u987B\u987C\u9882\u9880\u9883\u9884\u987D\u9881\u987F\u9887\u9886\u988C\u9889\u9890\u988F\u5934\u9892\u988A\u988B\u9895\u9894\u9888\u9893\u9891\u9893\u9897\u9898\u989D\u989A\u989C\u9899\u989B\u989C\u613F\u98A1\u98A0\u7C7B\u989F\u98A2\u987E\u98A4\u98A5\u663E\u98A6\u9885\u989E\u98A7\u98CE\u98D0\u98D1\u98D2\u53F0\u522E\u98D3\u98D4\u98CF\u98D6\u98D5\u98D7\u98D8\u98D9\u98DA\u98DE\u9963\u9965\u9964\u9966\u9968\u996A\u996B\u996C\u996D\u98E7\u996E\u9974\u9972\u9971\u9970\u9973\u997A\u9978\u997C\u7CCD\u9977\u517B\u9975\u9979\u997B\u997D\u9981\u997F\u9982\u997E\u4F59\u80B4\u9984\u9983\u996F\u9985\u9986\u7CCA\u7CC7\u9967\u5582\u9989\u9987\u998E\u9969\u998F\u998A\u998C\u998D\u9992\u9990\u9991\u9993\u9988\u9994\u9965\u9976\u98E8\u990D\u998B\u9995\u9A6C\u9A6D\u51AF\u9A6E\u9A70\u9A6F\u9A72\u9A73\u9A7B\u9A7D\u9A79\u9A75\u9A7E\u9A80\u9A78\u9A76\u9A7C\u9A77\u9A82\u9A88\u9A87\u9A83\u9A86\u9A8E\u9A8F\u9A8B\u9A8D\u9A93\u9A94\u9A92\u9A91\u9A90\u9A9B\u9A97\u9A99\u4BC4\u9A9E\u9A98\u9A9D\u817E\u9A7A\u9A9A\u9A9F\u9AA1\u84E6\u9A9C\u9A96\u9AA0\u9AA2\u9A71\u9A85\u9A95\u9A81\u9AA3\u9A84\u9A8C\u60CA\u9A7F\u9AA4\u9A74\u9AA7\u9AA5\u9AA6\u9A8A\u9A89\u80AE\u9AC5\u810F\u4F53\u9ACC\u9ACB\u53D1\u677E\u80E1\u987B\u9B13\u6597\u95F9\u54C4\u960B\u9604\u90C1\u9B36\u9B49\u9B47\u9C7C\u9C7D\u9C7E\u9C80\u9C81\u9C82\u9C7F\u9C84\u9C85\u9C86\u9C8C\u9C89\u9C8F\u9C87\u9C90\u9C8D\u9C8B\u9C8A\u9C92\u9C98\u9C9E\u9C95\u4C9F\u9C96\u9C94\u9C9B\u9C91\u9C9C\u9C93\u9CAA\u9C9D\u9CA7\u9CA0\u9CA9\u9CA4\u9CA8\u9CAC\u9CBB\u9CAF\u9CAD\u9C9E\u9CB7\u9CB4\u9CB1\u9CB5\u9CB2\u9CB3\u9CB8\u9CAE\u9CB0\u9CB6\u9CBA\u9CC0\u9CAB\u9CCA\u9CC8\u9C97\u9CC2\u4CA0\u9CBD\u9CC7\u4CA1\u9CC5\u9CBE\u9CC4\u9CC6\u9CC3\u9CC1\u9CD2\u9CD1\u9CCB\u9CA5\u9CCF\u4CA2\u9CCE\u9CD0\u9CCD\u9CC1\u9CA2\u9CCC\u9CD3\u9CD8\u9CA6\u9CA3\u9CB9\u9CD7\u9CDB\u9CD4\u9CC9\u9CD9\u9CD5\u9CD6\u9CDF\u9CDD\u9CDC\u9CDE\u9C9F\u9CBC\u9C8E\u9C99\u9CE3\u9CE1\u9CE2\u9CBF\u9C9A\u9CE0\u9CC4\u9C88\u9CA1\u9E1F\u51EB\u9E20\u51EB\u9E24\u51E4\u9E23\u9E22\u4D13\u9E29\u9E28\u9E26\u9E30\u9E35\u9E33\u9E32\u9E2E\u9E31\u9E2A\u9E2F\u9E2D\u9E38\u9E39\u9E3B\u4D15\u9E3F\u9E3D\u4D14\u9E3A\u9E3C\u9E40\u9E43\u9E46\u9E41\u9E48\u9E45\u9E44\u9E49\u9E4C\u9E4F\u9E50\u9E4E\u96D5\u9E4A\u9E53\u9E4D\u4D16\u9E2B\u9E51\u9E52\u9E4B\u9E59\u9E55\u9E57\u9E56\u9E5B\u9E5C\u4D17\u9E27\u83BA\u9E5F\u9E64\u9E60\u9E61\u9E58\u9E63\u9E5A\u9E5A\u9E62\u9E5E\u9E21\u4D18\u9E5D\u9E67\u9E65\u9E25\u9E37\u9E68\u9E36\u9E6A\u9E54\u9E69\u9E6B\u9E47\u9E47\u9E6C\u9E70\u9E6D\u9E34\u3D89\u9E6F\u4D19\u9E71\u9E72\u9E2C\u9E74\u9E66\u9E73\u9E42\u9E3E\u5364\u54B8\u9E7E\u78B1\u76D0\u4E3D\u9EA6\u9EB8\u9762\u9762\u66F2\u66F2\u9762\u4E48\u4E48\u9EC4\u9EC9\u70B9\u515A\u9EEA\u9709\u9EE1\u9EE9\u9EFE\u9F0B\u9F0C\u9F0D\u51AC\u9F39\u9F50\u658B\u8D4D\u9F51\u9F7F\u9F80\u9F81\u9F82\u9F85\u9F87\u9F83\u9F86\u9F84\u51FA\u9F88\u556E\u9F8A\u9F89\u9F8B\u816D\u9F8C\u9F99\u5390\u5E9E\u4DAE\u9F9A\u9F9B\u9F9F\u4724\u9FD2";
@@ -8824,6 +9011,28 @@ function scriptKey(text) {
 function includesAnyScript(haystack, needle) {
   return scriptKey(haystack).includes(scriptKey(needle));
 }
+
+// utils/personMatch.ts
+var personKey = (value) => scriptKey(nameKey(value || ""));
+function matchPersonDetail(raw, people, opts = {}) {
+  const key = personKey(raw);
+  if (!key) return null;
+  const byName = people.find((p) => personKey(p.name) === key);
+  if (byName) return { person: byName, via: "name" };
+  const byAlias = [...new Set(people.filter((p) => normalizeAliases(p.aliases, p.name || "").some((alias) => personKey(alias) === key)))];
+  if (byAlias.length === 1) return { person: byAlias[0], via: "alias" };
+  if (byAlias.length > 1) return null;
+  if (opts.fuzzy) {
+    const min = Math.max(1, opts.fuzzyMinLength ?? 1);
+    const hit = people.find((p) => {
+      const pk = personKey(p.name);
+      return pk.length >= min && (pk.includes(key) || key.includes(pk));
+    });
+    if (hit) return { person: hit, via: "fuzzy" };
+  }
+  return null;
+}
+var matchPerson = (raw, people, opts) => matchPersonDetail(raw, people, opts)?.person ?? null;
 
 // utils/todoTagParse.ts
 var TODO_TAG_RE = /\[\[\s*(?:ACTION\s*[:：]\s*)?(TODO_DONE|TODO|待[辦办]完成|做完待[辦办]|完成待[辦办]|待[辦办])\s*(?:[|｜:：]([^\[\]\n]*))?\]\]/giu;
@@ -9263,7 +9472,7 @@ var parseBondOutputJobId = (raw) => {
 var BOND_OUTPUT_LOG_KEY = "bond-output-log";
 var BOND_OUTPUT_LLM_TIMEOUT_MS = 15e4;
 var DAY = 864e5;
-var isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var isObj2 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 function parseBondOutputJob(raw) {
   let obj = raw;
   if (typeof raw === "string") {
@@ -9273,10 +9482,10 @@ function parseBondOutputJob(raw) {
       return null;
     }
   }
-  if (!isObj(obj) || obj.v !== 1) return null;
+  if (!isObj2(obj) || obj.v !== 1) return null;
   if (typeof obj.bondId !== "string" || !obj.bondId || typeof obj.charId !== "string" || !obj.charId) return null;
   if (typeof obj.system !== "string" || typeof obj.tzId !== "string" || !obj.tzId) return null;
-  if (!isObj(obj.kinds) || !isObj(obj.limits)) return null;
+  if (!isObj2(obj.kinds) || !isObj2(obj.limits)) return null;
   return obj;
 }
 function zonedParts(tzId, ms) {
@@ -9308,12 +9517,12 @@ function parseBondOutputLog(raw) {
   if (!raw) return null;
   try {
     const o = JSON.parse(raw);
-    if (!isObj(o) || typeof o.day !== "string") return null;
+    if (!isObj2(o) || typeof o.day !== "string") return null;
     return {
       day: o.day,
       total: typeof o.total === "number" ? o.total : 0,
-      bonds: isObj(o.bonds) ? o.bonds : {},
-      kinds: isObj(o.kinds) ? o.kinds : {}
+      bonds: isObj2(o.bonds) ? o.bonds : {},
+      kinds: isObj2(o.kinds) ? o.kinds : {}
     };
   } catch {
     return null;
@@ -9480,7 +9689,7 @@ var CLOUD_GEN_RESULT_KIND = "cloud-gen";
 var CLOUD_GEN_PURPOSES = ["personaSim", "dream"];
 var CLOUD_GEN_MAX_TIMEOUT_MS = 12 * 6e4;
 var cloudGenJobKey = (jobId) => `cloud-gen:${jobId}`;
-var isObj2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var isObj3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var parseCloudGenJobInput = (json) => {
   let raw;
   try {
@@ -9488,16 +9697,16 @@ var parseCloudGenJobInput = (json) => {
   } catch {
     return null;
   }
-  if (!isObj2(raw) || raw.v !== 1) return null;
+  if (!isObj3(raw) || raw.v !== 1) return null;
   if (typeof raw.purpose !== "string" || !CLOUD_GEN_PURPOSES.includes(raw.purpose)) return null;
   if (typeof raw.charId !== "string" || !raw.charId) return null;
   if (!Array.isArray(raw.messages) || raw.messages.length === 0) return null;
   const messages = [];
   for (const m of raw.messages) {
-    if (!isObj2(m) || typeof m.content !== "string" || !["system", "user", "assistant"].includes(String(m.role))) return null;
+    if (!isObj3(m) || typeof m.content !== "string" || !["system", "user", "assistant"].includes(String(m.role))) return null;
     messages.push({ role: m.role, content: m.content });
   }
-  const notify = isObj2(raw.notify) && typeof raw.notify.title === "string" && typeof raw.notify.body === "string" ? { title: raw.notify.title, body: raw.notify.body } : null;
+  const notify = isObj3(raw.notify) && typeof raw.notify.title === "string" && typeof raw.notify.body === "string" ? { title: raw.notify.title, body: raw.notify.body } : null;
   return {
     v: 1,
     purpose: raw.purpose,
@@ -9506,14 +9715,14 @@ var parseCloudGenJobInput = (json) => {
     messages,
     ...typeof raw.timeoutMs === "number" && raw.timeoutMs > 0 ? { timeoutMs: Math.min(raw.timeoutMs, CLOUD_GEN_MAX_TIMEOUT_MS) } : {},
     notify,
-    ...isObj2(raw.meta) ? { meta: raw.meta } : {}
+    ...isObj3(raw.meta) ? { meta: raw.meta } : {}
   };
 };
 var buildCloudGenResult = (args) => ({ resultKind: CLOUD_GEN_RESULT_KIND, v: 1, ...args });
 var readFinishReason = (llmResponse) => {
-  if (!isObj2(llmResponse)) return void 0;
+  if (!isObj3(llmResponse)) return void 0;
   const choices = llmResponse.choices;
-  if (!Array.isArray(choices) || !isObj2(choices[0])) return void 0;
+  if (!Array.isArray(choices) || !isObj3(choices[0])) return void 0;
   const fr = choices[0].finish_reason;
   return typeof fr === "string" ? fr : void 0;
 };
@@ -9590,17 +9799,17 @@ var STRANGER_ADDS_KIND = "stranger-adds";
 var STRANGER_ADDS_RESULT_KIND = "stranger-adds";
 var NEW_FRIENDS_LLM_TIMEOUT_MS = 18e4;
 var NOTICE_GREETING_MAX = 60;
-var isObj3 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var isObj4 = (x) => !!x && typeof x === "object" && !Array.isArray(x);
 var parseMessages = (raw) => {
   if (!Array.isArray(raw) || !raw.length) return null;
   const out = [];
   for (const m of raw) {
-    if (!isObj3(m) || typeof m.content !== "string" || m.role !== "system" && m.role !== "user") return null;
+    if (!isObj4(m) || typeof m.content !== "string" || m.role !== "system" && m.role !== "user") return null;
     out.push({ role: m.role, content: m.content });
   }
   return out;
 };
-var readJson = (raw) => {
+var readJson2 = (raw) => {
   if (typeof raw !== "string") return raw;
   try {
     return JSON.parse(raw);
@@ -9627,7 +9836,7 @@ function looseJsonObject(raw) {
       else if (ch === "}" && --depth === 0) {
         try {
           const obj = JSON.parse(text.slice(start, i + 1));
-          if (isObj3(obj)) return obj;
+          if (isObj4(obj)) return obj;
         } catch {
         }
         break;
@@ -9643,8 +9852,8 @@ var noticeBody = (greeting) => {
 };
 var altDecideJobKey = (jobId) => `alt-decide:${jobId}`;
 function parseAltDecideJob(raw) {
-  const o = readJson(raw);
-  if (!isObj3(o) || o.v !== 1) return null;
+  const o = readJson2(raw);
+  if (!isObj4(o) || o.v !== 1) return null;
   if (typeof o.jobId !== "string" || !o.jobId || typeof o.ownerId !== "string" || !o.ownerId) return null;
   if (typeof o.personaKey !== "string" || typeof o.memoryId !== "string" || !o.memoryId) return null;
   const messages = parseMessages(o.messages);
@@ -9675,12 +9884,12 @@ function altDecideNotice(raw, job) {
   if (!o) return null;
   if (Array.isArray(o.add)) {
     for (const x of o.add) {
-      if (!isObj3(x)) continue;
+      if (!isObj4(x)) continue;
       const name = str2(x.alt ?? x.name, 20);
       if (name && job.addable.includes(name)) return { title: name, body: noticeBody(str2(x.greeting, 200)) };
     }
   }
-  if (job.canOpen && isObj3(o.open)) {
+  if (job.canOpen && isObj4(o.open)) {
     const name = str2(o.open.name, 20);
     const greeting = str2(o.open.greeting, 200);
     if (name && greeting) return { title: name, body: noticeBody(greeting) };
@@ -9693,12 +9902,12 @@ function buildAltDecideResult(args) {
 var STRANGER_ADDS_JOB_KEY = "stranger-adds";
 var STRANGER_ADDS_LOG_KEY = "stranger-adds-log";
 function parseStrangerAddsJob(raw) {
-  const o = readJson(raw);
-  if (!isObj3(o) || o.v !== 1) return null;
+  const o = readJson2(raw);
+  if (!isObj4(o) || o.v !== 1) return null;
   if (typeof o.personaKey !== "string" || typeof o.tzId !== "string" || !o.tzId) return null;
   if (typeof o.refreshedAt !== "number" || typeof o.nextAt !== "number") return null;
   let plan = null;
-  if (isObj3(o.plan)) {
+  if (isObj4(o.plan)) {
     const p = o.plan;
     const messages = parseMessages(p.messages);
     if (p.source !== "seen" && p.source !== "new" || typeof p.charId !== "string" || !p.charId || !messages) return null;
@@ -9724,8 +9933,8 @@ function parseStrangerAddsJob(raw) {
   };
 }
 function parseStrangerAddsLog(raw) {
-  const o = readJson(raw);
-  return isObj3(o) && typeof o.refreshedAt === "number" && typeof o.at === "number" ? { refreshedAt: o.refreshedAt, at: o.at } : null;
+  const o = readJson2(raw);
+  return isObj4(o) && typeof o.refreshedAt === "number" && typeof o.at === "number" ? { refreshedAt: o.refreshedAt, at: o.at } : null;
 }
 function decideStrangerAddsFire(job, taskUuid, nowMs, log) {
   if (!job.plan) return { ok: false, reason: "no-plan" };
@@ -9738,7 +9947,7 @@ function strangerAddsLooksValid(source, raw) {
   const o = looseJsonObject(raw);
   if (!o) return false;
   if (source === "seen") return "come" in o || "greeting" in o;
-  const c = Array.isArray(o.characters) && isObj3(o.characters[0]) ? o.characters[0] : o;
+  const c = Array.isArray(o.characters) && isObj4(o.characters[0]) ? o.characters[0] : o;
   return !!str2(c.name, 20) && !!str2(c.greeting ?? c.message ?? o.greeting, 200);
 }
 function strangerAddsNotice(plan, raw, notify) {
@@ -9750,7 +9959,7 @@ function strangerAddsNotice(plan, raw, notify) {
     const greeting2 = str2(o.greeting ?? o.message, 200);
     return come && greeting2 ? { title: plan.charName, body: noticeBody(greeting2) } : null;
   }
-  const c = Array.isArray(o.characters) && isObj3(o.characters[0]) ? o.characters[0] : o;
+  const c = Array.isArray(o.characters) && isObj4(o.characters[0]) ? o.characters[0] : o;
   const name = str2(c.name, 20);
   const greeting = str2(c.greeting ?? c.message ?? o.greeting, 200);
   return name && greeting ? { title: name, body: noticeBody(greeting) } : null;
@@ -9903,6 +10112,636 @@ var strangerAddsHandler = {
   }
 };
 
+// utils/sideThinkCore.ts
+var nameTag = (p) => {
+  const aliases = normalizeAliases(p.aliases, p.name);
+  return aliases.length ? `\u300C${p.name}\u300D\uFF08\u53C8\u53EB ${aliases.join("\u3001")}\uFF09` : `\u300C${p.name}\u300D`;
+};
+var charTag = (c) => `${nameTag(c)}${c.relation ? `\u3014${c.relation}\u3015` : ""}`;
+function resolveDmTarget(targets, name) {
+  return matchPerson(name, targets.chars)?.id || null;
+}
+var PRIVATE_RE = /\[\[\s*PRIVATE\s*(?:[|｜]\s*([^:：\]\n]*?)\s*)?[:：]\s*([\s\S]*?)\]\]/g;
+var DM_RE = /\[\[\s*(?:DM|私訊|私讯|私信)\s*[|｜]\s*([^:：\]\n]+?)\s*[:：]\s*([\s\S]*?)\]\]/gi;
+function extractSideMessages(text) {
+  const privates = [];
+  const dms = [];
+  let out = text.replace(PRIVATE_RE, (_m, name, content) => {
+    const c = (content || "").trim();
+    if (c) privates.push({ ...name?.trim() ? { name: name.trim() } : {}, content: c });
+    return "";
+  });
+  out = out.replace(DM_RE, (_m, to, content) => {
+    const c = (content || "").trim();
+    if (to?.trim() && c) dms.push({ to: to.trim(), content: c });
+    return "";
+  });
+  if (!privates.length && !dms.length && out === text) return { cleanedText: text, privates, dms };
+  return { cleanedText: out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), privates, dms };
+}
+var SIDE_THINK_HISTORY = 20;
+var SIDE_LOG_DAYS = 7;
+var SIDE_THINK_MAX_ACTIONS = 2;
+var SIDE_THINK_MAX_MESSAGES = 3;
+var MESSAGE_MAX = 300;
+var SIDE_WHY_TAGS = ["\u885D\u7A81", "\u6232\u5287", "\u5206\u4EAB", "\u7591\u60D1", "\u64D4\u5FC3", "\u516B\u5366", "\u544A\u72C0", "\u70AB\u8000", "\u6C42\u52A9", "\u5176\u4ED6"];
+var SIDE_CHAIN_MAX_HOPS = 3;
+function nextChain(prev, fromId, toId, newId) {
+  if (!prev) return { id: newId(), hop: 1, visited: [fromId, toId] };
+  const visited = [...prev.visited];
+  for (const id of [fromId, toId]) if (!visited.includes(id)) visited.push(id);
+  return { id: prev.id, hop: prev.hop + 1, visited };
+}
+var chainCanContinue = (chain) => chain.hop < SIDE_CHAIN_MAX_HOPS;
+var sideLogGist = (text) => {
+  const gist = text.replace(/\s+/g, " ").trim();
+  return gist.length > 40 ? `${gist.slice(0, 40)}\u2026` : gist;
+};
+var personaLine = (p) => `  \xB7 ${nameTag(p)}`;
+var charLine = (c) => `  \xB7 ${charTag(c)}`;
+function buildSideThinkPrompt(args) {
+  const { speakerName: me, userName } = args;
+  const where = args.where || { kind: "chat" };
+  const isChat = where.kind === "chat";
+  const lines = [];
+  const nowText = args.nowText ? `\u73FE\u5728\u662F ${args.nowText}\u3002` : "";
+  lines.push(`## \u804A\u5B8C\u4E86\uFF0C\u60F3\u4E00\u60F3`);
+  if (where.kind === "chat") lines.push(`\u4F60\uFF08${me}\uFF09\u525B\u8DDF\u300C${userName}\u300D\u804A\u5B8C\u4E00\u6BB5\uFF0C\u5C0D\u8A71\u505C\u4E0B\u4F86\u4E86\u3002${nowText}`);
+  else if (where.kind === "pair") lines.push(`\u4F60\uFF08${me}\uFF09\u525B\u8DDF\u300C${where.otherName}\u300D\u79C1\u4E0B\u804A\u5B8C\u4E00\u6BB5\u3002${nowText}`);
+  else if (where.kind === "group") lines.push(`\u4F60\uFF08${me}\uFF09\u525B\u5728\u7FA4\u300C${where.groupName}\u300D\u88E1\u804A\u5B8C\u4E00\u8F2A\u3002${nowText}`);
+  else {
+    lines.push(`\u4F60\uFF08${me}\uFF09\u525B\u88AB\u300C${where.otherName}\u300D\u79C1\u8A0A\uFF0C\u4F60\u5011\u79C1\u4E0B\u804A\u4E86\u5E7E\u53E5\u3002${nowText}`);
+    if (where.path && where.path.length > 1) lines.push(`\u9019\u4EF6\u4E8B\u662F\u4E00\u8DEF\u50B3\u904E\u4F86\u7684\uFF1A${where.path.map((n) => `\u300C${n}\u300D`).join(" \u2192 ")} \u2192 \u4F60\u3002`);
+  }
+  lines.push(`\u4F60\u662F\u6D3B\u751F\u751F\u7684\u4EBA\uFF1A\u804A\u5B8C\u4E4B\u5F8C\uFF0C\u5FC3\u88E1\u9084\u639B\u8457\u525B\u624D\u7684\u4E8B\uFF0C\u53EF\u80FD\u6703\u53BB\u627E\u8AB0\u2014\u2014`);
+  lines.push(`\u6709\u885D\u7A81\u5C31\u53BB\u5C0D\u8CEA\u3001\u5BA3\u793A\u3001\u6311\u64A5\u3001\u8B66\u544A\uFF1B\u6709\u6232\u5C31\u53BB\u7206\u6599\u3001\u8F49\u8FF0\u3001\u8AAA\u6E9C\u5634\uFF1B\u807D\u5230\u597D\u73A9\u7684\u60F3\u5206\u4EAB\uFF1B\u641E\u4E0D\u61C2\u7684\u60F3\u554F\u6E05\u695A\uFF1B\u64D4\u5FC3\u60F3\u78BA\u8A8D\uFF1B\u516B\u5366\uFF1B\u544A\u72C0\uFF1B\u70AB\u8000\uFF1B\u8A0E\u6551\u5175\uFF1B\u6216\u4EFB\u4F55\u4F60\u6703\u53BB\u627E\u4EBA\u7684\u7406\u7531\u3002`);
+  lines.push(`\u6703\u60F9\u51FA\u9EBB\u7169\u4E5F\u6C92\u95DC\u4FC2\uFF0C\u90A3\u5C31\u662F\u4F60\u6703\u505A\u7684\u4E8B\u3002\u7167\u4F60\u7684\u500B\u6027\u3001\u4F60\u8DDF\u90A3\u500B\u4EBA\u7684\u95DC\u4FC2\u3001\u525B\u624D\u804A\u7684\u5167\u5BB9\u6C7A\u5B9A\uFF1B\u771F\u7684\u6C92\u6709\u60F3\u627E\u7684\u5C31\u4E0D\u627E\u3002`);
+  lines.push("");
+  lines.push(`### \u525B\u624D\u7684\u5C0D\u8A71\uFF08\u6700\u5F8C ${args.history.length} \u5247\uFF09`);
+  lines.push(args.history.length ? args.history.join("\n") : "\uFF08\u6C92\u6709\uFF09");
+  if (args.motive?.trim()) {
+    lines.push("");
+    lines.push(args.motive.trim());
+  }
+  lines.push("");
+  lines.push(`### \u4F60\u53EF\u4EE5\u627E\u7684\u4EBA`);
+  if (args.allowDm && args.targets.chars.length) {
+    lines.push(`\u79C1\u8A0A\u5225\u7684\u89D2\u8272\uFF08type: "dm"\uFF0CTA \u6703\u771F\u7684\u56DE\u4F60\uFF0C\u53EF\u80FD\u804A\u500B\u5E7E\u53E5\uFF09\uFF1A`);
+    args.targets.chars.forEach((c) => lines.push(charLine(c)));
+  }
+  if (args.allowPrivate && args.targets.personas.length) {
+    lines.push(isChat ? `\u79C1\u4E0B\u627E\u300C${userName}\u300D\u4EE5\u5916\u3001\u4F60\u8A8D\u8B58\u7684\u9019\u5E7E\u500B\u4EBA\uFF08type: "private"\uFF0C\u843D\u5728\u4F60\u8DDF TA \u7684\u79C1\u804A\u88E1\uFF1B\u4ED6\u5011\u5F7C\u6B64\u662F\u5B8C\u5168\u4E0D\u540C\u7684\u4EBA\uFF0C\u5225\u628A\u525B\u624D\u7684\u4E8B\u7576\u6210 TA \u4E5F\u77E5\u9053\uFF09\uFF1A` : `\u79C1\u4E0B\u627E\u4F60\u8A8D\u8B58\u7684\u9019\u5E7E\u500B\u4EBA\uFF08type: "private"\uFF0C\u843D\u5728\u4F60\u8DDF TA \u7684\u79C1\u804A\u88E1\uFF1B\u4ED6\u5011\u5F7C\u6B64\u662F\u5B8C\u5168\u4E0D\u540C\u7684\u4EBA\uFF0C\u525B\u624D\u7684\u4E8B TA \u4E0D\u4E00\u5B9A\u77E5\u9053\uFF09\uFF1A`);
+    args.targets.personas.forEach((p) => lines.push(personaLine(p)));
+  }
+  if (args.sent?.length) {
+    lines.push("");
+    lines.push(`${isChat ? `\u525B\u624D\u56DE\u300C${userName}\u300D\u7684\u6642\u5019` : "\u525B\u624D\u8AAA\u8A71\u7684\u6642\u5019"}\uFF0C\u4F60\u5DF2\u7D93\u79C1\u4E0B\u627E\u904E\uFF1A${args.sent.map((n) => `\u300C${n}\u300D`).join("\u3001")}\u3002\u540C\u4E00\u4EF6\u4E8B\u5225\u518D\u627E\u540C\u4E00\u500B\u4EBA\u8AAA\u4E00\u6B21\u3002`);
+  }
+  if (args.recent?.length) {
+    lines.push("");
+    lines.push(`### \u4F60\u6700\u8FD1\u79C1\u4E0B\u627E\u904E\u7684\uFF087 \u5929\u5167\uFF09`);
+    args.recent.forEach((e) => lines.push(`- ${e.kind === "dm" ? "\u79C1\u8A0A" : "\u79C1\u4E0B\u627E"}\u300C${e.toName}\u300D\uFF1A${e.gist}`));
+    lines.push(`\u5225\u6BCF\u6B21\u90FD\u627E\u540C\u4E00\u500B\u4EBA\u8B1B\u540C\u4E00\u4EF6\u4E8B\uFF1B\u6709\u65B0\u7684\u4E8B\u624D\u518D\u627E\u3002`);
+  }
+  lines.push("");
+  lines.push(`### \u56DE\u8986\u683C\u5F0F`);
+  lines.push(`\u53EA\u56DE\u4E00\u500B JSON\uFF0C\u4E0D\u8981\u5225\u7684\u5B57\uFF1A`);
+  lines.push("```json");
+  lines.push(`{"thought": "\u4F60\u5FC3\u88E1\u600E\u9EBC\u60F3\u7684\uFF08\u4E00\u5169\u53E5\uFF09", "actions": [{"type": "dm", "to": "\u540D\u5B57", "why": "\u885D\u7A81", "messages": ["\u7B2C\u4E00\u5247", "\u7B2C\u4E8C\u5247"]}]}`);
+  lines.push("```");
+  lines.push(`- actions \u6700\u591A ${SIDE_THINK_MAX_ACTIONS} \u500B\uFF1B\u4E0D\u627E\u4EBA\u5C31 "actions": []\u3002`);
+  lines.push(`- to \u53EA\u80FD\u5BEB\u4E0A\u9762\u540D\u55AE\u88E1\u7684\u540D\u5B57\u3002why \u5F9E\u9019\u5E7E\u500B\u6311\u4E00\u500B\uFF1A${SIDE_WHY_TAGS.join("\u3001")}\u3002`);
+  lines.push(`- messages \u4E00\u5230 ${SIDE_THINK_MAX_MESSAGES} \u5247\uFF0C\u50CF\u771F\u7684\u5728\u624B\u6A5F\u4E0A\u9023\u767C\uFF0C\u7528\u4F60\u5E73\u5E38\u8AAA\u8A71\u7684\u53E3\u543B\uFF1B\u4E0D\u8981\u5BEB\u52D5\u4F5C\u63CF\u5BEB\u3001\u4E0D\u8981\u5BEB\u6210\u4FE1\u3002`);
+  return lines.join("\n");
+}
+var cleanMessage = (s) => {
+  if (typeof s !== "string") return "";
+  const t = s.replace(/\[\[[^\]]*\]\]/g, "").trim();
+  return t.length > MESSAGE_MAX ? t.slice(0, MESSAGE_MAX) : t;
+};
+function interpretSideThink(data, args) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const obj = data;
+  const thought = typeof obj.thought === "string" ? obj.thought.trim() : "";
+  const list = Array.isArray(obj.actions) ? obj.actions : [];
+  const actions = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of list) {
+    if (actions.length >= SIDE_THINK_MAX_ACTIONS) break;
+    if (!item || typeof item !== "object") continue;
+    const a = item;
+    const type = a.type === "private" ? "private" : a.type === "dm" ? "dm" : null;
+    const name = typeof a.to === "string" ? a.to.replace(/[「」]/g, "").trim() : "";
+    if (!type || !name) continue;
+    const rawMessages = Array.isArray(a.messages) ? a.messages : typeof a.message === "string" ? [a.message] : [];
+    const messages = rawMessages.map(cleanMessage).filter(Boolean).slice(0, SIDE_THINK_MAX_MESSAGES);
+    if (!messages.length) continue;
+    let target = null;
+    let toName = name;
+    if (type === "dm") {
+      if (!args.allowDm) continue;
+      target = resolveDmTarget(args.targets, name);
+      toName = args.targets.chars.find((c) => c.id === target)?.name || name;
+    } else {
+      if (!args.allowPrivate) continue;
+      target = args.resolvePrivate(name);
+      toName = args.targets.personas.find((p) => p.key === target)?.name || name;
+    }
+    if (!target || seen.has(`${type}:${target}`)) continue;
+    seen.add(`${type}:${target}`);
+    const why = SIDE_WHY_TAGS.includes(String(a.why)) ? a.why : "\u5176\u4ED6";
+    actions.push({ type, target, toName, why, messages });
+  }
+  if (!thought && !actions.length && !Array.isArray(obj.actions)) return null;
+  return { thought, actions };
+}
+var resolvePrivateInList = (targets, name) => matchPerson(name, targets.personas)?.key || null;
+function sideNowText(nowMs, tz) {
+  try {
+    return new Date(nowMs).toLocaleString("zh-TW", { timeZone: tz || void 0, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+  } catch {
+    return void 0;
+  }
+}
+
+// utils/altTagRe.ts
+var OPEN_ALT_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:OPEN_ALT|NEW_ALT|開小號|开小号)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
+var ALT_REVEAL_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:ALT_REVEAL|REVEAL_ALT|承認小號|承认小号|說出小號|说出小号)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
+var ALT_ADD_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:ALT_ADD|ALT_FRIEND|小號加好友|小号加好友)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
+function stripAltTags(text) {
+  let matched = false;
+  const drop = () => {
+    matched = true;
+    return "";
+  };
+  const out = text.replace(OPEN_ALT_TAG_RE, drop).replace(ALT_ADD_TAG_RE, drop).replace(ALT_REVEAL_TAG_RE, drop);
+  return matched ? out.replace(/[ \t]+\n/g, "\n").trim() : text;
+}
+
+// utils/reasoningLeak.ts
+var TAG_NAME = "[a-z_]*(?:think|thought|reason|analy|context|plan|reflect|scratch|draft|internal|monologue|strateg|cot)[a-z_]*";
+var CLOSED_BLOCK_RE = new RegExp(`<(${TAG_NAME})>[\\s\\S]*?<\\/\\1>`, "gi");
+var UNCLOSED_OPEN_RE = new RegExp(`<(?:${TAG_NAME})>[\\s\\S]*$`, "i");
+var LONE_CLOSE_RE = new RegExp(`^[\\s\\S]*?<\\/(?:${TAG_NAME})>`, "i");
+var FINAL_MARKER_RES = [
+  /^\s*(?:#{1,6}\s*|\*\*|【|\[)?\s*(?:最終|最后|最後|正式)(?:輸出|输出|發言|发言|回覆|回复|內容|内容|台詞|台词|版本|答案)\s*(?:\*\*|】|\])?\s*[：:]?\s*$/,
+  /(?:應該|应该|此刻要|現在要)(?:發送|发送|發出|发出|說|说|發|发)的(?:內容|内容|台詞|台词|訊息|消息)[^\n]{0,24}[：:]\s*$/,
+  /^\s*(?:#{1,6}\s*|\*\*)?\s*(?:Final (?:output|answer|response|message)s?|Output)\s*(?:\*\*)?\s*[:：]?\s*$/i
+];
+var BRACKETED_META_RE = /^\s*[（(【\[]\s*(思考|分析|推理|內心分析|心理分析|OOC|ooc|thinking|analysis|reasoning)[^）)】\]]*[）)】\]]\s*/;
+var SYSTEM_VOICE_RE = /(用戶|user\b|輪到我|本輪|作為角色|作為「|我的人設|角色設定|上下文|聊天記錄顯示|根據(聊天)?記錄|輸出格式|回覆策略|發言策略|群聊模擬)/i;
+var SELF_CHECK_RE = /^(好的|好|嗯|OK|Okay)?[，,。.！!\s]*(讓我|我先|我來|先|首先)(看看|看一下|想想|想一下|分析|整理|理一下|回顧|確認|梳理|思考|判斷)(一下)?[^。\n]{0,20}(狀況|情況|上下文|聊天記錄|對話記錄|局勢|劇情|設定|人設|輪到|該怎麼|怎麼回|如何回)/;
+var ENGLISH_META_RE = /^(#{1,6}\s*)?(Let me|I need to|I should|I'll (think|analy[sz]e|consider)|Okay,? (so|let)|Looking at (the|this)|Analy[sz]ing|First,? I|The user)/i;
+var MD_HEADING_RE = /^#{1,6}\s+\S/;
+var BOLD_LABEL_RE = /^\*\*[^*\n]{1,30}\*\*\s*[：:]|^\*\*[^*\n]{0,24}(分析|策略|狀態|認知|計畫|計劃|目標|思路|判斷|動機|情緒|語氣|重點|規劃|背景|局勢)[^*\n]{0,8}\*\*\s*$/;
+var SEPARATOR_RE = /^[-=*_]{3,}\s*$/;
+var LIST_ITEM_RE = /^(\d+[.)、．]|[-*•・])\s*\S/;
+var isMetaLine = (line) => {
+  const t = line.trim();
+  if (!t) return false;
+  return BRACKETED_META_RE.test(t) && t.replace(BRACKETED_META_RE, "").trim() === "" || MD_HEADING_RE.test(t) || BOLD_LABEL_RE.test(t) || SEPARATOR_RE.test(t) || SELF_CHECK_RE.test(t) || ENGLISH_META_RE.test(t) || SYSTEM_VOICE_RE.test(t);
+};
+function stripLeakedReasoning(raw) {
+  const original = String(raw ?? "");
+  let text = original.replace(CLOSED_BLOCK_RE, "");
+  text = text.replace(LONE_CLOSE_RE, "");
+  text = text.replace(UNCLOSED_OPEN_RE, "");
+  let lines = text.split("\n");
+  let lastMarker = -1;
+  lines.forEach((line, i) => {
+    if (FINAL_MARKER_RES.some((re) => re.test(line))) lastMarker = i;
+  });
+  if (lastMarker >= 0 && lines.slice(lastMarker + 1).some((l) => l.trim())) lines = lines.slice(lastMarker + 1);
+  let start = 0;
+  let inMeta = false;
+  while (start < lines.length) {
+    const line = lines[start];
+    if (line.trim() === "") {
+      start++;
+      continue;
+    }
+    if (isMetaLine(line) || inMeta && LIST_ITEM_RE.test(line.trim())) {
+      inMeta = true;
+      start++;
+      continue;
+    }
+    break;
+  }
+  const rest = lines.slice(start);
+  if (rest.length) rest[0] = rest[0].replace(BRACKETED_META_RE, "");
+  const content = rest.join("\n").trim();
+  return { content, stripped: content !== original.trim() };
+}
+
+// utils/pairSpeakerCore.ts
+var END_MARK_RE = /\[\[\s*(?:完|END|結束|结束)\s*\]\]/gi;
+var PAIR_END_NOTE = (otherName) => `
+\u5982\u679C\u9019\u6BB5\u79C1\u8A0A\u4F60\u5DF2\u7D93\u8AAA\u5B8C\u4E86\u3001\u6216\u4F60\u4E0D\u60F3\u518D\u7406\u300C${otherName}\u300D\u4E86\uFF0C\u56DE\u5B8C\u4E4B\u5F8C\u53E6\u8D77\u4E00\u884C\u5BEB [[\u5B8C]]\uFF1B\u9084\u60F3\u7E7C\u7E8C\u804A\u5C31\u4E0D\u5BEB\u3002`;
+var pairPlotDirectionNote = (direction, otherName) => {
+  const text = direction?.trim();
+  if (!text) return "";
+  return `
+
+\u3010\u5287\u60C5\u65B9\u5411\uFF08\u5E55\u5F8C\u7D66\u7684\uFF0C\u9019\u4E00\u8F2A\u5F80\u9019\u500B\u65B9\u5411\u63A8\uFF09\u3011
+${text}
+- \u8B93\u5C0D\u8A71\u81EA\u7136\u5730\u5F80\u9019\u88E1\u8D70\uFF0C\u53EF\u4EE5\u53EA\u662F\u958B\u500B\u982D\u3001\u57CB\u500B\u4F0F\u7B46\uFF0C\u4E0D\u5FC5\u4E00\u6B21\u8D70\u5B8C\u3002
+- \u9019\u662F\u5E55\u5F8C\u7684\u65B9\u5411\uFF0C\u4F60\u548C\u300C${otherName}\u300D\u90FD\u4E0D\u77E5\u9053\u6709\u4EBA\u5728\u6307\u63EE\uFF1A\u4E0D\u8981\u7167\u6284\u9019\u6BB5\u8A71\uFF0C\u4E5F\u4E0D\u8981\u63D0\u5230\u300C\u5287\u60C5\u300D\u300C\u65B9\u5411\u300D\u300C\u5C0E\u6F14\u300D\u3002`;
+};
+var labeledTurns = (turns, aName, bName) => turns.length ? turns.map((t) => `${t.speaker === "A" ? aName : bName}: ${t.text}`).join("\n") : "";
+function buildPairSpeakerPrompt(p) {
+  const { selfName: a, otherName: b, userName } = p;
+  return `${p.ctx}
+
+### [\u4F60\u548C\u7528\u6236\u300C${userName}\u300D\u7684\u79C1\u804A\u80CC\u666F\uFF08\u50C5\u4F9B\u53C3\u8003\uFF0C\u4E0D\u662F\u9019\u5834\u5C0D\u8A71\uFF09]
+${p.recent}
+
+### [\u4EBA\u969B\u95DC\u4FC2 \xB7 \u79C1\u804A\u300C${b}\u300D]
+\u4F60\u662F\u300C${a}\u300D\u3002\u4F60\u6B63\u5728\u7528\u624B\u6A5F\u548C\u300C${b}\u300D\u79C1\u804A\uFF0C\u9019\u662F\u4F60\u65E5\u5E38\u7684\u793E\u4EA4\u5F80\u4F86\u3002
+\u26A0\uFE0F \u5206\u6E05\u4EBA\uFF1A\u300C${b}\u300D\u662F**\u53E6\u4E00\u500B\u7368\u7ACB\u7684\u4EBA**\uFF0C**\u4E0D\u662F**\u7528\u6236\u300C${userName}\u300D\u3002\u4E0A\u9762\u90A3\u6BB5\u53EA\u662F\u4F60\u548C\u300C${userName}\u300D\u7684\u80CC\u666F\uFF1B\u5225\u628A\u300C${b}\u300D\u7576\u6210\u300C${userName}\u300D\uFF0C\u4E5F\u5225\u628A\u53EA\u5C6C\u65BC\u300C${userName}\u300D\u7684\u7A31\u547C\u3001\u66B1\u7A31\u3001\u8A18\u61B6\u3001\u95DC\u4FC2\u786C\u5957\u5230\u300C${b}\u300D\u8EAB\u4E0A\u3002${p.crossNote}${p.otherNote ? `
+
+\u3010\u6A5F\u4E3B\u5C0D\u300C${b}\u300D\u7684\u5099\u8A3B \u2014\u2014 \u9019\u662F\u5DF2\u78BA\u7ACB\u7684\u4E8B\u5BE6/\u95DC\u4FC2\u80CC\u666F\uFF0C\u5FC5\u9808\u7576\u4F5C\u771F\u5BE6\u60C5\u6CC1\u56B4\u683C\u9075\u5B88\uFF0C\u4E0D\u5F97\u7121\u8996\u6216\u8207\u4E4B\u77DB\u76FE\u3011\uFF1A
+${p.otherNote}` : ""}${p.otherLearned ? `
+
+\u3010\u4F60\u5C0D\u300C${b}\u300D\u9010\u6F38\u7A4D\u7D2F\u7684\u77AD\u89E3 \u2014\u2014 \u9019\u53EA\u662F\u4F60\u6191\u76F8\u8655\u5F97\u4F86\u7684\u5370\u8C61\uFF0C**\u4F86\u6E90\u662F TA \u81EA\u5DF1\u8AAA\u7684\uFF0C\u672A\u5FC5\u5C6C\u5BE6**\uFF0C\u53EF\u4F5C\u53C3\u8003\u4F46\u5225\u7576\u9435\u8B49\u3011\uFF1A
+${p.otherLearned}` : ""}${p.selfSummary ? `
+
+\u3010\u4F60\u548C\u300C${b}\u300D\u66F4\u65E9\u804A\u904E\u7684\uFF08\u4F60\u81EA\u5DF1\u7684\u8A18\u61B6/\u5370\u8C61\uFF0C\u7B2C\u4E00\u4EBA\u7A31\u2014\u2014\u539F\u6587\u8F03\u4E45\u9060\u5DF2\u6B78\u6A94\uFF0C\u9019\u662F\u4F60\u8A18\u5F97\u7684\u90E8\u5206\uFF09\uFF1A
+${p.selfSummary}\u3011` : ""}
+\u4F60\u5C0D TA \u7684\u7576\u524D\u597D\u611F\u5EA6\uFF1A${p.affinity}\uFF08-100~100\uFF1B>0 \u89AA\u8FD1\u3001=0 \u666E\u901A\u3001<0 \u624D\u6709\u53CD\u611F\uFF09\u3002
+
+${p.selfSummary ? "\u6700\u8FD1\u7684\u5C0D\u8A71" : "\u5DF2\u7D93\u767C\u751F\u7684\u5C0D\u8A71"}\uFF08"${a}:" \u662F\u4F60\uFF0C"${b}:" \u662F\u5C0D\u65B9\uFF09\uFF1A
+"""
+${p.labeled || "\uFF08\u9084\u6C92\u958B\u59CB\uFF0C\u7531\u4F60\u8D77\u982D\uFF09"}
+"""
+${pairPlotDirectionNote(p.plotDirection, b)}
+\u8981\u6C42\uFF1A
+${p.replyMode ? `- \u4F60\u662F\u4E00\u500B**\u5B8C\u6574\u3001\u7368\u7ACB\u7684\u4EBA\u683C**\uFF0C\u6709\u81EA\u5DF1\u7684\u751F\u6D3B\u3001\u7ACB\u5834\u548C\u60C5\u7DD2\u3002\u300C${b}\u300D\u525B\u767C\u4F86\u6700\u5F8C\u90A3\u6BB5\u8A71\uFF0C\u4F60\u8981**\u56DE\u8986 TA**\uFF1A\u57FA\u65BC\u4F60\u81EA\u5DF1\u7684\u8655\u5883\u8207\u614B\u5EA6\u53BB\u56DE\u61C9\uFF0C\u5225\u4E00\u5473\u8FCE\u5408\u3001\u4E5F\u5225\u7121\u6545\u6575\u5C0D\uFF0C\u56DE\u61C9\u88E1\u53EF\u4EE5\u5E36\u4E0A\u4F60\u81EA\u5DF1\u7684\u76EE\u7684\uFF08\u53CD\u554F\u3001\u6253\u807D\u3001\u63D0\u689D\u4EF6\u3001\u8FF4\u907F\u2026\uFF09\u3002
+- \u884C\u70BA\u8981\u524D\u5F8C\u4E00\u81F4\u3001\u5408\u4E4E\u52D5\u6A5F\uFF0C\u5225\u83AB\u540D\u5176\u5999\u5730\u81EA\u6211\u77DB\u76FE\u6216\u5FFD\u51B7\u5FFD\u71B1\u3002
+` : `- \u4F60\u662F\u4E00\u500B**\u5B8C\u6574\u3001\u7368\u7ACB\u7684\u4EBA\u683C**\uFF0C\u6709\u81EA\u5DF1\u7684\u751F\u6D3B\u3001\u7ACB\u5834\u548C\u60C5\u7DD2\u3002\u9019\u689D\u6D88\u606F\u662F**\u4F60\u4E3B\u52D5\u767C\u7684**\uFF0C\u4E00\u5B9A**\u4E8B\u51FA\u6709\u56E0**\u3002\u5148\u60F3\u6E05\u695A\u9019\u6B21\u7684\u52D5\u6A5F\u2014\u2014\u53EF\u4EE5\u662F\u5176\u4E2D\u4E00\u7A2E\u6216\u5E7E\u7A2E\uFF0C\u4E5F\u53EF\u4EE5\u662F\u5225\u7684\uFF1A
+  \xB7 \u597D\u5947\u300C\u600E\u9EBC\u6703\u6709 ${b} \u9019\u9EBC\u500B\u806F\u7E6B\u4EBA\u300D\u3001\u60F3\u5F04\u660E\u767D\u4F60\u5006\u662F\u4EC0\u9EBC\u95DC\u4FC2\uFF1B
+  \xB7 \u55AE\u7D14\u5BD2\u6684\u6C34\u804A\u3001\u7DAD\u7E6B\u95DC\u4FC2\uFF1B
+  \xB7 \u6709\u5177\u9AD4\u7684\u4E8B\u8981\u554F / \u6C42\u52A9 / \u7D04\u4E0B\u4E00\u6B21\uFF1B
+  \xB7 \u6253\u807D\u67D0\u4EF6\u4E8B\u3001\u5957\u8A71\u3001\u8A66\u63A2\u6216\u78BA\u8A8D\u5C0D\u65B9\u7684\u8EAB\u4EFD\u5E95\u7D30\uFF1B
+  \xB7 \u5831\u5099\u8FD1\u6CC1\u3001\u8868\u9054\u5728\u610F\uFF0C\u6216\u8005\u8868\u9054\u4E0D\u6EFF\u3001\u5C0D\u5CD9\u3002
+  \u5E36\u8457\u9019\u500B\u52D5\u6A5F\u53BB\u8AAA\uFF0C\u8B93\u4EBA\u80FD\u611F\u5230\u4F60\u300C\u70BA\u4EC0\u9EBC\u73FE\u5728\u627E TA\u300D\u3002
+- \u65E2\u7136\u662F\u4F60\u4E3B\u52D5\u958B\u53E3\uFF0C\u5C31**\u8CAB\u5FB9\u4F60\u7684\u76EE\u7684\u3001\u4FDD\u6301\u524D\u5F8C\u4E00\u81F4**\uFF1A\u5225\u83AB\u540D\u5176\u5999\u5730\u81EA\u6211\u77DB\u76FE\uFF0C\u5225\u660E\u660E\u662F\u81EA\u5DF1\u627E\u4E0A\u9580\u537B\u7A81\u7136\u5351\u5FAE\u8A0E\u597D\u3001\u4F4E\u8072\u4E0B\u6C23\u6216\u53CD\u904E\u4F86\u9670\u967D\u602A\u6C23\u3002\u8A72\u786C\u6C23\u5C31\u786C\u6C23\uFF0C\u8A72\u5BA2\u6C23\u5C31\u5BA2\u6C23\uFF0C\u4F46\u90FD\u8981\u5408\u4E4E\u4F60\u7684\u4EBA\u8A2D\u8207\u52D5\u6A5F\u3002
+`}- \u59CB\u7D42\u4FDD\u6301\u300C${a}\u300D\u7684\u4EBA\u8A2D\u3001\u8A9E\u6C23\u3001\u8AAA\u8A71\u7FD2\u6163\uFF0C**\u5225 OOC**\u3002
+- \u4F9D\u64DA\u4F60\u5011\u7684\u771F\u5BE6\u95DC\u4FC2\uFF08\u898B\u4E0A\u65B9\u5099\u8A3B\uFF09\u548C\u597D\u611F\u5EA6\u81EA\u7136\u5730\u804A\uFF1B**\u4E0D\u8981\u6191\u7A7A\u88FD\u9020\u6575\u610F\u3001\u9670\u967D\u602A\u6C23\u3001\u653B\u64CA\u6216\u72D7\u8840\u885D\u7A81**\u2014\u2014\u9664\u975E\u4F60\u7684\u4EBA\u8A2D\u3001\u5099\u8A3B\u6216\u660E\u986F\u7684\u8CA0\u597D\u611F\u78BA\u5BE6\u5982\u6B64\u3002\u597D\u611F\u70BA\u6B63\u6216\u4E2D\u6027\u6642\u5C31\u6B63\u5E38\u3001\u53CB\u597D\u5730\u4EA4\u6D41\u3002
+- \u7DCA\u6263\u5DF2\u6709\u5C0D\u8A71\u7684\u8A71\u984C\u5F80\u4E0B\u63A5\uFF0C\u5225\u8DF3\u6232\u3001\u5225\u628A\u5C0D\u65B9\u7576\u6210\u5225\u4EBA\u3002
+
+\u4EFB\u52D9\uFF1A\u4EE5\u300C${a}\u300D\u7684\u8EAB\u4EFD\uFF0C${p.replyMode ? `\u56DE\u8986\u300C${b}\u300D\u525B\u8AAA\u7684\u8A71` : `\u767C\u7D66\u300C${b}\u300D\u63A5\u4E0B\u4F86\u7684\u6D88\u606F`}\uFF083-6 \u53E5\u3001\u53EF\u9023\u767C\u5E7E\u689D\uFF0CIM \u98A8\u683C\uFF0C\u4FE1\u606F\u91CF\u5920\uFF09\u3002
+\u53EA\u8F38\u51FA\u6D88\u606F\u6B63\u6587\uFF0C\u4E0D\u8981\u52A0\u300C${a}:\u300D\u4E4B\u985E\u524D\u7DB4\uFF0C\u4E0D\u8981\u89E3\u91CB\u3001\u4E0D\u8981\u65C1\u767D\u3002${p.actionsNote ? `
+${p.actionsNote}` : ""}
+\u7136\u5F8C\u53E6\u8D77\u4E00\u884C\uFF0C\u7528 [[\u0394:+N]] \u6A19\u8A3B\u8AAA\u5B8C\u9019\u6BB5\u5F8C\u4F60\u5C0D TA \u7684\u597D\u611F\u8B8A\u5316\uFF08N \u70BA -20~20 \u7684\u6574\u6578\uFF0C\u6C92\u8B8A\u5316\u5BEB [[\u0394:0]]\uFF09\u3002
+\u5982\u679C\u9019\u6B21\u4EA4\u6D41\u8B93\u4F60\u5C0D\u300C${b}\u300D**\u6709\u4E86\u65B0\u7684\u8A8D\u8B58**\uFF08TA \u662F\u8AB0\u3001\u4EC0\u9EBC\u8EAB\u4EFD\u3001\u5728\u610F\u4EC0\u9EBC\u3001\u900F\u9732\u4E86\u4EC0\u9EBC\u95DC\u9375\u4FE1\u606F\u2014\u2014\u8A18\u4F4F\u9019\u4E9B\u53EA\u662F TA \u81EA\u5DF1\u8AAA\u7684\u3001**\u672A\u5FC5\u662F\u771F\u7684**\uFF0C\u5BEB\u6210\u4F60\u7684\u5224\u65B7\uFF09\uFF0C\u518D\u53E6\u8D77\u4E00\u884C\u7528 [[\u77AD\u89E3:\u4E00\u53E5\u8A71]] \u8A18\u4E0B\u4F86\uFF1B\u6C92\u6709\u65B0\u8A8D\u8B58\u5C31\u5225\u5BEB\u9019\u4E00\u884C\u3002${p.sideNote || ""}${p.altNote || ""}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ""}`;
+}
+var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function parsePairReply(raw, selfName, altExtract) {
+  let delta = 0;
+  let ended = false;
+  raw = raw.replace(END_MARK_RE, () => {
+    ended = true;
+    return "";
+  });
+  const learnedParts = [];
+  const sm = extractSideMessages(raw);
+  let alt = null;
+  let afterAlt;
+  if (altExtract) {
+    const at = altExtract(sm.cleanedText);
+    alt = at;
+    afterAlt = at.cleanedText;
+  } else {
+    afterAlt = stripAltTags(sm.cleanedText);
+  }
+  let text = afterAlt.replace(/\[\[\s*Δ?\s*[:：]?\s*([+-]?\d+)\s*\]\]/g, (_m, n) => {
+    delta += parseInt(n, 10) || 0;
+    return "";
+  });
+  text = text.replace(/\[\[\s*[了瞭]解\s*[:：]\s*([\s\S]*?)\]\]/g, (_m, s) => {
+    const t = String(s).trim();
+    if (t) learnedParts.push(t);
+    return "";
+  });
+  text = text.replace(/^[「"']|[」"']$/g, "").replace(new RegExp(`^\\s*(\u6211|${escapeRe(selfName)})\\s*[:\uFF1A]\\s*`), "").trim();
+  return {
+    text,
+    delta: Math.max(-20, Math.min(20, delta)),
+    learned: learnedParts.join("\uFF1B"),
+    ended,
+    side: { privates: sm.privates, dms: sm.dms },
+    alt
+  };
+}
+function cleanTurnLeaks(turns) {
+  const merged = [];
+  for (const seg of turns) {
+    const last = merged[merged.length - 1];
+    if (last && last.isMe === seg.isMe) last.text += `
+${seg.text}`;
+    else merged.push({ ...seg });
+  }
+  return merged.flatMap((t) => stripLeakedReasoning(t.text).content.split("\n").map((text) => ({ isMe: t.isMe, text: text.trim() }))).filter((t) => t.text);
+}
+
+// utils/sideCloudChain.ts
+var DAY2 = 864e5;
+var oneLine = (s) => s.replace(/\s+/g, " ").trim();
+function sideThinkMessages(job, nowMs) {
+  return [
+    { role: "system", content: fillSideCore(job.system, { time: job.time }, nowMs) },
+    { role: "user", content: buildSideThinkPrompt({ ...job.prompt, nowText: sideNowText(nowMs, job.tz) }) }
+  ];
+}
+async function runSideCloudChain(args) {
+  const { job, cards, llm, now } = args;
+  const budgetMs = args.budgetMs ?? SIDE_CLOUD_BUDGET_MS;
+  const maxCalls = args.maxCalls ?? SIDE_CLOUD_MAX_CALLS;
+  const events = [];
+  const dmLast = { ...job.dmLast };
+  const pairNew = {};
+  const logExtra = [];
+  let calls = 1;
+  let truncated = false;
+  const nameOf = (id) => cards[id]?.name || job.names[id] || "\u67D0\u4EBA";
+  const canCall = () => {
+    if (calls < maxCalls && now() - args.startedAt < budgetMs) return true;
+    truncated = true;
+    return false;
+  };
+  const call = (c) => {
+    calls += 1;
+    return llm(c);
+  };
+  const note = (entry) => logExtra.push({ ...entry, gist: sideLogGist(entry.gist) });
+  const turnsOf = (speakerId, base, pairId) => [...base, ...(pairNew[pairId] || []).map((l) => ({ isMe: l.speakerId === speakerId, text: l.text }))];
+  const speak = async (speakerId, otherId, round, replyTo) => {
+    const card = cards[speakerId];
+    const edge = card?.edges[otherId];
+    if (!card || !edge || !canCall()) return { replied: false, ended: true, lines: 0 };
+    const turns = cleanTurnLeaks(turnsOf(speakerId, edge.tail, edge.pairId)).map((t) => ({ speaker: t.isMe ? "A" : "B", text: t.text }));
+    const reply = replyTo?.trim() || "";
+    if (reply) turns.push({ speaker: "B", text: reply });
+    const at = now();
+    const ctx = `${fillSideCore(card.speakerCore, { time: edge.time, palace: edge.palace, plates: edge.plates }, at)}${edge.bond}`;
+    const prompt = buildPairSpeakerPrompt({
+      ctx,
+      recent: card.recent,
+      selfName: card.name,
+      otherName: edge.otherName,
+      userName: card.userName,
+      crossNote: edge.crossNote,
+      otherNote: edge.note,
+      otherLearned: edge.learned,
+      selfSummary: edge.summary,
+      affinity: edge.affinity,
+      labeled: labeledTurns(turns, card.name, edge.otherName),
+      replyMode: !!reply || turns.length > 0,
+      actionsNote: edge.actionsNote,
+      endNote: true
+    });
+    let raw = "";
+    try {
+      raw = stripLeakedReasoning(await call({ credId: job.mainCredId, messages: [{ role: "user", content: prompt }], temperature: SIDE_SPEAK_TEMPERATURE, purpose: "speak", charId: speakerId })).content;
+    } catch {
+      return { replied: false, ended: true, lines: 0 };
+    }
+    const parsed = parsePairReply(raw, card.name);
+    const lines = parsed.text.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length || parsed.delta || parsed.learned) {
+      round.push({ speakerId, lines, delta: parsed.delta, learned: parsed.learned, at: now() });
+    }
+    for (const text of lines) (pairNew[edge.pairId] ||= []).push({ speakerId, text });
+    return { replied: lines.length > 0, ended: parsed.ended, lines: lines.length };
+  };
+  const followUps = [];
+  const runDm = async (fromId, toId, content, meta) => {
+    const pairId = cards[fromId]?.edges[toId]?.pairId || cards[toId]?.edges[fromId]?.pairId;
+    if (!pairId) return;
+    const at = now();
+    const last = dmLast[pairId];
+    if (last && at - last < SIDE_CLOUD_DM_GAP_MS) return;
+    dmLast[pairId] = at;
+    note({ from: fromId, kind: "dm", toName: nameOf(toId), gist: content, at, timing: "after" });
+    const rounds = [];
+    events.push({
+      type: "dm",
+      scene: meta.scene,
+      fromId,
+      toId,
+      pairId,
+      content,
+      ...meta.why ? { why: meta.why } : {},
+      ...meta.thought ? { thought: meta.thought } : {},
+      chain: meta.chain,
+      rounds,
+      at
+    });
+    const first2 = await speak(toId, fromId, rounds, content);
+    const sent = content.split("\n").map((l) => l.trim()).filter(Boolean).map((text) => ({ speakerId: fromId, text }));
+    const list = pairNew[pairId] ||= [];
+    list.splice(list.length - first2.lines, 0, ...sent);
+    const replied = first2.replied;
+    let ended = !first2.replied || first2.ended;
+    for (let i = 1; i < SIDE_CLOUD_DM_MAX_ROUNDS && !ended; i++) {
+      const back = await speak(fromId, toId, rounds);
+      if (!back.replied || back.ended) break;
+      const again = await speak(toId, fromId, rounds);
+      ended = !again.replied || again.ended;
+    }
+    if (replied && chainCanContinue(meta.chain)) followUps.push({ charId: toId, otherId: fromId, pairId, chain: meta.chain });
+  };
+  const act = async (charId, scene, result, prevChain) => {
+    events.push({ type: "thought", scene, thought: result.thought, acted: result.actions.length, at: now() });
+    for (const a of result.actions) {
+      if (a.type === "private") {
+        const at = now();
+        events.push({ type: "private", scene, speakerId: charId, personaKey: a.target, toName: a.toName, messages: a.messages, why: a.why, at });
+        for (const m of a.messages) note({ from: charId, kind: "private", toName: a.toName, gist: m, at, timing: "after" });
+      } else {
+        const chain = nextChain(prevChain, charId, a.target, args.newId);
+        await runDm(charId, a.target, a.messages.join("\n"), { scene, why: a.why, thought: result.thought || void 0, chain });
+      }
+    }
+  };
+  const thinkAfterDm = async (f) => {
+    const card = cards[f.charId];
+    if (!card?.canThink) return;
+    const targets = { personas: card.targets.personas, chars: card.targets.chars.filter((c) => !f.chain.visited.includes(c.id)) };
+    if (!targets.personas.length && !targets.chars.length) return;
+    if (!canCall()) return;
+    const edge = card.edges[f.otherId];
+    const lines = turnsOf(f.charId, edge?.history || [], f.pairId).filter((t) => t.text.trim()).slice(-SIDE_THINK_HISTORY);
+    const history = lines.map((t) => `${t.isMe ? card.name : nameOf(f.otherId)}\uFF1A${oneLine(t.text)}`);
+    const at = now();
+    const recent = [...card.log, ...logExtra.filter((e) => e.from === f.charId)].filter((e) => at - e.at < SIDE_LOG_DAYS * DAY2).slice(-8);
+    const scene = { kind: "dm", charId: f.charId, pairId: f.pairId, otherId: f.otherId, chain: f.chain };
+    const prompt = buildSideThinkPrompt({
+      speakerName: card.name,
+      userName: card.userName,
+      where: { kind: "dm", otherName: nameOf(f.otherId), path: f.chain.visited.filter((id) => id !== f.charId).map(nameOf) },
+      history,
+      targets,
+      allowPrivate: true,
+      allowDm: true,
+      recent,
+      motive: "",
+      nowText: sideNowText(at, card.tz)
+    });
+    let raw = "";
+    try {
+      raw = await call({
+        credId: card.credId,
+        purpose: "think",
+        charId: f.charId,
+        temperature: SIDE_THINK_TEMPERATURE,
+        maxTokens: SIDE_THINK_MAX_TOKENS,
+        messages: [{ role: "system", content: fillSideCore(card.thinkCore, { time: card.thinkTime }, at) }, { role: "user", content: prompt }]
+      });
+    } catch {
+      events.push({ type: "thought", scene, thought: "", acted: 0, at: now(), outcome: "failed" });
+      return;
+    }
+    const result = interpretSideThink(looseJsonObject(raw), {
+      targets,
+      allowPrivate: true,
+      allowDm: true,
+      resolvePrivate: (name) => resolvePrivateInList(targets, name)
+    });
+    if (!result) {
+      events.push({ type: "thought", scene, thought: "", acted: 0, at: now(), outcome: "unreadable" });
+      return;
+    }
+    await act(f.charId, scene, result, f.chain);
+  };
+  const first = interpretSideThink(looseJsonObject(args.firstRaw), {
+    targets: job.prompt.targets,
+    allowPrivate: job.prompt.allowPrivate,
+    allowDm: job.prompt.allowDm,
+    resolvePrivate: (name) => resolvePrivateInList(job.prompt.targets, name)
+  });
+  if (!first) return { events, unreadable: true, truncated: false, calls };
+  await act(job.charId, { kind: "chat", charId: job.charId, personaKey: job.personaKey }, first, null);
+  while (followUps.length) await thinkAfterDm(followUps.shift());
+  return { events, unreadable: false, truncated, calls };
+}
+
+// worker/amsg/src/sideThinkFire.ts
+var stripThink2 = (text) => (text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+var sideJobLineKey = (jobId) => {
+  const at = jobId.lastIndexOf("#");
+  return at > 0 ? jobId.slice(0, at) : null;
+};
+var makeSideLlm = (resolve, fetchImpl = fetch) => {
+  const creds = /* @__PURE__ */ new Map();
+  return async (call) => {
+    if (typeof resolve !== "function") throw new Error("\u9019\u53F0 worker \u8B80\u4E0D\u4E86\u6191\u64DA");
+    if (!creds.has(call.credId)) creds.set(call.credId, resolve(call.credId).catch(() => null));
+    const cred = await creds.get(call.credId);
+    if (!cred?.apiUrl || !cred.primaryModel) throw new Error(`\u6191\u64DA ${call.credId} \u4E0D\u5728`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SIDE_CLOUD_CALL_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl(cred.apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cred.apiKey || ""}` },
+        body: JSON.stringify({
+          model: cred.primaryModel,
+          messages: call.messages,
+          temperature: call.temperature,
+          ...call.maxTokens ? { max_tokens: call.maxTokens } : {}
+        }),
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`LLM ${res.status}`);
+      const data = await res.json();
+      return stripThink2(String(data?.choices?.[0]?.message?.content || ""));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+};
+var sideThinkHandler = {
+  async beforeFire({ ctx, charId, taskMeta }) {
+    const jobId = taskMeta[AMSG_JOB_ID_KEY];
+    if (typeof jobId !== "string" || !jobId) throw new Error(`\u60F3\u4E00\u60F3\u4EFB\u52D9\u7684 metadata \u88E1\u6C92\u6709 ${AMSG_JOB_ID_KEY}`);
+    const lineKey = sideJobLineKey(jobId);
+    if (!lineKey) throw new Error(`\u60F3\u4E00\u60F3\u4EFB\u52D9\u7684\u7DE8\u865F\u770B\u4E0D\u61C2\uFF1A${jobId}`);
+    const rows = await ctx.readState(AMSG_JOB_NAMESPACE);
+    const row = rows.find((r) => r.key === sideThinkJobKey(lineKey));
+    if (!row?.value) return { skip: true, reason: `\u60F3\u4E00\u60F3 ${lineKey} \u7684\u8F38\u5165\u5DF2\u4E0D\u5728\uFF08\u64A4\u4E86\u6216\u904E\u671F\uFF09` };
+    let job;
+    try {
+      job = parseSideThinkJob(await unpackStateValue(row.value));
+    } catch (error) {
+      throw new Error(`\u60F3\u4E00\u60F3 ${lineKey} \u7684\u8F38\u5165\u89E3\u58D3\u5931\u6557\uFF1A${String(error)}`);
+    }
+    if (!job) throw new Error(`\u60F3\u4E00\u60F3 ${lineKey} \u7684\u8F38\u5165\u89E3\u6790\u5931\u6557`);
+    if (job.jobId !== jobId) return { skip: true, reason: `\u60F3\u4E00\u60F3 ${lineKey}\uFF1A\u9019\u4E00\u4EFD\u5DF2\u88AB\u5F8C\u4F86\u7684\u53D6\u4EE3` };
+    if (job.charId !== charId) throw new Error(`\u60F3\u4E00\u60F3 ${lineKey} \u7684\u89D2\u8272\u8DDF\u4EFB\u52D9\u5C0D\u4E0D\u4E0A`);
+    const cards = {};
+    for (const r of await ctx.readState(SIDE_CLOUD_NAMESPACE)) {
+      if (!r.value) continue;
+      try {
+        const card = parseSideCard(await unpackStateValue(r.value));
+        if (card) cards[card.charId] = card;
+      } catch {
+      }
+    }
+    const startedAt = Date.now();
+    return {
+      messages: sideThinkMessages(job, ctx.now.getTime()),
+      totalTimeoutMs: SIDE_CLOUD_TIMEOUT_MS,
+      state: { job, cards, resolve: ctx.resolveLlmCredential, startedAt }
+    };
+  },
+  async llmOutput({ ctx, state }) {
+    const { job, cards, resolve, startedAt } = state;
+    const raw = stripThink2(ctx.llmOutputText);
+    if (!raw) {
+      logSkipDiagnostic({ sessionId: ctx.sessionId, reason: "side-think-empty-generation", iteration: ctx.iteration, llmResponse: ctx.llmResponse, llmOutputText: ctx.llmOutputText });
+    }
+    if (typeof ctx.emitResult !== "function") {
+      console.warn("[amsg:side-think] \u9019\u53F0 worker \u4E0D\u652F\u6301 emitResult\uFF0C\u9001\u4E0D\u56DE\u53BB", job.charId);
+      return { decision: "skip-push", reason: "side-think-emit-result-unsupported" };
+    }
+    const outcome = await runSideCloudChain({
+      job,
+      cards,
+      llm: makeSideLlm(resolve),
+      firstRaw: raw,
+      now: () => Date.now(),
+      startedAt,
+      newId: () => Math.random().toString(36).slice(2, 10)
+    });
+    const names = { ...job.names };
+    for (const c of Object.values(cards)) names[c.charId] = c.name;
+    const notice = sideCloudNotice(outcome.events, names, job.notify);
+    try {
+      await ctx.emitResult({
+        ...buildSideThinkCloudResult({
+          jobId: job.jobId,
+          charId: job.charId,
+          personaKey: job.personaKey,
+          lineKey: job.lineKey,
+          replyAt: job.replyAt,
+          events: outcome.events,
+          ...outcome.unreadable ? { unreadable: true } : {},
+          ...outcome.truncated ? { truncated: true } : {},
+          notified: !!notice,
+          generatedAt: Date.now()
+        }),
+        notification: notice || { show: false }
+      });
+    } catch (error) {
+      console.warn("[amsg:side-think] \u7D50\u679C\u9001\u4E0D\u9032\u6536\u4EF6\u7BB1", job.charId, error);
+      return { decision: "skip-push", reason: "side-think-emit-result-failed" };
+    }
+    console.log("[amsg:side-think] \u5DF2\u9001\u9032\u6536\u4EF6\u7BB1", { charId: job.charId, events: outcome.events.length, calls: outcome.calls, notice: !!notice });
+    return { decision: "skip-push", reason: "side-think-result-emitted" };
+  }
+};
+
 // worker/amsg/src/fireKinds.ts
 var FIRE_KIND_HANDLERS = Object.assign(
   /* @__PURE__ */ Object.create(null),
@@ -9912,7 +10751,8 @@ var FIRE_KIND_HANDLERS = Object.assign(
     [BOND_OUTPUT_KIND]: bondOutputHandler,
     [CLOUD_GEN_KIND]: cloudGenHandler,
     [ALT_DECIDE_KIND]: altDecideHandler,
-    [STRANGER_ADDS_KIND]: strangerAddsHandler
+    [STRANGER_ADDS_KIND]: strangerAddsHandler,
+    [SIDE_THINK_KIND]: sideThinkHandler
   }
 );
 var KIND_FIRE_SCRATCH_KEY = "kindFire";
@@ -10337,7 +11177,7 @@ var parseToolConfig = (value) => {
 };
 
 // utils/realtimeWorldCore.ts
-var readJson2 = async (res) => {
+var readJson3 = async (res) => {
   const text = await res.text();
   try {
     return JSON.parse(text);
@@ -10354,7 +11194,7 @@ var geocodeCity = async (city) => {
   if (!geoRes.ok) {
     throw new Error(`Open-Meteo geocoding HTTP ${geoRes.status}`);
   }
-  const geoData = await readJson2(geoRes);
+  const geoData = await readJson3(geoRes);
   const hit = geoData.results?.[0];
   if (!hit) {
     throw new Error(`Open-Meteo \u627E\u4E0D\u5230\u57CE\u5E02: ${city}`);
@@ -10405,7 +11245,7 @@ var fetchOwmWeather = async (city, apiKey) => {
   if (!response.ok) {
     throw new Error(`OpenWeatherMap HTTP ${response.status}`);
   }
-  const data = await readJson2(response);
+  const data = await readJson3(response);
   return {
     temp: Math.round(data.main.temp),
     feelsLike: Math.round(data.main.feels_like),
@@ -10422,7 +11262,7 @@ var fetchOpenMeteoWeather = async (city) => {
   if (!response.ok) {
     throw new Error(`Open-Meteo HTTP ${response.status}`);
   }
-  const data = await readJson2(response);
+  const data = await readJson3(response);
   const current = data.current;
   const wmo = WMO_WEATHER_CODES[current.weather_code] || { description: "\u672A\u77E5", icon: "01d" };
   return {
@@ -10629,7 +11469,7 @@ var fetchHotNews = async (platforms, perPlatform = 12, total = 240) => {
         console.warn(`[hot_news] ${label}(${p}) HTTP ${res.status}`);
         return [];
       }
-      const data = await readJson2(res);
+      const data = await readJson3(res);
       const items = Array.isArray(data?.data) ? data.data : [];
       const picked = items.filter((it) => it && it.title).slice(0, perPlatform).map((it) => {
         const rawDesc = typeof it.desc === "string" ? it.desc : typeof it.content === "string" ? it.content : "";
@@ -11018,14 +11858,14 @@ function holidayCountryName(code) {
 var memory = /* @__PURE__ */ new Map();
 var inFlight = /* @__PURE__ */ new Map();
 var retryAfter = /* @__PURE__ */ new Map();
-var DAY2 = 864e5;
+var DAY3 = 864e5;
 var cleanName = (name) => typeof name === "string" ? name.replace(/[\r\n\x00-\x1f]/g, " ").slice(0, 80).trim() : "";
 var validDate = (date) => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date);
 var TW_MAKEUP_OFF = "\u88DC\u5047";
 var TW_MAKEUP_WORK = "\u88DC\u884C\u4E0A\u73ED";
 function nameTaiwanMakeupDays(days) {
   const named = days.filter((d) => d.off && d.name !== TW_MAKEUP_OFF);
-  const dayIndex = (date) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / DAY2;
+  const dayIndex = (date) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / DAY3;
   return days.map((d) => {
     if (!d.off || d.name !== TW_MAKEUP_OFF) return d;
     let best;
@@ -11124,7 +11964,7 @@ async function loadHolidayCalendar(country, year, cache, now = Date.now()) {
     } catch {
     }
   }
-  if (saved && now >= saved.fetchedAt && now - saved.fetchedAt < DAY2) return saved;
+  if (saved && now >= saved.fetchedAt && now - saved.fetchedAt < DAY3) return saved;
   if ((retryAfter.get(key) || 0) > now) return saved || null;
   const existing = inFlight.get(key);
   if (existing) return existing;
@@ -11494,9 +12334,6 @@ var buildRealtimeWorldBlock = async (args) => {
   });
   return block;
 };
-
-// utils/timeFramingNote.ts
-var TIME_FRAMING_CONVERSATIONAL = "\u6642\u9593\u662F\u4F60\u6B64\u523B\u6240\u8655\u7684\u80CC\u666F\uFF1A\u5B83\u6703\u6EF2\u9032\u4F60\u7684\u8A9E\u6C23\u3001\u4F60\u7684\u72C0\u614B\u3001\u4F60\u9806\u53E3\u63D0\u8D77\u7684\u4E8B\u3002\u81F3\u65BC\u9019\u6BB5\u8A71\u804A\u5230\u54EA\u5152\u3001\u8981\u4E0D\u8981\u7E7C\u7E8C\uFF0C\u8DDF\u8457\u4F60\u5011\u6B63\u5728\u8AAA\u7684\u4E8B\u60C5\u8D70\u2014\u2014\u8A71\u984C\u81EA\u5DF1\u6703\u8D70\u5230\u8A72\u7D50\u675F\u7684\u5730\u65B9\u3002\u5C0D\u65B9\u5728\u9019\u500B\u9EDE\u9084\u5728\u8DDF\u4F60\u8AAA\u8A71\uFF0C\u672C\u8EAB\u5C31\u662F ta \u7684\u9078\u64C7\u3002";
 
 // worker/amsg/src/instantChat.ts
 var INSTANT_TOTAL_TIMEOUT_MS = 6e5;
@@ -17268,7 +18105,8 @@ var buildWorkerConfig = (env) => {
     // 命名空間下超過天數沒更新的條目清掉。角色狀態那個命名空間（amsg:char:<id>，
     // 裝 fire_pack / tool_pack）不配 TTL——那些是要長期留著的，配了就等於定時把
     // 角色的雲端狀態抹掉。判據是行本來就有的 updated_at 列，不加列、不動表結構。
-    clientStateTtl: { [AMSG_JOB_NAMESPACE]: AMSG_JOB_TTL_DAYS },
+    // 私下找人的角色名片（amsg:side）也配一份：本機兩天內沒重傳就會重傳，放久了沒人用的自己清掉。
+    clientStateTtl: { [AMSG_JOB_NAMESPACE]: AMSG_JOB_TTL_DAYS, [SIDE_CLOUD_NAMESPACE]: SIDE_CLOUD_TTL_DAYS },
     // 滿血 fire-time hooks（onBeforeFire 現場填槽 + onLLMOutput 分類 +
     // executeToolCalls 服務端工具循環）；總超時用庫默認 240s，輪數由 onBeforeFire 按
     // 是否接入 MCP 返回 5 / 12；即時對話再把總超時抬到 INSTANT_TOTAL_TIMEOUT_MS。

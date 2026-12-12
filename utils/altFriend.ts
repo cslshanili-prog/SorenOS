@@ -9,6 +9,7 @@
  */
 import type { AltFriendRequest, CharacterProfile } from '../types';
 import { altSelfRoom, altsOf } from './charAlt';
+import { ALT_ADD_TAG_RE, ALT_REVEAL_TAG_RE, OPEN_ALT_TAG_RE } from './altTagRe';
 
 export const ALT_FIELD_MAX = 80;
 
@@ -92,13 +93,7 @@ export function altRequestStatusText(alt: Pick<CharacterProfile, 'altFriendReque
 
 // ─── 標籤 ───
 
-/** [[ACTION:OPEN_ALT|網名|簡介|理由|招呼]]；簡介、理由、招呼可省 */
-const OPEN_ALT_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:OPEN_ALT|NEW_ALT|開小號|开小号)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
-/** [[ACTION:ALT_REVEAL|小號名]]（小號自己寫可以不帶名字） */
-const ALT_REVEAL_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:ALT_REVEAL|REVEAL_ALT|承認小號|承认小号|說出小號|说出小号)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
-/** [[ACTION:ALT_ADD|小號名|招呼]] */
-const ALT_ADD_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:ALT_ADD|ALT_FRIEND|小號加好友|小号加好友)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
-
+// 三種標籤的正則在零依賴的 altTagRe（雲端也用）
 const splitFields = (raw: string | undefined): string[] => (raw || '').split(/[|｜]/).slice(1);
 
 export interface OpenAltTag { name: string; brief: string; purpose: string; greeting: string; /** 頭像畫什麼（每日總結之後想的才有；沒有就照簡介畫） */ appearance?: string }

@@ -26,6 +26,7 @@ import { resolveCharTimeZone } from '../../utils/timezone';
 import { sideTargets, type SideTargets } from '../../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate, isViewingPair } from '../../utils/sideMessageRun';
 import { strangerMotiveNote } from '../../utils/strangerFriend';
+import { sideNowText } from '../../utils/sideThinkCore';
 import {
     buildSideThinkPrompt, isViewingGroup, markSideThought, nextChain, parseSideThink, readSideThinkLines, sideLogFor,
     sideThinkCandidates, sideThinkDue, sideThinkKeyOf, SIDE_THINK_HISTORY,
@@ -190,10 +191,7 @@ export async function prepareSideThink(args: {
     if (!targets.personas.length && !targets.chars.length) return 'skip';
     const api = resolveCharacterChatApi(sv.view, args.apiConfig);
     if (!api.baseUrl || !api.apiKey) return null;
-    let nowText: string | undefined;
-    try {
-        nowText = new Date(now).toLocaleString('zh-TW', { timeZone: resolveCharTimeZone(char) || undefined, month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-    } catch { nowText = undefined; }
+    const nowText = sideNowText(now, resolveCharTimeZone(char));
     const prompt = buildSideThinkPrompt({
         speakerName: char.name, userName: sv.user.name, where: sv.where, history: sv.history, targets,
         allowPrivate: sv.allowPrivate, allowDm: sv.allowDm,

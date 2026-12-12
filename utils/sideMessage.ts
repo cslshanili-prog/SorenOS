@@ -8,12 +8,13 @@
  * 2.0（plans/side-messages-lively.md）：開著就活潑——不寫「罕見」，名單上每個角色帶一行「你跟 TA 的關係」。
  */
 import { matchPerson } from './personMatch';
-import { charAliases, normalizeAliases } from './charIdentity';
+import { charAliases } from './charIdentity';
 import type { CharacterProfile, UserProfile } from '../types';
 import { isOnStage } from './castRole';
 import { isChatBlocked } from './chatBlock';
 import { lineFor, lineView } from './chatLine';
 import { personaAliasesForKey, personaNameForKey } from './userPersona';
+import { charTag, nameTag, type SideMessages, type SideTargets } from './sideThinkCore';
 
 /** 落你私聊之後發的事件（utils/sideMessageRun.ts 發，OSContext 加未讀、提示） */
 export const SIDE_MESSAGE_EVENT = 'soren-side-message';
@@ -40,25 +41,11 @@ export const SIDE_DM_PER_ROUND = 1;
 /** 提示詞裡各列幾個 */
 const LIST_MAX = 8;
 
-export interface SideTargets {
-    /** aliases：別名也認得出來（plans/character-identity-fields.md 3.5）；身份卡的別名也帶 */
-    personas: Array<{ key: string; name: string; aliases?: string[] }>;
-    /** relation：說話的人跟 TA 的關係（關係清單的描述＞手機聯繫人的備註），給 AI 看為什麼可能想找 TA */
-    chars: Array<{ id: string; name: string; aliases?: string[]; relation?: string }>;
-}
+// 名單的型別、名單上怎麼寫一個人、DM 給誰：零依賴的 sideThinkCore（worker 也用）
+export { charTag, nameTag, resolveDmTarget, type SideTargets } from './sideThinkCore';
 
 /** 關係那一行最多幾個字 */
 const RELATION_MAX = 60;
-
-/** 名單上的一個人：「陸薇寧」（又叫 Vivian、陸姐）。模型寫名字或別名都收 */
-export const nameTag = (p: { name: string; aliases?: string[] }): string => {
-    const aliases = normalizeAliases(p.aliases, p.name);
-    return aliases.length ? `「${p.name}」（又叫 ${aliases.join('、')}）` : `「${p.name}」`;
-};
-
-/** 名單上的一個角色，帶關係：「老陳」〔大學室友〕 */
-export const charTag = (c: { name: string; aliases?: string[]; relation?: string }): string =>
-    `${nameTag(c)}${c.relation ? `〔${c.relation}〕` : ''}`;
 
 const clip = (text: string, max: number): string => {
     const t = text.replace(/\s+/g, ' ').trim();
@@ -156,32 +143,8 @@ ${rows.join('\n')}
 `;
 }
 
-const PRIVATE_RE = /\[\[\s*PRIVATE\s*(?:[|｜]\s*([^:：\]\n]*?)\s*)?[:：]\s*([\s\S]*?)\]\]/g;
-const DM_RE = /\[\[\s*(?:DM|私訊|私讯|私信)\s*[|｜]\s*([^:：\]\n]+?)\s*[:：]\s*([\s\S]*?)\]\]/gi;
-
-export interface SideMessages {
-    cleanedText: string;
-    privates: Array<{ name?: string; content: string }>;
-    dms: Array<{ to: string; content: string }>;
-}
-
-/** 兩種標記一律剝掉，內容空的不算 */
-export function extractSideMessages(text: string): SideMessages {
-    const privates: SideMessages['privates'] = [];
-    const dms: SideMessages['dms'] = [];
-    let out = text.replace(PRIVATE_RE, (_m, name?: string, content?: string) => {
-        const c = (content || '').trim();
-        if (c) privates.push({ ...(name?.trim() ? { name: name.trim() } : {}), content: c });
-        return '';
-    });
-    out = out.replace(DM_RE, (_m, to?: string, content?: string) => {
-        const c = (content || '').trim();
-        if (to?.trim() && c) dms.push({ to: to.trim(), content: c });
-        return '';
-    });
-    if (!privates.length && !dms.length && out === text) return { cleanedText: text, privates, dms };
-    return { cleanedText: out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(), privates, dms };
-}
+// 兩種標記的解析在零依賴的 sideThinkCore（雲端的角色私訊回一句也剝）
+export { extractSideMessages, type SideMessages } from './sideThinkCore';
 
 /** 一輪的額度：群聊一輪（好幾位成員共用）、角色私聊一輪、你的私聊一則回覆 */
 export interface SideBudget { private: number; dm: number }
@@ -204,9 +167,4 @@ export function resolvePrivateTarget(speaker: CharacterProfile, args: {
     if (!key) return null;
     if (isChatBlocked(lineView(speaker, lineFor(speaker, key)))) return null;
     return key;
-}
-
-/** DM 給誰：名單上名字對得上的那位 */
-export function resolveDmTarget(targets: SideTargets, name: string): string | null {
-    return matchPerson(name, targets.chars)?.id || null;
 }
