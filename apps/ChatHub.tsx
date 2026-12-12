@@ -25,7 +25,7 @@ import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/
 import { knowPersonaDirectly, strangerAction } from '../utils/friendRequest';
 import NewFriendsEntry from '../components/chat/NewFriendsEntry';
 import NewFriendsPage from '../components/chat/NewFriendsPage';
-import { pairSpeakerOf, parsePairLineId } from '../utils/pairLine';
+import { isPairLineId, pairSpeakerOf, parsePairLineId } from '../utils/pairLine';
 import { globalPersonaKey, personaAvatarForKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import {
     ChatCircleDots, UsersThree, Camera, UserCircle, Plus, MagnifyingGlass,
@@ -127,6 +127,12 @@ const ChatHub: React.FC = () => {
     const [pairFocusId] = useState<number | undefined>(() => pairChatLaunch.peek()?.messageId);
     useEffect(() => { pairChatLaunch.consume(); }, []);
     const [rowsVersion, setRowsVersion] = useState(0);
+    // 角色私聊的未讀（plans/side-messages-lively.md 2.7）：角色私訊別人落下的；變了就重排列表（預覽跟著換）
+    const pairUnreadTotal = useMemo(
+        () => Object.entries(unreadMessages).reduce((n, [k, v]) => n + (isPairLineId(k) ? v : 0), 0),
+        [unreadMessages],
+    );
+    useEffect(() => { if (pairUnreadTotal > 0) setRowsVersion(v => v + 1); }, [pairUnreadTotal]);
     const [msgQuery, setMsgQuery] = useState('');
 
     useEffect(() => {
@@ -162,7 +168,7 @@ const ChatHub: React.FC = () => {
                     const speaker = characters.find(c => c.id === pairSpeakerOf(msg));
                     return {
                         kind: 'pair', id: pairId, name: `${a.name} × ${b.name}`, avatar: a.avatar, avatar2: b.avatar,
-                        preview: `${speaker ? `${speaker.name}：` : ''}${messageLogText(msg)}`, timestamp: msg.timestamp, unread: 0,
+                        preview: `${speaker ? `${speaker.name}：` : ''}${messageLogText(msg)}`, timestamp: msg.timestamp, unread: unreadMessages[pairId] || 0,
                     };
                 }))).catch(() => [] as Array<ChatRow | null>) : Promise.resolve([] as Array<ChatRow | null>),
                 Promise.all(groups.map(async (g): Promise<ChatRow | null> => {
@@ -473,6 +479,9 @@ const ChatHub: React.FC = () => {
                                     className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${msgFilter === key ? 'bg-primary text-white shadow-sm' : 'bg-slate-100 text-slate-400'}`}
                                 >
                                     {label}
+                                    {key === 'pair' && pairUnreadTotal > 0 && msgFilter !== 'pair' && (
+                                        <span className="ml-1 inline-flex min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold items-center justify-center align-middle">{pairUnreadTotal > 99 ? '99+' : pairUnreadTotal}</span>
+                                    )}
                                 </button>
                             ))}
                         </div>

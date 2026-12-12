@@ -23,6 +23,8 @@ import { knowsPersona } from './chatLine';
 import { sameIdentityKeys } from './personaLinks';
 import { formatPairContext, loadPairContextSources } from './pairContext';
 import { loadAltBridgeText } from './charAlt';
+import { strangerMotiveNote } from './strangerFriend';
+import { altMotiveNote } from './altDecide';
 import { distinctPersonaNote, userSpeakerName } from './personaSpeaker';
 import { formatLifeSimResetCardForContext } from './lifeSimChatCard';
 import { formatQixiEventCardForContext, tryParseQixiEventChatCard } from './qixiChatCard';
@@ -888,6 +890,9 @@ ${groupLogStr}\n`;
         volatileState += groupContextText;
         volatileState += pairContextText;
         volatileState += altBridgeText;
+        // 陌生人通過之後記得自己為什麼來（plans/side-messages-lively.md 2.5）：沒有就是空字串
+        volatileState += strangerMotiveNote(char, lineViewPersonaKey(char) || char.primaryPersonaKey, userProfile.name, Date.now());
+        if (char.altOf) volatileState += altMotiveNote(char, getRegisteredCharacter<CharacterProfile>(char.altOf), Date.now());
         volatileState += momentsText;
         // 你的錢包（utils/realBalancePrompt.ts）：餘額會隨轉帳變，放易變段；從沒建過錢包的角色是空字串
         volatileState += buildRealBalanceBlock(char.phoneState?.realBalance);

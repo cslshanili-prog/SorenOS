@@ -175,3 +175,24 @@ export function altThoughtActionText(t: Pick<AltThought, 'opened' | 'added'>): s
     const parts = [t.opened ? `開了「${t.opened}」` : '', t.added?.length ? `用${t.added.map(n => `「${n}」`).join('、')}來加你` : ''].filter(Boolean);
     return parts.length ? parts.join('，') : '想了想，沒做什麼';
 }
+
+// ─── 小號自己記得為什麼開（plans/side-messages-lively.md 2.5） ───
+
+/**
+ * 本人最近一次想的時候開的就是這個小號、還在 14 天內：小號跟你私聊時多一段「你開這個帳號時心裡想的」。
+ * 那是本人自己的盤算（小號就是本人），不是上帝視角洩漏。沒有回空字串（提示詞一字不差）。
+ */
+export function altMotiveNote(
+    alt: Pick<CharacterProfile, 'name' | 'altOf'>,
+    owner: Pick<CharacterProfile, 'altThought'> | undefined,
+    now: number,
+): string {
+    const t = owner?.altThought;
+    if (!alt.altOf || !t?.thought?.trim() || t.opened !== alt.name) return '';
+    if (now - t.at > 14 * 24 * 3600_000) return '';
+    return `
+### 你開「${alt.name}」這個帳號的時候
+你心裡想的：${t.thought.trim()}
+這是你自己的盤算，不用說破；用這個帳號跟對方相處時照著它走。
+`;
+}

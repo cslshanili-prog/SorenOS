@@ -175,7 +175,7 @@ import { runStrangerAuto } from '../components/chat/strangerRun';
 import { bindNewFriendsCloud, strangerCloudCovers, syncStrangerAddsCloud } from '../components/chat/newFriendsCloud';
 import { altDefaultAvatar, buildAltCharacter } from '../utils/charAltGenerate';
 import { newSideBudget, SIDE_ACTION_EVENT, SIDE_MESSAGE_EVENT, type SideActionDetail, type SideMessageDetail } from '../utils/sideMessage';
-import { deliverSideBatch } from '../utils/sideMessageRun';
+import { deliverSideBatch, isViewingPair, PAIR_UNREAD_EVENT, type PairUnreadDetail } from '../utils/sideMessageRun';
 import { isBenignApplicationConsoleMessage } from '../utils/applicationConsole';
 
 import { initLocalStorageMirror } from '../utils/lsMirror';
@@ -4568,6 +4568,37 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       };
       window.addEventListener(SIDE_ACTION_EVENT, onSideAction);
       return () => window.removeEventListener(SIDE_ACTION_EVENT, onSideAction);
+  }, []);
+
+  // 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3）：每 30 秒看一次哪條私聊線停下來了，一次想一條
+  useEffect(() => {
+      if (!isDataLoaded) return;
+      const tick = () => {
+          if (!isPersonaLinesEnabled()) return;
+          void import('../components/chat/sideThinkRun').then(({ runDueSideThink }) => runDueSideThink({
+              characters: charactersRef.current, profileBase: userProfileBaseRef.current, apiConfig: apiConfigRef.current,
+              updateCharacter: (id, updates) => updateCharacterRef.current(id, updates),
+              isViewing: (charId, personaKey) => {
+                  if (activeAppRef.current !== AppID.Chat || activeCharIdScheduleRef.current !== charId) return false;
+                  const char = charactersRef.current.find(c => c.id === charId);
+                  return !!char && lineKey(activeLineForRef.current(char)) === lineKey(lineFor(char, personaKey || undefined));
+              },
+          })).catch(e => console.warn('[聊完想一想] 沒跑成', e));
+      };
+      const timer = window.setInterval(tick, 30_000);
+      return () => window.clearInterval(timer);
+  }, [isDataLoaded]);
+
+  // 私下找人 2.0（plans/side-messages-lively.md 2.7）：角色私訊別人、來回幾句 → 那段角色私聊的列表那一列加未讀，不跳提示
+  useEffect(() => {
+      const onPairUnread = (event: Event) => {
+          const d = (event as CustomEvent<PairUnreadDetail>).detail;
+          if (!d?.pairId || !(d.count > 0) || isViewingPair(d.pairId)) return;
+          setUnreadMessages(prev => ({ ...prev, [d.pairId]: (prev[d.pairId] || 0) + d.count }));
+          setLastMsgTimestamp(Date.now());
+      };
+      window.addEventListener(PAIR_UNREAD_EVENT, onPairUnread);
+      return () => window.removeEventListener(PAIR_UNREAD_EVENT, onPairUnread);
   }, []);
 
   // 私下找人（plans/side-messages.md）：群聊、角色私聊、私聊裡有人私下傳給你的某張卡 → 那條線未讀＋1、提一聲

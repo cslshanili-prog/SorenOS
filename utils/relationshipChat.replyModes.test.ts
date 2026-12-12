@@ -174,3 +174,32 @@ describe('runRealConversation · 小號標籤（plans/new-friends.md 第 2 批�
         expect(r.altB).toBeUndefined();
     });
 });
+
+describe('runRealConversation · 私下找人來回（endNote，plans/side-messages-lively.md 2.4）', () => {
+    it('教 A 說完了寫 [[完]]；寫了就剝掉、回 aEnded', async () => {
+        replyWith(['懶得跟你說了\n[[完]]\n[[Δ:-2]]']);
+        const r = await runRealConversation({
+            a: char('a', '阿澤'), b: char('b', 'Camille'), user, api, affinityA: 0, affinityB: 0,
+            aReplyTo: '你女朋友找我', endNote: true,
+        });
+        expect(prompts[0]).toContain('[[完]]');
+        expect(r.aEnded).toBe(true);
+        expect(r.aDetail).not.toContain('[[完]]');
+        expect(r.aDetail.split('\n').slice(-1)).toEqual(['我: 懶得跟你說了']);
+    });
+    it('沒寫 [[完]]：aEnded 是 false', async () => {
+        replyWith(['妳到底想幹嘛\n[[Δ:0]]']);
+        const r = await runRealConversation({
+            a: char('a', '阿澤'), b: char('b', 'Camille'), user, api, affinityA: 0, affinityB: 0,
+            aReplyTo: '你女朋友找我', endNote: true,
+        });
+        expect(r.aEnded).toBe(false);
+    });
+    it('沒開 endNote：提示詞不提 [[完]]、結果沒有 aEnded', async () => {
+        replyWith(['嗯\n[[Δ:0]]']);
+        const r = await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Camille'), user, api, affinityA: 0, affinityB: 0, aReplyTo: '在嗎' });
+        expect(prompts[0]).not.toContain('[[完]]');
+        expect('aEnded' in r).toBe(false);
+    });
+});
+

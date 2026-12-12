@@ -92,7 +92,7 @@ describe('別名（plans/character-identity-fields.md 3.5）', () => {
     });
     it('提示詞名單寫出別名；沒別名的人字面跟以前一樣', () => {
         const p = buildSideMessagePrompt({ targets: t, allowPrivate: true, allowDm: true });
-        expect(p).toContain('「陸薇寧」（又叫 Vivian、陸姐）、「小雨」');
+        expect(p).toContain('  · 「陸薇寧」（又叫 Vivian、陸姐）\n  · 「小雨」');
         const g = buildGroupSideMessageNote({ members: [{ name: '阿澈', targets: t }], allowPrivate: false, allowDm: true });
         expect(g).toContain('私訊 「陸薇寧」（又叫 Vivian、陸姐）、「小雨」');
     });
@@ -116,5 +116,35 @@ describe('身份卡的別名', () => {
         expect(resolvePrivateTarget(A, { name: 'bee', targets: t })).toBe('pB');
         expect(resolvePrivateTarget(A, { name: '星星', targets: t })).toBe('__real__');
         expect(resolvePrivateTarget(A, { name: '月亮', targets: t })).toBeNull();
+    });
+});
+
+describe('2.0：活潑、名單帶關係（plans/side-messages-lively.md）', () => {
+    const B = ch('阿澈', {
+        groupId: 'w1', primaryPersonaKey: '__real__', knownPersonaKeys: ['__real__'],
+        relationships: [{ id: 'r', targetId: '小雨', description: '  暗戀很久的\n青梅竹馬 ' }],
+        phoneState: { contacts: [{ id: 'k', name: '老周', linkedCharId: '老周', note: '討債的' }], records: [] },
+    } as unknown as Partial<CharacterProfile>);
+    const cast = [B, ch('小雨', { groupId: 'w1' }), ch('老周', { groupId: 'w1' }), ch('路過', { groupId: 'w1' })];
+    const t = sideTargets(B, { characters: cast, profileBase, multiPersona: true });
+    it('關係清單的描述＞聯繫人備註；都沒有就不寫', () => {
+        expect(t.chars).toEqual([
+            { id: '小雨', name: '小雨', relation: '暗戀很久的 青梅竹馬' },
+            { id: '老周', name: '老周', relation: '討債的' },
+            { id: '路過', name: '路過' },
+        ]);
+    });
+    it('私聊那段不再寫「罕見」，每個角色一行帶關係', () => {
+        const p = buildSideMessagePrompt({ targets: t, allowPrivate: false, allowDm: true });
+        expect(p).not.toContain('罕見');
+        expect(p).not.toContain('不要每次都用');
+        expect(p).toContain('  · 「小雨」〔暗戀很久的 青梅竹馬〕\n  · 「老周」〔討債的〕\n  · 「路過」');
+        expect(p).toContain('會惹出麻煩也沒關係');
+    });
+    it('群聊那段：不再寫「絕大多數是 0」，名單帶關係', () => {
+        const g = buildGroupSideMessageNote({ members: [{ name: '阿澈', targets: t }], allowPrivate: false, allowDm: true });
+        expect(g).not.toContain('絕大多數');
+        expect(g).not.toContain('罕見');
+        expect(g).toContain('私訊 「小雨」〔暗戀很久的 青梅竹馬〕、「老周」〔討債的〕、「路過」');
     });
 });

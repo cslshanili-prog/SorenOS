@@ -389,7 +389,7 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                             </div>
                             {isPersonaLinesEnabled() && (
                                 <div>
-                                    <Row label="允許 TA 私下找別人" hint="聊到某件事，TA 覺得該私下問問你的其他身份、或去問別的角色（同一個世界的、關係清單上的），就會自己去私聊；一次最多各一條。群聊在群設定、角色私聊在那段私聊的「⋯ → 這段私聊的設定」另外開關">
+                                    <Row label="允許 TA 私下找別人" hint="TA 會自己去找人、可能惹出事情：聊到有衝突、有戲、好玩的、搞不懂的，就私下去找你的其他身份、或私訊別的角色（同一個世界的、關係清單上的），對方會回、可能來回幾句。回你的當下會找，聊完停下來（3 分鐘沒說話、或你離開聊天頁）TA 也會想一次要不要去找誰。私訊別的角色那段在訊息列表「角色私聊」，有未讀數字。群聊在群設定、角色私聊在那段私聊的「⋯ → 這段私聊的設定」另外開關">
                                         <Toggle on={sideOn} onToggle={() => setSideOn(v => !v)} label="允許 TA 私下找別人" />
                                     </Row>
                                 </div>

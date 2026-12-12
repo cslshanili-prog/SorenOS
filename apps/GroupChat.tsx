@@ -1534,11 +1534,11 @@ const GroupChat: React.FC = () => {
         sideBudgetRef.current.dm -= 1;
         await DB.saveMessage({ charId: from.id, groupId: group.id, role: 'system', type: 'system', content: `${from.name} 私訊了 ${to.name}`, metadata: { userOnly: true, pairDm: { from: from.id, to: to.id } } });
         void refreshMessages(group.id);
-        // 對方馬上回一句（用它自己的檔案）；私訊那句記成發的人真的說的，不是你冒充的
+        // 對方回（用它自己的檔案，可能來回幾句）；私訊那句記成發的人真的說的，不是你冒充的。
+        // 不跳提示：那段角色私聊的列表那一列會有未讀（plans/side-messages-lively.md 2.7）
         void (async () => {
             try {
-                const replied = await deliverSideDm({ from, to, content, apiConfig, profileBase: userProfileBase, updateCharacter, meta: { fromGroupId: group.id } });
-                if (replied) addToast(`${to.name} 回了 ${from.name} 的私訊`, 'info');
+                await deliverSideDm({ from, to, content, apiConfig, profileBase: userProfileBase, updateCharacter, meta: { fromGroupId: group.id } });
             } catch (e) {
                 console.warn('[GroupChat] 私訊回覆失敗', e);
             }
@@ -2840,7 +2840,7 @@ const GroupChat: React.FC = () => {
                         <div className="flex items-center justify-between mb-1">
                             <div className="flex-1 pr-3">
                                 <div className="text-xs font-bold text-slate-700">成員可以私下找你</div>
-                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">群裡聊到你（或你的其他身份）時，成員覺得該私下問問，就直接私聊你——你旁觀、那張卡不在群裡也一樣。只能找它認識的那張卡；一輪最多一條，拉黑中的不會來。</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">成員會自己找你、可能惹出事情：群裡聊到有衝突、有戲、想問清楚的，就直接私聊你（或你的其他身份）——你旁觀、那張卡不在群裡也一樣。只能找它認識的那張卡；一輪最多一條，拉黑中的不會來。</p>
                             </div>
                             <div
                                 role="switch" aria-checked={!activeGroup?.sidePrivateOff} aria-label="成員可以私下找你"
@@ -2862,7 +2862,7 @@ const GroupChat: React.FC = () => {
                         <div className="flex items-center justify-between mb-1">
                             <div className="flex-1 pr-3">
                                 <div className="text-xs font-bold text-slate-700">成員之間可以私訊</div>
-                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">成員可以私訊同一個世界、或關係清單上的角色（不一定在這個群），對方會回一句；群裡只有你看得到一行小字。一輪最多一條。</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">成員會自己去私訊同一個世界、或關係清單上的角色（不一定在這個群），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句。群裡只有你看得到一行小字，那段在訊息列表「角色私聊」，有未讀數字。一輪最多一條。</p>
                             </div>
                             <div
                                 role="switch" aria-checked={!activeGroup?.sideDmOff} aria-label="成員之間可以私訊"
