@@ -237,6 +237,10 @@ export const ContextBuilder = {
         timeOptions?: {
             /** 傳入「最後一次和用戶互動的時間戳」→ 統一注入「距離上次聯繫多久」（受 timeAwarenessEnabled 控制）。 */
             lastInteractionTs?: number;
+            /** 「現在」不是現實時刻（私聊、角色私聊的時鐘）：絕對時間戳，照角色時區寫；見 buildTimeAwarenessBlock 同名字段 */
+            now?: number;
+            /** 時鐘那句話，接在「現在是」後面 */
+            clockNote?: string;
             /** 抑制整段時間感知（當前時間/時差/距上次聯繫）。見面純架空（dateTimeAwarenessEnabled=false）時用。 */
             skipTimeAwareness?: boolean;
             /** 正有人在跟角色實時對話（私聊 / 見面）。見 buildTimeAwarenessBlock 同名字段。 */
@@ -528,6 +532,10 @@ export const ContextBuilder = {
         timeOptions?: {
             /** 傳入「最後一次和用戶互動的時間戳」→ 統一注入「距離上次聯繫多久」（受 timeAwarenessEnabled 控制）。 */
             lastInteractionTs?: number;
+            /** 「現在」不是現實時刻（私聊、角色私聊的時鐘）：絕對時間戳，照角色時區寫；見 buildTimeAwarenessBlock 同名字段 */
+            now?: number;
+            /** 時鐘那句話，接在「現在是」後面 */
+            clockNote?: string;
             /** 抑制整段時間感知（當前時間/時差/距上次聯繫）。見面純架空（dateTimeAwarenessEnabled=false）時用。 */
             skipTimeAwareness?: boolean;
             /** 正有人在跟角色實時對話（私聊 / 見面）。見 buildTimeAwarenessBlock 同名字段。 */
@@ -572,6 +580,10 @@ export const ContextBuilder = {
         timeOptions?: {
             /** 傳入「最後一次和用戶互動的時間戳」→ 統一注入「距離上次聯繫多久」（受 timeAwarenessEnabled 控制）。 */
             lastInteractionTs?: number;
+            /** 「現在」不是現實時刻（私聊、角色私聊的時鐘）：絕對時間戳，照角色時區寫；見 buildTimeAwarenessBlock 同名字段 */
+            now?: number;
+            /** 時鐘那句話，接在「現在是」後面 */
+            clockNote?: string;
             /** 抑制整段時間感知（當前時間/時差/距上次聯繫）。見面純架空（dateTimeAwarenessEnabled=false）時用。 */
             skipTimeAwareness?: boolean;
             /** 正有人在跟角色實時對話（私聊 / 見面）。見 buildTimeAwarenessBlock 同名字段。 */

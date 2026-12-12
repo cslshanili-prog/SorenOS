@@ -12,7 +12,11 @@ import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPe
 import { trackEvent } from '../../utils/analytics';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch } from '../../utils/sideMessageRun';
-import { pairSettingsFor, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
+import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
+import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
+import { formatStoryClock } from '../../utils/dateStoryTime';
+import { resolveCharTimeZone } from '../../utils/timezone';
+import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
 
 const LONG_PRESS_MS = 480;
@@ -464,7 +468,43 @@ const PairChatPage: React.FC<{
     );
 };
 
-/** 這段私聊的設定（全螢幕）：私下找人兩顆、動作描寫一顆；改了當下就存 */
+/**
+ * 這段私聊的時間（2026-12-12，Liora）：跟私聊的「時間」同一套欄位。自定義照存設定那位（id 排前面）那邊的時間填，
+ * 兩人共用同一個時刻；不在同一個時區就各自看到自己那邊的鐘點。改了當下就存、從這一刻起算。
+ */
+const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings; onChange: (patch: PairLineSettings) => void }> = ({ left, right, settings, onChange }) => {
+    const [owner, other] = ownerOf(left, right);
+    const tz = resolveCharTimeZone(owner);
+    const timeline = resolveCharCalendar(owner);
+    const current = settings.time || DEFAULT_TIME_MODE;
+    const [, tick] = useState(0);
+    useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
+    const clock = pairClockFor(left, right);
+    const otherTz = resolveCharTimeZone(other);
+    const otherTimeline = resolveCharCalendar(other);
+    const sameClock = (otherTz || '') === (tz || '') && !otherTimeline === !timeline;
+    return (
+        <div className="rounded-[1.5rem] bg-white border border-slate-100 px-5 py-4 space-y-3" data-pair-time>
+            <div>
+                <div className="text-[15px] font-bold text-slate-800">時間</div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                    他們聊天時現在幾點。沒設就跟著現實，兩人各照自己的時區。自定義的時間照 {owner.name} 那邊填，兩人共用同一個時刻。哪位的「時間感知」調成「不知道」，那位就照舊不帶時間。
+                </div>
+            </div>
+            <TimeModeFields value={current} tz={tz} timeline={timeline}
+                onChange={next => { onChange(pairTimePatch(next)); trackEvent('改角色私聊设定', { 项目: '时间', 开关: next.source === 'real' && next.flow === 'flowing' ? '关' : '开' }); }} />
+            <p className="text-[10px] leading-relaxed text-slate-400" data-pair-clock>
+                {!clock && '跟著現實時間走（原本的樣子）。'}
+                {clock && !clock.custom && '停在改設定的那一刻。'}
+                {clock?.custom && (clock.frozen ? '停在填的時間：' : '從填的時間起，跟著現實往前走：')}
+                {clock && <span className="font-bold text-slate-500"> {owner.name} 那邊現在是 {formatStoryClock(clock, tz, timeline)}{!sameClock ? `，${other.name} 那邊是 ${formatStoryClock(clock, otherTz, otherTimeline)}` : ''}</span>}
+            </p>
+            <p className="text-[10px] leading-relaxed text-slate-400">查手機裡讓他們聊、群聊裡私訊過去回的那句也照這裡。訊息旁邊顯示的時間照現實。</p>
+        </div>
+    );
+};
+
+/** 這段私聊的設定（全螢幕）：私下找人兩顆、動作描寫一顆、時間；改了當下就存 */
 const PairSettingsPage: React.FC<{
     left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings;
     onChange: (patch: PairLineSettings) => void; onClose: () => void;
@@ -513,6 +553,7 @@ const PairSettingsPage: React.FC<{
                         </div>
                     ))}
                 </div>
+                <PairTimeSection left={left} right={right} settings={settings} onChange={onChange} />
                 <p className="px-2 text-[11px] leading-relaxed text-slate-400">
                     這裡只管 {left.name} 和 {right.name} 之間這段。他們跟你私聊時，照各自聊天設定裡的「允許 TA 私下找別人」和「線上模式動作描寫」；群聊在群設定另外開關。拉黑中的那條線一律不會收到私訊。
                 </p>

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // 引擎的上下文來源都換成假的：只驗「誰說了什麼、跑了幾次 LLM、記憶有沒有接上」
 const injectMemoryPalace = vi.fn(async () => {});
 vi.mock('./memoryPalace/pipeline', () => ({ injectMemoryPalace: (...a: unknown[]) => injectMemoryPalace(...(a as [])) }));
-vi.mock('./context', () => ({ ContextBuilder: { buildCoreContext: () => '[CORE]' } }));
+const coreCalls: unknown[][] = [];
+vi.mock('./context', () => ({ ContextBuilder: { buildCoreContext: (...args: unknown[]) => { coreCalls.push(args); return '[CORE]'; } } }));
 vi.mock('./chatContextRange', () => ({
     loadCharacterContextMessages: async () => [{ role: 'user', type: 'text', content: '晚點一起吃飯嗎' }],
 }));
@@ -25,7 +26,7 @@ const replyWith = (texts: string[]) => {
     }));
 };
 
-beforeEach(() => { prompts = []; injectMemoryPalace.mockClear(); });
+beforeEach(() => { prompts = []; coreCalls.length = 0; injectMemoryPalace.mockClear(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('runRealConversation · 以對方身份回 TA（aReplyTo）', () => {
@@ -135,5 +136,29 @@ describe('runNpcConversation', () => {
         expect(r.detail.split('\n')).toEqual([
             '我: 阿姨好', '對方: 這個月房租還沒收到喔', '我: 下個月的房租我會準時轉', '我: 別擔心',
         ]);
+    });
+});
+
+describe('runRealConversation · 這一對的時間（角色私聊設定）', () => {
+    it('沒設時間：照現實，跟以前一樣帶「多久沒跟用戶聯繫」', async () => {
+        replyWith(['嗨\n[[Δ:0]]', '嗨\n[[Δ:0]]']);
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0 });
+        expect(coreCalls).toHaveLength(2);
+        for (const c of coreCalls) {
+            const t = c[5] as Record<string, unknown>;
+            expect(Object.keys(t)).toEqual(['lastInteractionTs']);
+        }
+    });
+    it('設了時間：兩邊都照同一個時刻報時、帶時鐘那句，不算多久沒聯繫', async () => {
+        replyWith(['嗨\n[[Δ:0]]', '嗨\n[[Δ:0]]']);
+        const clock = { now: Date.UTC(2031, 0, 1, 19, 0), frozen: true, custom: true, map: () => 0 };
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, clock });
+        expect(coreCalls).toHaveLength(2);
+        for (const c of coreCalls) {
+            const t = c[5] as Record<string, unknown>;
+            expect(t.now).toBe(clock.now);
+            expect(t.clockNote).toMatch(/時間停在這一刻/);
+            expect('lastInteractionTs' in t).toBe(false);
+        }
     });
 });

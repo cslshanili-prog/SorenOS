@@ -119,6 +119,7 @@
 - **介面**：欄位抽成 `components/common/TimeModeFields.tsx`（見面多一檔關閉），聊天設定加「時間 (TIME)」一節（`components/chat/ChatTimeSettings.tsx`），草稿跟著頁面按「完成」才存、那時定起算點。
 - 還沒接：電話、群聊不看私聊的時鐘（第 3 批接世界曆法時一起看要不要）。
 - 測試：`utils/dateStoryTime.test.ts`「私聊的時鐘」那組。
+- 角色私聊（`pair~A~B`）也有自己的時鐘（2026-12-12）：存在那一對的設定、`utils/pairSettings.ts` 的 `pairClockFor`，見 `plans/persona-line-batch6.md`「這段私聊的時間」。
 
 ### 第 3 批（2026-11-17 做完）：世界的曆法與時區、身份卡所在地
 

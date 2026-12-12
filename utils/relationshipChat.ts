@@ -11,6 +11,7 @@ import type { ChatLine } from '../types';
 
 import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence } from '../types';
 import { ContextBuilder } from './context';
+import { describeClockNote, type DateClock } from './dateStoryTime';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { DB } from './db';
 import { safeResponseJson } from './safeApi';
@@ -296,6 +297,8 @@ async function buildSpeakerContext(
     otherName: string,
     /** 對方是角色時：他們兩人之間的羈絆（plans/bond-batch1.md 2.2） */
     otherId?: string,
+    /** 這一對設了自訂時間（utils/pairSettings.ts 的 pairClockFor）：「現在是」照它說 */
+    clock?: DateClock | null,
 ): Promise<string> {
     try {
         if (speaker.memoryPalaceEnabled) {
@@ -307,8 +310,11 @@ async function buildSpeakerContext(
     }
     // 讓角色在和聯繫人對話時，也意識到「距離上次和用戶聯繫多久了」（統一走 buildCoreContext）
     // 關係線：speaker 可能是線視圖，讀那條線的最後一則
-    const lastInteractionTs = await lastUserInteractionTs(lineArgOf(speaker));
-    const core = ContextBuilder.buildCoreContext(speaker, user, true, undefined, undefined, { lastInteractionTs });
+    // 設了自訂時間時不算「多久沒跟用戶聯繫」：那是另一條時間線（私聊照現實），兩把尺放一起只會算出怪數字
+    const timeOptions = clock
+        ? { now: clock.now, clockNote: describeClockNote(clock) }
+        : { lastInteractionTs: await lastUserInteractionTs(lineArgOf(speaker)) };
+    const core = ContextBuilder.buildCoreContext(speaker, user, true, undefined, undefined, timeOptions);
     if (!otherId) return core;
     const pairBond = bondForPair(speaker.id, otherId);
     const block = bondPromptBlock({
@@ -419,6 +425,8 @@ interface RunRealConversationParams {
     plotDirection?: string;
     /** 動作描寫（角色私聊這一對的設定）：兩邊都可以用括號帶一點神態；沒開時提示詞一字不差 */
     onlineActions?: boolean;
+    /** 這一對的時鐘（角色私聊設定的「時間」）；沒有＝照現實，提示詞一字不差 */
+    clock?: DateClock | null;
 }
 
 /** 角色私聊的劇情方向那段（跟群聊旁觀的 buildPlotDirectionNote 同一個口徑）；沒給是空字串 */
@@ -448,8 +456,8 @@ export async function runRealConversation(
     // 默認 1 個往返 = A 發一次 + B 回一次 = 正好 2 次 LLM 調用（好感變化折進各自回覆，不再額外調用）
     const replyTo = p.aReplyTo?.trim() || '';
 
-    const ctxA = await buildSpeakerContext(a, user, b.name, b.id);
-    const ctxB = await buildSpeakerContext(b, userB, a.name, a.id);
+    const ctxA = await buildSpeakerContext(a, user, b.name, b.id, p.clock);
+    const ctxB = await buildSpeakerContext(b, userB, a.name, a.id, p.clock);
     const recentA = await recentContextText(a, a.name, user.name);
     const recentB = await recentContextText(b, b.name, userB.name);
 
