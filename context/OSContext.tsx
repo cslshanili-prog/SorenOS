@@ -4578,7 +4578,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           void import('../components/chat/sideThinkRun').then(({ runDueSideThink }) => runDueSideThink({
               characters: charactersRef.current, profileBase: userProfileBaseRef.current, apiConfig: apiConfigRef.current,
               updateCharacter: (id, updates) => updateCharacterRef.current(id, updates),
-              isViewing: (charId, personaKey) => {
+              isViewingChat: (charId, personaKey) => {
                   if (activeAppRef.current !== AppID.Chat || activeCharIdScheduleRef.current !== charId) return false;
                   const char = charactersRef.current.find(c => c.id === charId);
                   return !!char && lineKey(activeLineForRef.current(char)) === lineKey(lineFor(char, personaKey || undefined));

@@ -16,7 +16,7 @@ vi.mock('./db', () => ({ DB: { saveMessage: vi.fn(async () => 1) } }));
 vi.mock('./analytics', () => ({ trackEvent: vi.fn() }));
 
 import { deliverSideDm, lastSideDmAt, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
-import { sideLogFor } from './sideThink';
+import { readSideThinkLines, sideLogFor } from './sideThink';
 import { pairLineId } from './pairLine';
 
 const ch = (id: string) => ({ id, name: id }) as CharacterProfile;
@@ -65,3 +65,29 @@ describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）',
         expect(sideLogFor('Camille', 5)[0].timing).toBe('after');
     });
 });
+
+describe('deliverSideDm · 被找的人接著想（第 2 批）', () => {
+    it('對方回了：登記被找的那位聊完想一想（第 1 手）', async () => {
+        script = [replied(), { aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, now: 1 });
+        const lines = Object.values(readSideThinkLines());
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatchObject({ charId: 'Julian', scene: { kind: 'dm', otherId: 'Camille', chain: { hop: 1, visited: ['Camille', 'Julian'] } } });
+    });
+    it('沒回：不登記', async () => {
+        script = [{ aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, now: 1 });
+        expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+    it('已經傳到第 3 手：被找的人不再想', async () => {
+        script = [replied(), { aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, now: 1, meta: { sideFrom: { think: true, chain: { id: 'c', hop: 3, visited: ['X', 'Y', 'Camille', 'Julian'] } } } });
+        expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+    it('第 2 手：被找的人還能想，帶著同一串', async () => {
+        script = [replied(), { aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, now: 1, meta: { sideFrom: { think: true, chain: { id: 'c', hop: 2, visited: ['X', 'Camille', 'Julian'] } } } });
+        expect(Object.values(readSideThinkLines())[0].scene).toMatchObject({ kind: 'dm', chain: { id: 'c', hop: 2 } });
+    });
+});
+

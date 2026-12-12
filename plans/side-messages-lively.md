@@ -1,6 +1,6 @@
 # 私下找人 2.0：角色自己去找人、自己惹事
 
-> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**第 1 批做完**（見文末「第 1 批實況」），第 2、3 批還沒做。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
+> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**第 1、2 批做完**（見文末「第 1 批實況」「第 2 批實況」），第 3 批（雲端）還沒做。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
 
 ## 0. 為什麼要改
 
@@ -122,3 +122,21 @@ Liora 的定調（2026-12-12）：
   訊息列表角色私聊那一列顯示未讀、「角色私聊」篩選鈕帶總數；群聊、角色私聊頁原本「X 回了 Y 的私訊」的提示拿掉。
 - **埋點**：`角色私下找人` 多 `时机`（当下／聊完）；新的 `角色聊完想找人`（结果）。
 
+## 6. 第 2 批實況（2026-12-12）
+
+- **場合**：`utils/sideThink.ts` 的 `SideThinkScene`——`chat`（你的私聊，第 1 批）、`dm`（被私訊完，帶 `chain`）、`pair`（角色私聊聊完一輪）、`group`（群聊一輪結束）。
+  登記表同一張 `soren_side_think_v1`，鍵照場合分（`sideThinkKey`：私聊 `charId::卡鍵`、`dm:${pairId}:${charId}`、`pair:${pairId}:${charId}`、`group:${groupId}:${charId}`），
+  `markSideThought` 改成吃鍵。時機：`dm` 一登記就到（排最前面），其餘照舊「你正開著那頁就等 3 分鐘沒動靜、沒開著 30 秒」；群聊開著哪個群記在 `setViewingGroup`。
+- **一串最多 3 手**：`SideChain {id, hop, visited}`（`nextChain`／`chainCanContinue`／`chainOfMeta`，`SIDE_CHAIN_MAX_HOPS`＝3）。
+  `deliverSideDm` 送完、對方真的回了、這串還能傳，就替被找的人登記一個 `dm` 場合；被找的人想的時候名單裡排除這串找過的人（`visited`），
+  它再私訊別人時帶 `hop+1`，第 3 手的人不再登記。私下找你（PRIVATE）不算一手、不受這個限制。
+- **跑法**：`components/chat/sideThinkRun.ts` 的 `sceneViewOf` 照場合組這一次看到的東西——`dm`／`pair` 讀角色私聊那條線（照 `pairSpeakerOf` 寫名字），
+  `group` 讀群最近的訊息（下戲的成員不算，你那句照當時在場的身份卡寫名字）；開關各管各的：私聊、被私訊看角色卡的 `sideMessagesOff`，
+  角色私聊看 `pairSettingsFor`（`sidePrivateOff`／`sideDmOff`），群聊看群的 `sidePrivateOff`／`sideDmOff`；兩樣都關或不是群成員就不想。
+  提示詞 `buildSideThinkPrompt` 的 `where` 換開頭（「你剛被 Y 私訊」＋傳到你這裡的路、「剛跟 Y 私下聊完一段」、「剛在群 G 裡聊完一輪」），
+  非私聊場合的名單說明改成「剛才的事 TA 不一定知道」。
+- **誰登記**：角色私聊頁（`PairChatPage` 的 `run()`，兩人各一個；代說後回只登記回的那個）、查手機的真角色對話（`CheckPhone` 的 `handleRealConversation`）、
+  群聊（`GroupChat` 的 `noteGroupThink`，導演和各自發言兩種都在翻譯那步之後，這一輪真的開口的成員各一個，代說的不算）。
+- **上帝視角**：想一想私訊出去的那則帶 `sideFrom.why`／`thought`／`chain`（`sideMotiveOf` 讀），角色私聊頁那則名字後面寫「私下找來的（第 N 手）」，
+  按「為什麼找 X」展開由頭、心裡話、是聊完想的還是當下順手找的；角色自己看不到這些。
+- **埋點**：`角色聊完想找人` 多 `场合`（私聊／被私讯／角色私聊／群聊）。
