@@ -1514,6 +1514,10 @@ ${voiceActingGuide()}`);
                     const source = m.metadata?.source;
                     if (source === 'call') return '[通話]';
                     if (source === 'date') return '[約會]';
+                    if (source === 'story_theater_memory' && m.metadata?.theaterPlayRecap === true) {
+                        // 虛構劇場的演後筆記（utils/storyPlayMemory.ts）：演過的戲，不是真的發生過
+                        return `[一起演過的戲：${m.metadata?.theaterTitle || '未命名'}｜這是你演完記下的筆記，戲裡的事都是演的]`;
+                    }
                     if (source === 'story_theater_memory') {
                         // 好幾個你同場、或這條線的你不在場時，帶上同場的說明（utils/storyMirror.ts 寫入時算好的）
                         const sceneNote = mirrorSceneNote(m);

@@ -49,13 +49,14 @@ export function buildSARMemoryBoundaryInstruction(sourceText: string): string {
  * 神經鏈接的歸檔模板是用戶自己選的，所以邊界跟 SAR 一樣從前面接上，不改模板本身。
  */
 export function buildStoryMirrorBoundaryInstruction(sourceText: string, charName: string): string {
-    if (!/〔線下劇情[^〕]*：(?:旁白寫的場景|[^〕]*寫的段落|[^〕]*不在場時發生的事)/.test(sourceText || '')) return '';
+    if (!/〔(?:線下劇情[^〕]*：(?:旁白寫的場景|[^〕]*寫的段落|[^〕]*不在場時發生的事)|一起演過的戲[^〕]*：[^〕]*演完自己記下的筆記)/.test(sourceText || '')) return '';
     const me = charName || '角色';
     return `### 劇情段落的人稱邊界
 - 標著「劇情旁白」的是旁白寫的場景，不是${me}說的話。${me}只是裡面的其中一位：文中寫明是${me}做的、說的，才寫成「我」；其他人（包括配角、別的角色）做的事保留他們的名字，不能寫成「我」。
 - 標著「某某寫的段落」的是那個人自己寫的，段落裡的「我」就是那個人，要寫成那個人的名字，絕不能變成${me}的「我」。
 - 引號裡的「我」屬於說那句話的人。
-- 這些是${me}親身經歷的劇情（不是看別人的故事），照${me}在場看到、聽到的記；標著「不在場時發生的事」的只知道個大概。`;
+- 標著「線下劇情」的是${me}親身經歷的劇情（不是看別人的故事），照${me}在場看到、聽到的記；標著「不在場時發生的事」的只知道個大概。
+- 標著「一起演過的戲」的是${me}跟大家一起演的虛構劇情，只能記成「我們一起演了一齣戲」：戲裡的情節、身份、關係都是演的，絕不能記成現實裡真的發生過。`;
 }
 
 /**
@@ -466,6 +467,10 @@ export function storyMirrorLabel(
         return { sender: writer, note: `〔${where}：${writer}寫的段落，裡面的「我」是${writer}，不是${me}${tail}〕` };
     }
     if (msg.role === 'assistant') {
+        // 虛構劇場的演後筆記（utils/storyPlayMemory.ts）：角色自己寫的，但戲是演的
+        if (msg.metadata?.theaterPlayRecap === true) {
+            return { sender: me, note: `〔一起演過的戲${rawTitle ? `《${rawTitle}》` : ''}：${me}演完自己記下的筆記；戲裡的情節、身份、關係都是演的，不是真的發生過〕` };
+        }
         if (msg.metadata?.theaterHearsay === true) {
             return { sender: '劇情旁白', note: `〔${where}：${me}不在場時發生的事，${me}只知道個大概${tail}〕` };
         }

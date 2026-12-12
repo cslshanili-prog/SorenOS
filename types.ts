@@ -2671,6 +2671,8 @@ export interface StoryTheaterEntry {
     npcIds?: string[];
     /** true=像【陪伴】一樣，把第三人稱正文分別寫入每個角色的正常記憶流。 */
     writesToCharacterMemory: boolean;
+    /** 虛構劇場：演員自動寫「一起演過的戲」的演後筆記進私聊（沒設＝開；plans/story-play-memory.md） */
+    playMemoryAuto?: boolean;
     /** 每位演員各自的劇情時間錨點（datetime-local 字符串），允許跨時區/跨世界線。 */
     characterMemoryDates: Record<string, string>;
     /** 虛構劇場的記憶輸入開關；真實陪伴固定為 true。 */
