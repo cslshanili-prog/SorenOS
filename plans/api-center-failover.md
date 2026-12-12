@@ -111,3 +111,15 @@ interface ApiCenterConfig {
 ### 補：本機的情緒評估跳過了系統設置的情緒／日程 API（2026-12-06，Liora）
 
 API 中心第 1 批說「情緒評估照 `resolveCharacterMeterApi`」，實際只有雲端那條（憑據行 `buildCharEmotionCredRow`）照做；本機的私聊（`hooks/useChatAI.ts`）、背景延遲回覆（OSContext）、見面（`utils/dateEmotion.ts`）、電話的演出導演（`CallApp`）、記憶潛水（`MemoryDiveMode`）、陪伴的演出導演（`utils/companionPerformanceDirector.ts`）都自己寫「角色沒設就打主 API」，系統設置的情緒／日程槽被跳過。全部改成 `resolveCharacterMeterApi`（角色自己的 ＞ 系統設置的 ＞ 主 API），串流照舊：角色自己的情緒 API 帶 `stream` 就照它，其他跟著聊天的開關。`utils/emotionApiResolve.wiring.test.ts` 鎖著這幾處
+
+### 補：向量化與重排的備援（2026-12-12，Liora）
+
+起因：Liora 的錯誤記錄一直跳 `[Embedding] API 401 … Token is invalid`、`[Retrieve] 檢索記憶失敗`——硅基流動的 Key 失效，記憶宮殿從 13:03 起每一輪都召回不到，可是什麼都沒換：攔截器只認 `/chat/completions`，向量化（`/embeddings`）、重排（`/rerank`）根本不在任何一條鏈裡。定案（Liora：「按照你建議」）：
+
+- **兩個新槽** `embedding`／`rerank`（`utils/apiFailover.ts` 的 `RetrievalFailoverSlot`；對話那五個叫 `ChatFailoverSlot`，`FAILOVER_SLOTS` 是全部七個）。認請求先看端點（`failoverRequestKind`：對話／向量化／重排），攔截器只把那一種的槽交給 `identifySlot`——同一把 Key 打對話不會被認成向量化。`ai.siliconflow.cn` 跟 `api.siliconflow.cn` 認 API 時當同一家（`fixSiliconflowHost`，向量化那頭發請求前本來就會換），換家改寫向量化／重排的網址時也換成 `api.`。
+- **預設與鏈存在記憶宮殿設定**：`memoryPalaceConfig.embeddingPresets`／`rerankPresets`（`RetrievalApiPreset`：名字、URL、Key、模型、向量化多一格維度）、`embeddingChain`／`rerankChain`（預設 id）。對話的 `ApiPreset` 沒有維度、端點也不同，分開存；記憶宮殿設定本來就跟著備份走（`text_only`／`full`），還原照舊 `updateMemoryPalaceConfig`。整理（壞的丟掉、鏈裡指不到的 id 丟掉）在 `utils/retrievalFailover.ts` 的 `normalizeRetrievalFailover`，四格都沒有時設定一字不差。`updateMemoryPalaceConfig` 改從 ref 取最新值（同一個動作連改兩回不會互相蓋）。
+- **Key 被拒也換**（`isKeyRejected`）：向量化、重排回 401／403 就換家，toast 寫「Key 被拒了，先用某某頂著；記得去記憶宮殿換 Key」、系統日誌多一行「Key 要換」。理由：召回失敗是悄悄的（只進錯誤記錄），不換的話記憶會好幾天召回不到都沒人發現；這兩種請求便宜、不是生成，換家不會白花錢。對話的槽照舊：單純 Key 錯不換。
+- **向量化只收同模型同維度**（`embeddingPresetBlock`）：不同模型算的向量不在同一個空間，拿去跟已經存好的記憶比會亂抓、還不報錯。模型名只比最後一段（`BAAI/bge-m3`、`Pro/BAAI/bge-m3`、`bge-m3` 算同一個，可以排別家提供的同一個模型；改寫請求時 `body.model` 換成那家的寫法）。維度兩邊都有填才比。對不上的排不進鏈，之後在記憶宮殿換了模型，鏈裡對不上的由 `retrievalChain` 自動跳過、頁面上標出來。重排什麼模型都行（分數不存）。
+- **測試連線不換家**：`NO_FAILOVER_FLAG`（`__sullyNoFailover`，掛在 fetch 的 init 上），攔截器看到就不換家、不記冷卻。以前測試也會被攔，主用那組壞了會被備援頂過去、測成成功。所有「🧪 測試」（`utils/apiConnectionTest.ts`）、記憶宮殿的向量化／重排測試、備援頁的測試都帶。
+- **介面**：副 API 中心最底下兩格「向量化 API」「重排 API」，寫現在用的模型（和維度），只有「備援鏈 ▸」——API 本身照舊在記憶宮殿設。鏈的頁面是全螢幕 `components/settings/RetrievalChainPage.tsx`：記憶宮殿現在用的那組（一鍵存成預設）、備援順序（勾、▲▼、改、刪）、預設列表（排不進的寫為什麼）、新增一組（名字、URL、Key、模型、維度；測試向量化會回報幾維、跟填的對不上會警告，維度沒填時測完自動填）。新增的能用就直接排到鏈尾。改了馬上存。
+- 雲端不用動：向量化、重排只在本機跑，換家後也不重傳憑據行。

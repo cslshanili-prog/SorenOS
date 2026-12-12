@@ -696,6 +696,30 @@ export interface ApiPreset {
   config: APIConfig;
 }
 
+/**
+ * 記憶宮殿召回用的 API 預設（向量化 /embeddings、重排 /rerank）。跟對話的 ApiPreset 分開存：端點不同，
+ * 向量化還要記維度；存在 memoryPalaceConfig.embeddingPresets／rerankPresets，跟著記憶宮殿設定備份。
+ * 用途：排備援鏈（utils/apiFailover.ts，plans/api-center-failover.md「向量化與重排的備援」）。
+ */
+export interface RetrievalApiPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  /** 只有向量化用：這組算出來的向量幾維 */
+  dimensions?: number;
+}
+
+/** 記憶宮殿設定裡跟備援有關的那幾格（全局設定和備份共用） */
+export interface RetrievalFailoverConfig {
+  embeddingPresets?: RetrievalApiPreset[];
+  rerankPresets?: RetrievalApiPreset[];
+  /** 向量化的備援鏈：embeddingPresets 的 id，照順序 */
+  embeddingChain?: string[];
+  rerankChain?: string[];
+}
+
 export interface CharacterBuff {
   id: string;
   name: string;      // internal key, e.g. 'reconciliation_fragile'
@@ -763,7 +787,7 @@ export interface HotNewsSnapshot {
   fetchedAt: number;   // 拉取時間戳
 }
 
-export interface MemoryPalaceBackupConfig {
+export interface MemoryPalaceBackupConfig extends RetrievalFailoverConfig {
   relativeTimeAnnotations?: boolean;
   embedding: {
     baseUrl: string;

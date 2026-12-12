@@ -1,5 +1,6 @@
 import { safeResponseJson, extractContent } from './safeApi';
 import { normalizeApiBaseUrl, normalizeApiCredential, normalizeApiModel } from './apiConfigNormalize';
+import { NO_FAILOVER_FLAG } from './apiFailover';
 
 /**
  * 所有「🧪 測試連接」共用的測法（2026-10-11）：真的用選的模型發一句 Hi，看它有沒有回。
@@ -47,7 +48,9 @@ export async function testChatModel(
         ? (AbortSignal as any).timeout(TIMEOUT_MS) as AbortSignal
         : undefined;
     try {
+        // 測試不換家（NO_FAILOVER_FLAG）：不然主用那組掛了會被備援頂過去，測成「成功」
         const res = await doFetch(`${baseUrl}/chat/completions`, {
+            [NO_FAILOVER_FLAG]: true,
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey || 'sk-none'}` },
             body: JSON.stringify({
@@ -57,7 +60,7 @@ export async function testChatModel(
                 stream: !!opts.stream,
             }),
             signal,
-        });
+        } as RequestInit);
         if (!res.ok) {
             const text = await res.text().catch(() => '');
             return { ok: false, message: `❌ HTTP ${res.status}${text ? `：${text.slice(0, 120)}` : ''}` };

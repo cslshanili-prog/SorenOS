@@ -13,7 +13,8 @@ import { isPrimaryLine, knowsPersona, lineArgOf, lineFor, lineKey, lineMsgFields
 import { initializeFirstUseGuide } from '../utils/firstUseGuide';
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import type { VRSARActivity } from '../types';
-import { APIConfig, AppID, OSTheme, VirtualTime, CharacterProfile, CharacterGroup, WorldSection, NPCProfile, MomentPost, ChatTheme, Toast, FullBackupData, UserProfile, UserPersona, ApiPreset, GroupProfile, SystemLog, Worldbook, NovelBook, SongSheet, Message, RealtimeConfig, AppearancePreset, CloudBackupConfig, CloudBackupFile, MemoryPalaceFeatureFlags, ChatLine } from '../types';
+import { APIConfig, AppID, OSTheme, VirtualTime, CharacterProfile, CharacterGroup, WorldSection, NPCProfile, MomentPost, ChatTheme, Toast, FullBackupData, UserProfile, UserPersona, ApiPreset, GroupProfile, SystemLog, Worldbook, NovelBook, SongSheet, Message, RealtimeConfig, AppearancePreset, CloudBackupConfig, CloudBackupFile, MemoryPalaceFeatureFlags, ChatLine, RetrievalFailoverConfig } from '../types';
+import { normalizeRetrievalFailover, retrievalChain } from '../utils/retrievalFailover';
 import { applyActivePersona, globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { browserHolidayCache, deviceTimeZone, getUserHolidayReminder } from '../utils/userHolidays';
 import { DB } from '../utils/db';
@@ -151,7 +152,7 @@ import { extractBondInvite } from '../utils/bond/invite';
 import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
-  FAILOVER_SLOTS, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
+  CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity,
   rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
@@ -388,7 +389,7 @@ const defaultRealtimeConfig: RealtimeConfig = {
 };
 
 // 記憶宮殿全局配置（所有角色共用 embedding、副 LLM 和 rerank）
-export interface MemoryPalaceGlobalConfig {
+export interface MemoryPalaceGlobalConfig extends RetrievalFailoverConfig {
   relativeTimeAnnotations?: boolean;
   embedding: {
     baseUrl: string;
@@ -428,6 +429,8 @@ const normalizeMemoryPalaceConfig = (value?: Partial<MemoryPalaceGlobalConfig> |
   lightLLM: { ...defaultMemoryPalaceConfig.lightLLM, ...(value?.lightLLM || {}) },
   rerank: { ...defaultMemoryPalaceConfig.rerank, ...(value?.rerank || {}) },
   featureFlags: { ...defaultMemoryPalaceConfig.featureFlags, ...(value?.featureFlags || {}) },
+  // 向量化／重排的預設與備援鏈（plans/api-center-failover.md「向量化與重排的備援」）：沒有就不寫，舊設定一字不差
+  ...normalizeRetrievalFailover(value),
 });
 
 /** deleteCharacter 的結果：cloud-cleanup-failed = 雲端還有任務沒清掉，本地沒刪。 */
@@ -1383,19 +1386,34 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       // 請求失敗（網路錯／408／429／5xx）就認出它是哪個槽的，換鏈裡下一個健康的預設再發一次。
       // 401／403 和其他 4xx 不換：那是 Key 錯或請求體有問題，換家一樣錯，還白花別家的額度。
       // 例外是額度／餘額用完（402，或 401／403 回應寫著額度不足）：這家暫時不能用，要換。
-      const failoverContext = () => {
+      // 2026-12-12：向量化（/embeddings）、重排（/rerank）也有自己的鏈，存在記憶宮殿設定；照端點只認那一種的槽。
+      const failoverContext = (kind: FailoverRequestKind) => {
           const cfg = apiConfigRef.current;
-          const presets = apiPresetsRef.current;
-          const mem = memoryPalaceConfigRef.current?.lightLLM;
-          const slots: Partial<Record<FailoverSlot, SlotApi | null>> = {
-              chat: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
-              memory: mem?.baseUrl ? { baseUrl: mem.baseUrl, apiKey: mem.apiKey || '', model: mem.model || '' } : null,
-              meter: cfg.meterApi || null,
-              amsg: cfg.amsgApi || null,
-              moments: cfg.momentsApi || null,
-          };
+          const mp = memoryPalaceConfigRef.current;
+          const slots: Partial<Record<FailoverSlot, SlotApi | null>> = {};
           const chains: Partial<Record<FailoverSlot, ChainEntry[]>> = {};
-          for (const slot of FAILOVER_SLOTS) {
+          if (kind === 'embedding') {
+              const e = mp?.embedding;
+              slots.embedding = e?.baseUrl ? { baseUrl: e.baseUrl, apiKey: e.apiKey || '', model: e.model || '' } : null;
+              chains.embedding = mp ? retrievalChain(mp, 'embedding', { model: e?.model || '', dimensions: e?.dimensions }) : [];
+              const presets = (mp?.embeddingPresets || []).map(p => ({ name: p.name, config: p }));
+              return { slots, chains, presets };
+          }
+          if (kind === 'rerank') {
+              const r = mp?.rerank;
+              slots.rerank = r?.baseUrl ? { baseUrl: r.baseUrl, apiKey: r.apiKey || '', model: r.model || '' } : null;
+              chains.rerank = mp ? retrievalChain(mp, 'rerank', { model: r?.model || '' }) : [];
+              const presets = (mp?.rerankPresets || []).map(p => ({ name: p.name, config: p }));
+              return { slots, chains, presets };
+          }
+          const presets = apiPresetsRef.current;
+          const mem = mp?.lightLLM;
+          slots.chat = { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model };
+          slots.memory = mem?.baseUrl ? { baseUrl: mem.baseUrl, apiKey: mem.apiKey || '', model: mem.model || '' } : null;
+          slots.meter = cfg.meterApi || null;
+          slots.amsg = cfg.amsgApi || null;
+          slots.moments = cfg.momentsApi || null;
+          for (const slot of CHAT_FAILOVER_SLOTS) {
               chains[slot] = (cfg.failoverChains?.[slot] || [])
                   .map(id => presets.find(p => p.id === id))
                   .filter((p): p is NonNullable<typeof p> => !!p)
@@ -1403,19 +1421,21 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return { slots, chains, presets };
       };
-      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string };
+      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean };
       const tryFailover = async (
           sendArgs: [RequestInfo | URL, RequestInit?],
           urlStr: string,
           reason: string,
           appName?: string,
+          keyRejected = false,
       ): Promise<FailoverResult | null> => {
-          if (!urlStr.includes('/chat/completions')) return null;
+          const kind = failoverRequestKind(urlStr);
+          if (!kind) return null;
           const identity = requestApiIdentity(urlStr, (sendArgs[1] as RequestInit | undefined)?.headers);
           if (!identity) return null;
-          const { slots, chains, presets } = failoverContext();
+          const { slots, chains, presets } = failoverContext(kind);
           // 朋友圈的請求優先用朋友圈那條鏈（跟主 API 同一組時以前會被認成主 API）
-          const slot = identifySlot(identity, slots, chains, preferredSlotForApp(appName));
+          const slot = identifySlot(identity, slots, chains, kind === 'chat' ? preferredSlotForApp(appName) : null);
           if (!slot) return null;
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
@@ -1437,7 +1457,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       setFailoverOverride(slot, from, cand);
                       return {
                           response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, cand), slot, to: cand,
-                          url: nextUrl, body: nextInit.body, fromModel, reason,
+                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected,
                       };
                   }
                   markApiDown(cand);
@@ -1451,14 +1471,21 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       };
       const afterFailover = (fo: FailoverResult, urlStr: string) => {
           const dayKey = new Date().toISOString().slice(0, 10);
-          if (shouldToastSwitch(fo.slot, dayKey)) addToast(`API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
+          if (shouldToastSwitch(fo.slot, dayKey)) {
+              // 向量化／重排的 Key 被拒：換家只是先頂著，Key 還是要換（不講的話用戶會以為沒事）
+              addToast(fo.keyRejected
+                  ? `${FAILOVER_SLOT_LABEL[fo.slot]} 的 Key 被拒了，先用「${fo.to.name}」頂著；記得去記憶宮殿換 Key`
+                  : `API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
+          }
           setSystemLogs(prev => appendSystemLog(prev, {
               id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
               message: `備援換家：${fo.note}`,
-              detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；原來那家冷卻 5 分鐘`,
+              detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；原來那家冷卻 5 分鐘${fo.keyRejected ? '\n原來那組的 Key 被拒，換家只是先頂著，Key 要換' : ''}`,
           }));
-          // 雲端那幾行憑據跟著指到活著的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）
-          try { syncAmsgLlmCredentials(apiConfigRef.current); } catch { /* 沒接 2.0 就算了 */ }
+          // 雲端那幾行憑據跟著指到活著的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）；向量化、重排不上雲
+          if (!isRetrievalSlot(fo.slot)) {
+              try { syncAmsgLlmCredentials(apiConfigRef.current); } catch { /* 沒接 2.0 就算了 */ }
+          }
       };
       void failoverApiKeyOf;
 
@@ -1541,13 +1568,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               let response: Response;
               let failoverNote: string | null = null;
               let failover: FailoverResult | null = null;
+              // 「測試連線」帶 NO_FAILOVER_FLAG：測的是這一組本身，不換家、不記冷卻
+              const noFailover = skipsFailover(sendArgs[1]);
               const requestSignal = (sendArgs[1] as RequestInit | undefined)?.signal
                   ?? (typeof Request !== 'undefined' && sendArgs[0] instanceof Request ? sendArgs[0].signal : undefined);
               try {
                   response = await originalFetch(...sendArgs);
               } catch (err) {
                   // 用戶自己按停（停止生成、離開頁面）不是 API 掛了：不記冷卻、不換家重發
-                  if (isUserAbort(err, requestSignal)) throw err;
+                  if (isUserAbort(err, requestSignal) || noFailover) throw err;
                   // 網路錯／逾時：有備援鏈就換家再發一次（plans/api-center-failover.md）
                   const fo = await tryFailover(sendArgs, urlStr, failureReason(undefined, err), mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName);
                   if (!fo) throw err;
@@ -1559,13 +1588,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               // HTTP 408／429／5xx 同樣換家。4xx 其他不換：那是 Key 錯或請求體有問題，換家一樣錯（額度用完例外，見下）。
               // 中轉站可能在回錯之前已經把任務交給上游，換家是用戶在備援鏈設定裡明確要的（沒排鏈就跟以前一樣不重發）。
               // 額度／餘額用完（402，或 401／403 回應寫著額度不足）也換家：這家暫時不能用，換家才有救（2026-12-11）
+              // 向量化、重排的 Key 被拒（401／403）也換：召回失敗是悄悄的，不換會好幾天召回不到都沒人發現（2026-12-12）
+              const requestKind = failoverRequestKind(urlStr);
+              const keyRejected = isKeyRejected(requestKind, response.status);
               let quotaOut = false;
-              if (!failoverNote && urlStr.includes('/chat/completions') && mayBeQuotaStatus(response.status) && !isUserAbort(null, requestSignal)) {
+              if (!failoverNote && !noFailover && requestKind && !keyRejected && mayBeQuotaStatus(response.status) && !isUserAbort(null, requestSignal)) {
                   const errText = await response.clone().text().catch(() => '');
                   quotaOut = isQuotaExhausted(response.status, errText);
               }
-              if (!failoverNote && urlStr.includes('/chat/completions') && (quotaOut || isFailoverWorthy(response.status)) && !isUserAbort(null, requestSignal)) {
-                  const fo = await tryFailover(sendArgs, urlStr, `${failureReason(response.status)}${quotaOut ? '（額度不足）' : ''}`, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName);
+              if (!failoverNote && !noFailover && requestKind && (keyRejected || quotaOut || isFailoverWorthy(response.status)) && !isUserAbort(null, requestSignal)) {
+                  const why = `${failureReason(response.status)}${quotaOut ? '（額度不足）' : keyRejected ? '（Key 被拒）' : ''}`;
+                  const fo = await tryFailover(sendArgs, urlStr, why, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName, keyRejected);
                   if (fo) {
                       response = fo.response;
                       failoverNote = fo.note;
@@ -4206,14 +4239,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   };
 
   const updateMemoryPalaceConfig = (updates: Partial<MemoryPalaceGlobalConfig>) => {
+    // 從 ref 取最新的：備援鏈頁一次動作可能連改兩回（存預設＋排進鏈），用閉包裡的舊值第二回會蓋掉第一回
+    const prev = memoryPalaceConfigRef.current || memoryPalaceConfig;
     const newConfig = normalizeMemoryPalaceConfig({
-      ...memoryPalaceConfig,
+      ...prev,
       ...updates,
-      embedding: { ...memoryPalaceConfig.embedding, ...(updates.embedding || {}) },
-      lightLLM: { ...memoryPalaceConfig.lightLLM, ...(updates.lightLLM || {}) },
-      rerank: { ...memoryPalaceConfig.rerank, ...(updates.rerank || {}) },
-      featureFlags: { ...memoryPalaceConfig.featureFlags, ...(updates.featureFlags || {}) },
+      embedding: { ...prev.embedding, ...(updates.embedding || {}) },
+      lightLLM: { ...prev.lightLLM, ...(updates.lightLLM || {}) },
+      rerank: { ...prev.rerank, ...(updates.rerank || {}) },
+      featureFlags: { ...prev.featureFlags, ...(updates.featureFlags || {}) },
     });
+    memoryPalaceConfigRef.current = newConfig;
     setMemoryPalaceConfig(newConfig);
     localStorage.setItem('os_memory_palace_config', JSON.stringify(newConfig));
   };

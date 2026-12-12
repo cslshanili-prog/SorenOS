@@ -6,6 +6,7 @@
  */
 
 import type { EmbeddingConfig } from './types';
+import { NO_FAILOVER_FLAG } from '../apiFailover';
 
 // ─── 核心 API 調用 ────────────────────────────────────
 
@@ -125,13 +126,14 @@ async function callEmbeddingAPI(
 
     try {
         const response = await fetch(url, {
+            ...(config.noFailover ? { [NO_FAILOVER_FLAG]: true } : {}),
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${config.apiKey}`,
             },
             body: JSON.stringify(body),
-        });
+        } as RequestInit);
 
         if (!response.ok) {
             const errorText = await response.text().catch(() => 'Unknown error');

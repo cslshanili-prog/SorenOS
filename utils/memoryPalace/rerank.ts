@@ -21,11 +21,14 @@
  */
 
 import { safeFetchJson } from '../safeApi';
+import { NO_FAILOVER_FLAG } from '../apiFailover';
 
 export interface RerankApiConfig {
     baseUrl: string;
     apiKey: string;
     model: string;
+    /** 測試連線用：這一次不讓備援鏈換家（不然壞掉的那組會被頂過去、測成成功） */
+    noFailover?: boolean;
 }
 
 export interface RerankResult {
@@ -63,13 +66,14 @@ export async function rerankDocuments(
     const data = await safeFetchJson(
         url,
         {
+            ...(config.noFailover ? { [NO_FAILOVER_FLAG]: true } : {}),
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${config.apiKey}`,
             },
             body: JSON.stringify(body),
-        },
+        } as RequestInit,
         1,      // 失敗只多試 1 次，rerank 卡住就降級
         30_000, // 30s 硬超時
     );

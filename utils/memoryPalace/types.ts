@@ -388,6 +388,8 @@ export interface EmbeddingConfig {
     apiKey: string;
     model: string;              // 默認 text-embedding-3-small
     dimensions: number;         // 默認 1024
+    /** 測試連線用：這一次不讓備援鏈換家（不然壞掉的那組會被頂過去、測成成功） */
+    noFailover?: boolean;
 }
 
 // ─── 遠程向量存儲配置 (Supabase pgvector) ────────────

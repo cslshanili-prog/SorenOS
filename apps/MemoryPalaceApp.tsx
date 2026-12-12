@@ -3475,6 +3475,7 @@ export default function MemoryPalaceApp() {
                                     apiKey: embKey.trim(),
                                     model: embModel.trim() || 'BAAI/bge-m3',
                                     dimensions: embDimensions || 1024,
+                                    noFailover: true, // 測的是這組本身，不讓備援鏈頂過去
                                 };
                                 const vec = await getEmbedding('測試文本', config);
                                 setTestResult(`[ok]成功！返回 ${vec.length} 維向量`);
@@ -3679,7 +3680,7 @@ export default function MemoryPalaceApp() {
                             try {
                                 const { rerankDocuments } = await import('../utils/memoryPalace/rerank');
                                 const results = await rerankDocuments(
-                                    { baseUrl: rrUrl.trim(), apiKey: rrKey.trim(), model: rrModel.trim() || 'BAAI/bge-reranker-v2-m3' },
+                                    { baseUrl: rrUrl.trim(), apiKey: rrKey.trim(), model: rrModel.trim() || 'BAAI/bge-reranker-v2-m3', noFailover: true },
                                     '測試問題：外公身體怎麼樣',
                                     ['外公前幾天去醫院做了心臟檢查，結果正常', '今天下雨了，路上有點堵', '她最喜歡吃媽媽做的紅燒肉'],
                                     3,
