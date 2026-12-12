@@ -1,6 +1,6 @@
 # 私下找人 2.0：角色自己去找人、自己惹事
 
-> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**第 1、2 批做完**（見文末「第 1 批實況」「第 2 批實況」），第 3 批（雲端）還沒做。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
+> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**三批都做完**（見文末「第 1 批實況」「第 2 批實況」「第 3 批實況」）。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
 
 ## 0. 為什麼要改
 
@@ -140,3 +140,34 @@ Liora 的定調（2026-12-12）：
 - **上帝視角**：想一想私訊出去的那則帶 `sideFrom.why`／`thought`／`chain`（`sideMotiveOf` 讀），角色私聊頁那則名字後面寫「私下找來的（第 N 手）」，
   按「為什麼找 X」展開由頭、心裡話、是聊完想的還是當下順手找的；角色自己看不到這些。
 - **埋點**：`角色聊完想找人` 多 `场合`（私聊／被私讯／角色私聊／群聊）。
+
+## 7. 第 3 批實況（2026-12-12，雲端）
+
+- **做法**：照新的朋友第 4 批「本機組好、雲端到點叫模型、送回本機落地」，但整串（想一想 → 私下找你／私訊 → 對方回、來回 → 被找的人接著想、再傳下一手）
+  都在雲端一次跑完，所以本機要先把雲端會用到的每一個人的上下文傳上去。
+- **純邏輯抽成零依賴**（worker 也用）：想一想的提示詞與解析 `utils/sideThinkCore.ts`（`sideThink.ts` 照舊匯出）、角色私訊回一句的提示詞與解析
+  `utils/pairSpeakerCore.ts`、「當前時間」那段 `utils/timeBlockCore.ts` 的 `renderTimeBlock`（`ContextBuilder.buildTimeAwarenessBlock` 改呼叫它，輸出一字不差）。
+- **契約** `utils/sideCloudJob.ts`：任務種類 `side-think`；
+  - **想一想任務**（`amsg:job` 的 `side-think:<lineKey>`）：核心上下文（「當前時間」換成記號 `⟦SIDE_TIME⟧`，到點照角色的時區、曆法、自訂時鐘填）、
+    提示詞參數、名單、拉黑中的卡、每一對上次私訊的時間、兩把憑據（想一想用角色自己的對話 API `char:<id>/friends`，私訊來回照本機用主 API `char:<id>/side`）。
+    同一條線再回你就交新的一份蓋掉（jobId 對不上的舊任務到點安靜跳過、本機也順手撤）。
+  - **角色名片**（新命名空間 `amsg:side`，7 天 TTL）：一位角色在雲端「被私訊後想一想」「私訊回一句」要用的全部東西——兩份核心上下文模板、
+    跟每位能私訊的角色之間那段（記憶宮殿用對方名字召回的兩段、羈絆段、備註、瞭解、好感、這一對的時鐘與動作描寫、還沒歸檔的對話、最近 20 則原文）。
+    組法在 `components/chat/sideCloudCard.ts`（`relationshipChat.ts` 的 `speakerCloudBase`／`speakerPalaceFor`／`pairBondSuffix` 跟本機同一份），
+    想的那位每次重組，一串可能碰到的人（私訊名單往外三層，`sideCloudReach`）半小時重組一次，內容沒變、兩天內傳過的不重傳；
+    `utils/sideCloudParity.test.ts` 鎖著「雲端第一句私訊的提示詞＝本機 `runPairRound` 的」。
+  - **雲端那串** `utils/sideCloudChain.ts` 的 `runSideCloudChain`（照本機 `applySideThink`／`deliverSideDm`／dm 場合的想一想一步一步搬）：
+    一次到點最多叫 24 次模型、跑 8 分鐘（`SIDE_CLOUD_MAX_CALLS`／`SIDE_CLOUD_BUDGET_MS`），跑不完的標 `truncated`；拉黑中的卡寫了也不落。
+  - **結果**：照順序的事件（`thought`／`private`／`dm` 帶每一回合的句子、好感、瞭解），`private` 有的話彈通知（標題是找你的人、內文第一則）。
+- **worker**：`worker/amsg/src/sideThinkFire.ts`（`beforeFire` 讀任務與名片，第一次想走上游那一次呼叫，其餘在 `llmOutput` 裡用 `resolveLlmCredential` 直接打，
+  憑據用完就丟、不掛到任何地方）；`AMSG_BUNDLE_VERSION` 升到 `2026-12-12.2`。
+- **本機**：`components/chat/sideCloud.ts`——`queueSideThinkCloud`（`applyAssistantPostProcessing` 記完 `noteSideThinkReply` 就叫，同一條線 5 秒內回好幾則只交一次）、
+  `submitSideThinkCloud`（能不能交：總開關、連上了、`ActiveMsg2GlobalConfig.sideCloud` 沒關（`utils/sideCloudSettings.ts`）、兩把 API 配齊、Worker 認得 `side-think`；
+  角色回你 3 分鐘後到點）、`syncSideCards`、`applySideThinkCloudResult`（`amsgResults` 分派；私下找你照 `deliverSidePrivate` 帶當時的時間、
+  私訊整段照 `sideMessageRun.ts` 的 `landCloudSideDm` 存線、寫兩邊手機、記一筆、加未讀；同一個 jobId 只落一次；被找的人雲端已經想過，本機不再登記）。
+  交出去的那段記在 `utils/sideCloudPending.ts`，本機 tick 讓路（`sideCloudCovers`），到點半小時還沒回來才本機接手。
+- **刪角色**：`amsg2CharCleanup` 的全量清單多 `sideCard`，那張名片寫空；`side` 那行憑據跟著 `ALL_CREDENTIAL_PURPOSES` 一起刪。
+- **只交你的私聊這個場合**：角色私聊、群聊結束後的想一想本來就要 App 開著才會發生，照舊本機跑；被私訊完的那位在雲端那串裡已經接著想。
+- **設定**：主動消息 2.0 功能總覽多一張「私下找人」卡（`components/settings/AmsgSideCard.tsx`，交給雲端／有人私下找你時通知，沒設過＝都開），能力表多一行 `side`。
+- **埋點**：新的 `私下找人交给云端`（结果）、`切换私下找人云端`（which、action）；`角色私下找人`、`角色聊完想找人` 多 `跑在`（本机／云端）。
+

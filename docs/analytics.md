@@ -600,6 +600,7 @@ Performance 标签页看：
 - 云端生成落地
 - 切换云端生成
 - 切换新的朋友云端
+- 切换私下找人云端
 - 跳过主动消息引导
 - 完成主动消息引导
 - 复制 2.0 Deno 代理代码
@@ -643,7 +644,7 @@ workers.dev 子域名）——分开报是为了看清有多少人卡在这两�
 
 「切换主动消息总开关」`action` 报 `开` / `关`，`cron` 报雲端定時觸發這一下 `paused` / `resumed` / `untouched` / `failed`（打開時加不回來也是 `failed`，那次總開關維持關著）。
 
-「交给云端生成」是人格模擬／夢境交給 Worker 寫（第 3 批）：`purpose` 报 `personaSim` / `dream`，`kicked` 报 `yes`（叫起來當場跑）/ `no`（交上去了但沒叫起來，等 cron）/ `failed`（交不上去、改在本機寫）。「云端生成落地」是結果回到本機：`purpose` 同上，`result` 报 `ok` / `failed`（Worker 報錯或解析不出來）。「切换云端生成」是功能總覽「雲端生成」卡上的開關：`purpose` 同上，`which` 报 `enabled` / `notify`，`action` 报 `开` / `关`。「切换新的朋友云端」是「新的朋友」卡上的開關（plans/new-friends.md 第 4 批）：`which` 报 `enabled`（交給雲端）/ `notify`（來的時候彈通知），`action` 报 `开` / `关`。
+「交给云端生成」是人格模擬／夢境交給 Worker 寫（第 3 批）：`purpose` 报 `personaSim` / `dream`，`kicked` 报 `yes`（叫起來當場跑）/ `no`（交上去了但沒叫起來，等 cron）/ `failed`（交不上去、改在本機寫）。「云端生成落地」是結果回到本機：`purpose` 同上，`result` 报 `ok` / `failed`（Worker 報錯或解析不出來）。「切换云端生成」是功能總覽「雲端生成」卡上的開關：`purpose` 同上，`which` 报 `enabled` / `notify`，`action` 报 `开` / `关`。「切换新的朋友云端」是「新的朋友」卡上的開關（plans/new-friends.md 第 4 批）：`which` 报 `enabled`（交給雲端）/ `notify`（來的時候彈通知），`action` 报 `开` / `关`。「切换私下找人云端」是「私下找人」卡上的開關（plans/side-messages-lively.md 第 3 批）：`which` 报 `enabled`（交給雲端）/ `notify`（有人私下找你時彈通知），`action` 报 `开` / `关`。
 
 「点主动消息能力表」是系统设置主动消息 2.0 页「功能总览」那张能力勾叉表被点了哪一行：`row` 是
 `worker` / `push` / `schedule` / `instant` / `cloudGen` / `scheduleGen` / `bondOutput` / `mcp`，`state` 是 `bad`（红叉，点了去修）
@@ -1396,8 +1397,9 @@ push endpoint）留在 toast 和 console 里，一个字都不进上报。
 - 改陌生人来加你频率 —— 频率（不自己来 / 偶尔 / 有时 / 常常）：「新的朋友」页换了「陌生人多久来一次」
 - 我知道你是谁 —— 结果（认了 / 没认 / 猜错）：关系线预览里小号私聊「＋ → 我知道你是谁」送出、它回了（plans/persona-line-batch7.md 7d）
 - 小号被认出来 —— 方式（你认出来 / 自己说的）：小号被你认出来、它承认了，或本人／小号自己写了 ALT_REVEAL
-- 角色私下找人 —— 方式（私聊你 / 私讯角色）、场合（群聊 / 角色私聊 / 私聊）、时机（当下 / 聊完；2026-12-12 起）：角色在聊天中写了 PRIVATE／DM、或聊完想一想决定去找人，真的送出去了（plans/side-messages.md、plans/side-messages-lively.md）
-- 角色聊完想找人 —— 结果（找了 / 没找 / 看不懂 / 失败）、场合（私聊 / 被私讯 / 角色私聊 / 群聊；2026-12-12 第 2 批起才有）：聊完一段后角色想了一次要不要私下找人——你的私聊停下来（3 分钟没说话、或离开聊天页）、被别的角色私讯完、角色私聊聊完一轮、群聊一轮结束（plans/side-messages-lively.md 2.3）
+- 角色私下找人 —— 方式（私聊你 / 私讯角色）、场合（群聊 / 角色私聊 / 私聊）、时机（当下 / 聊完；2026-12-12 起）、跑在（本机 / 云端；第 3 批起才有）：角色在聊天中写了 PRIVATE／DM、或聊完想一想决定去找人，真的送出去了（plans/side-messages.md、plans/side-messages-lively.md）；「云端」是 App 关着时后台任务跑的、回到 App 落地时报
+- 角色聊完想找人 —— 结果（找了 / 没找 / 看不懂 / 失败）、场合（私聊 / 被私讯 / 角色私聊 / 群聊；2026-12-12 第 2 批起才有）：聊完一段后角色想了一次要不要私下找人——你的私聊停下来（3 分钟没说话、或离开聊天页）、被别的角色私讯完、角色私聊聊完一轮、群聊一轮结束（plans/side-messages-lively.md 2.3）；多一个 跑在（本机 / 云端；第 3 批起才有），「云端」是交给后台任务想的（你的私聊、和私讯完被找的那位接着想），落地时报
+- 私下找人交给云端 —— 结果（交了 / 交不出去）：你的私聊里角色回你一则后，把「聊完想一想」交给主动消息 2.0 的后台任务（3 分钟后到点；连回好几则只交最后一次）；交不出去就照旧在本机想（plans/side-messages-lively.md 第 3 批）
 - 切换群聊成员私下找你 —— enabled（true / false）：群设定「成员可以私下找你」
 - 切换群聊成员互相私讯 —— enabled（true / false）：群设定「成员之间可以私讯」（关系线预览才有）
 - 改角色私聊 —— 动作（编辑 / 删除 / 从这里重来 / 多选删除 / 清空）：角色私聊页长按一则或右上「⋯」改完时（utils/pairLineEdit.ts）

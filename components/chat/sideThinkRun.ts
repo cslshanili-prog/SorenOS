@@ -26,12 +26,14 @@ import { resolveCharTimeZone } from '../../utils/timezone';
 import { sideTargets, type SideTargets } from '../../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate, isViewingPair } from '../../utils/sideMessageRun';
 import { strangerMotiveNote } from '../../utils/strangerFriend';
+import { sideNowText, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
 import {
     buildSideThinkPrompt, isViewingGroup, markSideThought, nextChain, parseSideThink, readSideThinkLines, sideLogFor,
     sideThinkCandidates, sideThinkDue, sideThinkKeyOf, SIDE_THINK_HISTORY,
     type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
 } from '../../utils/sideThink';
 import { trackEvent } from '../../utils/analytics';
+import { sideCloudCovers } from '../../utils/sideCloudPending';
 
 export const SIDE_THINK_TEMPERATURE = 0.95;
 export const SIDE_THINK_MAX_TOKENS = 1200;
@@ -69,7 +71,7 @@ export interface SideThinkPrep {
 }
 
 /** 這一段在哪裡、讀什麼、能找誰（各場合不同的那一半） */
-interface SceneView {
+export interface SceneView {
     recent: Message[];
     history: string[];
     where: SideThinkWhere;
@@ -166,8 +168,16 @@ async function sceneViewOf(args: {
     };
 }
 
-/** 組好提示詞；還沒到時候、沒 API 回 null；這個場合不能想、沒人可找回 'skip'（當作想過） */
-export async function prepareSideThink(args: {
+/** 這一段想一想要用的東西（不看到沒到時候）：場合的那一半、能找誰、API、提示詞參數（「現在是」以外） */
+export interface SideThinkInputs {
+    sv: SceneView;
+    targets: SideTargets;
+    api: { baseUrl: string; apiKey: string; model: string };
+    prompt: Omit<SideThinkPromptArgs, 'nowText'>;
+}
+
+/** 組這一段的輸入；這個場合不能想、沒人可找回 'skip'；沒 API 回 null。本機和交給雲端（sideCloud.ts）共用 */
+export async function sideThinkInputs(args: {
     char: CharacterProfile;
     line: SideThinkLine;
     characters: CharacterProfile[];
@@ -176,12 +186,10 @@ export async function prepareSideThink(args: {
     groups: () => Promise<GroupProfile[]>;
     isViewingChat: (charId: string, personaKey: string) => boolean;
     now: number;
-}): Promise<SideThinkPrep | 'skip' | null> {
+}): Promise<SideThinkInputs | 'skip' | null> {
     const { char, line, now } = args;
     const sv = await sceneViewOf(args);
     if (sv === 'skip') return 'skip';
-    const lastAt = sv.recent.length ? Math.max(...sv.recent.map(m => m.timestamp || 0)) : 0;
-    if (!sideThinkDue(line, { now, lastAt, viewing: sv.viewing })) return null;
     const all = sideTargets(char, { characters: args.characters, profileBase: args.profileBase, multiPersona: true });
     const targets: SideTargets = {
         personas: sv.allowPrivate ? all.personas.filter(p => p.key !== sv.excludePersona) : [],
@@ -190,18 +198,27 @@ export async function prepareSideThink(args: {
     if (!targets.personas.length && !targets.chars.length) return 'skip';
     const api = resolveCharacterChatApi(sv.view, args.apiConfig);
     if (!api.baseUrl || !api.apiKey) return null;
-    let nowText: string | undefined;
-    try {
-        nowText = new Date(now).toLocaleString('zh-TW', { timeZone: resolveCharTimeZone(char) || undefined, month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-    } catch { nowText = undefined; }
-    const prompt = buildSideThinkPrompt({
-        speakerName: char.name, userName: sv.user.name, where: sv.where, history: sv.history, targets,
-        allowPrivate: sv.allowPrivate, allowDm: sv.allowDm,
-        sent: line.sent, recent: sideLogFor(char.id, now), motive: sv.motive, nowText,
-    });
     return {
-        char, line, targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm,
-        api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },
+        sv, targets, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },
+        prompt: {
+            speakerName: char.name, userName: sv.user.name, where: sv.where, history: sv.history, targets,
+            allowPrivate: sv.allowPrivate, allowDm: sv.allowDm,
+            sent: line.sent, recent: sideLogFor(char.id, now), motive: sv.motive,
+        },
+    };
+}
+
+/** 組好提示詞；還沒到時候、沒 API 回 null；這個場合不能想、沒人可找回 'skip'（當作想過） */
+export async function prepareSideThink(args: Parameters<typeof sideThinkInputs>[0]): Promise<SideThinkPrep | 'skip' | null> {
+    const { char, line, now } = args;
+    const inputs = await sideThinkInputs(args);
+    if (!inputs || inputs === 'skip') return inputs;
+    const { sv } = inputs;
+    const lastAt = sv.recent.length ? Math.max(...sv.recent.map(m => m.timestamp || 0)) : 0;
+    if (!sideThinkDue(line, { now, lastAt, viewing: sv.viewing })) return null;
+    const prompt = buildSideThinkPrompt({ ...inputs.prompt, nowText: sideNowText(now, resolveCharTimeZone(char)) });
+    return {
+        char, line, targets: inputs.targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm, api: inputs.api,
         messages: [
             { role: 'system', content: ContextBuilder.buildCoreContext(sv.view, sv.user, true) },
             { role: 'user', content: prompt },
@@ -278,6 +295,8 @@ export async function runDueSideThink(args: {
         const groups = () => (groupsCache ||= DB.getGroups().catch(() => []));
         for (const line of sideThinkCandidates(readSideThinkLines(), now)) {
             const key = sideThinkKeyOf(line);
+            // 第 3 批：跟你私聊的這一段交給雲端了、還在等：讓路（到點半小時還沒回來才接手）
+            if (!line.scene && sideCloudCovers(key, line.replyAt, now)) continue;
             const char = args.characters.find(c => c.id === line.charId);
             if (!baseCanThink(char)) { markSideThought(key, now); continue; }
             const prep = await prepareSideThink({ ...args, char, line, now, groups });
@@ -295,18 +314,18 @@ export async function runDueSideThink(args: {
                 raw = extractContent(data);
             } catch (e) {
                 console.warn('[聊完想一想] 沒想成', e);
-                trackEvent('角色聊完想找人', { 结果: '失败', 场合: sceneLabel(line) });
+                trackEvent('角色聊完想找人', { 结果: '失败', 场合: sceneLabel(line), 跑在: '本机' });
                 return line;
             }
             // 想的這段時間名單可能變了（拉黑、下戲）：照現在的名單解析
             const fresh = args.characters.find(c => c.id === char.id) || char;
             const result = parseSideThink(raw, { speaker: fresh, targets: prep.targets, allowPrivate: prep.allowPrivate, allowDm: prep.allowDm });
             if (!result) {
-                trackEvent('角色聊完想找人', { 结果: '看不懂', 场合: sceneLabel(line) });
+                trackEvent('角色聊完想找人', { 结果: '看不懂', 场合: sceneLabel(line), 跑在: '本机' });
                 return line;
             }
             markSideThought(key, now, result.thought || undefined);
-            trackEvent('角色聊完想找人', { 结果: result.actions.length ? '找了' : '没找', 场合: sceneLabel(line) });
+            trackEvent('角色聊完想找人', { 结果: result.actions.length ? '找了' : '没找', 场合: sceneLabel(line), 跑在: '本机' });
             if (result.thought) console.log(`[聊完想一想] ${char.name}（${sceneLabel(line)}）：${result.thought}`);
             await applySideThink({ char: fresh, line, result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
             return line;

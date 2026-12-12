@@ -25,12 +25,22 @@ import { CLOUD_GEN_KIND } from '../../../utils/amsgCloudGenJob';
 import { cloudGenHandler } from './cloudGenFire';
 import { ALT_DECIDE_KIND, STRANGER_ADDS_KIND } from '../../../utils/newFriendsCloudJob';
 import { altDecideHandler, strangerAddsHandler } from './newFriendsFire';
+import { SIDE_THINK_KIND } from '../../../utils/sideCloudJob';
+import { sideThinkHandler } from './sideThinkFire';
 
 /** client_state 的寫入口（value 傳 null 即刪除該 key）。 */
 export type KindWriteState = (
   namespace: string,
   entries: Array<{ key: string; value: string | null; updatedAt?: number }>,
 ) => Promise<{ upserted: number; skipped: number; deleted: number }>;
+
+/**
+ * 按名字取一行憑據（amsg-server 2.6.0-next.17+；老部署上沒有）。**紅線**：取到就地用完即棄，
+ * 只能把這個方法帶進 state，不能把取回來的憑據掛到任何會流出去的地方。
+ */
+export type KindResolveLlmCredential = (
+  credId: string,
+) => Promise<{ apiUrl: string; apiKey: string; primaryModel: string } | null>;
 
 /**
  * handler 用得上的那部分 fire ctx。
@@ -46,6 +56,8 @@ export interface KindFireCtx {
   };
   readState: (namespace: string) => Promise<Array<{ key: string; value: string }>>;
   writeState?: KindWriteState;
+  /** 私下找人：私訊的來回、被私訊的人接著想，要用別的角色的憑據（見 sideThinkFire.ts） */
+  resolveLlmCredential?: KindResolveLlmCredential;
   now: Date;
   scratch: Record<string, unknown>;
 }
@@ -116,7 +128,7 @@ export interface FireKindHandler {
 export const FIRE_KIND_HANDLERS: Record<string, FireKindHandler> = Object.assign(
   Object.create(null) as Record<string, FireKindHandler>,
   { [PLATE_CONSOLIDATE_KIND]: plateConsolidateHandler, [SCHEDULE_GENERATE_KIND]: scheduleGenerateHandler, [BOND_OUTPUT_KIND]: bondOutputHandler, [CLOUD_GEN_KIND]: cloudGenHandler,
-    [ALT_DECIDE_KIND]: altDecideHandler, [STRANGER_ADDS_KIND]: strangerAddsHandler },
+    [ALT_DECIDE_KIND]: altDecideHandler, [STRANGER_ADDS_KIND]: strangerAddsHandler, [SIDE_THINK_KIND]: sideThinkHandler },
 );
 
 /** 掛在 scratch 上跨 hook 傳遞的鍵。 */

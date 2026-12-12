@@ -1,7 +1,7 @@
 import { PAIR_ONLINE_ACTIONS_NOTE } from './pairSettings';
 import { matchPerson } from './personMatch';
 import { stripLeakedReasoning } from './reasoningLeak';
-import { extractSideMessages, type SideMessages } from './sideMessage';
+import { type SideMessages } from './sideMessage';
 import { extractAltTags, type AltAddTag, type OpenAltTag } from './altFriend';
 import { loadCharacterContextMessages } from './chatContextRange';
 import { lineArgOf } from './chatLine';
@@ -10,13 +10,18 @@ import type { ChatLine } from '../types';
 // 查手機「人際關係」模塊的純邏輯 + LLM 鏈路：真假甄別、好感、雙 LLM 私下對話（A 發 B 回）、AI 玩 AI。
 // UI 層（CheckPhone.tsx）負責把這裡的結果落庫 / 鏡像到對方角色，本文件只產數據，不碰 React。
 
-import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence } from '../types';
+import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence, type Message } from '../types';
 import { ContextBuilder } from './context';
 import { describeClockNote, type DateClock } from './dateStoryTime';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { DB } from './db';
 import { safeResponseJson } from './safeApi';
 import { crossPersonaNote } from './personaSpeaker';
+import { SIDE_PALACE_TOKEN, SIDE_PLATES_TOKEN, SIDE_TIME_TOKEN, type SideTimeSpec } from './sideCloudJob';
+import { resolveTimeAwareness } from './timeAwareness';
+import { resolveCharTimeZone } from './timezone';
+import { resolveCharCalendar } from './worldCalendar';
+import { appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairPlotDirectionNote, parsePairReply } from './pairSpeakerCore';
 
 import { withApiCallMeta, type ApiCallMeta } from './apiCallLog';
 import { bondForPair } from './bond/registry';
@@ -57,17 +62,8 @@ export function matchRealChar(
     return matchPerson(strip(name), roster.map(r => ({ id: r.id, name: strip(r.name), aliases: r.aliases })), { fuzzy: true, fuzzyMinLength: 2 })?.id;
 }
 
-/**
- * 把一條新「瞭解」累積進已有的瞭解文本里：逐行存、去重、保留最近 maxLines 行。
- * 這是機主對某人的「印象/判斷」（來源是對方在聊天裡自己說的，未必屬實），刻意和 note(事實) 分開。
- */
-export function appendLearned(prev: string | undefined, addition: string, maxLines = 8): string {
-    const add = (addition || '').trim();
-    const lines = (prev || '').split('\n').map(l => l.trim()).filter(Boolean);
-    if (!add) return lines.join('\n');
-    if (!lines.some(l => l === add)) lines.push(add);
-    return lines.slice(-maxLines).join('\n');
-}
+// 累積「瞭解」的寫法在零依賴的 pairSpeakerCore（雲端也用）
+export { appendLearned } from './pairSpeakerCore';
 
 /** 把話題盒（多條總結記憶）拼成用作上下文的文本；空則返回空串。默認只取最近 maxItems 條，避免無限膨脹。 */
 export function topicText(box: ConvTopic[] | undefined, maxItems = 10): string {
@@ -220,16 +216,7 @@ export function serializeTurns(turns: { isMe: boolean; text: string }[]): string
  * 洗完整段是空的就整段拿掉。續寫前用，免得舊的外洩被當成範例接著寫。
  */
 export function cleanTranscriptLeaks(detail: string): string {
-    const merged: { isMe: boolean; text: string }[] = [];
-    for (const seg of parseTranscript(detail)) {
-        const last = merged[merged.length - 1];
-        if (last && last.isMe === seg.isMe) last.text += `\n${seg.text}`;
-        else merged.push({ ...seg });
-    }
-    const turns = merged
-        .flatMap(t => stripLeakedReasoning(t.text).content.split('\n').map(text => ({ isMe: t.isMe, text: text.trim() })))
-        .filter(t => t.text);
-    return serializeTurns(turns);
+    return serializeTurns(cleanTurnLeaks(parseTranscript(detail)));
 }
 
 /**
@@ -317,6 +304,11 @@ async function buildSpeakerContext(
         : { lastInteractionTs: await lastUserInteractionTs(lineArgOf(speaker)) };
     const core = ContextBuilder.buildCoreContext(speaker, user, true, undefined, undefined, timeOptions);
     if (!otherId) return core;
+    return `${core}${pairBondSuffix(speaker, otherName, otherId)}`;
+}
+
+/** 兩個角色之間的羈絆段與最後的底線（接在核心上下文後面；沒有空間是空字串） */
+export function pairBondSuffix(speaker: CharacterProfile, otherName: string, otherId: string): string {
     const pairBond = bondForPair(speaker.id, otherId);
     const block = bondPromptBlock({
         bond: pairBond, selfName: speaker.name, otherName, selfIsCharId: pairBond ? pairBond.charId === speaker.id : undefined,
@@ -326,7 +318,50 @@ async function buildSpeakerContext(
         pair: { selfId: speaker.id, otherId, isA: parseBondId(pairBondId(speaker.id, otherId))?.charId === speaker.id },
     });
     const lock = bondFinalLock(pairBond, otherName);
-    return `${core}${block ? `\n${block}` : ''}${lock ? `\n${lock}\n` : ''}`;
+    return `${block ? `\n${block}` : ''}${lock ? `\n${lock}\n` : ''}`;
+}
+
+/**
+ * 私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：一位角色私訊回一句時的核心上下文，做成模板——
+ * 「當前時間」和記憶宮殿兩段換成記號（雲端到點照每一對填），其餘跟 buildSpeakerContext 組出來的一字不差。
+ * time 是照現實、帶「多久沒跟用戶聯繫」那一份（一對設了自訂時鐘的在 sideCloudCard 換掉）。
+ */
+export async function speakerCloudBase(speaker: CharacterProfile, user: UserProfile): Promise<{
+    template: string; time: SideTimeSpec | null; recent: string; recentMsgs: Message[];
+}> {
+    const lastTs = await lastUserInteractionTs(lineArgOf(speaker));
+    const timeOptions = { lastInteractionTs: lastTs };
+    const view = { ...speaker, memoryPalaceInjection: SIDE_PALACE_TOKEN, roomPlatesInjection: SIDE_PLATES_TOKEN };
+    // 兩次各算一遍時間：剛好跨過一分鐘的話對不上，重來一次
+    let timeBlock = '';
+    let core = '';
+    for (let i = 0; i < 3; i++) {
+        timeBlock = ContextBuilder.buildTimeAwarenessBlock(view, { ...timeOptions, userTz: user.timezone });
+        core = ContextBuilder.buildCoreContext(view, user, true, undefined, undefined, timeOptions);
+        if (!timeBlock || core.includes(timeBlock)) break;
+    }
+    const level = resolveTimeAwareness(speaker);
+    const recentMsgs = speaker.memoryPalaceEnabled ? await loadCharacterContextMessages(speaker).catch(() => []) : [];
+    return {
+        template: timeBlock && core.includes(timeBlock) ? core.replace(timeBlock, () => SIDE_TIME_TOKEN) : core,
+        time: level === 'none' || !timeBlock || !core.includes(timeBlock) ? null : {
+            level, tz: resolveCharTimeZone(speaker), timeline: resolveCharCalendar(speaker), userTz: user.timezone,
+            ...(lastTs ? { lastInteractionTs: lastTs } : {}),
+        },
+        recent: await recentContextText(speaker, speaker.name, user.name),
+        recentMsgs,
+    };
+}
+
+/** 用對方名字召回的記憶宮殿兩段（buildSpeakerContext 那一次 injectMemoryPalace 的結果；在副本上跑，不動角色本身） */
+export async function speakerPalaceFor(speaker: CharacterProfile, recentMsgs: Message[], otherName: string, userName: string): Promise<{ palace: string; plates: string }> {
+    const copy = { ...speaker };
+    try {
+        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName);
+    } catch {
+        /* 記憶宮殿失敗不阻塞 */
+    }
+    return { palace: copy.memoryPalaceInjection || '', plates: copy.roomPlatesInjection || '' };
 }
 
 /** 取該角色與用戶最後一次互動的時間戳（最近一條消息）。失敗/無消息返回 undefined。 */
@@ -445,22 +480,8 @@ interface RunRealConversationParams {
     endNote?: boolean;
 }
 
-/** 私訊來回的「說完了」記號 */
-const END_MARK_RE = /\[\[\s*(?:完|END|結束|结束)\s*\]\]/gi;
-const PAIR_END_NOTE = (otherName: string) => `
-如果這段私訊你已經說完了、或你不想再理「${otherName}」了，回完之後另起一行寫 [[完]]；還想繼續聊就不寫。`;
-
-/** 角色私聊的劇情方向那段（跟群聊旁觀的 buildPlotDirectionNote 同一個口徑）；沒給是空字串 */
-export const pairPlotDirectionNote = (direction: string | undefined, otherName: string): string => {
-    const text = direction?.trim();
-    if (!text) return '';
-    return `
-
-【劇情方向（幕後給的，這一輪往這個方向推）】
-${text}
-- 讓對話自然地往這裡走，可以只是開個頭、埋個伏筆，不必一次走完。
-- 這是幕後的方向，你和「${otherName}」都不知道有人在指揮：不要照抄這段話，也不要提到「劇情」「方向」「導演」。`;
-};
+// 私訊來回的 [[完]]、劇情方向那段、A 那一段的提示詞與讀回覆都在零依賴的 pairSpeakerCore（雲端也用）
+export { pairPlotDirectionNote } from './pairSpeakerCore';
 
 /**
  * 雙 LLM 私下對話：A 用 A 自己的人設/記憶/上下文發消息，B 用 B 自己的人設/記憶/上下文回。
@@ -499,10 +520,7 @@ export async function runRealConversation(
     const replyMode = !!replyTo || (!!p.aReplyOnly && turns.length > 0);
     const rounds = replyMode ? 1 : Math.max(1, Math.min(8, p.rounds ?? 1));
 
-    const labeled = () =>
-        turns.length
-            ? turns.map(t => `${t.speaker === 'A' ? a.name : b.name}: ${t.text}`).join('\n')
-            : '';
+    const labeled = () => labeledTurns(turns, a.name, b.name);
 
     // 從一段回覆裡抽出 [[Δ:+N]] 好感變化 + [[瞭解:…]] 新認識，剝掉這些標記，再去掉可能的「名字:」前綴
     const sideA: Pick<SideMessages, 'privates' | 'dms'> = { privates: [], dms: [] };
@@ -511,30 +529,12 @@ export async function runRealConversation(
     const altB: AltTagsOut = { openAlt: null, altAdd: null };
     let aEnded = false;
     const extract = (raw: string, selfName: string, side?: Pick<SideMessages, 'privates' | 'dms'>, alt?: AltTagsOut): { text: string; delta: number; learned: string; ended: boolean } => {
-        let delta = 0;
-        let ended = false;
-        raw = raw.replace(END_MARK_RE, () => { ended = true; return ''; });
-        const learnedParts: string[] = [];
         // 私下找人的標記一律剝掉（沒教的時候寫了也不會出現在對話裡）；有教才收下來
-        const sm = extractSideMessages(raw);
-        if (side) { side.privates.push(...sm.privates); side.dms.push(...sm.dms); }
         // 小號標籤也一律剝掉；有教才收（每位一輪各以第一個為準）。說出小號是自己只對你說，這裡不收
-        const at = extractAltTags(sm.cleanedText);
-        if (alt) { alt.openAlt ||= at.openAlt; alt.altAdd ||= at.altAdd; }
-        let text = at.cleanedText.replace(/\[\[\s*Δ?\s*[:：]?\s*([+-]?\d+)\s*\]\]/g, (_m, n) => {
-            delta += parseInt(n, 10) || 0;
-            return '';
-        });
-        text = text.replace(/\[\[\s*[了瞭]解\s*[:：]\s*([\s\S]*?)\]\]/g, (_m, s) => {
-            const t = String(s).trim();
-            if (t) learnedParts.push(t);
-            return '';
-        });
-        text = text
-            .replace(/^[「"']|[」"']$/g, '')
-            .replace(new RegExp(`^\\s*(我|${selfName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\s*[:：]\\s*`), '')
-            .trim();
-        return { text, delta: Math.max(-20, Math.min(20, delta)), learned: learnedParts.join('；'), ended };
+        const r = parsePairReply(raw, selfName, extractAltTags);
+        if (side) { side.privates.push(...r.side.privates); side.dms.push(...r.side.dms); }
+        if (alt && r.alt) { alt.openAlt ||= r.alt.openAlt; alt.altAdd ||= r.alt.altAdd; }
+        return { text: r.text, delta: r.delta, learned: r.learned, ended: r.ended };
     };
 
     let aDelta = 0;
@@ -544,55 +544,13 @@ export async function runRealConversation(
 
     for (let i = 0; i < rounds; i++) {
         // ---- A 發 ----
-        const aPrompt = `${ctxA}
-
-### [你和用戶「${user.name}」的私聊背景（僅供參考，不是這場對話）]
-${recentA}
-
-### [人際關係 · 私聊「${b.name}」]
-你是「${a.name}」。你正在用手機和「${b.name}」私聊，這是你日常的社交往來。
-⚠️ 分清人：「${b.name}」是**另一個獨立的人**，**不是**用戶「${user.name}」。上面那段只是你和「${user.name}」的背景；別把「${b.name}」當成「${user.name}」，也別把只屬於「${user.name}」的稱呼、暱稱、記憶、關係硬套到「${b.name}」身上。${noteForA}${
-            p.bNote ? `
-
-【機主對「${b.name}」的備註 —— 這是已確立的事實/關係背景，必須當作真實情況嚴格遵守，不得無視或與之矛盾】：
-${p.bNote}` : ''
-        }${
-            p.bLearned ? `
-
-【你對「${b.name}」逐漸積累的瞭解 —— 這只是你憑相處得來的印象，**來源是 TA 自己說的，未必屬實**，可作參考但別當鐵證】：
-${p.bLearned}` : ''
-        }${
-            p.aSummary ? `
-
-【你和「${b.name}」更早聊過的（你自己的記憶/印象，第一人稱——原文較久遠已歸檔，這是你記得的部分）：
-${p.aSummary}】` : ''
-        }
-你對 TA 的當前好感度：${affinityA}（-100~100；>0 親近、=0 普通、<0 才有反感）。
-
-${p.aSummary ? '最近的對話' : '已經發生的對話'}（"${a.name}:" 是你，"${b.name}:" 是對方）：
-"""
-${labeled() || '（還沒開始，由你起頭）'}
-"""
-${pairPlotDirectionNote(p.plotDirection, b.name)}
-要求：
-${replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。「${b.name}」剛發來最後那段話，你要**回覆 TA**：基於你自己的處境與態度去回應，別一味迎合、也別無故敵對，回應裡可以帶上你自己的目的（反問、打聽、提條件、迴避…）。
-- 行為要前後一致、合乎動機，別莫名其妙地自我矛盾或忽冷忽熱。
-` : `- 你是一個**完整、獨立的人格**，有自己的生活、立場和情緒。這條消息是**你主動發的**，一定**事出有因**。先想清楚這次的動機——可以是其中一種或幾種，也可以是別的：
-  · 好奇「怎麼會有 ${b.name} 這麼個聯繫人」、想弄明白你倆是什麼關係；
-  · 單純寒暄水聊、維繫關係；
-  · 有具體的事要問 / 求助 / 約下一次；
-  · 打聽某件事、套話、試探或確認對方的身份底細；
-  · 報備近況、表達在意，或者表達不滿、對峙。
-  帶著這個動機去說，讓人能感到你「為什麼現在找 TA」。
-- 既然是你主動開口，就**貫徹你的目的、保持前後一致**：別莫名其妙地自我矛盾，別明明是自己找上門卻突然卑微討好、低聲下氣或反過來陰陽怪氣。該硬氣就硬氣，該客氣就客氣，但都要合乎你的人設與動機。
-`}- 始終保持「${a.name}」的人設、語氣、說話習慣，**別 OOC**。
-- 依據你們的真實關係（見上方備註）和好感度自然地聊；**不要憑空製造敵意、陰陽怪氣、攻擊或狗血衝突**——除非你的人設、備註或明顯的負好感確實如此。好感為正或中性時就正常、友好地交流。
-- 緊扣已有對話的話題往下接，別跳戲、別把對方當成別人。
-
-任務：以「${a.name}」的身份，${replyMode ? `回覆「${b.name}」剛說的話` : `發給「${b.name}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出消息正文，不要加「${a.name}:」之類前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
-然後另起一行，用 [[Δ:+N]] 標註說完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
-如果這次交流讓你對「${b.name}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNoteA || ''}${p.altNoteA || ''}${p.endNote && replyMode ? PAIR_END_NOTE(b.name) : ''}`;
+        const aPrompt = buildPairSpeakerPrompt({
+            ctx: ctxA, recent: recentA, selfName: a.name, otherName: b.name, userName: user.name, crossNote: noteForA,
+            otherNote: p.bNote, otherLearned: p.bLearned, selfSummary: p.aSummary, affinity: affinityA,
+            labeled: labeled(), plotDirection: p.plotDirection, replyMode,
+            actionsNote: p.onlineActions ? PAIR_ONLINE_ACTIONS_NOTE : undefined,
+            sideNote: p.sideNoteA, altNote: p.altNoteA, endNote: p.endNote,
+        });
         let aRaw = '';
         try {
             aRaw = await chatCompletion(api, aPrompt, undefined, { appName: '角色私聊', charId: a.id, charName: a.name, purpose: `跟「${b.name}」聊天` });

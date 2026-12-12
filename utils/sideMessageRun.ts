@@ -17,8 +17,9 @@ const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色�
 const isAfterThink = (from: Record<string, unknown> | undefined): boolean => !!(from?.think || (from?.sideFrom as any)?.think);
 import { lineFor } from './chatLine';
 import { personaKeyForChar, resolveUserProfileForChar } from './userPersona';
-import { commitPairToPhones, runPairRound, type PairRoundResult } from './pairChatRun';
-import { pairLineId } from './pairLine';
+import { commitPairToPhones, loadPairMessages, runPairRound, type PairRoundResult } from './pairChatRun';
+import { pairLineId, pairMessage, pairTranscript } from './pairLine';
+import { flipTranscript, parseTranscript, serializeTurns } from './relationshipChat';
 import { resolveDmTarget, resolvePrivateTarget, sideTargets, SIDE_MESSAGE_EVENT, type SideBudget, type SideMessageDetail, type SideMessages } from './sideMessage';
 
 /** 落進它跟那張卡的私聊線 */
@@ -29,17 +30,22 @@ export async function deliverSidePrivate(args: {
     content: string;
     /** 從哪裡來的（群 id、角色私聊 id…），記在 metadata.sideFrom */
     from?: Record<string, unknown>;
+    /** 什麼時候說的（雲端跑的帶當時的時間；沒給＝現在） */
+    at?: number;
+    /** 雲端跑的（埋點的「跑在」） */
+    cloud?: boolean;
 }): Promise<void> {
     const line = lineFor(args.speaker, args.personaKey);
     await DB.saveMessage({
         charId: line.charId,
         ...(line.personaKey ? { personaKey: line.personaKey } : {}),
         role: 'assistant', type: 'text', content: args.content,
+        ...(args.at ? { timestamp: args.at } : {}),
         ...(args.from ? { metadata: { sideFrom: args.from } } : {}),
-    });
+    } as Parameters<typeof DB.saveMessage>[0]);
     const after = isAfterThink(args.from);
-    trackEvent('角色私下找人', { 方式: '私聊你', 场合: whereOf(args.from), 时机: after ? '聊完' : '当下' });
-    noteSideSent({ from: args.speaker.id, kind: 'private', toName: args.toName, gist: args.content, at: Date.now(), timing: after ? 'after' : 'now' });
+    trackEvent('角色私下找人', { 方式: '私聊你', 场合: whereOf(args.from), 时机: after ? '聊完' : '当下', 跑在: args.cloud ? '云端' : '本机' });
+    noteSideSent({ from: args.speaker.id, kind: 'private', toName: args.toName, gist: args.content, at: args.at ?? Date.now(), timing: after ? 'after' : 'now' });
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SideMessageDetail>(SIDE_MESSAGE_EVENT, {
             detail: { charId: line.charId, ...(line.personaKey ? { personaKey: line.personaKey } : {}), charName: args.speaker.name, toName: args.toName, content: args.content },
@@ -62,14 +68,16 @@ export const SIDE_DM_MAX_ROUNDS = 3;
 export const SIDE_DM_PAIR_GAP_MS = 10 * 60_000;
 const DM_LAST_KEY = 'soren_side_dm_last_v1';
 
-const readDmLast = (): Record<string, number> => {
+/** 每一對上次私訊是什麼時候（交給雲端時帶上去） */
+export const readSideDmLast = (): Record<string, number> => {
     try { return JSON.parse(localStorage.getItem(DM_LAST_KEY) || '{}') || {}; } catch { return {}; }
 };
 /** 這一對上次私訊是什麼時候（沒有回 0） */
-export const lastSideDmAt = (pairId: string): number => readDmLast()[pairId] || 0;
-const markDm = (pairId: string, at: number): void => {
+export const lastSideDmAt = (pairId: string): number => readSideDmLast()[pairId] || 0;
+/** 記一筆這一對私訊過（雲端跑的落地時也記） */
+export const markSideDm = (pairId: string, at: number): void => {
     try {
-        const all = readDmLast();
+        const all = readSideDmLast();
         all[pairId] = at;
         // 只留最近 200 對
         const kept = Object.entries(all).sort((x, y) => y[1] - x[1]).slice(0, 200);
@@ -103,7 +111,7 @@ export async function deliverSideDm(args: {
         console.log(`[私下找人] ${from.name} → ${to.name}：10 分鐘內私訊過，這次不送`);
         return false;
     }
-    markDm(pairId, now);
+    markSideDm(pairId, now);
     const after = isAfterThink(args.meta);
     noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at: now, timing: after ? 'after' : 'now' });
     const userOf = (c: CharacterProfile) => resolveUserProfileForChar(profileBase, c);
@@ -137,8 +145,60 @@ export async function deliverSideDm(args: {
     // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手
     const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
     if (replied && chainCanContinue(chain)) noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
-    trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下' });
+    trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下', 跑在: '本机' });
     return replied;
+}
+
+/**
+ * 雲端跑完的一段私訊落地（plans/side-messages-lively.md 第 3 批）：私訊那幾句（記成 from 說的、帶 sideFrom）和來回逐行存進線，
+ * 每一回合的好感、瞭解照本機 commitPairToPhones 寫回兩邊手機（抄本照線上的全文），記一筆、加那一列的未讀。
+ * 被私訊的人接著想的那一步雲端已經跑了，這裡不再登記。回傳存了幾則。
+ */
+export async function landCloudSideDm(args: {
+    from: CharacterProfile;
+    to: CharacterProfile;
+    pairId: string;
+    content: string;
+    meta: Record<string, unknown>;
+    rounds: Array<{ speakerId: string; lines: string[]; delta: number; learned: string; at: number }>;
+    at: number;
+    updateCharacter: Parameters<typeof deliverSideDm>[0]['updateCharacter'];
+}): Promise<number> {
+    const { from, to, pairId, at } = args;
+    const sent = args.content.split('\n').map(l => l.trim()).filter(Boolean);
+    let saved = 0;
+    for (const [i, text] of sent.entries()) {
+        await DB.saveMessage(pairMessage(pairId, from.id, text, at + i, args.meta) as any);
+        saved += 1;
+    }
+    for (const r of args.rounds) {
+        for (const [i, text] of r.lines.entries()) {
+            await DB.saveMessage(pairMessage(pairId, r.speakerId, text, r.at + i) as any);
+            saved += 1;
+        }
+    }
+    if (args.rounds.length) {
+        const msgs = await loadPairMessages(from.id, to.id);
+        for (const r of args.rounds) {
+            const speaker = r.speakerId === from.id ? from : to;
+            const other = speaker === from ? to : from;
+            const aFull = serializeTurns(parseTranscript(pairTranscript(msgs, speaker.id)));
+            commitPairToPhones({
+                a: speaker, b: other, now: r.at, updateCharacter: args.updateCharacter,
+                round: {
+                    result: { aDetail: aFull, bDetail: flipTranscript(aFull), aDelta: r.delta, bDelta: 0, aLearnedNew: r.learned, bLearnedNew: '' },
+                    aFull, bFull: flipTranscript(aFull), added: r.lines.length, aReplied: r.lines.length > 0,
+                },
+            });
+        }
+    }
+    markSideDm(pairId, at);
+    noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at, timing: 'after' });
+    if (saved && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent<PairUnreadDetail>(PAIR_UNREAD_EVENT, { detail: { pairId, count: saved } }));
+    }
+    trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: '聊完', 跑在: '云端' });
+    return saved;
 }
 
 /**

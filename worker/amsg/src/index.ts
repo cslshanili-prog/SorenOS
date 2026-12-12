@@ -40,6 +40,7 @@ import { AMSG_BUNDLE_VERSION } from '../../../utils/amsgBundleVersion';
 import type { AmsgPushGoneFailure } from '../../../utils/amsgDiagnostics';
 import type { UserProfile } from '../../../types';
 import { AMSG_JOB_NAMESPACE, AMSG_JOB_TTL_DAYS } from '../../../utils/amsgTaskKinds';
+import { SIDE_CLOUD_NAMESPACE, SIDE_CLOUD_TTL_DAYS } from '../../../utils/sideCloudJob';
 import {
   FIRE_KIND_HANDLERS,
   getKindFireStash,
@@ -2810,7 +2811,8 @@ export const buildWorkerConfig = (env: Env) => {
     // 命名空間下超過天數沒更新的條目清掉。角色狀態那個命名空間（amsg:char:<id>，
     // 裝 fire_pack / tool_pack）不配 TTL——那些是要長期留著的，配了就等於定時把
     // 角色的雲端狀態抹掉。判據是行本來就有的 updated_at 列，不加列、不動表結構。
-    clientStateTtl: { [AMSG_JOB_NAMESPACE]: AMSG_JOB_TTL_DAYS },
+    // 私下找人的角色名片（amsg:side）也配一份：本機兩天內沒重傳就會重傳，放久了沒人用的自己清掉。
+    clientStateTtl: { [AMSG_JOB_NAMESPACE]: AMSG_JOB_TTL_DAYS, [SIDE_CLOUD_NAMESPACE]: SIDE_CLOUD_TTL_DAYS },
     // 滿血 fire-time hooks（onBeforeFire 現場填槽 + onLLMOutput 分類 +
     // executeToolCalls 服務端工具循環）；總超時用庫默認 240s，輪數由 onBeforeFire 按
     // 是否接入 MCP 返回 5 / 12；即時對話再把總超時抬到 INSTANT_TOTAL_TIMEOUT_MS。

@@ -11,11 +11,14 @@ vi.mock('./pairChatRun', () => ({
         return script.shift() || { aReplied: false, added: 0, result: {} };
     }),
     commitPairToPhones: vi.fn(),
+    loadPairMessages: vi.fn(async () => savedPair.map((m, i) => ({ ...m, id: i + 1 }))),
 }));
-vi.mock('./db', () => ({ DB: { saveMessage: vi.fn(async () => 1) } }));
+const savedPair: any[] = [];
+vi.mock('./db', () => ({ DB: { saveMessage: vi.fn(async (m: any) => { savedPair.push(m); return 1; }) } }));
 vi.mock('./analytics', () => ({ trackEvent: vi.fn() }));
 
-import { deliverSideDm, lastSideDmAt, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
+import { commitPairToPhones } from './pairChatRun';
+import { deliverSideDm, landCloudSideDm, lastSideDmAt, PAIR_UNREAD_EVENT, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
 import { readSideThinkLines, sideLogFor } from './sideThink';
 import { pairLineId } from './pairLine';
 
@@ -25,7 +28,7 @@ const to = ch('Julian');
 const base = { from, to, content: '她以為我是你朋友', apiConfig: {} as any, profileBase: { name: '小星' } as UserProfile, updateCharacter: () => {} };
 const replied = (n = 1, ended = false): Round => ({ aReplied: true, added: n, result: { aEnded: ended } });
 
-beforeEach(() => { localStorage.clear(); calls.length = 0; script = []; });
+beforeEach(() => { localStorage.clear(); calls.length = 0; script = []; savedPair.length = 0; vi.mocked(commitPairToPhones).mockClear(); });
 
 describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）', () => {
     it('對方回、找人的接、對方再回……最多 3 回合（被找的人回 3 次）', async () => {
@@ -91,3 +94,36 @@ describe('deliverSideDm · 被找的人接著想（第 2 批）', () => {
     });
 });
 
+
+describe('landCloudSideDm · 雲端跑完的一段私訊落地（第 3 批）', () => {
+    it('私訊那幾句記成 from 說的（帶 sideFrom）、來回逐行照時間存，每回合寫回兩邊手機，記一筆、加未讀', async () => {
+        const unread: any[] = [];
+        const onUnread = (e: Event) => unread.push((e as CustomEvent).detail);
+        const win = new EventTarget();
+        vi.stubGlobal('window', win);
+        win.addEventListener(PAIR_UNREAD_EVENT, onUnread);
+        const meta = { sideFrom: { chatOf: 'Camille', think: true, chain: { id: 'c', hop: 1, visited: ['Camille', 'Julian'] } } };
+        const saved = await landCloudSideDm({
+            ...base, pairId: pairLineId('Camille', 'Julian'), content: '在嗎\n有件事想問你', meta, at: 1000,
+            rounds: [
+                { speakerId: 'Julian', lines: ['在', '怎麼了'], delta: 2, learned: '她最近很忙', at: 2000 },
+                { speakerId: 'Camille', lines: ['沒事啦'], delta: 0, learned: '', at: 3000 },
+            ],
+        });
+        vi.unstubAllGlobals();
+        expect(saved).toBe(5);
+        expect(savedPair.map(m => [m.content, m.timestamp])).toEqual([['在嗎', 1000], ['有件事想問你', 1001], ['在', 2000], ['怎麼了', 2001], ['沒事啦', 3000]]);
+        expect(savedPair[0].metadata).toMatchObject({ pairSpeakerId: 'Camille', ...meta });
+        expect(savedPair[2].metadata?.sideFrom).toBeUndefined();
+        const commits = vi.mocked(commitPairToPhones).mock.calls.map(c => c[0]);
+        expect(commits.map(c => [c.a.id, c.b.id, c.round.result.aDelta, c.round.result.aLearnedNew, c.now])).toEqual([
+            ['Julian', 'Camille', 2, '她最近很忙', 2000], ['Camille', 'Julian', 0, '', 3000],
+        ]);
+        expect(commits[0].round.aFull).toContain('怎麼了');
+        expect(lastSideDmAt(pairLineId('Camille', 'Julian'))).toBe(1000);
+        expect(sideLogFor('Camille', 1000)[0]).toMatchObject({ toName: 'Julian', timing: 'after' });
+        expect(unread).toEqual([{ pairId: pairLineId('Camille', 'Julian'), count: 5 }]);
+        // 被找的那位雲端已經想過了：本機不再登記
+        expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+});

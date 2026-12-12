@@ -349,7 +349,8 @@ describe('worker config', () => {
       VAPID_PRIVATE_KEY: '',
     } as any) as any;
 
-    expect(config.clientStateTtl).toEqual({ [AMSG_JOB_NAMESPACE]: 3 });
+    // 私下找人的角色名片（plans/side-messages-lively.md 第 3 批）放 7 天
+    expect(config.clientStateTtl).toEqual({ [AMSG_JOB_NAMESPACE]: 3, 'amsg:side': 7 });
     // 角色狀態（fire_pack / tool_pack）絕不能配 TTL——配了就是定時把角色的雲端狀態抹掉
     expect(Object.keys(config.clientStateTtl)).not.toContain('amsg:char:');
   });

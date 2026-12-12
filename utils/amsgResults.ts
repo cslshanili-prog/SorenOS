@@ -21,6 +21,7 @@ import { SCHEDULE_CHANGE_RESULT_KIND } from './amsgScheduleResult';
 import { SCHEDULE_GENERATE_RESULT_KIND } from './amsgScheduleJob';
 import { BOND_OUTPUT_RESULT_KIND } from './bond/outputCloudJob';
 import { ALT_DECIDE_RESULT_KIND, STRANGER_ADDS_RESULT_KIND } from './newFriendsCloudJob';
+import { SIDE_THINK_RESULT_KIND } from './sideCloudJob';
 
 const HEADER = '[amsg2:result]';
 
@@ -137,6 +138,10 @@ const dispatchOne = async (payload: unknown, context?: AmsgResultContext): Promi
       case STRANGER_ADDS_RESULT_KIND: {
         const { applyStrangerAddsResult } = await import('../components/chat/newFriendsCloud');
         return await applyStrangerAddsResult(payload, context);
+      }
+      case SIDE_THINK_RESULT_KIND: {
+        const { applySideThinkCloudResult } = await import('../components/chat/sideCloud');
+        return await applySideThinkCloudResult(payload, context);
       }
       default:
         // 認不出來的多半是**前端比 worker 舊**：worker 可以脫開前端單獨更新（fork 的

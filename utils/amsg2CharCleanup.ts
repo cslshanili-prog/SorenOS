@@ -17,6 +17,7 @@
 import { createAmsgGlobalDisabledError, isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { CharacterProfile } from '../types';
 import { allCloudIdsOf, cloudCharId } from './amsgCloudLine';
+import { sideCardKey } from './sideCloudJob';
 import { ActiveMsgClient } from './activeMsgClient';
 import { ActiveMsgStore } from './activeMsgStore';
 import {
@@ -41,6 +42,8 @@ export interface CharCloudPurgePlan {
   credPurposes: readonly LlmCredentialPurpose[];
   /** 撤掉還在飛的記憶宮殿門牌整理（任務行 + 它那份一次性輸入）。 */
   inFlightPlateJob: boolean;
+  /** 清掉私下找人的角色名片（`amsg:side`，plans/side-messages-lively.md 第 3 批）；沒寫＝不清 */
+  sideCard?: boolean;
 }
 
 /** 刪角色用的全量清單：名下一切都清掉。 */
@@ -48,6 +51,7 @@ export const FULL_CHAR_PURGE: CharCloudPurgePlan = {
   clientState: true,
   credPurposes: ALL_CREDENTIAL_PURPOSES,
   inFlightPlateJob: true,
+  sideCard: true,
 };
 
 /**
@@ -172,6 +176,16 @@ export const purgeCloudCharById = async (
   // 見 amsgTaskKinds），所以下面那趟清不到它。裡面裝的是這個角色的門牌全文、蒸餾材料
   // 和身份上下文——正是刪除確認框承諾會清掉的那類東西，不能讓它躺滿 3 天等 TTL。
   if (plan.inFlightPlateJob) await purgeInFlightPlateJob(charId);
+
+  // 私下找人的角色名片也不住在角色命名空間（共用的 amsg:side，7 天 TTL）：裡面是核心上下文和跟別的角色的私聊，
+  // 刪角色時一起寫空。失敗只 warn（TTL 會收）。
+  if (plan.sideCard) {
+    try {
+      await ActiveMsgClient.putSideCards([{ key: sideCardKey(charId), json: null }]);
+    } catch (error) {
+      console.warn('[Amsg2CharCleanup] 清私下找人的名片失敗（不影響主流程）', error);
+    }
+  }
 
   if (!plan.clientState) return { status: 'cleared', keys: [] };
 
