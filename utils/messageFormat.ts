@@ -45,6 +45,20 @@ export function buildSARMemoryBoundaryInstruction(sourceText: string): string {
 }
 
 /**
+ * 總結器的輸入裡有劇情鏡像（storyMirrorLabel 標過的段落）時才加的人稱邊界；沒有時回空字串、提示詞一字不差。
+ * 神經鏈接的歸檔模板是用戶自己選的，所以邊界跟 SAR 一樣從前面接上，不改模板本身。
+ */
+export function buildStoryMirrorBoundaryInstruction(sourceText: string, charName: string): string {
+    if (!/〔線下劇情[^〕]*：(?:旁白寫的場景|[^〕]*寫的段落|[^〕]*不在場時發生的事)/.test(sourceText || '')) return '';
+    const me = charName || '角色';
+    return `### 劇情段落的人稱邊界
+- 標著「劇情旁白」的是旁白寫的場景，不是${me}說的話。${me}只是裡面的其中一位：文中寫明是${me}做的、說的，才寫成「我」；其他人（包括配角、別的角色）做的事保留他們的名字，不能寫成「我」。
+- 標著「某某寫的段落」的是那個人自己寫的，段落裡的「我」就是那個人，要寫成那個人的名字，絕不能變成${me}的「我」。
+- 引號裡的「我」屬於說那句話的人。
+- 這些是${me}親身經歷的劇情（不是看別人的故事），照${me}在場看到、聽到的記；標著「不在場時發生的事」的只知道個大概。`;
+}
+
+/**
  * 表情包消息的 content 存的是圖床 URL，本身不帶名字。拼上下文時要靠這個反查出
  * 當初設的表情名（關鍵字），非識圖模型才能"看見"對方發了什麼表情。
  * 私聊主歷史、群聊主歷史都從這裡取名，避免一處查一處漏（群聊曾漏查，只給 [表情包]）。
@@ -428,18 +442,51 @@ export function normalizeMessageContent(
     return msg.content || '';
 }
 
+/**
+ * 劇情鏡像（source: 'story_theater_memory'）在記憶提取、神經鏈接歸檔裡怎麼標。
+ *
+ * 劇情的正文是旁白寫的一整個場景（好幾個角色、你都在裡面），不是這個角色自己說的話；
+ * 你寫的段落常用「我」，那個「我」是你（或同場執筆的那張卡），不是角色。以前正文標成角色、
+ * 你的段落只標名字，總結出來就會人稱錯置（角色把你做的事記成「我」做的，配角最常見）。
+ * 不是劇情鏡像回 null，照一般訊息標。
+ */
+export function storyMirrorLabel(
+    msg: Pick<Message, 'role' | 'metadata'>,
+    charName: string,
+    userName: string,
+): { sender: string; note: string } | null {
+    if (msg.metadata?.source !== 'story_theater_memory') return null;
+    const rawTitle = typeof msg.metadata?.theaterTitle === 'string' ? msg.metadata.theaterTitle.trim() : '';
+    const where = `線下劇情${rawTitle ? `《${rawTitle}》` : ''}`;
+    const scene = mirrorSceneNote(msg);
+    const tail = scene ? `；${scene}` : '';
+    const me = charName || '角色';
+    if (msg.role === 'user') {
+        const writer = mirrorWriterLabel(msg) || userName || '用戶';
+        return { sender: writer, note: `〔${where}：${writer}寫的段落，裡面的「我」是${writer}，不是${me}${tail}〕` };
+    }
+    if (msg.role === 'assistant') {
+        if (msg.metadata?.theaterHearsay === true) {
+            return { sender: '劇情旁白', note: `〔${where}：${me}不在場時發生的事，${me}只知道個大概${tail}〕` };
+        }
+        return { sender: '劇情旁白', note: `〔${where}：旁白寫的場景，${me}只是裡面的其中一位；誰說了什麼、做了什麼照文中寫的人算，別人做的事不是${me}做的${tail}〕` };
+    }
+    return null;
+}
+
 /** 完整的"[發送者]: 內容"格式，用於 LLM prompt 裡的對話拼接 */
 export function formatMessageForPrompt(
     msg: Message,
     charName: string,
     userName: string,
 ): string {
-    // 劇情鏡像（好幾個你同場、或這條線的你不在場）：你寫的那段標真正執筆的人，並帶上同場的說明
-    const sender = msg.role === 'user' ? (mirrorWriterLabel(msg) || userName)
+    // 劇情鏡像：旁白不是角色自己說的、你寫的段落裡的「我」是你（storyMirrorLabel）
+    const mirror = storyMirrorLabel(msg, charName, userName);
+    const sender = mirror ? mirror.sender
+        : msg.role === 'user' ? userName
         : msg.role === 'system' ? '[系統]'
         : charName;
-    const sceneNote = mirrorSceneNote(msg);
-    return `[${sender}]: ${sceneNote ? `〔線下劇情：${sceneNote}〕` : ''}${normalizeMessageContent(msg, charName, userName)}`;
+    return `[${sender}]: ${mirror?.note || ''}${normalizeMessageContent(msg, charName, userName)}`;
 }
 
 /** 帶時間戳的版本（歸檔常用）：`[HH:MM] 發送者: 內容` */
@@ -449,12 +496,14 @@ export function formatMessageWithTime(
     userName: string,
     timeFormatter: (ts: number) => string,
 ): string {
-    const sender = msg.role === 'user' ? userName
+    const mirror = storyMirrorLabel(msg, charName, userName);
+    const sender = mirror ? mirror.sender
+        : msg.role === 'user' ? userName
         : msg.role === 'system' ? '[系統]'
         : charName;
     const time = msg.timestamp > 0 ? timeFormatter(msg.timestamp) : '';
     const prefix = time ? `[${time}] ` : '';
-    return `${prefix}${sender}: ${normalizeMessageContent(msg, charName, userName)}`;
+    return `${prefix}${sender}: ${mirror?.note || ''}${normalizeMessageContent(msg, charName, userName)}`;
 }
 
 /**

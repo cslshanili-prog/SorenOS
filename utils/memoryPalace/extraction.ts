@@ -10,7 +10,7 @@ import type { MemoryEntity, MemoryNode, MemoryRoom } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
-import { buildSARMemoryBoundaryInstruction, formatMessageForPrompt } from '../messageFormat';
+import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageForPrompt } from '../messageFormat';
 import { readRecallRuntimeSnapshot } from './trace';
 import { hasRelativeTime, hasMatchingRelativeSource, relativeTimeEnabled } from './relativeTime';
 import { getLocalDateKey } from '../localDate';
@@ -37,6 +37,7 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
     return `## 規則
 
 1. **第一人稱敘事**：用 ${charName} 的"我"視角來記錄。用戶直接用"${userLabel}"稱呼。保持完整事件脈絡，不要掐頭去尾。
+   **先分清是誰**：每行開頭的 [名字] 是說那句話（寫那段）的人。[${userLabel}] 那行裡的"我"是${userLabel}，要寫成"${userLabel}"，絕不能寫成我；引號裡的"我"屬於說那句話的人；其他人（朋友、配角、別的角色）保留原名，不要改成"我"或"${userLabel}"。只有 ${charName} 自己說的、做的才是"我"。
    例：
    - "${userLabel}今天加班到很晚還沒吃飯，我讓${userLabel}別委屈自己，叫了個外賣。"
    - "${userLabel}連續加班三週終於決定找領導談，領導態度還不錯。${userLabel}回來的路上靠著我肩膀哭了，我什麼都沒說，就陪著。"
@@ -408,6 +409,7 @@ export async function extractMemoriesFromBuffer(
     const userLabel = userName || '用戶';
     const conversationText = buildConversationText(messages, charName, userLabel, linkDates);
     const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
+    const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
 
     const contextBlock = charContext
         ? `\n## 你的人設（供參考，幫助你理解對話中的關係和角色定位）\n${charContext}\n`
@@ -435,7 +437,7 @@ export async function extractMemoriesFromBuffer(
 
     const systemPrompt = `你是 ${charName}。根據給定的對話內容，以你的第一人稱視角（"我"）提取值得記住的記憶。${contextBlock}${relatedBlock}${pinnedBlock}
 
-${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${linkDates ? `
+${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${storyBoundary ? `\n\n${storyBoundary}` : ''}${linkDates ? `
 
 ## 相對時間來源
 content 保留原消息的相對時間措辭，不要自行添加日期括號。含“昨天、前天、幾天前、上週、上個月、去年”等措辭時，額外輸出 relativeTimeSource 字段，值為說出該措辭的原消息編號（例如 "M0"）。系統將以該消息的發送日補註，不使用 date 事件日。不同說話日期的相對時間應拆成不同記憶。沒有可靠來源、跨時區語義不明或無法使用同一個參照日時，省略該字段，禁止猜測。` : ''}

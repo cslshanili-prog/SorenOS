@@ -14,7 +14,7 @@ import { processImage } from '../utils/file';
 import { DB } from '../utils/db';
 import { ContextBuilder } from '../utils/context';
 import { resolveCharacterChatApi } from '../utils/characterApi';
-import { buildSARMemoryBoundaryInstruction, formatMessageWithTime, formatMessageForPrompt } from '../utils/messageFormat';
+import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageWithTime, formatMessageForPrompt } from '../utils/messageFormat';
 import { DEFAULT_ARCHIVE_PROMPTS } from '../components/chat/ChatConstants';
 import ImpressionPanel from '../components/character/ImpressionPanel';
 import { isSupporting, sortByCast } from '../utils/castRole';
@@ -647,6 +647,8 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
           let prompt = baseContext + '\n\n' + templateObj.content;
           const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
           if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
+          const storyBoundary = buildStoryMirrorBoundaryInstruction(rawLog, formData.name);
+          if (storyBoundary) prompt = `${storyBoundary}\n\n${prompt}`;
           prompt = prompt.replace(/\$\{dateStr\}/g, dateStr);
           prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
           prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
@@ -836,6 +838,8 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
                 let prompt = baseContext + '\n\n' + templateObj.content;
                 const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
                 if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
+                const storyBoundary = buildStoryMirrorBoundaryInstruction(rawLog, formData.name);
+                if (storyBoundary) prompt = `${storyBoundary}\n\n${prompt}`;
                 prompt = prompt.replace(/\$\{dateStr\}/g, date);
                 prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
                 prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
