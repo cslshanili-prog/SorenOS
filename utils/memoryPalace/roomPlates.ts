@@ -47,6 +47,7 @@ export type { PlateLLMItem, PlateMaterial } from './roomPlateCore';
 import type { PlateLLMItem, PlateMaterial } from './roomPlateCore';
 import { isPlateRoom, mergePlateEntries } from './roomPlateCore';
 import { resolveUserProfileForChar } from '../userPersona';
+import { memoryContentForRecall } from './relativeTime';
 
 // ─── LLM 蒸餾調用 ─────────────────────────────────────
 
@@ -383,7 +384,7 @@ export function pickMaterialLines(nodes: MemoryNode[], room: PlateRoom, sinceTs:
         : [];
     return [...summaries, ...fresh, ...anchors]
         .slice(0, MATERIAL_NODES_PER_ROOM)
-        .map(n => n.content.replace(/\s+/g, ' ').trim().slice(0, MATERIAL_LINE_MAX_CHARS));
+        .map(n => memoryContentForRecall(n).replace(/\s+/g, ' ').trim().slice(0, MATERIAL_LINE_MAX_CHARS));
 }
 
 /**

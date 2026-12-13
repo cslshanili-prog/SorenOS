@@ -39,11 +39,11 @@ const anticipation = (id: string, content: string, status: Anticipation['status'
 
 describe('便利貼與窗台期盼的分寸措辭', () => {
     it('便利貼擺出來的同時說清「記著不等於要一直說」', async () => {
-        await MemoryNodeDB.save(pinnedNode('pin-1', '小明後天要考試'));
+        await MemoryNodeDB.save(pinnedNode('pin-1', '小明週五要考試'));
         const out = await expandAndFormat([], charId, [], '小明');
 
         expect(out).toContain('便利貼（近期重要事項）');
-        expect(out).toContain('小明後天要考試');
+        expect(out).toContain('小明週五要考試');
         // 對症的三件事：別每輪都說、別追問進展、別替對方安排時間
         expect(out).toContain('記著不等於要一直說');
         expect(out).toContain('不必每次聊天都追問進展');

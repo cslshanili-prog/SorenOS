@@ -1,6 +1,6 @@
 # 記憶宮殿整理：時間、重複、舊記憶
 
-> 狀態：Liora 2026-12-13 照建議定案。分兩批：**第 1 批讓新記憶不再出錯**、**第 2 批整理已經存在的舊記憶**。
+> 狀態：Liora 2026-12-13 照建議定案。分兩批：**第 1 批讓新記憶不再出錯**（2026-12-13 做完，實況見 2.4）、**第 2 批整理已經存在的舊記憶**（還沒做）。
 > 上層文件：[`docs/memory-system-overview.md`](../docs/memory-system-overview.md)（存入、召回、事件盒、門牌怎麼跑）。
 
 ## 1. 問題與成因（2026-12-13 對過程式碼）
@@ -17,7 +17,8 @@ Liora 回報三件事：人稱、時間、重複。
 
 ### 1.2 重複：同一件事記好幾條
 
-- **擋重複的門檻太高**：`vectorStore.ts` 的 `DEDUP_THRESHOLD = 0.9`，同一件事換個說法通常在 0.8 上下，攔不到；同一批新記憶彼此也不比。
+- **擋重複的門檻太高**：`vectorStore.ts` 的 `DEDUP_THRESHOLD = 0.9`，同一件事換個說法通常在 0.8 上下，攔不到。（訂正：同一批新記憶彼此本來就有比，`existingVectors.push`；寫計劃時看漏了。）
+- **最常走的那條路根本沒去重**：水位線自動整理呼叫 `vectorizeAndStore` 帶 `skipDedup: true`（怕不同天的同類日常 > 0.9 被誤殺），所以聊天整理出來的重複一條都沒攔。
 - **規則只教「綁」不教「別再寫」**：整理時會把相關舊記憶（O 編號，`fetchRelatedMemoriesForExtraction`）給模型看，規則 9 只教同一件事寫 `relatedTo` 綁進事件盒，沒說已經記過的不要再寫一條。一件事聊好幾天跨好幾批，每批各記一條。
 - **寫進宮殿的入口很多，彼此不知道對方寫過**：
   - 聊天原文照水位線整理（`processNewMessages`）
@@ -69,6 +70,28 @@ Liora 回報三件事：人稱、時間、重複。
 - 測試：規則文字（範例不含相對時間）、殘留檢查與機械補日期、事件盒日期範圍、0.80～0.90 的判斷流程（模型回 new／dup／same_event 各一）、同批互比、判斷失敗照存、區間重疊判斷。
 - `docs/memory-system-overview.md` 跟著改（順便修正過時的數字：召回上限是 15 不是 12、有重排）、Sore 知識、`plans/todo.md`。
 - 全部在本機跑，不動 Worker。
+
+### 2.4 實況（2026-12-13 做完）
+
+**時間**
+- 純邏輯在 `relativeTime.ts`：`relativeTimeLabels`（換算本體，不看開關）、`absolutizeRelativeTime`（換成日期，`approximate` 加「約」，昨晚／今晚／明晚帶「晚上」）、`annotateRelativeTime`（保留原字補〔日期〕，不確定的標「左右」）、`settleRelativeTime`（存前用）、`memoryContentForRecall`（召回用）。多認了「今晚」「明晚」。
+- 提取（`extraction.ts`）：範例換成日期、加「content 裡不寫相對時間」一條；每則訊息一律帶 `[M#]`、一律要 `relativeTimeSource`，有效來源就記 `relativeTimeAnchor`，**不再看開關**。原本「保留相對措辭」那段拿掉。
+- 存前（`vectorizeAndStore` 的 `normalizeTime`）：`replace` 給私聊整理、日記、見面／角色私聊／故事回寫（都走 `importDateStorySummary`）、消化產物、事件盒摘要；`annotate` 給外部搬家。沒接的：糾正舊記憶（`corrections`，那是在舊內文後面加一句）、手動編輯（用戶自己寫的）、遷移舊記憶。
+- 群聊（`groupExtraction.ts`）：時間戳改成帶年份、加 `date` 欄（落在這批訊息的日子才採用，`groupDraftCreatedAt`）、同一條規則，存前 `absolutizeRelativeTime(…, approximate)`。
+- 事件盒：`applySummarySpan`（自動壓縮、重新整合都接）、`MemoryNode.spanStart／spanEnd`；召回時的範圍在 `formatter.ts` 的 `summaryDateSpan` 照封存成員現算（舊盒也對），沒有成員才用存的起訖。
+- 召回保險接在 `formatter.ts`（便利貼、獨立、盒內活節點、摘要），另外消化（`digestion.ts`）、門牌原料（`roomPlates.ts`）、事件盒整合的碎片、整理時的相關舊記憶（`relatedMemories.ts`）也都給模型看補過日期的版本。
+- 其他入口的提示詞：角色私聊的話題摘要（`relationshipChat.ts` 的 `summarizeConversation`）加了同一條。**見面總結的提示詞沒改**——那段文字也是故事頁自己的回顧（而且用戶能自訂總結要求），只靠存前那層換日期。
+
+**重複**
+- `nearDuplicate.ts`：`NEAR_DUP_LOW = 0.8`、每條帶最像的 3 條、一次最多問 12 條；`dup` 一定要指得出是哪一條才採信。`vectorizeAndStore` 的 `nearDup` 選項，結果的 `nearDupLinks` 由呼叫端綁事件盒（私聊整理併進 `crossTimeLinks`，其他入口用 `pipeline.ts` 的 `bindNearDupLinks`）。
+- 自動整理那條路：給了 `nearDup` 就不硬跳 > 0.9，0.80 以上全交給模型（看得到日期，分得出不同天的同類日常）。
+- 群聊：每個成員各問一次，群記憶不進事件盒，`same_event` 照存。
+- 只跟「這批之前就在的」比；同一批彼此重複照舊靠提取規則的 `sameAs` 和 0.9 硬閘。
+- 規則：第 7 條補「同一件事只寫一條」，`buildRelatedToRule` 補「已經記過的別再寫」。
+- 區間總結：`processedRanges.ts`（記在 assets 表 `mp_manual_ranges_v1_<charId>`，跟著整機備份走，一鍵清空時一起清）、`pipeline.ts` 的 `previewRangeOverlap`／`processMessageRange(…, { onlyUnprocessed })`，畫面是 `MemoryPalaceApp` 的全螢幕確認頁。另外**自動整理碰到手動整理過的那段會跳過**（水位照樣推過去），不然手動總結過、還在水位線以上的那段之後又會被自動整理一次。
+- 門檻 0.80 沒有拿真資料校，先照計劃；要調只改 `NEAR_DUP_LOW`。
+
+**測試**：`memoryCleanupBatch1.test.ts`（換算、存前、召回、範圍、群記憶日期、判斷的提示詞與解析、存入關卡四種情況、區間）；`relativeTime.test.ts` 裡「開關關著不帶編號」「召回照開關」「摘要不補」三條照新行為改寫。
 
 ## 3. 第 2 批：整理舊記憶
 

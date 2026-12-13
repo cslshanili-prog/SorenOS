@@ -124,6 +124,7 @@ import {
     getReliableMemoryPalaceHighWaterMark,
     setReliableMemoryPalaceHighWaterMark,
 } from './highWaterMark';
+import { inRanges, loadManualRanges, rangeOverlap, recordManualRange, wasProcessed, type RangeOverlap } from './processedRanges';
 import { profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
 
 // ─── 輕量 LLM 配置類型 ───────────────────────────────
@@ -1604,7 +1605,10 @@ export async function ingestDiaryToPalace(
     }
 
     const remoteConfig = getRemoteVectorConfig();
-    const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig);
+    const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig, {
+        normalizeTime: 'replace', nearDup: { llm: lightLLMConfig, charId: char.id, charName: char.name },
+    });
+    await bindNearDupLinks(char.id, result.nearDupLinks);
     console.log(`🏰 [DiaryIngest] 日記 ${dateStr} 入宮：提取 ${extracted.memories.length} 條，存儲 ${result.stored}，去重跳過 ${result.skipped}`);
     return {
         status: 'done',
@@ -1968,7 +1972,11 @@ async function extractAndStoreMemories(
         // 8. 向量化（Embedding API，按批次）。向量化失敗 → stored=0，caller 據此決定不更新水位。
         console.log(`🏰 [Pipeline] 開始向量化 ${memories.length} 條記憶...`);
         onProgress?.(`正在向量化 ${memories.length} 條記憶...`);
-        const vectorResult = await vectorizeAndStore(memories, embeddingConfig, getRemoteVectorConfig(), { skipDedup });
+        const vectorResult = await vectorizeAndStore(memories, embeddingConfig, getRemoteVectorConfig(), {
+            skipDedup, normalizeTime: 'replace', nearDup: { llm: llmConfig, charId, charName },
+        });
+        // 模型判斷「同一件事、有新進展」的，跟 relatedTo 一起綁事件盒
+        allCrossTimeLinks.push(...(vectorResult.nearDupLinks || []));
         console.log(`🏰 [Pipeline] 向量化完成：${vectorResult.stored} 條存儲, ${vectorResult.skipped} 條去重跳過`);
 
         return {
@@ -1980,6 +1988,17 @@ async function extractAndStoreMemories(
             eventBoxHints: allEventBoxHints,
             corrections: allCorrections,
         };
+}
+
+/** 模型判斷「同一件事、有新進展」的新記憶綁進舊記憶的事件盒；失敗不影響已存的記憶 */
+async function bindNearDupLinks(charId: string, links: { newMemoryId: string; existingMemoryId: string }[] | undefined): Promise<void> {
+    if (!links?.length) return;
+    try {
+        const { bindMemoriesIntoEventBox } = await import('./eventBox');
+        await bindMemoriesIntoEventBox(charId, links, []);
+    } catch (e: any) {
+        console.warn(`📦 [Pipeline] 同一件事綁事件盒失敗（不影響已保存記憶）: ${e?.message || e}`);
+    }
 }
 
 /** 關係線：把一批訊息按線分組（沒標身份的是主線），組內保持原本的順序，主線排第一。 */
@@ -2239,10 +2258,20 @@ export async function processNewMessages(
         const processCount = drainBuffer
             ? buffer.length
             : Math.ceil(buffer.length * PROCESS_RATIO);
-        const toProcess = buffer.slice(0, processCount);
+        const selected = buffer.slice(0, processCount);
         const keptTail = buffer.length - processCount;
 
-        if (toProcess.length === 0) return makeSkipResult('threshold');
+        if (selected.length === 0) return makeSkipResult('threshold');
+
+        // 手動區間總結做過的那段不再整理一次（plans/memory-palace-cleanup.md 2.2），水位照樣推過去
+        const manualRanges = await loadManualRanges(charId);
+        const toProcess = manualRanges.length > 0 ? selected.filter(m => !inRanges(m.id, manualRanges)) : selected;
+        if (toProcess.length === 0) {
+            const skipTo = drainBuffer ? targetHighWaterMark : selected[selected.length - 1].id;
+            await setReliableMemoryPalaceHighWaterMark(charId, skipTo);
+            console.log(`🏰 [Pipeline] 這段（${selected.length} 條）都手動整理過了，水位推到 ${skipTo}`);
+            return { stored: 0, skipped: 0, processedMessages: 0, memories: [], batches: [], autoArchive: null };
+        }
 
         console.log(`🏰 [Pipeline] 開始處理緩衝區：${toProcess.length} 條消息（保留尾部 ${keptTail} 條）`);
         console.log(`🏰 [Pipeline]   消息ID範圍: ${toProcess[0].id} ~ ${toProcess[toProcess.length - 1].id}`);
@@ -2306,7 +2335,7 @@ export async function processNewMessages(
         }
         const newHighWaterMark = drainBuffer
             ? targetHighWaterMark
-            : toProcess[toProcess.length - 1].id;
+            : selected[selected.length - 1].id;
         // Resolve committed nodes before advancing the waterline; read failures must not hide messages.
         const storedNodes = (await Promise.all(core.memories.map(memory => MemoryNodeDB.getById(memory.id))))
             .filter((node): node is import('./types').MemoryNode => !!node);
@@ -2359,6 +2388,7 @@ export interface RangeProcessResult {
      * 失敗/空跑原因：
      * - 'lock'        該角色已有處理任務在跑（自動總結或另一次手動總結）
      * - 'empty'       選定區間沒有可處理的語義消息
+     * - 'all_processed' 只整理沒整理過的，但選的全都整理過了
      * - 'no_memories' LLM 一條記憶都沒提取出來
      * - 其它字符串    異常信息
      */
@@ -2437,7 +2467,10 @@ export async function importDateStorySummary(
             eventBoxId: null,
             origin: 'extraction',
         };
-        const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), { skipDedup: false });
+        const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
+            skipDedup: false, normalizeTime: 'replace', nearDup: { llm: llmConfig, charId: input.charId },
+        });
+        await bindNearDupLinks(input.charId, result.nearDupLinks);
         if (result.stored > 0) {
             const justStored = (await MemoryNodeDB.getByCharId(input.charId)).filter(item => item.id === node.id);
             try {
@@ -2533,8 +2566,10 @@ export async function importExternalMemoryText(
             extraction.memories,
             embeddingConfig,
             getRemoteVectorConfig(),
-            { skipDedup: false },
+            // 搬家匯入不動原文：「昨天」留著、後面補〔日期〕
+            { skipDedup: false, normalizeTime: 'annotate', nearDup: { llm: llmConfig, charId, charName } },
         );
+        await bindNearDupLinks(charId, vectorResult.nearDupLinks);
 
         // 只拿本次真正寫入的節點建鏈；被向量去重跳過的候選不能留下懸空邊。
         const storedIdSet = new Set(extraction.memories.map(memory => memory.id));
@@ -2597,6 +2632,20 @@ export async function importExternalMemoryText(
  * 與 processNewMessages 共用 extractAndStoreMemories + applyMemorySideEffects，
  * 提取質量、建鏈、EventBox、鞏固邏輯完全一致。
  */
+/**
+ * 手動區間總結開跑前看一眼：選的這段有多少已經整理過（自動整理過＝≤ 水位線、手動區間總結過的）。
+ * 有的話畫面先問「只整理沒整理過的／照樣整理」（plans/memory-palace-cleanup.md 2.2）。
+ */
+export async function previewRangeOverlap(charId: string, fromMsgId: number, toMsgId: number): Promise<RangeOverlap> {
+    const lo = Math.min(fromMsgId, toMsgId);
+    const hi = Math.max(fromMsgId, toMsgId);
+    const ids = (await loadRangeMessageContents(charId, lo, hi))
+        .filter(m => isMessageSemanticallyRelevant(m))
+        .filter(m => m.id >= lo && m.id <= hi)
+        .map(m => m.id);
+    return rangeOverlap(ids, await getReliableMemoryPalaceHighWaterMark(charId), await loadManualRanges(charId));
+}
+
 export async function processMessageRange(
     charId: string,
     charName: string,
@@ -2606,6 +2655,10 @@ export async function processMessageRange(
     toMsgId: number,
     userName: string = '',
     onProgress?: (stage: string) => void,
+    options: {
+        /** 跳過整理過的訊息（自動整理過＝≤ 水位線、手動區間總結過的），plans/memory-palace-cleanup.md 2.2 */
+        onlyUnprocessed?: boolean;
+    } = {},
 ): Promise<RangeProcessResult> {
     // 複用同一把併發鎖：避免和自動總結 / 另一次手動總結同時寫同角色記憶產生競態
     if (processingLocks.has(charId)) {
@@ -2620,14 +2673,24 @@ export async function processMessageRange(
 
         // 只加載用戶選區內的正文，含已處理消息，不推進水位線。
         const allMessages = await loadRangeMessageContents(charId, lo, hi);
-        const toProcess = allMessages
+        const inRange = allMessages
             .filter(m => isMessageSemanticallyRelevant(m))
             .filter(m => m.id >= lo && m.id <= hi)
             .sort((a, b) => a.id - b.id);
 
-        if (toProcess.length === 0) {
+        if (inRange.length === 0) {
             console.log(`🏰 [Pipeline] 手動區間總結：區間 [${lo}, ${hi}] 內沒有可處理的消息`);
             return { stored: 0, skipped: 0, processedMessages: 0, memories: [], batches: [], error: 'empty' };
+        }
+
+        const hwmNow = await getReliableMemoryPalaceHighWaterMark(charId);
+        let toProcess = inRange;
+        if (options.onlyUnprocessed) {
+            const ranges = await loadManualRanges(charId);
+            toProcess = inRange.filter(m => !wasProcessed(m.id, hwmNow, ranges));
+            if (toProcess.length === 0) {
+                return { stored: 0, skipped: 0, processedMessages: 0, memories: [], batches: [], error: 'all_processed' };
+            }
         }
 
         console.log(`🏰 [Pipeline] 手動區間總結開始：${toProcess.length} 條消息（id ${toProcess[0].id} ~ ${toProcess[toProcess.length - 1].id}），不碰水位線`);
@@ -2649,6 +2712,11 @@ export async function processMessageRange(
             });
         }
         const core = mergeExtractCores(rangeCores.map(item => item.core));
+
+        // 讀完了就記下這段整理過（之後再選、或自動整理走到這裡，都知道做過了）
+        if (core.batches.length > 0 && core.batches.every(batch => batch.ok)) {
+            await recordManualRange(charId, lo, hi, hwmNow);
+        }
 
         if (core.memories.length === 0) {
             return { stored: 0, skipped: 0, processedMessages: toProcess.length, memories: [], batches: core.batches, error: 'no_memories' };

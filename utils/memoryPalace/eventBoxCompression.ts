@@ -29,7 +29,9 @@ import { vectorizeAndStore } from './vectorStore';
 import { bulkSetArchived } from './supabaseVector';
 import { safeFetchJson, extractContent, extractJson } from '../safeApi';
 import { enforceSummaryLengthBudget } from './summaryLengthBudget';
+import { memorySpan } from './memoryDate';
 import { buildSARMemoryBoundaryInstruction } from '../messageFormat';
+import { memoryContentForRecall } from './relativeTime';
 
 const VALID_ROOMS: MemoryRoom[] = [
     'living_room', 'bedroom', 'study', 'user_room',
@@ -160,7 +162,7 @@ async function callCompressionLLM(
     };
 
     const livesText = liveNodes
-        .map(n => `[${formatDate(n.createdAt)}｜重要性${n.importance}｜${n.mood}] ${n.content}`)
+        .map(n => `[${formatDate(n.createdAt)}｜重要性${n.importance}｜${n.mood}] ${memoryContentForRecall(n)}`)
         .join('\n\n');
 
     const oldSummaryBlock = oldSummaryContent
@@ -175,7 +177,7 @@ async function callCompressionLLM(
 1. **第一人稱**（用「我」），從 ${charName} 的視角寫。${userLabel} 用名字直接稱呼。
 2. **字數目標 ${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS} 字，絕對上限 ${EVENT_BOX_SUMMARY_HARD_MAX_CHARS} 字**。緊湊、務實、不口水。
 3. **只保留關鍵信息**：具體人物、動作、對象、場景、轉折、情緒。**去掉所有語氣填充、修辭鋪陳、重複感慨**（如「真是的」、「怎麼說呢」、「不過話說回來」等）。事實先行。
-4. **帶時間點但不冗餘**：每件事標一次日期就夠（「3 月 20 日…4 月 5 日…」），不要每句都重複時間。
+4. **帶時間點但不冗餘**：每件事標一次日期就夠（「3 月 20 日…4 月 5 日…」），不要每句都重複時間。**不寫「今天、昨天、前天、明天、這週、上週、最近、前幾天」這類相對說法**——這段回憶會在很久以後才被想起，到時候「昨天」就指錯了；碎片裡如果有這種字，照碎片前面的日期換算成日期再寫。
 5. **連貫但簡潔**：不套「起因/經過/結果」模板，但要讓讀者能按順序看懂事情怎麼發展的。
 6. **覆蓋所有關鍵詞**（這是給向量檢索用的）—— 每條新增的舊記憶裡出現過的具體名詞、地點、人物必須在 content 裡出現一次。
 7. **content 字符串內嚴禁使用半角雙引號 \`"\`**。要引用人物原話、書名、外號、術語，一律用中文方角引號「」、《》或單引號 \`'\`。否則會破壞外層 JSON 解析、整批記憶白丟。
@@ -385,12 +387,14 @@ async function compressEventBox(
         summaryNode = createSummaryNode(box, result, now);
         box.summaryNodeId = summaryNode.id;
     }
+    // 摘要的日期是這件事最後發生的那天，不是整合當天（plans/memory-palace-cleanup.md 2.1）
+    applySummarySpan(summaryNode, await loadBoxMembersForSpan(box, liveNodes));
     await MemoryNodeDB.save(summaryNode);
 
     // 5. 向量化 summary（跳過去重，因為內容必然和 live 節點重疊）
     const remoteCfg = getRemoteVectorConfig();
     try {
-        await vectorizeAndStore([summaryNode], embeddingConfig, remoteCfg, { skipDedup: true });
+        await vectorizeAndStore([summaryNode], embeddingConfig, remoteCfg, { skipDedup: true, normalizeTime: 'replace' });
     } catch (e: any) {
         console.warn(`🗜️ [Compression] summary 向量化失敗（繼續後續步驟）: ${e?.message}`);
     }
@@ -446,6 +450,28 @@ async function compressEventBox(
     }
 
     return true;
+}
+
+/** 盒裡所有原始成員（封存的＋活的），拿來算這件事的時間範圍 */
+async function loadBoxMembersForSpan(box: EventBox, known: MemoryNode[]): Promise<MemoryNode[]> {
+    const byId = new Map(known.map(n => [n.id, n]));
+    const ids = [...new Set([...(box.archivedMemoryIds || []), ...(box.liveMemoryIds || [])])].filter(id => id !== box.summaryNodeId);
+    const out: MemoryNode[] = [];
+    for (const id of ids) {
+        const n = byId.get(id) ?? await MemoryNodeDB.getById(id);
+        if (n && !n.isBoxSummary) out.push(n);
+    }
+    return out;
+}
+
+/** 摘要的 createdAt＝成員最晚那天，另記起訖；沒有成員日期就保持原樣 */
+export function applySummarySpan(summary: MemoryNode, members: MemoryNode[]): MemoryNode {
+    const span = memorySpan(members.filter(n => !n.isBoxSummary));
+    if (!span) return summary;
+    summary.createdAt = span.end;
+    summary.spanStart = span.start;
+    summary.spanEnd = span.end;
+    return summary;
 }
 
 function createSummaryNode(box: EventBox, result: CompressionLLMResult, now: number): MemoryNode {
@@ -552,6 +578,7 @@ export async function regenerateEventBoxSummary(
             origin: 'system',
         }
         : createSummaryNode(box, result, now);
+    applySummarySpan(summaryNode, sourceNodes);
 
     // vectorizeAndStore 先請求 Embedding，拿到向量後才保存 node/vector。
     // 不預存 summaryNode，確保網絡側 Embedding 失敗時舊正文完全不被覆蓋。
@@ -562,7 +589,7 @@ export async function regenerateEventBoxSummary(
         [summaryNode],
         embeddingConfig,
         remoteCfg,
-        { skipDedup: true },
+        { skipDedup: true, normalizeTime: 'replace' },
     );
     if (vectorized.stored !== 1) {
         throw new Error('整合回憶已生成，但語義向量沒有成功寫入，原內容已保留');

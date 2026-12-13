@@ -6,6 +6,8 @@
  * 然後存入 memory_nodes 和 memory_vectors。
  */
 
+import { settleRelativeTime } from './relativeTime';
+import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDuplicates, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
@@ -30,9 +32,33 @@ export async function vectorizeAndStore(
     nodes: MemoryNode[],
     embeddingConfig: EmbeddingConfig,
     remoteVectorConfig?: RemoteVectorConfig,
-    options: { skipDedup?: boolean } = {},
-): Promise<{ stored: number; skipped: number }> {
-    if (nodes.length === 0) return { stored: 0, skipped: 0 };
+    options: {
+        skipDedup?: boolean;
+        /**
+         * 存入前把內文裡的「昨天、上週」定下來（plans/memory-palace-cleanup.md 2.1）：
+         * replace＝換成日期（模型寫的新記憶）；annotate＝保留原字補日期（搬家匯入，不動原文）。
+         * 直接改傳進來的節點，呼叫端後面拿到的就是定好日期的內文。
+         */
+        normalizeTime?: 'replace' | 'annotate';
+        /**
+         * 相似度 0.80～0.90 的交給副 API 判斷是不是重複（plans/memory-palace-cleanup.md 2.2）。
+         * 沒給就照舊（只有 > 0.90 跳過）。
+         * 跟 skipDedup 一起給（自動整理那條路：不同天的同類日常常 > 0.90，不能硬跳）時，
+         * 不做硬跳，0.80 以上全部交給模型看日期分辨。
+         */
+        nearDup?: NearDupJudge;
+    } = {},
+): Promise<VectorizeResult> {
+    if (nodes.length === 0) return { stored: 0, skipped: 0, nearDupLinks: [] };
+
+    if (options.normalizeTime) {
+        for (const node of nodes) {
+            const settled = settleRelativeTime(node, options.normalizeTime);
+            if (settled === node) continue;
+            node.content = settled.content;
+            if (!('relativeTimeAnchor' in settled)) delete node.relativeTimeAnchor;
+        }
+    }
 
     // 1. 批量向量化
     const texts = nodes.map(n => n.content);
@@ -43,11 +69,15 @@ export async function vectorizeAndStore(
 
     // 2. 加載已有向量用於去重（EventBox summary / 遷移等場景跳過）
     const charId = nodes[0].charId;
-    const existingVectors = options.skipDedup ? [] : await MemoryVectorDB.getAllByCharId(charId);
+    const compare = !options.skipDedup || !!options.nearDup;
+    const existingVectors = compare ? await MemoryVectorDB.getAllByCharId(charId) : [];
 
     let stored = 0;
     let skipped = 0;
     const entries: { node: MemoryNode; vector: MemoryVector }[] = [];
+    // 這批之前就在的向量數；0.80～0.90 只跟它們比（同批彼此重複由提取的 sameAs 與 0.90 硬閘管）
+    const preexistingCount = existingVectors.length;
+    const nearDupCandidates: { index: number; matches: { memoryId: string; similarity: number }[] }[] = [];
 
     for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
@@ -56,9 +86,16 @@ export async function vectorizeAndStore(
         // 去重檢查 — ensureFloat32 兼容三種存儲形態（number[] / Float32Array
         // / Uint8Array），同時保護 cosineSimilarity 不被 Uint8Array 誤讀字節當數。
         const queryF32 = ensureFloat32(vector);
-        const isDuplicate = !options.skipDedup && existingVectors.some(
-            ev => cosineSimilarity(queryF32, ensureFloat32(ev.vector)) > DEDUP_THRESHOLD
-        );
+        let isDuplicate = false;
+        const band: { memoryId: string; similarity: number }[] = [];
+        if (compare) {
+            for (let k = 0; k < existingVectors.length; k++) {
+                const ev = existingVectors[k];
+                const sim = cosineSimilarity(queryF32, ensureFloat32(ev.vector));
+                if (!options.skipDedup && sim > DEDUP_THRESHOLD) { isDuplicate = true; break; }
+                if (options.nearDup && k < preexistingCount && sim >= NEAR_DUP_LOW) band.push({ memoryId: ev.memoryId, similarity: sim });
+            }
+        }
 
         if (isDuplicate) {
             console.log(`♻️ [VectorStore] Skipping duplicate memory: "${node.content.slice(0, 30)}..."`);
@@ -75,11 +112,45 @@ export async function vectorizeAndStore(
             model: embeddingConfig.model,
         };
         entries.push({ node: { ...node, embedded: true }, vector: memoryVector });
+        if (band.length > 0) {
+            band.sort((a, b) => b.similarity - a.similarity);
+            nearDupCandidates.push({ index: entries.length - 1, matches: band.slice(0, NEAR_DUP_MAX_MATCHES) });
+        }
 
         // 將新向量也加入已有列表，後續去重時可以檢測同批次內的重複
         existingVectors.push(memoryVector);
 
         stored++;
+    }
+
+    // 0.80～0.90：問模型（判斷不了就照常存）
+    const nearDupLinks: { newMemoryId: string; existingMemoryId: string }[] = [];
+    if (options.nearDup && nearDupCandidates.length > 0) {
+        const candidates: NearDupCandidate[] = [];
+        for (const c of nearDupCandidates) {
+            const matches: NearDupCandidate['matches'] = [];
+            for (const m of c.matches) {
+                const existing = await MemoryNodeDB.getById(m.memoryId);
+                if (existing) matches.push({ node: existing, similarity: m.similarity });
+            }
+            if (matches.length > 0) candidates.push({ node: entries[c.index].node, matches });
+        }
+        const decisions = await judgeNearDuplicates(candidates, options.nearDup);
+        const drop = new Set<string>();
+        for (const [id, decision] of decisions) {
+            if (decision.verdict === 'dup') drop.add(id);
+            else if (decision.verdict === 'same_event' && decision.targetId) nearDupLinks.push({ newMemoryId: id, existingMemoryId: decision.targetId });
+        }
+        if (drop.size > 0) {
+            for (let k = entries.length - 1; k >= 0; k--) {
+                if (!drop.has(entries[k].node.id)) continue;
+                console.log(`♻️ [VectorStore] 模型判斷已經記過，不再存一次: "${entries[k].node.content.slice(0, 30)}..."`);
+                entries.splice(k, 1);
+                stored--;
+                skipped++;
+            }
+        }
+        if (decisions.size > 0) console.log(`♻️ [VectorStore] 很像的 ${candidates.length} 條：${drop.size} 條重複、${nearDupLinks.length} 條歸進同一件事`);
     }
 
     await MemoryNodeDB.saveVectorizedMany(entries);
@@ -93,7 +164,14 @@ export async function vectorizeAndStore(
     }
 
     console.log(`✅ [VectorStore] Stored ${stored}, skipped ${skipped} duplicates`);
-    return { stored, skipped };
+    return { stored, skipped, nearDupLinks };
+}
+
+export interface VectorizeResult {
+    stored: number;
+    skipped: number;
+    /** 模型判斷「同一件事、有新進展」的：呼叫端拿去綁事件盒（bindMemoriesIntoEventBox） */
+    nearDupLinks: { newMemoryId: string; existingMemoryId: string }[];
 }
 
 export interface UpdateStoredMemoryNodeResult {

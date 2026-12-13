@@ -46,14 +46,14 @@ describe('關係線：召回輸出帶標籤', () => {
     it('別條線的記憶在提示詞裡標出來，沒傳標籤就照舊', async () => {
         const base = { charId: brother.id, room: 'living_room', tags: [], importance: 5, mood: 'neutral', embedded: false, createdAt: Date.now() - 3600_000, lastAccessedAt: 0, accessCount: 0 } as unknown as MemoryNode;
         const sister: MemoryNode = { ...base, id: 'mp-sis', content: '妹妹說考試考砸了' };
-        const wife: MemoryNode = { ...base, id: 'mp-wife', content: '老婆說明天要回娘家', personaKey: 'pB' };
+        const wife: MemoryNode = { ...base, id: 'mp-wife', content: '老婆說週末要回娘家', personaKey: 'pB' };
         await MemoryNodeDB.save(sister); await MemoryNodeDB.save(wife);
         const results = [{ node: sister, finalScore: 1 }, { node: wife, finalScore: 0.9 }] as any;
         const labels = memoryLineLabelsFor(brother, profile);
         const out = await expandAndFormat(results, brother.id, [], '妹妹', undefined, labels);
         const wifeLine = out.split('\n').find(l => l.includes('「老婆」之間的事'));
         expect(wifeLine).toBeTruthy();
-        expect(out).toContain('老婆說明天要回娘家');
+        expect(out).toContain('老婆說週末要回娘家');
         expect(out.split('\n').some(l => l.includes('「妹妹」之間的事'))).toBe(false);
         const plain = await expandAndFormat(results, brother.id, [], '妹妹');
         expect(plain).not.toContain('之間的事');

@@ -738,6 +738,9 @@ export default function MemoryPalaceApp() {
     useEffect(() => setShowHistoryCleanup(false), [char?.id]);
     const [rangeModalOpen, setRangeModalOpen] = useState(false);
     const [rangeMessages, setRangeMessages] = useState<Message[]>([]);
+    // 選到整理過的訊息時先問（plans/memory-palace-cleanup.md 2.2）
+    const [rangeOverlapAsk, setRangeOverlapAsk] = useState<{ lo: number; hi: number; overlap: import('../utils/memoryPalace/processedRanges').RangeOverlap } | null>(null);
+    const [rangeChecking, setRangeChecking] = useState(false);
     const [rangeLoading, setRangeLoading] = useState(false);
     const [rangeQuery, setRangeQuery] = useState('');
     const [rangePage, setRangePage] = useState(0); // 當前頁（0 起）
@@ -1855,8 +1858,34 @@ export default function MemoryPalaceApp() {
         setRangePendingId(null);
     };
 
-    // 跑一次區間總結：調 processMessageRange，全程不碰水位線
+    // 跑一次區間總結：先看選的這段有沒有整理過的，有就先問；沒有直接跑
     const runRangeSummary = async () => {
+        if (!char || rangeRunning || rangeChecking) return;
+        if (rangeStartId == null || rangeEndId == null) {
+            addToast('請先點選起點和終點', 'info');
+            return;
+        }
+        const lo = Math.min(rangeStartId, rangeEndId);
+        const hi = Math.max(rangeStartId, rangeEndId);
+        setRangeChecking(true);
+        try {
+            const { previewRangeOverlap } = await import('../utils/memoryPalace/pipeline');
+            const overlap = await previewRangeOverlap(char.id, lo, hi);
+            if (overlap.byAuto + overlap.byManual > 0) {
+                setRangeOverlapAsk({ lo, hi, overlap });
+                return;
+            }
+        } catch {
+            // 看不出來就照原本的跑，不擋
+        } finally {
+            setRangeChecking(false);
+        }
+        await doRangeSummary(false);
+    };
+
+    // 真的跑：調 processMessageRange，全程不碰水位線
+    const doRangeSummary = async (onlyUnprocessed: boolean) => {
+        setRangeOverlapAsk(null);
         if (!char || rangeRunning) return;
         if (rangeStartId == null || rangeEndId == null) {
             addToast('請先點選起點和終點', 'info');
@@ -1885,8 +1914,11 @@ export default function MemoryPalaceApp() {
             const r = await processMessageRange(
                 char.id, char.name, emb, llm, lo, hi, memoryPalaceUserProfile?.name || '',
                 (s) => setRangeProgress(s),
+                { onlyUnprocessed },
             );
-            if (r.error === 'lock') {
+            if (r.error === 'all_processed') {
+                setRangeResult('[warn]選的這段全都整理過了，沒有再整理');
+            } else if (r.error === 'lock') {
                 setRangeResult('[err]有其它記憶任務正在運行，請稍後再試');
             } else if (r.error === 'empty') {
                 setRangeResult('[err]選定區間沒有可處理的消息');
@@ -4261,17 +4293,69 @@ create table if not exists memory_vectors (
                                     </div>
                                     <button
                                         onClick={runRangeSummary}
-                                        disabled={rangeRunning || !bothSet}
+                                        disabled={rangeRunning || rangeChecking || !bothSet}
                                         style={{
                                             width: '100%', padding: '11px 0', borderRadius: 12,
                                             border: 'none', fontWeight: 700, fontSize: 13, color: 'white',
-                                            background: (rangeRunning || !bothSet) ? '#cbd5e1' : '#7c3aed',
-                                            cursor: (rangeRunning || !bothSet) ? 'not-allowed' : 'pointer',
+                                            background: (rangeRunning || rangeChecking || !bothSet) ? '#cbd5e1' : '#7c3aed',
+                                            cursor: (rangeRunning || rangeChecking || !bothSet) ? 'not-allowed' : 'pointer',
                                         }}
                                     >
-                                        {rangeRunning ? '總結中…請保持應用打開' : '開始總結 + 向量化'}
+                                        {rangeRunning ? '總結中…請保持應用打開' : rangeChecking ? '檢查中…' : '開始總結 + 向量化'}
                                     </button>
                                 </div>
+                            </div>
+                        </div>
+                    );
+                })()}
+
+                {/* 手動總結：選到整理過的訊息，先問（全螢幕） */}
+                {rangeOverlapAsk && (() => {
+                    const { overlap } = rangeOverlapAsk;
+                    const done = overlap.byAuto + overlap.byManual;
+                    return (
+                        <div style={{
+                            position: 'fixed', inset: 0, zIndex: 230, background: '#ffffff',
+                            display: 'flex', flexDirection: 'column',
+                            paddingTop: 'var(--safe-top, env(safe-area-inset-top, 0px))',
+                            paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '14px 16px', borderBottom: '1px solid #f1f5f9' }}>
+                                <button onClick={() => setRangeOverlapAsk(null)}
+                                    style={{ border: 'none', background: 'transparent', color: '#7c3aed', fontSize: 14, fontWeight: 600, cursor: 'pointer', padding: 4 }}>
+                                    ‹ 返回
+                                </button>
+                                <div style={{ fontSize: 16, fontWeight: 800, color: '#1f1147' }}>這段有整理過的</div>
+                            </div>
+                            <div style={{ flex: 1, overflowY: 'auto', padding: '20px 18px' }}>
+                                <div style={{ fontSize: 14, lineHeight: 1.8, color: '#334155' }}>
+                                    選的這段一共 <b>{overlap.total}</b> 則對話，其中 <b>{done}</b> 則已經整理成記憶了：
+                                </div>
+                                <div style={{ margin: '12px 0 16px', padding: '12px 14px', borderRadius: 14, background: '#f8f7ff', border: '1px solid #ede9fe', fontSize: 13, lineHeight: 1.9, color: '#475569' }}>
+                                    {overlap.byAuto > 0 && <div>・自動整理過：{overlap.byAuto} 則</div>}
+                                    {overlap.byManual > 0 && <div>・之前手動區間總結過：{overlap.byManual} 則</div>}
+                                    <div>・還沒整理過：{overlap.fresh} 則</div>
+                                </div>
+                                <div style={{ fontSize: 13, lineHeight: 1.8, color: '#64748b' }}>
+                                    整理過的再整理一次，同一件事就會多記一份。建議只整理還沒整理過的。
+                                    如果你是覺得之前那次記得不好、想重記，可以選「照樣整理」——很像的記憶會先交給副 API 判斷是不是重複，但還是可能多出幾條。
+                                </div>
+                            </div>
+                            <div style={{ padding: '12px 16px 16px', borderTop: '1px solid #f1f5f9', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                                {overlap.fresh > 0 && (
+                                    <button onClick={() => doRangeSummary(true)}
+                                        style={{ width: '100%', padding: '12px 0', borderRadius: 12, border: 'none', fontWeight: 700, fontSize: 14, color: 'white', background: '#7c3aed', cursor: 'pointer' }}>
+                                        只整理沒整理過的（{overlap.fresh} 則）
+                                    </button>
+                                )}
+                                <button onClick={() => doRangeSummary(false)}
+                                    style={{ width: '100%', padding: '12px 0', borderRadius: 12, border: '1px solid #e2e8f0', fontWeight: 700, fontSize: 14, color: '#475569', background: '#fff', cursor: 'pointer' }}>
+                                    照樣整理全部（{overlap.total} 則）
+                                </button>
+                                <button onClick={() => setRangeOverlapAsk(null)}
+                                    style={{ width: '100%', padding: '10px 0', borderRadius: 12, border: 'none', fontWeight: 600, fontSize: 13, color: '#94a3b8', background: 'transparent', cursor: 'pointer' }}>
+                                    回去改選
+                                </button>
                             </div>
                         </div>
                     );

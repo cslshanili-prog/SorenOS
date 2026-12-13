@@ -13,6 +13,8 @@ import type { MemoryRoom } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
+import { absolutizeRelativeTime } from './relativeTime';
+import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 
 /** 群記憶草稿——尚未指派 charId（一份記憶稍後會複製給每個成員持久化） */
 export interface GroupMemoryDraft {
@@ -71,13 +73,20 @@ function buildGroupRulesBlock(groupName: string, memberNames: string[], userLabe
    - arousal：-1（極平靜）→ +1（極激烈）
 6. **標籤**（tags）：提取 2-5 個關鍵詞標籤，最好包含涉及的角色名
 7. **不要遺漏值得記的事，但也不要把每句話都變成記憶**。一段群聊通常提取 1–5 條記憶。
-8. **不需要 pinDays / relatedTo / sameAs / eventName / eventTags** —— 群記憶 v1 不參與便利貼和事件盒系統。`;
+8. **不需要 pinDays / relatedTo / sameAs / eventName / eventTags** —— 群記憶 v1 不參與便利貼和事件盒系統。
+9. **日期（date，必填）**：每行開頭有 \`[YYYY-MM-DD HH:MM]\` 時間戳，照那件事實際發生的那天填 "YYYY-MM-DD"；群聊跨好幾天時各自標各自的。
+10. **content 裡不寫相對時間**：不寫「今天、昨天、前天、明天、後天、今晚、昨晚、這週、上週、剛剛、最近、前幾天」這類說法——記憶會在很久以後才被想起，到時候「昨天」就指錯了。要提時間就寫日期（如「12月1日晚上」），不重要就省略。群裡有人說「我昨天…」，換算成說那句話那天的前一天。`;
 }
 
 function buildGroupConversationText(messages: Message[], speakerNameOf: (m: Message) => string): string {
     return messages.map(m => {
         const name = speakerNameOf(m);
-        const time = new Date(m.timestamp).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        // 帶年份：模型要照它填 date、把「昨天」換成日期（plans/memory-palace-cleanup.md 2.1）
+        const d = new Date(m.timestamp);
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        const time = Number.isFinite(d.getTime())
+            ? `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+            : '時間不詳';
         let content: string;
         if (m.type === 'image') content = '[圖片]';
         else if (m.type === 'emoji') content = `[表情包]`;
@@ -85,6 +94,19 @@ function buildGroupConversationText(messages: Message[], speakerNameOf: (m: Mess
         else content = (m.content || '').slice(0, 600);
         return `[${time}] ${name}: ${content}`;
     }).join('\n');
+}
+
+/**
+ * 群記憶的日期：模型填的 date 落在這批訊息的日子裡才採用（取那天中午），否則用時間窗中點。
+ */
+export function groupDraftCreatedAt(date: unknown, msgTimestamps: number[], midTime: number): number {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return midTime;
+    const day = parseLocalDateKey(date.trim());
+    if (!day) return midTime;
+    const days = new Set(msgTimestamps.map(t => getLocalDateKey(new Date(t))));
+    if (days.size > 0 && !days.has(date.trim())) return midTime;
+    day.setHours(12, 0, 0, 0);
+    return day.getTime();
 }
 
 export interface GroupExtractionResult {
@@ -126,7 +148,8 @@ ${buildGroupRulesBlock(groupName, memberNames, userLabel)}
     "mood": "neutral",
     "valence": 0,
     "arousal": 0,
-    "tags": ["標籤1", "標籤2"]
+    "tags": ["標籤1", "標籤2"],
+    "date": "YYYY-MM-DD"
   }
 ]
 
@@ -177,7 +200,12 @@ ${buildGroupRulesBlock(groupName, memberNames, userLabel)}
                 mood: typeof item.mood === 'string' ? item.mood : 'neutral',
                 valence: typeof item.valence === 'number' ? clampVA(item.valence) : undefined,
                 arousal: typeof item.arousal === 'number' ? clampVA(item.arousal) : undefined,
-                createdAt: midTime,
+                createdAt: groupDraftCreatedAt(item.date, msgTimestamps, midTime),
+            }))
+            // 漏網的「昨天」照記憶那天換成日期（沒有原訊息來源，標「約」）
+            .map(draft => ({
+                ...draft,
+                content: absolutizeRelativeTime(draft.content, getLocalDateKey(new Date(draft.createdAt)), true),
             }));
 
         console.log(`🏰 [GroupExtraction] 從 ${messages.length} 條群消息提取 ${drafts.length} 條群記憶草稿`);

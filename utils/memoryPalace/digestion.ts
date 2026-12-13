@@ -32,6 +32,7 @@ import { fulfillAnticipation, disappointAnticipation, createAnticipation } from 
 import { vectorizeAndStore } from './vectorStore';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
+import { memoryContentForRecall } from './relativeTime';
 
 /** 從 localStorage 讀取遠程向量配置（與 pipeline.ts 同一份來源） */
 function getRemoteVectorConfig(): RemoteVectorConfig | undefined {
@@ -288,7 +289,7 @@ ${charPersona.slice(0, 800)}
 
 ${material.atticNodes.length > 0 ? `### 內心困惑 (閣樓)
 這些是你一直沒想通的事、受過的傷、沒解決的矛盾：
-${material.atticNodes.map((n, i) => `[A${i}] (${n.mood}, 重要性${n.importance}): ${n.content}`).join('\n')}
+${material.atticNodes.map((n, i) => `[A${i}] (${n.mood}, 重要性${n.importance}): ${memoryContentForRecall(n)}`).join('\n')}
 ` : ''}
 ${material.anticipations.length > 0 ? `### 心裡的期盼 (窗台)
 這些是你一直在等待或盼望的事：
@@ -296,21 +297,21 @@ ${material.anticipations.map((a, i) => `[W${i}] (${a.status}): ${a.content}`).jo
 ` : ''}
 ${material.studyNodes.length > 0 ? `### 反覆想起的知識/成長 (書房)
 這些是你經常回憶到的學習和成長經歷：
-${material.studyNodes.map((n, i) => `[S${i}] (訪問${n.accessCount}次): ${n.content}`).join('\n')}
+${material.studyNodes.map((n, i) => `[S${i}] (訪問${n.accessCount}次): ${memoryContentForRecall(n)}`).join('\n')}
 ` : ''}
 ${material.userRoomNodes.length > 0 ? `### 關於${userLabel}的瞭解 (${userLabel}的房間)
 這些是你目前對${userLabel}的所有零散認知，需要你梳理和整合：
-${material.userRoomNodes.map((n, i) => `[U${i}] (${n.tags.join(', ')}): ${n.content}`).join('\n')}
+${material.userRoomNodes.map((n, i) => `[U${i}] (${n.tags.join(', ')}): ${memoryContentForRecall(n)}`).join('\n')}
 ` : ''}
 ${material.selfRoomNodes.length > 0 ? `### 自我認知 (自我房間)
 這些是你目前對自己的認識。反芻這些內容時，你可能會產生新的領悟，也可能產生困惑：
-${material.selfRoomNodes.map((n, i) => `[R${i}] (${n.tags.join(', ')}): ${n.content}`).join('\n')}
+${material.selfRoomNodes.map((n, i) => `[R${i}] (${n.tags.join(', ')}): ${memoryContentForRecall(n)}`).join('\n')}
 ` : ''}
 ${material.recentEpisodes.length > 0 ? `### 最近的經歷（回看）
 這些是上次靜下來回想之後，你們相處的經歷。回頭看看它們，有些經歷放在一起會讓你注意到當時沒注意的東西：
-${material.recentEpisodes.map((n, i) => `[E${i}] (${fmtDate(n.createdAt)}, ${n.mood}): ${n.content}`).join('\n')}
+${material.recentEpisodes.map((n, i) => `[E${i}] (${fmtDate(n.createdAt)}, ${n.mood}): ${memoryContentForRecall(n)}`).join('\n')}
 ` : `### 最近發生的事
-${material.recentContext.map(n => `- (${n.room}, ${n.mood}): ${n.content}`).join('\n')}`}
+${material.recentContext.map(n => `- (${n.room}, ${n.mood}): ${memoryContentForRecall(n)}`).join('\n')}`}
 
 ## 你的任務
 
@@ -767,7 +768,7 @@ async function vectorizeOrphanedNodes(charId: string, embeddingConfig: Embedding
             return;
         }
         console.log(`🔗 [Digest] 向量化 ${unembedded.length} 個待同步節點...`);
-        const { stored, skipped } = await vectorizeAndStore(unembedded, embeddingConfig, getRemoteVectorConfig());
+        const { stored, skipped } = await vectorizeAndStore(unembedded, embeddingConfig, getRemoteVectorConfig(), { normalizeTime: 'replace' });
         console.log(`🔗 [Digest] 向量化完成：${stored} 入庫，${skipped} 去重跳過`);
     } catch (err: any) {
         console.warn(`🔗 [Digest] 孤兒節點向量化失敗（不影響消化結果）: ${err.message}`);

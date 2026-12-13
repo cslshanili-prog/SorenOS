@@ -20,6 +20,7 @@ import type { RelatedMemoryRef } from './extraction';
 import { getEmbeddings } from './embedding';
 import { vectorSearch, isRemoteSearchBroken } from './vectorSearch';
 import { ensureFloat32 } from './db';
+import { memoryContentForRecall } from './relativeTime';
 
 /** 從 localStorage 讀取遠程向量配置，判斷本次是走遠程還是本地路徑。
  *  關鍵：enabled=false 或未完成 initialized 時必須視為"沒有遠程配置"，
@@ -213,7 +214,7 @@ export async function fetchRelatedMemoriesForExtraction(
         return related.map(r => ({
             id: r.node.id,
             room: r.node.room,
-            content: (r.node.content || '').slice(0, contentTruncate),
+            content: memoryContentForRecall(r.node).slice(0, contentTruncate),
         }));
     } catch (e: any) {
         console.warn(`🏰 [RelatedMemories] 檢索失敗（不影響主流程）: ${e?.message || e}`);
