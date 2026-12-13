@@ -141,6 +141,13 @@ describe('2.0：活潑、名單帶關係（plans/side-messages-lively.md）', ()
         expect(p).toContain('  · 「小雨」〔暗戀很久的 青梅竹馬〕\n  · 「老周」〔討債的〕\n  · 「路過」');
         expect(p).toContain('會惹出麻煩也沒關係');
     });
+    it('活潑的是頻率不是口氣：私聊、群聊兩段都要照人設開口', () => {
+        const p = buildSideMessagePrompt({ targets: t, allowPrivate: false, allowDm: true });
+        expect(p).toContain('照你的人設來，別 OOC');
+        expect(p).toContain('不要因為是私下找人就突然變活潑、變八卦');
+        const g = buildGroupSideMessageNote({ members: [{ name: '阿澈', targets: t }], allowPrivate: false, allowDm: true });
+        expect(g).toContain('照那位成員的人設來，別 OOC');
+    });
     it('群聊那段：不再寫「絕大多數是 0」，名單帶關係', () => {
         const g = buildGroupSideMessageNote({ members: [{ name: '阿澈', targets: t }], allowPrivate: false, allowDm: true });
         expect(g).not.toContain('絕大多數');
