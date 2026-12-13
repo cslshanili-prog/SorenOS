@@ -133,7 +133,7 @@ import { refreshTripRegistry } from '../utils/trips';
 import { deleteBondsOfChar, deleteBondsOfPersona, refreshBondRegistry, updateBond, BOND_CHANGE_EVENT, type BondChangeDetail } from '../utils/bond/store';
 import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
 import { migrateLegacyFeeling } from '../components/affinity/legacyFeelingRun';
-import { retireStarterAffectionPatch, runAffinityBuild } from '../components/affinity/buildRun';
+import { retireStarterAffectionPatch, runAffinityBuild, runPairAffinityBuild } from '../components/affinity/buildRun';
 import { runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { parseBondId, personaBondId } from '../utils/bond/model';
 import { deleteBondEntriesOfChar, deleteBondEntriesOfPersona, refreshBondEntryRegistry } from '../utils/bond/entries';
@@ -2967,6 +2967,12 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const detail = (e as CustomEvent<AffinityBuildRequestDetail>).detail;
           const base = charactersRef.current.find(c => c.id === detail?.charId);
           if (!base) return;
+          // 角色之間（plans/affinity.md 第 13 節）：pair 那條線的這個方向
+          if (detail.toCharId) {
+              const other = charactersRef.current.find(c => c.id === detail.toCharId);
+              if (other) void runPairAffinityBuild(base, other, { apiConfig: apiConfigRef.current });
+              return;
+          }
           const view = lineView(base, lineFor(base, detail.personaKey));
           const line = lineFor(base, detail.personaKey);
           void runAffinityBuild(view, { userProfile: userForChar(view), groups: groupsRef.current, apiConfig: apiConfigRef.current })

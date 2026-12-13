@@ -16,13 +16,16 @@ import { extractAssistantText } from '../../utils/emotionApply';
 import { parseJsonObject } from '../../utils/bond/outputPromptCore';
 import { memoriesForLine } from '../../utils/bond/timeline';
 import { bondForChar } from '../../utils/bond/registry';
+import { bondEntriesOf } from '../../utils/bond/entryRegistry';
+import { pairBondId } from '../../utils/bond/model';
 import { lineArgOf, linePatchForChar, lineView } from '../../utils/chatLine';
 import type { ChatLine } from '../../types';
 import { lineViewPersonaKey } from '../../utils/userPersona';
 import { anomalyReason } from '../../utils/affinity/engine';
-import { buildAffinityEstimatePrompt, parseAffinityEstimate, type ParsedEstimate } from '../../utils/affinity/prompt';
-import { affinityForChar, affinityIdForChar, affinityOn } from '../../utils/affinity/registry';
-import { applyAffinityBuild, markAffinityBuilding } from '../../utils/affinity/store';
+import { buildAffinityEstimatePrompt, parseAffinityEstimate, type EstimateInput, type ParsedEstimate } from '../../utils/affinity/prompt';
+import { affinityById, affinityForChar, affinityIdForChar, affinityOn, pairTarget, type AffinityTarget } from '../../utils/affinity/registry';
+import { applyAffinityBuild, markAffinityBuilding, personaTarget } from '../../utils/affinity/store';
+import { loadPairMessages, pairAffinityContext, pairHistoryText, pairOldHints } from './pairMaterials';
 import { trackEvent } from '../../utils/analytics';
 
 export interface AffinityBuildDeps {
@@ -110,40 +113,12 @@ export async function runAffinityBuild(char: CharacterProfile, deps: AffinityBui
             .map(m => `［${m.date}］${(m.summary || '').replace(/\s+/g, ' ').slice(0, 240)}`);
         const hasHistory = messages.length >= 4 || summaries.length > 0;
         const setupStart = existing?.setup?.start;
-
-        const base = {
+        const { flagged } = await estimateAndApply(char, personaTarget(char), deps.apiConfig, {
             charName: char.name, otherName, context,
             memories: summaries.join('\n'), history,
             ...(setupStart ? { setupStart } : {}),
             oldHints: oldHintsFor(char),
-        };
-        let est = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt(base));
-        if (!est) est = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: '上一次輸出不是要求的 JSON' }));
-        if (!est) throw new Error('這次沒估出來');
-        if (setupStart) est = { ...est, stage: setupStart.stage, stageFact: setupStart.reason };
-
-        let flagged = false;
-        const problem = setupStart ? null : anomalyReason(est, hasHistory);
-        if (problem) {
-            const again = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: problem })).catch(() => null);
-            if (again && !anomalyReason(again, hasHistory)) est = again;
-            else {
-                // 還是一樣：照①收（實際好感不超過①的上限），標待確認
-                est = { ...(again || est), stage: 1 };
-                flagged = true;
-            }
-        }
-
-        await applyAffinityBuild(char, {
-            stage: est.stage, dims: est.dims,
-            ...(est.indicators ? { indicators: est.indicators } : {}),
-            ...(est.conduct ? { conduct: est.conduct } : {}),
-        }, {
-            how: hasHistory ? 'estimate' : 'fresh',
-            ...(est.stageFact ? { stageFact: est.stageFact } : {}),
-            ...(est.why ? { why: est.why } : {}),
-            ...(flagged ? { flagged: true } : {}),
-        });
+        }, hasHistory);
         trackEvent('好感度建档', { 方式: setupStart ? '指定起始' : hasHistory ? '估算' : '第一印象', 待确认: flagged ? '是' : '否' });
         return true;
     } catch (e: any) {
@@ -152,5 +127,100 @@ export async function runAffinityBuild(char: CharacterProfile, deps: AffinityBui
         return false;
     } finally {
         running.delete(id);
+    }
+}
+
+/**
+ * 估一次、不合理退回重估、收下（身份卡和角色之間共用）。用誰的 API、權重、難度都照 char（看的那一方）。
+ */
+async function estimateAndApply(
+    char: CharacterProfile, target: AffinityTarget, apiConfig: APIConfig,
+    base: EstimateInput, hasHistory: boolean,
+): Promise<{ flagged: boolean }> {
+    const setupStart = base.setupStart;
+    let est = await ask(char, apiConfig, buildAffinityEstimatePrompt(base));
+    if (!est) est = await ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: '上一次輸出不是要求的 JSON' }));
+    if (!est) throw new Error('這次沒估出來');
+    if (setupStart) est = { ...est, stage: setupStart.stage, stageFact: setupStart.reason };
+
+    let flagged = false;
+    const problem = setupStart ? null : anomalyReason(est, hasHistory);
+    if (problem) {
+        const again = await ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: problem })).catch(() => null);
+        if (again && !anomalyReason(again, hasHistory)) est = again;
+        else {
+            // 還是一樣：照①收（實際好感不超過①的上限），標待確認
+            est = { ...(again || est), stage: 1 };
+            flagged = true;
+        }
+    }
+
+    await applyAffinityBuild(char, {
+        stage: est.stage, dims: est.dims,
+        ...(est.indicators ? { indicators: est.indicators } : {}),
+        ...(est.conduct ? { conduct: est.conduct } : {}),
+    }, {
+        how: hasHistory ? 'estimate' : 'fresh',
+        ...(est.stageFact ? { stageFact: est.stageFact } : {}),
+        ...(est.why ? { why: est.why } : {}),
+        ...(flagged ? { flagged: true } : {}),
+    }, target);
+    return { flagged };
+}
+
+const pairRunning = new Set<string>();
+
+/**
+ * 角色之間（第 4 批）：替「from 怎麼看 to」建檔。材料是 from 的人設、from 眼中的 to（角色卡關係、
+ * 手機聯絡人的備註、瞭解、話題盒）、他們之間的羈絆段、這條角色私聊線最近的訊息；
+ * 舊數字（聯絡人好感、家園的關係值）只當參考。
+ */
+export async function runPairAffinityBuild(from: CharacterProfile, to: CharacterProfile, deps: { apiConfig: APIConfig }, opts: { force?: boolean } = {}): Promise<boolean> {
+    if (!affinityOn(from) || from.id === to.id) return false;
+    const target = pairTarget(from.id, to.id);
+    if (pairRunning.has(target.id)) return false;
+    const existing = affinityById(target.id);
+    if (existing?.start && !opts.force) return false;
+    if (!opts.force && existing?.buildError && Date.now() - existing.updatedAt < 30 * 60_000) return false;
+    pairRunning.add(target.id);
+    try {
+        await markAffinityBuilding(from, true, undefined, target);
+        const msgs = await loadPairMessages(from.id, to.id).catch(() => []);
+        const names = new Map([[from.id, from.name], [to.id, to.name]]);
+        const history = pairHistoryText(msgs, names, undefined, 60);
+        const stories = storySummariesOf(from.id, to.id);
+        const hasHistory = msgs.length >= 4 || stories.length > 0 || !!from.relationships?.some(r => r.targetId === to.id && r.description?.trim());
+        const setupStart = existing?.setup?.start;
+        const { flagged } = await estimateAndApply(from, target, deps.apiConfig, {
+            charName: from.name, otherName: to.name,
+            context: pairAffinityContext(from, to),
+            memories: stories.join('\n'),
+            memoriesTitle: `${from.name}和${to.name}之間寫下來的故事（摘要）`,
+            history,
+            historyTitle: `${from.name}和${to.name}最近的私下聊天`,
+            otherIsChar: true,
+            ...(setupStart ? { setupStart } : {}),
+            oldHints: await pairOldHints(from, to),
+        }, hasHistory);
+        trackEvent('好感度建档', { 方式: setupStart ? '指定起始' : hasHistory ? '估算' : '第一印象', 待确认: flagged ? '是' : '否' });
+        return true;
+    } catch (e: any) {
+        console.warn('[好感度] 角色之間建檔失敗', e);
+        await markAffinityBuilding(from, false, e?.message || '建檔失敗', target).catch(() => {});
+        return false;
+    } finally {
+        pairRunning.delete(target.id);
+    }
+}
+
+/** 他們的故事（羈絆第 6 批）每一章的摘要，照章節排 */
+function storySummariesOf(aId: string, bId: string): string[] {
+    try {
+        return bondEntriesOf(pairBondId(aId, bId))
+            .filter(e => e.kind === 'story' && e.status === 'published' && e.story)
+            .sort((x, y) => (x.story!.chapter || 0) - (y.story!.chapter || 0))
+            .map(e => `第${e.story!.chapter || '?'}章〈${e.title || ''}〉${(e.story!.summary || e.text || '').replace(/\s+/g, ' ').slice(0, 300)}`);
+    } catch {
+        return [];
     }
 }
