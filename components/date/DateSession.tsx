@@ -45,6 +45,7 @@ import { extractObservation, hasObservation, isObserveActive } from '../../utils
 import ObserveHUD from './ObserveHUD';
 
 import { withApiCallMeta } from '../../utils/apiCallLog';
+import { affinityMacroValues } from '../../utils/affinity/presetMacros';
 // 用戶輸入的顯示：去掉方括號標記（跟以前一樣），其餘原樣
 const cleanUserTextForDisplay = (text: string) => text.replace(/\[.*?\]/g, '').trim();
 
@@ -484,7 +485,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         () => new Map(sessionMessages.map((m, i) => [m.id, sessionMessages.length - 1 - i])),
         [sessionMessages],
     );
-    const displayEnv = { charName: char.name, userName: userProfile.name, vars: {}, globalVars: {} };
+    const displayEnv = { charName: char.name, userName: userProfile.name, vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
     // 觀測協議（utils/dateObserve.ts）：只在內建規則下顯示卡片；不管開不開，正文裡的觀測塊都先剝掉
     const observeActive = isObserveActive(char, !!presetName);
     const splitObserve = (text: string) => extractObservation(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });

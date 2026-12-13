@@ -6752,6 +6752,8 @@ export interface AffinityRecord {
     stageLog: AffinityStageMark[];
     /** 最近幾筆事實（id＋一句），評估提示詞同步讀，讓模型認得「這件記過了」 */
     recent?: Array<{ id: string; fact: string }>;
+    /** 最近一筆事實讓實際好感動了多少（見面預設的 {{affinity_change}} 讀它）；沒有＝還沒有事件 */
+    lastChange?: number;
     /** 正在估算（開始的時間） */
     building?: number;
     /** 估算失敗的原因（下次再試會清掉） */

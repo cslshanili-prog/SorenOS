@@ -17,6 +17,8 @@ import { buildMeetingPresetPayload } from '../utils/meetingPresetSession';
 import { extractObservation, hasObservation, isObserveActive } from '../utils/dateObserve';
 import ObserveHUD from '../components/date/ObserveHUD';
 import { dateEmotionState, patchDateEmotion, runDateEmotionEval, withStoryEmotion } from '../utils/dateEmotion';
+import { rollbackAffinityForMessages } from '../utils/affinity/store';
+import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
 import { resolveDatePalaceConfig, sendDateSummaryToPalace } from '../utils/dateSummaryPalace';
@@ -467,7 +469,7 @@ const DateApp: React.FC = () => {
             model: resolveCharacterChatApi(input.char, apiConfig).model, clock: input.clock,
         });
         const reply = await callLLMReply(messages, input.temperature, generation, input.signal);
-        const env = { charName: input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {} };
+        const env = { charName: input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char) };
         const content = applyRegexScripts(reply.content, input.preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env });
         return { content, meta: dateReplyMeta(reply, content, input.preset.doc.name) };
     };
@@ -978,7 +980,7 @@ const DateApp: React.FC = () => {
         const recap = buildDateRecap(activeStoryRef.current);
         // 這場故事的時間（真實＋流動是 null，照原本走）
         const clock = makeDateClock(char, activeStoryRef.current);
-        const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {} };
+        const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
         // 預設的正則：兩個「只…」都沒勾的，改的是存下來的原文（同 ST）
         const storedText = preset && kind !== 'continue'
             ? applyRegexScripts(text, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.userInput, stage: 'store', env: regexEnv })
@@ -1046,9 +1048,9 @@ const DateApp: React.FC = () => {
             : undefined;
 
         // 3. Save AI Response
-        await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
-        // 線下情緒獨立：這則回覆落庫後評估一次，結果只寫進這場故事（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig }).catch(() => {});
+        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
+        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
         if (sarModulePlan.character) {
             updateCharacter(char.id, previous => ({
                 vrState: { ...(previous.vrState || { enabled: false, intervalMinutes: 120 }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.character) },
@@ -1165,7 +1167,7 @@ const DateApp: React.FC = () => {
         const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation);
         const rawContent = reply.content;
         const sarPlan = getSARModuleRuntimePlan(char, dateUserProfile);
-        const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {} };
+        const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
         const parsed = parseSARModuleReply(preset
             ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: regexEnv })
             : rawContent, sarPlan);
@@ -1185,10 +1187,12 @@ const DateApp: React.FC = () => {
             : undefined;
 
         // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
+        // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
+        await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
         await DB.deleteMessage(lastMsg.id);
-        await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
-        // 線下情緒獨立：這則回覆落庫後評估一次，結果只寫進這場故事（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig }).catch(() => {});
+        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
+        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
         markDateTurnDirty(char);
         trackEvent('重掷见面回复', { 目标: '回复', 附说明: rerollNote?.trim() ? '有' : '没有' });
 
@@ -1207,6 +1211,7 @@ const DateApp: React.FC = () => {
     // 不刷的話角色到點還會提起這條已經被刪掉 / 已經改過的消息。
     const handleDeleteMessage = async (msg: Message) => {
         await DB.deleteMessage(msg.id);
+        if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
         trackEvent('删除一条见面消息');
@@ -1215,6 +1220,7 @@ const DateApp: React.FC = () => {
     const handleDeleteMessages = async (ids: number[]) => {
         if (ids.length === 0) return;
         await Promise.all(ids.map(id => DB.deleteMessage(id)));
+        if (char) void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
         addToast(`已刪除 ${ids.length} 條記錄`, 'success');
@@ -1227,7 +1233,7 @@ const DateApp: React.FC = () => {
         if (rawEdit) {
             // 改的是模型原文（含思維鏈、結構標籤）：存回原文，正文照收到回覆時那套換出來
             const preset = char ? await loadPresetFor(char) : null;
-            const env = { charName: char?.name || '', userName: dateUserProfile?.name || '', vars: {}, globalVars: {} };
+            const env = { charName: char?.name || '', userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
             const content = contentFromDateRaw(editContent, preset?.doc.regexScripts, env);
             await DB.updateMessage(editTargetMsg.id, content);
             await DB.updateMessageMetadata(editTargetMsg.id, prev => ({ ...(prev || {}), dateRaw: editContent }));
@@ -1262,6 +1268,7 @@ const DateApp: React.FC = () => {
 
     const handleHistoryDelete = async (msg: Message) => {
         await DB.deleteMessage(msg.id);
+        if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
         setHistoryMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
         setHistoryMenuMsg(null);

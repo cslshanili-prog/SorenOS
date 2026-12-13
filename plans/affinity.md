@@ -1,6 +1,6 @@
 # 好感度系統（關係紀錄）
 
-> 狀態：2026-12-13 規劃，Liora 定案方向：**全部共用一套**；同日補定：自訂量表放在同一頁另一塊、設定放角色頁（不卡在聊天設定）。來源是 Liora 的《角色好感度系統規劃書 V3.0》，這份是照 Soren 現況調整後的落地版。分四批，目標是完整版。**第 1 批做完**（2026-12-13，見文末「第 1 批落地」）。
+> 狀態：2026-12-13 規劃，Liora 定案方向：**全部共用一套**；同日補定：自訂量表放在同一頁另一塊、設定放角色頁（不卡在聊天設定）。來源是 Liora 的《角色好感度系統規劃書 V3.0》，這份是照 Soren 現況調整後的落地版。分四批，目標是完整版。**第 1、2 批做完**（2026-12-13，見文末「第 1 批落地」「第 2 批落地」）。
 
 ## 0. 為什麼要做
 
@@ -236,3 +236,12 @@ interface AffinityEvent {
 - 畫面：名片「關係」分頁 `components/affinity/AffinityPanel.tsx`（六邊形 `AffinityRadar.tsx`），全螢幕頁 `AffinityRecordsPage.tsx`（全部紀錄／調整），角色頁「關係」分頁 `CharacterRelationTab.tsx`（權重在這裡設，不在全螢幕頁；已經建檔的線改起始關係走 `rebaseAffinityStart`：同一個時間點換掉起點、原本估的六維留著、之後的事件照新起點重放，跟「調整」的改階段不同——那個是寫一筆手動事件、實際好感不動）；聊天設定「日程／情緒」的數值那區改叫「心裡的溫度」，上面一行說明連去角色頁「關係」分頁。
 
 規劃書裡兩處對不上，照這樣做：案例裡的階段上限（① 25／20／17／15、② 35／25／22／20）跟 4.2 那張表不同，引擎照 4.2 的表，案例測試用案例自己的上限；Julian 的權重原本加起來 95，測試裡信任算 20。
+
+## 11. 第 2 批落地（2026-12-13）
+
+- 見面：每一輪都結算。開了見面的情緒評估（`utils/dateEmotion.ts` 的 `runDateEmotionEval`）就在同一次評估多帶好感那段（`evaluateEmotionBackground` 不再因為有 `applyRaw` 就不帶），落地在見面的 `applyRaw` 裡接 `landAffinityFromEval(raw, char, { scene: 'date', messageIds })`；沒開情緒評估（或獨立情緒沒有故事可寫）就走 `runAffinityOnlyEval`。`messageIds` 由 `DateApp` 直接給（你那則＋這則回覆），不再往回找。重擲在生成成功、刪舊回覆之前 `rollbackAffinityForMessages(…, 'regenerate')`；刪單則、多選刪、歷史裡刪都接 `'message'`。
+- 電話：掛斷（`CallApp` 的 `finishCall`）時照整通電話的逐字稿算一次（`utils/affinity/callSettle.ts`，`scene: 'call'`），電話本來沒有情緒評估，所以一律單獨評、用角色的情緒 API；背景是這通電話最後一輪的系統提示詞（沒有就用核心上下文），逐字稿最多 160 則、標題寫明是剛掛斷的整通。事件記這通電話全部的訊息 id；刪掉那筆通話記錄就撤回。
+- 巨集（`utils/meetingPreset/macros.ts`，值由 `utils/affinity/presetMacros.ts` 的 `affinityMacroValues` 給）：`{{affinity}}` 實際好感（一位小數）、`{{affinity_stage}}` 階段（「③ 再度往來」）、`{{affinity_change}}` 最近一筆事實動了多少（帶正負號，存在紀錄的 `lastChange`，重放時跟 `recent` 一起重算）。見面、電話、私聊三種自訂預設的組裝和見面的正則（送出前、顯示）都帶；沒開、沒建檔時三個都是空字串。
+- 狀態欄一致：預設裡開著的條目寫到「好感」或 affinity（`presetMentionsAffinity`），送出時最後補一句【好感狀態欄】照系統的數字寫、不要自己加減、不沿用上一則（`affinityStatusLine`；有 assistant 預填時插在預填前面，`withAffinityStatusLine`）。內建預設不提好感，所以送出的字跟以前一樣；分數照舊不進內建提示詞。
+- 提示詞：見面、電話的內建與自訂預設本來就讀核心上下文的 `affinity` 段（第 1 批接好的），這批沒改。
+- 測試：`utils/affinity/batch2.test.ts`（見面的 id 與重擲、巨集、狀態欄那句、預填前插入、電話預設、電話逐字稿）。
