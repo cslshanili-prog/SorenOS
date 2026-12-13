@@ -245,3 +245,19 @@ interface AffinityEvent {
 - 狀態欄一致：預設裡開著的條目寫到「好感」或 affinity（`presetMentionsAffinity`），送出時最後補一句【好感狀態欄】照系統的數字寫、不要自己加減、不沿用上一則（`affinityStatusLine`；有 assistant 預填時插在預填前面，`withAffinityStatusLine`）。內建預設不提好感，所以送出的字跟以前一樣；分數照舊不進內建提示詞。
 - 提示詞：見面、電話的內建與自訂預設本來就讀核心上下文的 `affinity` 段（第 1 批接好的），這批沒改。
 - 測試：`utils/affinity/batch2.test.ts`（見面的 id 與重擲、巨集、狀態欄那句、預填前插入、電話預設、電話逐字稿）。
+
+## 12. 第 3 批落地（2026-12-13）：羈絆的親近與信任併進來
+
+- **對應**：親近＝實際好感（−100～100，旁邊寫階段），信任＝六維的信任（沒判定寫「未判定」）。羈絆首頁的「我們現在」（`components/bond/BondNowCard.tsx`）讀這條線的好感度紀錄（`affinityIdForLine(space.id)`），還沒建檔的顯示「還沒建檔——去看看」。
+- **還沒修好的事（傷）搬進引擎**：快照多一個 `hurts`（`AffinityHurt`：哪件事、什麼時候、扣了多少、修好沒）。一筆事實裡有負向的 `shift`／`major` 就記一筆傷（背叛、劈腿或有 `major` 的算重大），扣掉的量＝那幾維負向加起來。`tag: 'repair'` 的事實修一筆傷（模型在 `repairs` 寫是哪一筆，沒寫就最近那筆），這筆的正向最多補回那筆傷扣掉的 70%（`REPAIR_RATIO`，減掉已經補過的）。傷擋不了升階，靠提示詞（「還沒修好的事」那句，評估段也列出來讓模型知道可以修哪一筆）。重估、改起點時開著的傷照樣帶進新起點。撤回那筆傷或那筆補救，照重放算回來。
+- **怎麼修**：聊天裡真的補救了模型自己記（評估段的 `repairs`）；好感度紀錄頁最上面列「還沒修好的事」，按「好好談過、也補救了」寫一筆 repair（`repairAffinityHurt`，信任 shift＋牽掛 clear 的正向，照上限收）；羈絆的事件卡「好好談一次」演完選成了、承認卡「和好了」也叫它（事件卡記那幾則訊息的 id，刪掉就撤回）。
+- **搬資料**（`utils/affinity/legacyFeeling.ts`＋`store.ts` 的 `importLegacyFeeling`，開機時 `components/affinity/legacyFeelingRun.ts` 跑，OSContext 在 `refreshAffinityRegistry` 之後叫）：
+  - 只搬身份卡 × 角色、有 `bonds.feeling` 或有舊事件帳的線；搬過的紀錄記 `legacyFeelingAt`，不再搬。這條線還沒有好感度紀錄就開一筆（沒建檔）。
+  - 舊的 `bond_feeling_log` 每一筆變成一筆 `kind: 'state'`、`scene: 'summary'` 的事件（id `legacy_<舊 id>`），原文、時間、類別照存，原本的 Δ 放在 `legacy`；撤回過的照樣標撤回；不帶訊息 id（刪訊息不會動到它）。**不計分**：建檔時已經拿那兩個數字當參考，第 1 批以後兩套又並行，再算一次就重複了。紀錄頁照時間列著，寫「舊的親近與信任紀錄（不另計）」，不能撤回。
+  - 還沒修好的傷帶過來（id `legacy_hurt_<舊 id>`，扣掉的量＝當初親近和信任扣的加起來、補過的記在 `recovered`）：建檔了的放進起點再重放；沒建檔的先記在紀錄的 `carriedHurts`，建檔時放進起點。
+  - 羈絆那邊的 `bonds.feeling`、`bond_feeling_log` 不刪（表照舊備份），只是沒人再讀寫；刪角色、刪身份卡、刪關係時照舊一起清。
+- **冷落不照現實時間記**：羈絆以前「一週沒說話記一筆冷落」的規則不搬過來（Liora 2026-12-13：很多人不會天天玩，現實裡沒開 App 不等於故事裡冷落 TA）。故事裡真的冷落了（聊天裡說了、做了），照樣由評估記 `tag: 'neglect'` 的事實。
+- **拿掉的**：情緒評估的 `bondFeeling` 段（本機、雲端即時對話模板）與落地、每日總結後的親近與信任結算、「開始記」與起點估算、親近與信任的詳細頁（羈絆裡同一個入口改開好感度紀錄頁）、`utils/bond/feeling.ts`、`components/bond/feelingRun.ts`、`BondFeelingPage.tsx`。`utils/bond/feelingStore.ts` 只剩刪舊帳的三個函式。
+- **提示詞**：羈絆的關係段不再帶親近與信任（`bondPromptBlock`；只有 `feeling` 沒有別的內容的空間，這段就不出現了）。好感段（`affinityPromptBlock`）多兩句：還沒修好的事；羈絆開著又定了路線的那句規範（友情不獨佔不曖昧、戀愛可以要專一但不能控制、親情不情緒勒索，`AFFINITY_ROUTE_LINE`）。沒有傷、沒有路線時跟第 2 批一字不差。
+- **事件卡**：「先把沒修好的事談開」的擋法和提早開的判斷都讀好感度（`lineHasOpenHurt`）。
+- 測試：`utils/affinity/batch3.test.ts`（傷的記法、70% 上限、重放、評估段與解析、讀寫流程、重估保留、搬資料兩種情況、提示詞）。舊的 `utils/bond/bondFeeling.test.ts` 跟著程式拿掉。

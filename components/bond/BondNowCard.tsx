@@ -13,7 +13,10 @@ import type { APIConfig, BondEntry, BondRecord, CharacterCustomMeter, CharacterP
 import type { ResolvedSpace } from './space';
 import { BondAvatar, BusyIcon } from './bondUi';
 import { DB } from '../../utils/db';
-import { tierName } from '../../utils/bond/feeling';
+import { useAffinityRecordById } from '../affinity/useAffinity';
+import { affinityIdForLine } from '../../utils/affinity/registry';
+import { openHurts } from '../../utils/affinity/engine';
+import { stageLabel } from '../../utils/affinity/view';
 import { overviewStale, storyChapters } from '../../utils/bond/story';
 import { runOverview } from './storyRun';
 import { updateBond } from '../../utils/bond/store';
@@ -24,7 +27,7 @@ const collapseKey = (id: string) => `bond_now_collapsed_${id}`;
 const readCollapsed = (id: string): boolean => { try { return localStorage.getItem(collapseKey(id)) === '1'; } catch { return false; } };
 const writeCollapsed = (id: string, v: boolean) => { try { if (v) localStorage.setItem(collapseKey(id), '1'); else localStorage.removeItem(collapseKey(id)); } catch { /* 存不了就算了 */ } };
 
-interface Stat { key: string; icon: Icon; label: string; value: number; min: number; max: number; note?: string }
+interface Stat { key: string; icon: Icon; label: string; value: number; min: number; max: number; note?: string; /** 不顯示數字、改顯示這句（還沒判定） */ text?: string }
 
 /** 一條數值：圖示、名稱、條、數字（雙向的從中間長） */
 const StatBar: React.FC<{ s: Stat }> = ({ s }) => {
@@ -35,7 +38,7 @@ const StatBar: React.FC<{ s: Stat }> = ({ s }) => {
             <div className="flex items-center gap-2.5">
                 <s.icon size={16} weight="duotone" className="shrink-0 text-[var(--bond-accent)]" />
                 <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--bond-ink-2)]">{s.label}</span>
-                <span className="shrink-0 text-[12.5px] tabular-nums text-[var(--bond-ink)]">{s.value}{s.note ? <span className="ml-1 text-[11px] text-[var(--bond-muted)]">{s.note}</span> : null}</span>
+                <span className="shrink-0 text-[12.5px] tabular-nums text-[var(--bond-ink)]">{s.text ?? s.value}{s.note ? <span className="ml-1 text-[11px] text-[var(--bond-muted)]">{s.note}</span> : null}</span>
             </div>
             <div className="mt-1.5 ml-[26px] relative h-[6px] rounded-full bg-[var(--bond-track)] overflow-hidden">
                 {bipolar ? (
@@ -68,11 +71,12 @@ export const BondNowCard: React.FC<{
     writing: string | null;
     /** persona：改我眼中的我們 */
     onEditMine?: () => void;
-    /** persona：親近與信任詳細頁 */
+    /** persona：好感度的紀錄頁（親近與信任現在讀好感度，plans/affinity.md 第 12 節） */
     onOpenFeeling?: () => void;
     addToast: (m: string, t?: 'success' | 'error' | 'info') => void;
 }> = ({ space, bond, onBond, apiConfig, entries, timelineItems, counter, onWrite, writing, onEditMine, onOpenFeeling, addToast }) => {
     const isPair = space.kind === 'pair';
+    const aff = useAffinityRecordById(isPair ? undefined : affinityIdForLine(space.id));
     const [collapsed, setCollapsed] = useState(() => readCollapsed(space.id));
     const [groups, setGroups] = useState<GroupProfile[]>([]);
     const [refreshing, setRefreshing] = useState(false);
@@ -97,16 +101,19 @@ export const BondNowCard: React.FC<{
             });
         }
         const out: Stat[] = [];
-        if (bond.feeling) {
-            out.push({ key: 'closeness', icon: HandHeart, label: `${space.rightName}對你的親近`, value: bond.feeling.closeness, min: 0, max: 100, note: tierName(bond.feeling.tier.closeness, bond.route) });
-            out.push({ key: 'trust', icon: ShieldCheck, label: `${space.rightName}對你的信任`, value: bond.feeling.trust, min: 0, max: 100, note: tierName(bond.feeling.tier.trust, bond.route) });
+        // 親近＝實際好感、信任＝六維的信任（好感度第 3 批）
+        const st = aff?.state;
+        if (st) {
+            out.push({ key: 'closeness', icon: HandHeart, label: `${space.rightName}對你的親近`, value: Math.round(st.actual), min: -100, max: 100, note: stageLabel(st.stage) });
+            const t = st.dims.trust;
+            out.push({ key: 'trust', icon: ShieldCheck, label: `${space.rightName}對你的信任`, value: t.judged ? Math.round(t.value) : 0, min: -100, max: 100, ...(t.judged ? {} : { text: '未判定' }) });
         }
         for (const m of space.view?.affinities || []) if (typeof m.value === 'number') out.push(meterStat(m));
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isPair, space, bond.feeling, bond.route]);
+    }, [isPair, space, aff]);
     const textMeters = !isPair ? (space.view?.affinities || []).filter(m => typeof m.value !== 'number' && m.content) : [];
-    const hurts = !isPair ? (bond.feeling?.openHurts || []).filter(h => !h.repairedAt) : [];
+    const hurts = !isPair ? openHurts(aff?.state) : [];
 
     // 概覽：pair 是讀者視角的「故事走到哪了」；persona 是 TA 寫的此刻的我們
     const charText = bond.ourNow?.char?.text;
@@ -158,7 +165,7 @@ export const BondNowCard: React.FC<{
 
     // 收起時的一行摘要
     const summary = [
-        ...stats.slice(0, 2).map(s => `${isPair ? s.label.split(' 對 ')[0] : s.label.replace(`${space.rightName}對你的`, '')} ${s.value}`),
+        ...stats.slice(0, 2).map(s => `${isPair ? s.label.split(' 對 ')[0] : s.label.replace(`${space.rightName}對你的`, '')} ${s.text ?? s.value}`),
         ...(isPair && chapters.length ? [`故事 ${chapters.length} 章`] : []),
     ].join(' · ');
 
@@ -182,14 +189,14 @@ export const BondNowCard: React.FC<{
                 <div className="px-5 pb-5 space-y-5">
                     {/* 數值條 */}
                     {stats.length > 0 && <div className="space-y-3">{stats.map(s => <StatBar key={s.key} s={s} />)}</div>}
-                    {!isPair && !bond.feeling && onOpenFeeling && (
+                    {!isPair && !aff?.state && onOpenFeeling && (
                         <button type="button" onClick={onOpenFeeling} className="text-[12px] text-[var(--bond-muted)] underline underline-offset-4 decoration-[var(--bond-line)]">
-                            {space.rightName}對你的親近和信任——還沒開始記
+                            {space.rightName}對你的好感還沒建檔——去看看
                         </button>
                     )}
-                    {hurts.length > 0 && <div className="text-[11.5px] text-[var(--bond-accent)]">還有沒修好的事：{hurts.map(h => h.what).join('；')}</div>}
-                    {!isPair && bond.feeling && onOpenFeeling && (
-                        <button type="button" onClick={onOpenFeeling} className="-mt-2 text-[11.5px] text-[var(--bond-ink-2)]">親近與信任的紀錄 ›</button>
+                    {hurts.length > 0 && <div className="text-[11.5px] text-[var(--bond-accent)]">還有沒修好的事：{hurts.map(h => h.fact).join('；')}</div>}
+                    {!isPair && aff?.state && onOpenFeeling && (
+                        <button type="button" onClick={onOpenFeeling} className="-mt-2 text-[11.5px] text-[var(--bond-ink-2)]">好感度的紀錄 ›</button>
                     )}
 
                     {/* 概覽（首字放大） */}

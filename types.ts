@@ -6711,6 +6711,24 @@ export interface AffinitySnapshot {
     indicators: AffinityIndicators;
     /** 關係分寸：提示詞只帶這個和階段 */
     conduct: string;
+    /** 受過的傷（重大的負面事實；補救過的留著標 repairedAt）。沒有＝空，不寫這個欄位 */
+    hurts?: AffinityHurt[];
+}
+
+/** 一筆傷（plans/affinity.md 第 3 批，從羈絆的親近與信任搬過來）：還沒修好的會進提示詞、事件卡也看它 */
+export interface AffinityHurt {
+    /** 造成這筆傷的事件 id */
+    id: string;
+    at: number;
+    fact: string;
+    severity: 'mid' | 'major';
+    /** 當初六維扣掉的總量（補救最多回補 70%） */
+    lost: number;
+    repairedAt?: number;
+    /** 補救回補過多少 */
+    recovered?: number;
+    /** 修好它的那筆事件 */
+    repairedBy?: string;
 }
 
 export interface AffinityStageMark {
@@ -6752,6 +6770,10 @@ export interface AffinityRecord {
     stageLog: AffinityStageMark[];
     /** 最近幾筆事實（id＋一句），評估提示詞同步讀，讓模型認得「這件記過了」 */
     recent?: Array<{ id: string; fact: string }>;
+    /** 還沒建檔時從羈絆搬過來、還沒修好的傷：建檔時放進起點（第 3 批） */
+    carriedHurts?: AffinityHurt[];
+    /** 羈絆的「親近與信任」搬過來的時間（第 3 批；有＝搬過了，不再搬） */
+    legacyFeelingAt?: number;
     /** 最近一筆事實讓實際好感動了多少（見面預設的 {{affinity_change}} 讀它）；沒有＝還沒有事件 */
     lastChange?: number;
     /** 正在估算（開始的時間） */
@@ -6810,6 +6832,22 @@ export interface AffinityEvent {
     deletedAt?: number;
     /** 為什麼撤回：你按的、訊息刪了、重新生成 */
     deletedWhy?: 'undo' | 'message' | 'regenerate';
+    /** 這筆記下了一筆傷（結算結果，重放時重寫） */
+    hurt?: 'mid' | 'major';
+    /** 這筆修好了哪一筆傷（結算結果，重放時重寫） */
+    repairs?: string;
+    /**
+     * 從羈絆「親近與信任」搬過來的舊紀錄（第 3 批）：只留著看、不計分（建檔時已經參考過那兩個數字）。
+     * 原本的 Δ 和類別照存。
+     */
+    legacy?: {
+        from: 'bondFeeling';
+        category: string;
+        delta: { closeness: number; trust: number };
+        source: 'eval' | 'summary' | 'neglect' | 'manual';
+        hurt?: boolean;
+        repairs?: string;
+    };
 }
 
 export interface BondFeelingEvent {

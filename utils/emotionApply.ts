@@ -1,4 +1,3 @@
-import { landFeelingFromEval } from './bond/feelingStore';
 import { DB } from './db';
 import type { CharacterProfile, CharacterBuff } from '../types';
 import { landAmbientEventFromEval } from './roomAmbient';
@@ -471,9 +470,7 @@ export async function applyEmotionEvalRaw(
         // 本函數是在線 / instant(worker) 兩條路徑的共用落點，所以在這裡接。
         // 與情緒主鏈路完全解耦——失敗只丟這條動態，不影響 buff。
         await landAmbientEventFromEval(result, charData);
-        // 親近與信任（plans/bond-batch4.md 1.8）：同一招順風車，開始記了的關係才會有；失敗只丟這幾筆
-        await landFeelingFromEval(rawText, charData, opts.bondId);
-        // 好感度（plans/affinity.md 第 4 節）：同一份原文；沒建檔的線只發建檔請求
+        // 好感度（plans/affinity.md 第 4 節）：同一份原文；沒建檔的線只發建檔請求（羈絆的親近與信任第 3 批併進來了，第 12 節）
         await landAffinityFromEval(rawText, charData, { bondId: opts.bondId });
 
         if (!result.changed) {

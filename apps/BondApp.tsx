@@ -23,7 +23,7 @@ import { BondLetterComposePage, BondLetterPage, BondSpecialMomentPage } from '..
 import { askLetterReply } from '../components/bond/letterRun';
 import { BondCapsuleComposePage, BondCapsulePage } from '../components/bond/BondCapsulePages';
 import { BondAchievementsPage, BondLedgerPage, BondReviewPage } from '../components/bond/BondLedgerPages';
-import { BondFeelingPage } from '../components/bond/BondFeelingPage';
+import { AffinityRecordsPage } from '../components/affinity/AffinityRecordsPage';
 import { BondCustomCardPage, BondEventCardPage } from '../components/bond/BondEventCardPages';
 import { BondOutputSettingsPage } from '../components/bond/BondOutputSettingsPage';
 import { resolveOutputChars, resolveOutputSetting } from '../utils/bond/output';
@@ -615,7 +615,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                 )}
                 {page.page === 'card' && (
                     <BondEventCardPage key={page.key} space={s} characters={chars} apiConfig={apiConfig} cardKey={page.key} addToast={addToast}
-                        onBack={() => toPact('milestone')} onOpenFeeling={() => setPage({ page: 'feeling', id: s.id })}
+                        onBack={() => toPact('milestone')} onOpenFeeling={() => { setPage({ page: 'feeling', id: s.id }); trackEvent('打开好感度纪录页', { 来源: '羁绊' }); }}
                         onGoChat={() => void openLineApp(s.id, AppID.Chat, () => { bondLaunch.request({ bondId: s.id }); openApp(AppID.Bond); })}
                         onGoDate={scenario => {
                             if (scenario && s.view) updateLine(s.view, { dateScenario: scenario });
@@ -623,7 +623,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                         }} />
                 )}
                 {page.page === 'card-new' && <BondCustomCardPage space={s} onBack={() => toPact('milestone')} onDone={key => setPage({ page: 'card', id: s.id, key })} />}
-                {page.page === 'feeling' && <BondFeelingPage space={s} apiConfig={apiConfig} onBack={toHome} addToast={addToast} />}
+                {page.page === 'feeling' && s.kind === 'persona' && <AffinityRecordsPage char={s.view || s.char} otherName={s.user?.name || s.leftName || '你'} onClose={toHome} from="bond" />}
                 {page.page === 'ledger' && <BondLedgerPage space={s} onBack={() => toPact('milestone')} />}
                 {page.page === 'achievements' && <BondAchievementsPage space={s} onBack={() => toPact('milestone')} />}
                 {page.page === 'review' && (
@@ -673,7 +673,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
                         onOpenDays={() => setPage({ page: 'days', id: s.id })}
                         onEditMine={() => setPage({ page: 'mine', id: s.id })}
                         onOpenAnniversaries={() => setPage({ page: 'anniversaries', id: s.id })}
-                        onOpenFeeling={s.kind === 'persona' ? () => setPage({ page: 'feeling', id: s.id }) : undefined}
+                        onOpenFeeling={s.kind === 'persona' ? () => { setPage({ page: 'feeling', id: s.id }); trackEvent('打开好感度纪录页', { 来源: '羁绊' }); } : undefined}
                         onOpenGift={s.kind === 'persona' ? key => setPage({ page: 'gift', id: s.id, key }) : undefined}
                         onOpenCapsule={s.kind === 'persona' ? capsuleId => setPage({ page: 'capsule', id: s.id, capsuleId }) : undefined}
                         onOpenSyncSource={p => {

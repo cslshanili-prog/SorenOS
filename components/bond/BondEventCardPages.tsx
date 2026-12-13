@@ -19,6 +19,8 @@ import { stageLabel, stagesOf } from '../../utils/bond/routes';
 import { milestoneLabel } from '../../utils/bond/pact';
 import { formatEventDate } from '../../utils/bond/eventDate';
 import { saveBondEntries, saveBondEntry } from '../../utils/bond/entries';
+import { lineHasOpenHurt } from '../../utils/affinity/registry';
+import { useAffinityTick } from '../affinity/useAffinity';
 import { acceptSync, applyCardResult, createCustomCard, judgeCard, rejectSync, setAsideCard, startInChat, startInDate, type CardJudge } from './eventCardRun';
 
 type Toast = (m: string, t?: 'success' | 'error' | 'info') => void;
@@ -32,7 +34,8 @@ export const EventCardList: React.FC<{ space: ResolvedSpace; onOpen: (key: strin
     const entries = useBondEntries(space.id);
     const ledger = useBondLedger(space.id);
     const level = levelInfo(totalPoints(ledger)).level;
-    const hurt = !!space.bond.feeling?.openHurts.some(h => !h.repairedAt);
+    useAffinityTick();
+    const hurt = space.kind === 'persona' && lineHasOpenHurt(space.id);
     const cards = entries.filter(e => e.kind === 'eventCard' && e.eventCard);
     const byCardId = new Map(cards.map(c => [c.eventCard!.cardId, c]));
     const rows: Array<{ key: string; title: string; state: keyof typeof STATE_LABEL; note: string; fresh?: boolean; blocked?: boolean }> = [];
@@ -90,7 +93,8 @@ export const BondEventCardPage: React.FC<{
     const card = cardKey.startsWith('def:') ? undefined : entries.find(e => e.id === cardKey);
     const def: EventCardDef | undefined = card ? cardDef(card.eventCard!.cardId) : cardDef(cardKey.slice(4));
     const level = levelInfo(totalPoints(ledger)).level;
-    const hurt = !!space.bond.feeling?.openHurts.some(h => !h.repairedAt);
+    useAffinityTick();
+    const hurt = space.kind === 'persona' && lineHasOpenHurt(space.id);
     const av = def ? cardAvailability(def, { level, stage: space.bond.stage, hasOpenHurt: hurt }) : 'ok';
     const wishes = useMemo(() => entries.filter(e => e.kind === 'wish' && e.status === 'published' && e.wish?.state !== 'done' && e.wish?.state !== 'shelved'), [entries]);
     const moments = useMemo(() => items.filter(i => !i.hidden && i.kind !== 'essay').slice(0, 8), [items]);

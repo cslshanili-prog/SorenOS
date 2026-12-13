@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { ArrowCounterClockwise } from '@phosphor-icons/react';
 import type { AffinityEvent } from '../../types';
-import { dimChangesText, eventTitle, limitedText, manualText, SCENE_LABEL, signed, stageLabel, tagLabel } from '../../utils/affinity/view';
+import { dimChangesText, eventTitle, legacyText, limitedText, manualText, SCENE_LABEL, signed, stageLabel, tagLabel } from '../../utils/affinity/view';
 import { undoAffinityEvent } from '../../utils/affinity/store';
 import { formatRelativeAge } from '../../utils/groupChat/relativeTime';
 import { trackEvent } from '../../utils/analytics';
@@ -15,6 +15,7 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
     const dims = dimChangesText(ev);
     const manual = ev.kind === 'manual' ? manualText(ev) : '';
     const limited = limitedText(ev);
+    const legacy = legacyText(ev);
     const undo = async () => {
         if (busy) return;
         setBusy(true);
@@ -39,15 +40,18 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
                 <span>· {formatRelativeAge(ev.at, now)}</span>
                 {gone && ev.deletedWhy && <span className="text-slate-500">· {WHY_GONE[ev.deletedWhy]}</span>}
             </div>
-            {(dims || manual || ev.stageTo || limited) && (
+            {(dims || manual || ev.stageTo || limited || legacy || ev.hurt || ev.repairs) && (
                 <div className="mt-1 space-y-0.5 text-[11.5px] leading-relaxed text-slate-500">
+                    {legacy && <div>{legacy}</div>}
                     {dims && <div>{dims}</div>}
                     {manual && <div>{manual}</div>}
                     {ev.stageTo && <div className="font-bold text-rose-500">升到{stageLabel(ev.stageTo)}</div>}
                     {limited && <div className="text-amber-600">被擋住：{limited}</div>}
+                    {ev.hurt && <div className="text-rose-400">記下一件還沒修好的事{ev.hurt === 'major' ? '（重大）' : ''}</div>}
+                    {ev.repairs && <div className="text-emerald-600">修好了一件事</div>}
                 </div>
             )}
-            {!gone && (
+            {!gone && !ev.legacy && (
                 <div className="mt-1 flex justify-end">
                     <button type="button" onClick={undo} disabled={busy} data-affinity-action="undo"
                         className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold text-slate-400 active:bg-black/5 disabled:opacity-40">

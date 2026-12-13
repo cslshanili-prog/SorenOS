@@ -1,16 +1,18 @@
 /**
  * 好感度的全螢幕頁（plans/affinity.md 6.2）：全部紀錄（照時間、可篩場景、可撤回）＋調整
  * （改階段、手動改六維、這條線的難度、重估）。手動的一律寫成 scene: 'manual' 的事件，不加不扣實際好感、可以撤回。
- * 頭像卡「關係」分頁和角色頁「關係」分頁都開它。掛到 body。
+ * 頭像卡「關係」分頁、角色頁「關係」分頁、羈絆首頁的「我們現在」都開它。掛到 body。
+ * 第 3 批：上面列「還沒修好的事」（可以按「好好談過、也補救了」），從羈絆搬過來的舊紀錄照時間列著、不另計、不能撤回。
  */
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowsClockwise, CaretLeft } from '@phosphor-icons/react';
+import { ArrowsClockwise, CaretLeft, HandHeart } from '@phosphor-icons/react';
 import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfile } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
-import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, STAGE_NAMES, STAGE_RULES } from '../../utils/affinity/engine';
-import { adjustAffinity, difficultyOf, saveAffinitySetup } from '../../utils/affinity/store';
+import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts } from '../../utils/affinity/engine';
+import { adjustAffinity, difficultyOf, repairAffinityHurt, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
+import { affinityOn } from '../../utils/affinity/registry';
 import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from '../../utils/affinity/view';
 import { runAffinityBuild } from './buildRun';
 import { AffinityEventRow } from './AffinityEventRow';
@@ -27,7 +29,9 @@ export const AffinityRecordsPage: React.FC<{
     otherName: string;
     onClose: () => void;
     initialTab?: PageTab;
-}> = ({ char, otherName, onClose, initialTab = 'records' }) => {
+    /** 從哪裡開的（只給埋點） */
+    from?: 'card' | 'relation' | 'bond';
+}> = ({ char, otherName, onClose, initialTab = 'records', from = 'card' }) => {
     const { userProfileBase, groups, apiConfig, addToast } = useOS();
     const record = useAffinityRecord(char);
     const events = useAffinityEvents(record);
@@ -94,6 +98,18 @@ export const AffinityRecordsPage: React.FC<{
         trackEvent('手动调整好感度', { 项目: '难度' });
     }, d ? `這條線改成${DIFFICULTY_LABEL[d]}` : '這條線跟著角色的難度預設');
 
+    const hurts = openHurts(state);
+    const repair = (hurtId: string, fact: string) => record && run(`repair:${hurtId}`, async () => {
+        const r = await repairAffinityHurt(record.id, { hurtId, fact: `好好談過「${fact}」，也補救了` });
+        if (!r) throw new Error('這件事已經修好了');
+        trackEvent('修好一件事', { 来源: from === 'bond' ? '羁绊' : '纪录页' });
+    }, '記下了：好好談過，也補救了');
+
+    const startBuild = () => {
+        requestAffinityBuild(char);
+        trackEvent('好感度开始记', { 来源: from === 'bond' ? '羁绊' : from === 'relation' ? '角色页' : '名片' });
+    };
+
     const rebuild = () => run('rebuild', async () => {
         const ok = await runAffinityBuild(char, { userProfile: resolveUserProfileForChar(userProfileBase, char), groups, apiConfig }, { force: true });
         if (!ok) throw new Error('這次沒估出來，再試一次');
@@ -121,9 +137,34 @@ export const AffinityRecordsPage: React.FC<{
 
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-3" style={{ paddingBottom: 'calc(2.5rem + var(--safe-bottom, 0px))' }}>
                 {!state && (
-                    <p className="py-16 text-center text-[13px] leading-relaxed text-slate-400">
-                        {record?.building ? '正在估算起點，好了這裡就會有東西。' : '這條線還沒開始記。'}
-                    </p>
+                    <div className="py-16 text-center text-[13px] leading-relaxed text-slate-400">
+                        <p>{record?.building ? '正在估算起點，好了這裡就會有東西。' : !affinityOn(char) ? `${char.name}的好感度關著（角色頁「關係」分頁可以打開）。` : '這條線還沒開始記。'}</p>
+                        {!record?.building && affinityOn(char) && (
+                            <button type="button" onClick={startBuild} className="mt-3 rounded-full bg-rose-500 px-4 py-1.5 text-[12.5px] font-bold text-white">開始記</button>
+                        )}
+                        {record?.buildError && !record.building && <p className="mt-2 text-[11.5px] text-amber-600">上次沒估出來：{record.buildError}</p>}
+                    </div>
+                )}
+
+                {state && tab === 'records' && hurts.length > 0 && (
+                    <section className="mb-3 rounded-2xl border border-rose-100 bg-white px-3.5 py-3" data-affinity-hurts>
+                        <h2 className="text-[12.5px] font-bold text-rose-500">還沒修好的事</h2>
+                        <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-400">好好談過、也有具體補救，最多補回當初扣掉的 {Math.round(REPAIR_RATIO * 100)}%。聊天裡真的補救了，模型也會自己記。</p>
+                        <div className="mt-2 space-y-2">
+                            {hurts.map(h => (
+                                <div key={h.id} className="rounded-xl bg-rose-50/60 px-3 py-2">
+                                    <div className="text-[12.5px] leading-relaxed text-slate-700">{h.fact}{h.severity === 'major' && <span className="ml-1 text-[10.5px] font-bold text-rose-500">重大</span>}</div>
+                                    <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-slate-400">
+                                        <span>{fmtDate(h.at)} · 扣了 {Math.round(h.lost * 10) / 10}</span>
+                                        <button type="button" disabled={!!busy} onClick={() => repair(h.id, h.fact)}
+                                            className="ml-auto inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-rose-500 disabled:opacity-40">
+                                            <HandHeart size={12} weight="bold" />好好談過、也補救了
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
                 )}
 
                 {state && tab === 'records' && <>

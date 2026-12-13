@@ -283,7 +283,7 @@ export const CharacterRelationTab: React.FC<{
             </>}
 
             {openChar && (
-                <AffinityRecordsPage char={openChar} otherName={resolveUserProfileForChar(userProfileBase, openChar).name || '你'} onClose={() => setOpenLine(null)} />
+                <AffinityRecordsPage char={openChar} otherName={resolveUserProfileForChar(userProfileBase, openChar).name || '你'} onClose={() => setOpenLine(null)} from="relation" />
             )}
         </div>
     );

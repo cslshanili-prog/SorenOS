@@ -132,6 +132,7 @@ import { setCharNameRegistry, setWorldRegistry } from '../utils/charNameRegistry
 import { refreshTripRegistry } from '../utils/trips';
 import { deleteBondsOfChar, deleteBondsOfPersona, refreshBondRegistry, updateBond, BOND_CHANGE_EVENT, type BondChangeDetail } from '../utils/bond/store';
 import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
+import { migrateLegacyFeeling } from '../components/affinity/legacyFeelingRun';
 import { retireStarterAffectionPatch, runAffinityBuild } from '../components/affinity/buildRun';
 import { runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { parseBondId, personaBondId } from '../utils/bond/model';
@@ -146,7 +147,6 @@ import { migrateOpenStates } from '../utils/bond/store';
 import { allRegisteredBondEntries } from '../utils/bond/entryRegistry';
 import { BOND_OUTPUT_DONE_EVENT, runBondOutputTick, type BondOutputDone } from '../components/bond/outputRun';
 import { gainToastText, runPactTick } from '../components/bond/pactRun';
-import { settleFeelingFromSummary } from '../components/bond/feelingRun';
 import { checkSyncFromChat, checkSyncFromSummary } from '../components/bond/eventCardRun';
 import { markBondOutputCloudDirty, syncBondOutputCloud } from '../components/bond/outputCloud';
 import { withOutputEvent } from '../utils/bond/output';
@@ -2713,7 +2713,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   // 羈絆空間的登記表（提示詞同步讀，plans/bond.md 3.1）
   useEffect(() => { void refreshBondRegistry(); void refreshBondEntryRegistry(); void refreshBondLedgerRegistry(); void refreshGiftOrderRegistry(); }, []);
   // 好感度的登記表（提示詞同步讀，plans/affinity.md 第 2 節）
-  useEffect(() => { void refreshAffinityRegistry(); }, []);
+  // 第 3 批：讀完順便把羈絆的「親近與信任」搬進來（搬過的線不再搬）
+  useEffect(() => { void refreshAffinityRegistry().then(() => migrateLegacyFeeling()).catch(e => console.warn('[好感度] 搬親近與信任失敗', e)); }, []);
   // 羈絆的日記登記表（plans/bond-batch3.md 第 2 節）：角色讀進來後讀一次，順便替舊交換日記補上掛在哪段關係
   const diaryRegistryLoadedRef = useRef(false);
   useEffect(() => {
@@ -2852,10 +2853,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       for (const key of keys) {
         void updateBond(personaBondId(c.id, key), b => withOutputEvent(b, { kind: 'daily_summary', at: now })).catch(() => {});
       }
-      // 親近與信任：沒開情緒評估的角色，那天的總結寫好時判一次（plans/bond-batch4.md 1.8）
       for (const m of added) {
         const userName = personaNameForKey(userProfileBase, m.personaKey || c.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID);
-        void settleFeelingFromSummary(c, m, userName, apiConfigRef.current).catch(e => console.warn('💗 [BondFeeling] 總結結算失敗', e));
         // 同步承認：那天的總結裡有沒有已經發生的關係轉折（plans/bond-batch4.md 2.4）
         if (isOnStage(c)) void checkSyncFromSummary(c, m, userName, apiConfigRef.current).catch(e => console.warn('🤝 [BondSync] 總結判斷失敗', e));
         // 禮物後續：總結提到圖鑑裡哪件後來怎麼了，先放進待確認，珍藏分頁問你（plans/bond-batch5.md 第 6 節）

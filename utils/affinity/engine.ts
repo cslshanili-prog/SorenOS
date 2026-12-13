@@ -7,9 +7,10 @@
  * - 防刷（從羈絆的親近與信任搬來）：同一類好事一天內打折、禮物／讚美／討好一天合計有上限、道歉沒有行動遞減。
  * - 階段一次最多升一階，升階一定要有一句事實。
  * - 手動調整（換難度、換權重、改階段、改維度）都不加不扣實際好感。
+ * - 傷（第 3 批，從羈絆搬來）：負向 shift／major 的事實記一筆傷；之後一筆 repair 修好它，最多回補那筆扣掉的 70%。
  */
 import type {
-    AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityIndicators,
+    AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityHurt, AffinityIndicators,
     AffinityLevel, AffinitySnapshot, AffinityWeights,
 } from '../../types';
 
@@ -95,6 +96,10 @@ const REPEAT_FACTOR = [1, 0.5, 0.2, 0];
 const CAPPED_TAGS = new Set(['gift', 'praise', 'please']);
 const CAPPED_DAILY = 3;
 const DAY = 86_400_000;
+/** 背叛、劈腿：記成重大的傷 */
+const MAJOR_HURT_TAGS = new Set(['betrayal', 'cheating']);
+/** 道歉＋補救最多回補那筆傷扣掉的多少 */
+export const REPAIR_RATIO = 0.7;
 
 export interface EngineConfig {
     stageCaps?: StageCapTable;
@@ -117,8 +122,14 @@ export function blankDims(): AffinityDims {
 export function cloneSnapshot(s: AffinitySnapshot): AffinitySnapshot {
     const dims = {} as AffinityDims;
     for (const k of DIM_KEYS) dims[k] = { ...s.dims[k] };
-    return { ...s, dims, weights: { ...s.weights }, indicators: { ...s.indicators } };
+    const out: AffinitySnapshot = { ...s, dims, weights: { ...s.weights }, indicators: { ...s.indicators } };
+    if (s.hurts?.length) out.hurts = s.hurts.map(h => ({ ...h })); else delete out.hurts;
+    return out;
 }
+
+/** 還沒修好的傷（新的在前） */
+export const openHurts = (s: Pick<AffinitySnapshot, 'hurts'> | undefined | null): AffinityHurt[] =>
+    (s?.hurts || []).filter(h => !h.repairedAt).sort((a, b) => b.at - a.at);
 
 /** 權重合不合法：六格都在、都 ≥0、加總 100 */
 export function validWeights(w: Partial<AffinityWeights> | undefined): w is AffinityWeights {
@@ -206,6 +217,11 @@ export function anomalyReason(input: Pick<BuildInput, 'stage' | 'dims'>, hasHist
 
 export interface FactInput {
     at: number;
+    /** 事件 id（記傷、補救用） */
+    id?: string;
+    fact?: string;
+    /** 補救時指回哪一筆傷（沒寫就修最近那筆） */
+    relates?: string;
     tag?: string;
     dims: Array<{ key: AffinityDimKey; level: AffinityLevel; dir: 1 | -1; amount?: number; why?: string }>;
     stageUp?: { to: number; fact: string };
@@ -252,6 +268,10 @@ export interface FactResult {
     change: number;
     stageTo?: number;
     limitedBy?: 'step' | 'room' | 'negCap';
+    /** 這筆記下了一筆傷 */
+    hurt?: 'mid' | 'major';
+    /** 這筆修好了哪一筆傷 */
+    repairs?: string;
 }
 
 export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: PriorFact[] = [], cfg: EngineConfig = {}): FactResult {
@@ -259,6 +279,13 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
     const plan = farmPlan(input.tag, input.at, prior);
     const applied: AffinityDimChange[] = [];
     let budget = plan.positiveBudget;
+    // 道歉＋補救：修一筆還沒修好的傷，正向最多回補那筆扣掉的 70%（扣掉已經回補過的）
+    const open = openHurts(prev);
+    const target = input.tag === 'repair' ? (open.find(h => h.id === input.relates) || open[0]) : undefined;
+    if (target) {
+        const room = Math.max(0, round1(target.lost * REPAIR_RATIO - (target.recovered || 0)));
+        budget = typeof budget === 'number' ? Math.min(budget, room) : room;
+    }
     const seen = new Set<AffinityDimKey>();
     for (const d of input.dims) {
         if (!DIM_KEYS.includes(d.key) || seen.has(d.key)) continue;
@@ -301,7 +328,27 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
         if (diff < -NEG_CAP) limitedBy = 'negCap';
     }
     next.actual = round1(clampActual(prev.actual + change));
-    return { after: next, applied, change: round1(next.actual - prev.actual), ...(stageTo ? { stageTo } : {}), ...(limitedBy ? { limitedBy } : {}) };
+
+    // 傷：補救的那筆標修好；重大的負面事實記一筆新的
+    let repairs: string | undefined;
+    if (target && next.hurts) {
+        const gained = round1(positiveSum(applied));
+        next.hurts = next.hurts.map(h => (h.id === target.id
+            ? { ...h, repairedAt: input.at, recovered: round1((h.recovered || 0) + gained), ...(input.id ? { repairedBy: input.id } : {}) }
+            : h));
+        repairs = target.id;
+    }
+    let hurt: 'mid' | 'major' | undefined;
+    const negatives = applied.filter(d => d.dir < 0);
+    if (negatives.some(d => d.level === 'shift' || d.level === 'major')) {
+        hurt = negatives.some(d => d.level === 'major') || (input.tag && MAJOR_HURT_TAGS.has(input.tag)) ? 'major' : 'mid';
+        const lost = round1(negatives.reduce((s, d) => s + d.amount, 0));
+        next.hurts = [...(next.hurts || []), { id: input.id || `hurt_${input.at}`, at: input.at, fact: (input.fact || '').slice(0, 120), severity: hurt, lost }];
+    }
+    return {
+        after: next, applied, change: round1(next.actual - prev.actual),
+        ...(stageTo ? { stageTo } : {}), ...(limitedBy ? { limitedBy } : {}), ...(hurt ? { hurt } : {}), ...(repairs ? { repairs } : {}),
+    };
 }
 
 // ─── 手動調整：都不加不扣實際好感（規劃書 4.3 第 4 點、2 節換權重） ───
@@ -341,11 +388,16 @@ export function applyEvent(prev: AffinitySnapshot, ev: AffinityEvent, prior: Pri
     let out: AffinityEvent = { ...ev, before: cloneSnapshot(prev) };
     let next: AffinitySnapshot;
     if (ev.kind === 'fact' && ev.input) {
-        const r = settleFact(prev, { at: ev.at, tag: ev.tag, dims: ev.input.dims, stageUp: ev.input.stageUp }, prior, cfg);
+        const r = settleFact(prev, {
+            at: ev.at, id: ev.id, fact: ev.fact, tag: ev.tag, dims: ev.input.dims, stageUp: ev.input.stageUp,
+            ...(ev.relates ? { relates: ev.relates } : {}),
+        }, prior, cfg);
         next = r.after;
         out = { ...out, applied: r.applied, change: r.change };
         if (r.stageTo) out.stageTo = r.stageTo; else delete out.stageTo;
         if (r.limitedBy) out.limitedBy = r.limitedBy; else delete out.limitedBy;
+        if (r.hurt) out.hurt = r.hurt; else delete out.hurt;
+        if (r.repairs) out.repairs = r.repairs; else delete out.repairs;
     } else if (ev.kind === 'manual' && ev.set) {
         next = applyManual(prev, ev.set);
         out.change = 0;

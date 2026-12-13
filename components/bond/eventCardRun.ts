@@ -29,7 +29,8 @@ import {
     buildEventResultPrompt, buildEventScene, buildSyncPrompt, cardDef, cardsToUnlock, finishCard, newEventCardEntry, parseEventResult, parseSync,
     startCard, SYNC_KINDS, syncProposalFor,
 } from '../../utils/bond/eventCards';
-import { addFeelingManually } from '../../utils/bond/feelingStore';
+import { repairAffinityHurt } from '../../utils/affinity/store';
+import { affinityIdForLine, lineHasOpenHurt } from '../../utils/affinity/registry';
 import { charParticipant, newEvent, personaParticipant } from '../../utils/calendarEvents';
 import { trackEvent } from '../../utils/analytics';
 
@@ -58,7 +59,7 @@ const lineArgOf = (char: CharacterProfile, personaKey: string | undefined) => {
 /** 等級到了的卡開出來（pact 的 tick 呼叫）；回傳新開的 */
 export async function unlockEventCards(bondId: string, level: number): Promise<BondEntry[]> {
     const bond = bondOrBlank(bondId);
-    const hurt = !!bond.feeling?.openHurts.some(h => !h.repairedAt);
+    const hurt = lineHasOpenHurt(bondId);
     const defs = cardsToUnlock(bondEntriesOf(bondId), bond.route, level, hurt);
     if (!defs.length) return [];
     const now = Date.now();
@@ -172,8 +173,12 @@ export async function applyCardResult(space: ResolvedSpace, card: BondEntry, inp
         if (input.changeStage && stageTo) {
             await updateBond(space.id, b => applyRouteChange(b, { route: b.route, stage: stageTo, stageLabel: b.route === 'family' ? b.stageLabel : undefined }, { kind: 'turn', storyDay: space.todayKey, note: `事件卡「${card.title}」` }));
         }
-        if (def?.result.repair && bondOrBlank(space.id).feeling?.openHurts.some(h => !h.repairedAt)) {
-            await addFeelingManually(space.id, { what: `「${card.title}」：好好談過了`, category: 'repair', valence: 1, size: 'mid', target: 'both', cause: 'positive', repair: true });
+        // 修復類：好感度裡最近那件還沒修好的事標成修好（回補照引擎的上限，plans/affinity.md 第 12 節）
+        if (def?.result.repair && space.kind === 'persona' && lineHasOpenHurt(space.id)) {
+            await repairAffinityHurt(affinityIdForLine(space.id), {
+                fact: `「${card.title}」：好好談過了${input.note?.trim() ? `——${input.note.trim().slice(0, 80)}` : ''}`,
+                scene: card.eventCard?.venue === 'date' ? 'date' : 'chat', ...(input.messageIds?.length ? { messageIds: input.messageIds } : {}),
+            }).catch(e => { console.warn('[事件卡] 修好那件事沒寫成', e); return null; });
         }
     }
     await saveBondEntries(out);
@@ -262,6 +267,13 @@ export async function acceptSync(space: ResolvedSpace, p: BondSyncProposal, anni
         ms = { ...ms, milestone: { ...ms.milestone!, anniversaryId: ev.id } };
     }
     await saveBondEntries([ms]);
+    // 承認「和好了」：好感度裡最近那件還沒修好的事一起標成修好（身份卡 × 角色）
+    if (p.what === 'reconciled' && space.kind === 'persona' && lineHasOpenHurt(space.id)) {
+        const ids = p.evidence.lineId ? p.evidence.messageIds || [] : [];
+        await repairAffinityHurt(affinityIdForLine(space.id), {
+            fact: `和好了${p.text ? `：${p.text.slice(0, 80)}` : ''}`, scene: ids.length ? 'chat' : 'summary', ...(ids.length ? { messageIds: ids } : {}),
+        }).catch(() => null);
+    }
     await updateBond(space.id, b => ({ ...b, syncPending: (b.syncPending || []).filter(x => x.id !== p.id) }));
     trackEvent('同步承认关系', { 结果: '对', 来源: syncSourceLabel(p) });
 }
