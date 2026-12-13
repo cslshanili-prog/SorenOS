@@ -3927,6 +3927,11 @@ export interface CharacterProfile {
    * 放過就不再放，用戶刪掉的不會長回來。
    */
   meterStartersVersion?: number;
+  /**
+   * 好感度系統（plans/affinity.md）的角色層設計參數：開關（沒設＝開）、難度預設、權重。
+   * 每條線自己的狀態存在 affinity_records 表，不在角色卡上。
+   */
+  affinity?: CharacterAffinitySettings;
 
   // 記憶宮殿 (Memory Palace)
   memoryPalaceEnabled?: boolean;
@@ -5753,6 +5758,8 @@ export interface FullBackupData {
     bondLedger?: BondLedgerRow[];
     /** 親近與信任的事件帳（plans/bond-batch4.md 1.8） */
     bondFeelingLog?: BondFeelingEvent[];
+    affinityRecords?: AffinityRecord[];
+    affinityEvents?: AffinityEvent[];
     /** 購物中心（plans/mall-redesign.md）：分類、商品、訂單 */
     mallCategories?: MallCategory[];
     mallProducts?: MallProduct[];
@@ -6656,6 +6663,151 @@ export interface BondFeelingHurt {
 }
 
 /** 親近與信任的事件帳（`bond_feeling_log` 表）：為什麼動了、動多少、依據 */
+// ─── 好感度系統（plans/affinity.md；純邏輯 utils/affinity/engine.ts） ───
+
+/** 六個內在維度：欣賞、相處自在、價值契合、被理解、信任、情感牽掛 */
+export type AffinityDimKey = 'admire' | 'ease' | 'values' | 'understood' | 'trust' | 'care';
+export type AffinityDifficulty = 'easy' | 'normal' | 'hard' | 'hell';
+/** 單維變動的等級：模型只選這個，幅度由程式換 */
+export type AffinityLevel = 'tiny' | 'clear' | 'shift' | 'major';
+export type AffinityWeights = Record<AffinityDimKey, number>;
+export interface AffinityDim {
+    /** -100～100 */
+    value: number;
+    /** 有依據了沒（沒有＝未判定，公式裡當 0） */
+    judged: boolean;
+}
+export type AffinityDims = Record<AffinityDimKey, AffinityDim>;
+/** 四項獨立指標，0～100；沒有＝未判定。不進公式 */
+export interface AffinityIndicators {
+    attraction?: number;
+    desire?: number;
+    curiosity?: number;
+    romance?: number;
+}
+
+export interface CharacterAffinitySettings {
+    /** 沒設＝開；關掉＝不結算、提示詞一字不差 */
+    enabled?: boolean;
+    /** 新線的難度預設；沒設＝一般 */
+    difficulty?: AffinityDifficulty;
+    /** 角色專屬權重（六格加總 100）；沒有＝通用 */
+    weights?: AffinityWeights;
+    /** 「照人設幫我配」寫的理由 */
+    weightsWhy?: string;
+}
+
+/** 某一刻的整份狀態（重放的起點、每筆事件的前後） */
+export interface AffinitySnapshot {
+    dims: AffinityDims;
+    /** 六維加權值（保留精度） */
+    weighted: number;
+    /** 實際好感（一位小數） */
+    actual: number;
+    /** 共同經歷階段 1～8 */
+    stage: number;
+    difficulty: AffinityDifficulty;
+    weights: AffinityWeights;
+    indicators: AffinityIndicators;
+    /** 關係分寸：提示詞只帶這個和階段 */
+    conduct: string;
+}
+
+export interface AffinityStageMark {
+    stage: number;
+    fact: string;
+    at: number;
+    eventId?: string;
+}
+
+/** 一條線、一個方向的關係紀錄（affinity_records 表） */
+export interface AffinityRecord {
+    /** 'aff:' + lineKey（角色之間再加 ':' + toId） */
+    id: string;
+    /** 跟羈絆同一個格式（bondIdForChar：charId::personaKey） */
+    lineKey: string;
+    /** 誰的看法 */
+    charId: string;
+    toKind: 'persona' | 'char';
+    toId: string;
+    /** 這條線自己的設定；還沒建檔也能先存 */
+    setup?: {
+        difficulty?: AffinityDifficulty;
+        start?: { stage: number; reason: string };
+    };
+    /** 建檔那一刻（重放的起點）；沒有＝還沒建檔 */
+    start?: {
+        how: 'estimate' | 'manual' | 'fresh';
+        at: number;
+        snapshot: AffinitySnapshot;
+        /** 升到起始階段的那句依據 */
+        stageFact?: string;
+        why?: string;
+        /** 異常值檢查沒過、照上限收的：待確認 */
+        flagged?: boolean;
+    };
+    /** 現在的狀態（＝起點＋事件帳重放的結果） */
+    state?: AffinitySnapshot;
+    /** 每升一階留一句事實（含起始那階） */
+    stageLog: AffinityStageMark[];
+    /** 正在估算（開始的時間） */
+    building?: number;
+    /** 估算失敗的原因（下次再試會清掉） */
+    buildError?: string;
+    updatedAt: number;
+}
+
+export interface AffinityDimChange {
+    key: AffinityDimKey;
+    level: AffinityLevel;
+    dir: 1 | -1;
+    /** 夾進等級那一檔之後、防刷之後真的加上去的量 */
+    amount: number;
+    why?: string;
+}
+
+/** 事件帳的一筆（affinity_events 表） */
+export interface AffinityEvent {
+    id: string;
+    recordId: string;
+    at: number;
+    /** fact：一件新事實；state：只更新四項指標／關係分寸；manual：手動調整 */
+    kind: 'fact' | 'state' | 'manual';
+    scene: 'chat' | 'date' | 'call' | 'group' | 'story' | 'pair' | 'summary' | 'manual';
+    /** 結算時那幾則回覆（重新生成／刪掉就靠它找回來） */
+    messageIds?: number[];
+    /** 事後得知真相之類：關聯原事件，只算新影響 */
+    relates?: string;
+    fact?: string;
+    /** 防刷用的類別（固定清單，見 engine 的 AFFINITY_TAGS） */
+    tag?: string;
+    /** 模型給的原始判斷（重放時照它重算，防刷結果可能不同） */
+    input?: {
+        dims: Array<{ key: AffinityDimKey; level: AffinityLevel; dir: 1 | -1; amount?: number; why?: string }>;
+        stageUp?: { to: number; fact: string };
+    };
+    /** 手動調整：改了什麼（都不加不扣實際好感） */
+    set?: {
+        dims?: Partial<Record<AffinityDimKey, number | null>>;
+        stage?: number;
+        difficulty?: AffinityDifficulty;
+        weights?: AffinityWeights;
+        reason?: string;
+    };
+    indicators?: AffinityIndicators;
+    conduct?: string;
+    /** 以下是結算結果（重放時重寫） */
+    applied?: AffinityDimChange[];
+    stageTo?: number;
+    before?: AffinitySnapshot;
+    after?: AffinitySnapshot;
+    change?: number;
+    limitedBy?: 'step' | 'room' | 'negCap';
+    deletedAt?: number;
+    /** 為什麼撤回：你按的、訊息刪了、重新生成 */
+    deletedWhy?: 'undo' | 'message' | 'regenerate';
+}
+
 export interface BondFeelingEvent {
     id: string;
     bondId: string;
