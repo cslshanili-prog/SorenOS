@@ -15,7 +15,6 @@ import { milestoneLabel, repeatLabel } from './pact';
 import { donePeriod, ledgerKeyOf, promiseStartDay, streakOf, totalPoints } from './ledger';
 import { periodKeyOf, periodWord } from './period';
 import { levelInfo } from './level';
-import { feelingPromptLines } from './feeling';
 import { lastTurn } from './model';
 import { eventSortKey, promptEventDate } from './eventDate';
 import { CUSTOM_STAGE, isDefaultBondState, routeLabel, stageLabel } from './routes';
@@ -490,7 +489,6 @@ function ourNowLines(bond: BondRecord, input: BondPromptInput): string[] {
 export function bondHasPromptContent(bond: BondRecord | undefined | null): boolean {
     if (!bond) return false;
     if (!isDefaultBondState(bond)) return true;
-    if (bond.feeling) return true;
     if (bond.eventScene?.text) return true;
     if (lastTurn(bond)) return true;
     const now = bond.ourNow;
@@ -523,8 +521,7 @@ export function bondPromptBlock(input: BondPromptInput): string {
         lines.push(`你們在 ${turn.storyDay} 從「${stageText(turn.from.route, turn.from.stage, turn.from.label)}」變成「${stageText(turn.to.route, turn.to.stage, turn.to.label)}」${note}。之前那段關係是真的，不要回頭改寫成一開始就是現在這樣。`);
     }
     lines.push(...ourNowLines(bond, input));
-    // 親近與信任（plans/bond-batch4.md 1.8）：只給層和規範、未修復的傷；開始記了才有
-    lines.push(...feelingPromptLines(bond.feeling, otherName, bond.route));
+    // 親近與信任（舊的 bond.feeling）第 3 批併進好感度：在核心上下文的 affinity 段（utils/affinity/promptBlock.ts）
     lines.push(...extra);
     // 事件卡在私聊開演（plans/bond-batch4.md 2.3）：只帶這一輪，組完就清
     if (bond.eventScene?.text) lines.push(bond.eventScene.text);

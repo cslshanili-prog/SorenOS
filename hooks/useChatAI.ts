@@ -66,7 +66,6 @@ import { shouldSendThinkingParams } from '../utils/thinkingGate';
 import { buildClaudeProxyCompatibilityBody, shouldRetryClaudeProxyCompatibility } from '../utils/claudeProxyCompat';
 import { routeMiniAppToolCall } from '../utils/miniAppToolRoute';
 import { applyEmotionEvalRaw, extractAssistantText } from '../utils/emotionApply';
-import { feelingEvalSectionFor } from '../utils/bond/feelingStore';
 import { affinityEvalSectionFor, runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { announceChatGen, CHAT_GEN_EVENTS } from '../utils/chatGenEvents';
 import {
@@ -385,8 +384,6 @@ export async function evaluateEmotionBackground(
     announceChatGen(CHAT_GEN_EVENTS.emotionStart, { charId: charData.id, charName: charData.name });
     try {
         const ambientSection = (options.ambient !== false && shouldRequestAmbient(charData.id) ? buildAmbientEvalSection(charData) : '')
-            // 親近與信任（plans/bond-batch4.md 1.8）：這條線開始記了才加；見面那條（applyRaw）不帶
-            + (options.applyRaw ? '' : feelingEvalSectionFor(charData, userProfile.name))
             // 好感度（plans/affinity.md 第 4 節）：開著、建檔好了才加；見面那條（applyRaw）也帶，由 applyRaw 自己落（utils/dateEmotion.ts）
             + affinityEvalSectionFor(charData, userProfile.name);
         const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection);
@@ -998,7 +995,7 @@ export const useChatAI = ({
                     // 把 emotionEval 塊壓到最小, 不把上下文在請求體裡重複一份.
                     prompt: buildEmotionEvalPrompt(
                         charForGen, userProfile, systemPrompt, cleanedApiMessages, false,
-                        (shouldRequestAmbient(charForGen.id) ? buildAmbientEvalSection(charForGen) : '') + feelingEvalSectionFor(charForGen, userProfile.name)
+                        (shouldRequestAmbient(charForGen.id) ? buildAmbientEvalSection(charForGen) : '')
                             + affinityEvalSectionFor(charForGen, userProfile.name)
                     ),
                     api: { baseUrl: emotionApi.baseUrl, apiKey: emotionApi.apiKey, model: emotionApi.model },

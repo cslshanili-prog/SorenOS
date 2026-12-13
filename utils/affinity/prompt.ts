@@ -6,7 +6,7 @@
  * - 給角色看的：只帶關係分寸，不出現任何數字（分數一給，角色很容易出戲說「我對你好感 17」）。
  * - 建檔：讀角色卡和過往，估階段、六維、四項指標、關係分寸。
  */
-import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights } from '../../types';
+import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights, BondRoute } from '../../types';
 import {
     AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
 } from './engine';
@@ -188,7 +188,14 @@ const NEG_NOTE: Record<AffinityDimKey, string> = {
 };
 
 /** 私聊提示詞那段（沒有數字）。state 沒有＝空陣列 */
-export function affinityPromptLines(state: AffinitySnapshot | undefined, otherName: string, stageFact?: string): string[] {
+/** 羈絆定了路線的：這段關係在乎的方式（從羈絆的親近與信任搬過來，第 3 批） */
+export const AFFINITY_ROUTE_LINE: Partial<Record<BondRoute, string>> = {
+    friendship: '這是友情：可以在乎、會吃醋也只是怕失去朋友；不獨佔、不曖昧。',
+    romance: '這是戀愛：可以要求專一，但不能控制、查手機、威脅。',
+    family: '這是親情：講責任也講界線，不情緒勒索。',
+};
+
+export function affinityPromptLines(state: AffinitySnapshot | undefined, otherName: string, stageFact?: string, route?: BondRoute): string[] {
     if (!state) return [];
     const lines: string[] = [];
     lines.push(`### 你跟${otherName}走到哪了`);
@@ -210,6 +217,7 @@ export function affinityPromptLines(state: AffinitySnapshot | undefined, otherNa
     if (hurts.length) {
         lines.push(`- 還沒修好的事：${hurts.map(h => h.fact).filter(Boolean).join('；') || '之前那件讓你受傷的事'}。這件事還卡在你心裡：你可以冷淡、要求${otherName}道歉、要求一點空間；不可以若無其事，也不會因為親近就自動原諒。${otherName}真心道歉而且有具體的補救，你才會慢慢鬆動。`);
     }
+    if (route && AFFINITY_ROUTE_LINE[route]) lines.push(`- ${AFFINITY_ROUTE_LINE[route]}`);
     lines.push(`- 照這個分寸說話做事：可以心動、可以靠近，但別因為一時的情緒就跳過該有的經歷——告白、交往、承諾、交出私事，都要真的走到那一步。`);
     return lines;
 }

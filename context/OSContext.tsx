@@ -147,7 +147,6 @@ import { migrateOpenStates } from '../utils/bond/store';
 import { allRegisteredBondEntries } from '../utils/bond/entryRegistry';
 import { BOND_OUTPUT_DONE_EVENT, runBondOutputTick, type BondOutputDone } from '../components/bond/outputRun';
 import { gainToastText, runPactTick } from '../components/bond/pactRun';
-import { settleFeelingFromSummary } from '../components/bond/feelingRun';
 import { checkSyncFromChat, checkSyncFromSummary } from '../components/bond/eventCardRun';
 import { markBondOutputCloudDirty, syncBondOutputCloud } from '../components/bond/outputCloud';
 import { withOutputEvent } from '../utils/bond/output';
@@ -2854,10 +2853,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       for (const key of keys) {
         void updateBond(personaBondId(c.id, key), b => withOutputEvent(b, { kind: 'daily_summary', at: now })).catch(() => {});
       }
-      // 親近與信任：沒開情緒評估的角色，那天的總結寫好時判一次（plans/bond-batch4.md 1.8）
       for (const m of added) {
         const userName = personaNameForKey(userProfileBase, m.personaKey || c.primaryPersonaKey || REAL_IDENTITY_PERSONA_ID);
-        void settleFeelingFromSummary(c, m, userName, apiConfigRef.current).catch(e => console.warn('💗 [BondFeeling] 總結結算失敗', e));
         // 同步承認：那天的總結裡有沒有已經發生的關係轉折（plans/bond-batch4.md 2.4）
         if (isOnStage(c)) void checkSyncFromSummary(c, m, userName, apiConfigRef.current).catch(e => console.warn('🤝 [BondSync] 總結判斷失敗', e));
         // 禮物後續：總結提到圖鑑裡哪件後來怎麼了，先放進待確認，珍藏分頁問你（plans/bond-batch5.md 第 6 節）

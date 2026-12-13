@@ -57,5 +57,10 @@ export function allAffinityRecords(): AffinityRecord[] {
     return [...__records.values()];
 }
 
+/** 這條線（羈絆的 id：charId::personaKey）有沒有還沒修好的事（羈絆的事件卡照它擋、提早開，第 3 批） */
+export function lineHasOpenHurt(lineKey: string): boolean {
+    return !!__records.get(affinityIdForLine(lineKey))?.state?.hurts?.some(h => !h.repairedAt);
+}
+
 /** 系統開著沒（角色層開關，沒設＝開） */
 export const affinityOn = (char: Pick<CharacterProfile, 'affinity'> | undefined | null): boolean => !!char && char.affinity?.enabled !== false;

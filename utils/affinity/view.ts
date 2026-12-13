@@ -67,12 +67,21 @@ export function manualText(ev: Pick<AffinityEvent, 'set'>): string {
 
 /** 一筆事件的標題（事實、或手動調整那句理由、或只更新了指標） */
 export function eventTitle(ev: AffinityEvent): string {
+    if (ev.legacy) return ev.fact || '（舊的紀錄）';
     if (ev.kind === 'fact') return ev.fact || '（沒寫事實）';
     if (ev.kind === 'manual') return ev.set?.reason || '手動調整';
     return ev.conduct ? '更新了關係分寸' : '更新了此刻的感覺';
 }
 
 export const tagLabel = (tag?: string) => (tag && AFFINITY_TAGS[tag]) || '';
+
+/** 從羈絆「親近與信任」搬過來的那筆：原本動了多少（只留著看，第 3 批） */
+export function legacyText(ev: Pick<AffinityEvent, 'legacy'>): string {
+    const l = ev.legacy;
+    if (!l) return '';
+    const d = [l.delta.closeness ? `親近 ${signed(l.delta.closeness, 0)}` : '', l.delta.trust ? `信任 ${signed(l.delta.trust, 0)}` : ''].filter(Boolean).join('、');
+    return `舊的親近與信任紀錄（不另計）${d ? `：${d}` : ''}`;
+}
 
 /** 畫面上列的事件：沒撤回的、照時間新到舊 */
 export const visibleEvents = (events: AffinityEvent[]) =>

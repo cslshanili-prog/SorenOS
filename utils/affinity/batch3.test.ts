@@ -193,3 +193,17 @@ describe('好感度第 3 批：冷落', () => {
         expect(await noteAffinityNeglect(rec.id, Date.now(), now + 8 * 86_400_000)).not.toBeNull();
     });
 });
+
+describe('好感度第 3 批：提示詞', () => {
+    it('羈絆的關係段不再帶親近與信任；好感段帶路線那句（羈絆開著、定了路線才有）', async () => {
+        const { bondPromptBlock } = await import('../bond/prompt');
+        const { blankBond } = await import('../bond/model');
+        const bond = blankBond('c1::p1', 1);
+        const withFeeling = { ...bond, feeling: { closeness: 60, trust: 35, tier: { closeness: 4, trust: 3 }, start: { closeness: 60, trust: 35, at: 1, how: 'manual' }, openHurts: [], updatedAt: 1 } } as any;
+        expect(bondPromptBlock({ bond: withFeeling, selfName: 'Sully', otherName: 'Liora', entries: [], selfId: 'c1' })).toBe('');
+
+        const lines = affinityPromptLines(base(), '小星', undefined, 'friendship');
+        expect(lines.some(l => l.includes('這是友情'))).toBe(true);
+        expect(affinityPromptLines(base(), '小星').some(l => l.includes('這是'))).toBe(false);
+    });
+});

@@ -1,5 +1,5 @@
 import { isAmsg2GloballyEnabled, isAmsgMasterPausedSync } from './amsgGlobalGate';
-import { cloudFeelingBondId } from './bond/feelingStore';
+import { personaBondId } from './bond/model';
 import { parseLineScheduleId } from './chatLine';
 import { loadCharacterContextMessages } from './chatContextRange';
 import { lineArgOf } from './chatLine';
@@ -317,9 +317,9 @@ const landCloudEmotionResult = async (charId: string, raw: string): Promise<void
     const chars = await DB.getAllCharacters();
     const ch = chars.find((c) => c.id === localId);
     if (!ch) return;
-    // 親近與信任照線落：雲端 id 帶著線（`c1~line~pB`）
+    // 好感度照線落：雲端 id 帶著線（`c1~line~pB`）
     const line = parseLineScheduleId(charId);
-    const innerState = await applyEmotionEvalRaw(raw, ch, { bondId: cloudFeelingBondId(localId, line.personaKey, ch.primaryPersonaKey) });
+    const innerState = await applyEmotionEvalRaw(raw, ch, { bondId: personaBondId(localId, line.personaKey || ch.primaryPersonaKey) });
     if (innerState) {
       window.dispatchEvent(new CustomEvent('emotion-innerstate-updated', {
         detail: { charId: localId, innerState },
