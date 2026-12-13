@@ -18,11 +18,11 @@ import { extractAssistantText } from '../../utils/emotionApply';
 import { parseJsonObject } from '../../utils/bond/outputPromptCore';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, GENERAL_WEIGHTS, STAGE_NAMES, validWeights } from '../../utils/affinity/engine';
 import { buildWeightSuggestPrompt, parseWeightSuggest } from '../../utils/affinity/prompt';
-import { affinityById, affinityIdForPersona } from '../../utils/affinity/registry';
-import { applyDefaultDifficulty, applyWeightsToRecords, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
+import { affinityIdForPersona } from '../../utils/affinity/registry';
+import { applyDefaultDifficulty, applyWeightsToRecords, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { signed, stageLabel } from '../../utils/affinity/view';
 import { AffinityRecordsPage } from './AffinityRecordsPage';
-import { useAffinityTick } from './useAffinity';
+import { useAffinityRecordById, useAffinityTick } from './useAffinity';
 import { trackEvent } from '../../utils/analytics';
 
 const Toggle: React.FC<{ on: boolean; onChange: (v: boolean) => void; label: string }> = ({ on, onChange, label }) => (
@@ -39,13 +39,14 @@ const LineRow: React.FC<{
     onOpen: () => void;
 }> = ({ char, personaKey, personaName, onOpen }) => {
     const view = useMemo(() => lineView(char, lineFor(char, personaKey)), [char, personaKey]);
-    const record: AffinityRecord | undefined = affinityById(affinityIdForPersona(char.id, personaKey));
+    const record: AffinityRecord | undefined = useAffinityRecordById(affinityIdForPersona(char.id, personaKey));
     const state = record?.start ? record.state : undefined;
     const setup = record?.setup || {};
     const [open, setOpen] = useState(false);
     const [startStage, setStartStage] = useState<number>(setup.start?.stage || 0);
     const [startWhy, setStartWhy] = useState(setup.start?.reason || '');
     const [saving, setSaving] = useState(false);
+    const [note, setNote] = useState('');
 
     const save = async (next: AffinityRecord['setup']) => {
         setSaving(true);
@@ -53,7 +54,20 @@ const LineRow: React.FC<{
     };
     const saveStart = async () => {
         const start = startStage > 0 ? { stage: startStage, reason: startWhy.trim() || `${stageLabel(startStage)}（你指定的）` } : undefined;
-        await save({ ...setup, start });
+        setNote('');
+        if (state && start) {
+            // 已經建檔：當場換起點，之後的事件照新起點重算
+            if (start.stage !== record?.start?.snapshot.stage
+                && !window.confirm(`把起點改成「${stageLabel(start.stage)}」？\n之後記下的事會照新的起點重算，好感也會照這一階的上限重算。`)) return;
+            setSaving(true);
+            try {
+                const next = await rebaseAffinityStart(view, start);
+                if (next?.state) setNote(`改好了：現在是${stageLabel(next.state.stage)}，好感 ${signed(next.state.actual)}`);
+            } finally { setSaving(false); }
+        } else {
+            await save({ ...setup, start });
+            if (state) setNote('存好了。要照人設重新估，到紀錄頁的「調整」按「重估」。');
+        }
         trackEvent('设定好感度起始关系', { 方式: start ? '指定' : '照人设估' });
     };
 
@@ -89,7 +103,7 @@ const LineRow: React.FC<{
                     </div>
                     <div>
                         <div className="text-[11.5px] font-bold text-slate-600">起始關係</div>
-                        <p className="text-[10.5px] leading-relaxed text-slate-400">建檔時照這個。{state ? '已經建過檔了，改了之後到紀錄頁按「重估」才會照新的。' : ''}</p>
+                        <p className="text-[10.5px] leading-relaxed text-slate-400">{state ? '已經建過檔了：選一個階段存下去，會當場換掉起點、之後的事照新起點重算；選「照人設和過往估」要到紀錄頁按「重估」。' : '建檔時照這個。'}</p>
                         <select value={startStage} onChange={e => setStartStage(Number(e.target.value))}
                             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px]">
                             <option value={0}>照人設和過往估</option>
@@ -100,7 +114,8 @@ const LineRow: React.FC<{
                                 className="mt-1.5 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-[12.5px]" />
                         )}
                         <button type="button" onClick={saveStart} disabled={saving}
-                            className="mt-1.5 w-full rounded-xl bg-slate-700 py-1.5 text-[12px] font-bold text-white disabled:opacity-40">存起始關係</button>
+                            className="mt-1.5 w-full rounded-xl bg-slate-700 py-1.5 text-[12px] font-bold text-white disabled:opacity-40">{state && startStage > 0 ? '換成這個起點' : '存起始關係'}</button>
+                        {note && <p className="mt-1.5 text-[11px] font-bold text-emerald-600">{note}</p>}
                     </div>
                 </div>
             )}

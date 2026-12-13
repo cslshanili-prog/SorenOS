@@ -233,6 +233,6 @@ interface AffinityEvent {
 - 結算：開了情緒評估就在同一次評估多帶一段（`evalRun.ts` 的 `affinityEvalSectionFor`，本機和雲端即時對話的模板都帶），落地在 `applyEmotionEvalRaw` → `landAffinityFromEval`；沒開情緒評估時 `runAffinityOnlyEval` 另外叫一次角色的情緒 API（私聊、即時對話送出後、主動消息收件）。`messageIds` 記的是這一來一回（尾端的回覆＋前面 15 分鐘內你說的話），重新生成退掉碰到這些 id 的事件、刪訊息只退全部 id 都沒了的。
 - 建檔：`components/affinity/buildRun.ts`。沒建檔的線第一次要結算時發 `AFFINITY_BUILD_REQUEST_EVENT`，OSContext 接到才跑（用私聊只看不送組出來的系統提示詞＋最近 40 則＋這條線的記憶）；估出來不合理重試一次，還是不合理退回第一階並標待確認；建好就把那條線的舊好感度條目拿掉。失敗 30 分鐘內不自動再試。
 - 提示詞：核心上下文多一段 `affinity`（緊跟 `bond`），私聊、電話、見面、群聊、劇情的分段接回去都帶它。那幾處共用核心上下文，所以私聊建了檔的線在電話、見面裡也會帶到分寸（照那時的線讀），只是還不結算（第 2、4 批）；沒建檔時一字不差。改了就打髒主動消息的狀態。
-- 畫面：名片「關係」分頁 `components/affinity/AffinityPanel.tsx`（六邊形 `AffinityRadar.tsx`），全螢幕頁 `AffinityRecordsPage.tsx`（全部紀錄／調整），角色頁「關係」分頁 `CharacterRelationTab.tsx`（權重在這裡設，不在全螢幕頁）；聊天設定「日程／情緒」的數值那區改叫「心裡的溫度」，上面一行說明連去角色頁「關係」分頁。
+- 畫面：名片「關係」分頁 `components/affinity/AffinityPanel.tsx`（六邊形 `AffinityRadar.tsx`），全螢幕頁 `AffinityRecordsPage.tsx`（全部紀錄／調整），角色頁「關係」分頁 `CharacterRelationTab.tsx`（權重在這裡設，不在全螢幕頁；已經建檔的線改起始關係走 `rebaseAffinityStart`：同一個時間點換掉起點、原本估的六維留著、之後的事件照新起點重放，跟「調整」的改階段不同——那個是寫一筆手動事件、實際好感不動）；聊天設定「日程／情緒」的數值那區改叫「心裡的溫度」，上面一行說明連去角色頁「關係」分頁。
 
 規劃書裡兩處對不上，照這樣做：案例裡的階段上限（① 25／20／17／15、② 35／25／22／20）跟 4.2 那張表不同，引擎照 4.2 的表，案例測試用案例自己的上限；Julian 的權重原本加起來 95，測試裡信任算 20。

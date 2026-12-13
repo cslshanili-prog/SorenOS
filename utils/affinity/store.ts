@@ -7,10 +7,10 @@
  * - 撤回、訊息被刪、重新生成都是「標 deletedAt → 從起點重放」。
  */
 import type {
-    AffinityDifficulty, AffinityEvent, AffinityRecord, AffinitySnapshot, AffinityWeights, CharacterProfile,
+    AffinityDifficulty, AffinityDimKey, AffinityEvent, AffinityRecord, AffinitySnapshot, AffinityWeights, CharacterProfile,
 } from '../../types';
 import { DB } from '../db';
-import { GENERAL_WEIGHTS, applyEvent, buildSnapshot, replay, stageMarks, validWeights, type BuildInput } from './engine';
+import { DIM_KEYS, GENERAL_WEIGHTS, applyEvent, buildSnapshot, replay, stageMarks, validWeights, type BuildInput } from './engine';
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
 import {
     affinityById, affinityIdForChar, affinityOn, dropAffinityFromRegistry, putAffinityInRegistry, setAffinityRegistry,
@@ -112,6 +112,31 @@ export function saveAffinitySetup(char: CharacterProfile, setup: AffinityRecord[
             return appendEvents(record, [ev]);
         }
         return commit(record);
+    });
+}
+
+/**
+ * 已經建檔的線改起始關係：當場換掉起點（同一個時間點、原本估的六維留著），起點之後的事件照新起點重放。
+ * 不是寫一筆手動調整——那是「後來怎麼看」，這是「一開始就是這樣」，所以實際好感會照新階段的上限重算。
+ */
+export function rebaseAffinityStart(char: CharacterProfile, start: { stage: number; reason: string }): Promise<AffinityRecord | null> {
+    const id = affinityIdForChar(char);
+    return queued(id, async () => {
+        const base = affinityById(id);
+        if (!base?.start) return null;
+        const old = base.start.snapshot;
+        const dims: Partial<Record<AffinityDimKey, number | null>> = {};
+        for (const k of DIM_KEYS) dims[k] = old.dims[k]?.judged ? old.dims[k].value : null;
+        const snapshot = buildSnapshot({ stage: start.stage, dims, weights: old.weights, difficulty: old.difficulty, indicators: old.indicators, conduct: old.conduct });
+        const record: AffinityRecord = {
+            ...base,
+            setup: { ...(base.setup || {}), start },
+            start: { how: 'manual', at: base.start.at, snapshot, stageFact: start.reason },
+            updatedAt: Date.now(),
+        };
+        const events = await DB.getAffinityEvents(id).catch(() => [] as AffinityEvent[]);
+        const out = rebuildFrom(record, events);
+        return commit(out.record, out.events);
     });
 }
 

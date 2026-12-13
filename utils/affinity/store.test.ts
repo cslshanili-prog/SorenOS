@@ -6,7 +6,7 @@ import { affinityCharFor, affinityEvalSectionFor, exchangeIdsOf } from './evalRu
 import { affinityPromptBlock } from './promptBlock';
 import type { Message } from '../../types';
 import {
-    adjustAffinity, applyAffinityBuild, applyWeightsToRecords, landAffinity, refreshAffinityRegistry, rollbackAffinityForMessages,
+    adjustAffinity, applyAffinityBuild, applyWeightsToRecords, landAffinity, rebaseAffinityStart, refreshAffinityRegistry, rollbackAffinityForMessages,
     undoAffinityEvent,
 } from './store';
 
@@ -94,6 +94,42 @@ describe('好感度的讀寫', () => {
         } finally {
             spy.mockRestore();
         }
+    });
+
+    it('已經建檔的線改起始關係：當場換起點、之後的事照新起點重算', async () => {
+        const char = mkChar();
+        const built = await applyAffinityBuild(char, { stage: 3, dims: caseADims }, { how: 'estimate', stageFact: '估的' });
+        expect(built.state!.stage).toBe(3);
+        expect(built.state!.actual).toBe(16.8);
+        await landAffinity(char, { affinity: { events: [{ fact: '她記得他討厭臨時邀約', tag: 'understood', dims: [{ key: 'understood', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [9] });
+        expect(affinityForChar(char)!.state!.actual).toBe(17.6);
+
+        const rec = (await rebaseAffinityStart(char, { stage: 1, reason: '其實才剛認識' }))!;
+        expect(rec.start!.how).toBe('manual');
+        expect(rec.start!.at).toBe(built.start!.at);
+        expect(rec.start!.snapshot.stage).toBe(1);
+        expect(rec.setup!.start).toEqual({ stage: 1, reason: '其實才剛認識' });
+        expect(rec.stageLog[0]).toMatchObject({ stage: 1, fact: '其實才剛認識' });
+        expect(rec.state!.stage).toBe(1);
+        // 起點照①的上限收（一般難度 20，16.8 沒超過），之後那件事照新起點重算
+        expect(rec.start!.snapshot.actual).toBe(16.8);
+        expect(rec.state!.actual).toBe(17.6);
+        // 六維留著原本估的
+        expect(rec.start!.snapshot.dims.admire).toEqual({ value: 26, judged: true });
+        expect(rec.start!.snapshot.dims.care.judged).toBe(false);
+        const events = await DB.getAffinityEvents(rec.id);
+        expect(events.filter(e => !e.deletedAt)).toHaveLength(1);
+
+        // 地獄難：③的上限 20，換成①（上限 10）就照 10 收
+        const hard = mkChar({ affinity: { difficulty: 'hell' } });
+        await applyAffinityBuild(hard, { stage: 3, dims: caseADims }, { how: 'estimate' });
+        expect(affinityForChar(hard)!.state!.actual).toBe(16.8);
+        const capped = (await rebaseAffinityStart(hard, { stage: 1, reason: '其實才剛認識' }))!;
+        expect(capped.state!.actual).toBe(10);
+        expect(capped.state!.difficulty).toBe('hell');
+
+        // 沒建檔的線：不動
+        expect(await rebaseAffinityStart(mkChar(), { stage: 2, reason: 'x' })).toBeNull();
     });
 
     it('換權重、手動改階段：實際好感不動；登記表重讀一致', async () => {
