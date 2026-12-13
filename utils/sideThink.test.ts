@@ -75,6 +75,10 @@ describe('提示詞', () => {
         expect(p).toContain('「身份B」');
         expect(p).toContain('小星：妳是誰？');
         expect(p).not.toContain('罕見');
+        // 理由是理由，口氣照人設（內斂的角色別突然「誒誒我跟你說」）
+        expect(p).toContain('照你的人設來，別 OOC');
+        expect(p).toContain('話多的人才連發，話少的一則就夠');
+        expect(p).not.toContain('像真的在手機上連發');
     });
     it('帶上順手找過的、最近找過的、來加你的由頭', () => {
         const p = buildSideThinkPrompt({

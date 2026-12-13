@@ -183,3 +183,13 @@ Liora 的定調（2026-12-12）：
 - **雲端**：每張名片的 `credId` 是 `char:<id>/side`（值是那位的 `resolveCharacterAmsgApi`），雲端那串每次開口用開口那位的名片憑據；任務的 `credId`／`mainCredId` 都是想的那位的 `side`（`mainCredId` 留給舊 Worker）。沒拿 `friends` 那行，因為新的朋友的 `alt-decide` 用它放對話 API，兩邊會互相蓋掉。`AMSG_BUNDLE_VERSION` 升到 `2026-12-13`。
 - **不動**：查手機裡真角色雙向對話照舊用查手機的 API；你的私聊、群聊照各自原本的設定。
 
+
+## 9. 活潑的是頻率，不是口氣（2026-12-13，Liora 回報）
+
+內斂的角色私下找你時突然「誒誒我跟你說他……」，很出戲。原因是那串「會去找人的理由」（爆料、八卦、炫耀…）被讀成要角色變成那種人。
+
+- 三個地方都補一句照人設開口、別 OOC：你的私聊／角色私聊那段（`buildSideMessagePrompt`）、群聊導演那段（`buildGroupSideMessageNote`，說的是「那位成員」）、聊完想一想（`buildSideThinkPrompt`，本機和雲端同一份）。文字只在 `utils/sideThinkCore.ts` 的 `SIDE_IN_CHARACTER`／`SIDE_IN_CHARACTER_GROUP`。
+- 想一想的 messages 不再寫「像真的在手機上連發」，改成「話多的人才連發，話少的一則就夠」。
+- 不改頻率：開著照樣會找，只是內斂的人一兩句、點到為止，或者憋著不說。
+- 私訊來回裡回話的那一位本來就有「保持人設、別 OOC」（`pairSpeakerCore.ts`），沒動。
+- 雲端那串用的是同一份提示詞，Worker 要更新才拿得到：`AMSG_BUNDLE_VERSION` 升到 `2026-12-13.2`。

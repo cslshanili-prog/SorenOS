@@ -6,6 +6,7 @@
  * - 認識才找得到；一輪 PRIVATE、DM 各最多 1 條；拉黑中不落；被私訊後回的那句不再觸發（深度 1）。
  * 群聊、角色私聊、你的私聊共用這一份：名單、提示詞、解析、上限。
  * 2.0（plans/side-messages-lively.md）：開著就活潑——不寫「罕見」，名單上每個角色帶一行「你跟 TA 的關係」。
+ * 但活潑的是頻率不是口氣：怎麼開口照人設（`SIDE_IN_CHARACTER`），內斂的角色不會突然變八卦。
  */
 import { matchPerson } from './personMatch';
 import { charAliases } from './charIdentity';
@@ -14,7 +15,7 @@ import { isOnStage } from './castRole';
 import { isChatBlocked } from './chatBlock';
 import { lineFor, lineView } from './chatLine';
 import { personaAliasesForKey, personaNameForKey } from './userPersona';
-import { charTag, nameTag, type SideMessages, type SideTargets } from './sideThinkCore';
+import { charTag, nameTag, SIDE_IN_CHARACTER, SIDE_IN_CHARACTER_GROUP, type SideMessages, type SideTargets } from './sideThinkCore';
 
 /** 落你私聊之後發的事件（utils/sideMessageRun.ts 發，OSContext 加未讀、提示） */
 export const SIDE_MESSAGE_EVENT = 'soren-side-message';
@@ -114,6 +115,7 @@ export function buildSideMessagePrompt(args: {
         for (const c of chars) lines.push(`  · ${charTag(c)}`);
     }
     lines.push('一次最多各一條；這一則不想找誰就不寫。別拿來當眾吐槽——私下說就是私下說。');
+    lines.push(SIDE_IN_CHARACTER);
     return `${lines.join('\n')}\n`;
 }
 
@@ -140,6 +142,7 @@ export function buildGroupSideMessageNote(args: {
 - 每位成員只能找自己認識的（〔〕裡是那位成員跟對方的關係）：
 ${rows.join('\n')}
 - **整輪全員加起來**私聊最多 1 條、私訊最多 1 條，有理由就用。**嚴禁**拿來當眾吐槽群友——私下說就是私下說。
+- ${SIDE_IN_CHARACTER_GROUP}
 `;
 }
 

@@ -76,6 +76,15 @@ export const SIDE_THINK_MAX_MESSAGES = 3;
 const MESSAGE_MAX = 300;
 
 /** 為什麼找（給上帝視角看、也給埋點） */
+/**
+ * 照人設開口（2026-12-13，Liora：內斂的角色私下找人時口氣突然很活潑、很八卦，出戲）。
+ * 那串「會去找人的理由」是理由，不是要角色變成那種人；找不找、怎麼說都照人設。
+ * 你的私聊、角色私聊（sideMessage.ts）和聊完想一想（本機與雲端）都放這一句。
+ */
+export const SIDE_IN_CHARACTER = '找不找、怎麼開口都照你的人設來，別 OOC：上面那些只是人會去找人的理由，不是要你變成那樣的人。內斂、話少、冷淡的人就算想說，也是一兩句、點到為止，或者乾脆憋著不說；本來就嘴碎、愛熱鬧的才會「誒誒我跟你說」連發一串。口氣、用詞、標點、表情符號都跟你平常說話一樣，不要因為是私下找人就突然變活潑、變八卦。';
+/** 群聊導演模式那段（說的是「每位成員」） */
+export const SIDE_IN_CHARACTER_GROUP = '找不找、怎麼開口都照那位成員的人設來，別 OOC：上面那些只是人會去找人的理由，不是要每個人都變成那樣。內斂、話少、冷淡的成員就算想說，也是一兩句、點到為止，或者乾脆不找；本來就嘴碎、愛熱鬧的才會連發一串。口氣、用詞、標點、表情符號都跟 TA 在群裡說話一樣，不要因為是私下找人就突然變活潑、變八卦。';
+
 export const SIDE_WHY_TAGS = ['衝突', '戲劇', '分享', '疑惑', '擔心', '八卦', '告狀', '炫耀', '求助', '其他'] as const;
 export type SideWhy = typeof SIDE_WHY_TAGS[number];
 
@@ -171,6 +180,7 @@ export function buildSideThinkPrompt(args: SideThinkPromptArgs): string {
     lines.push(`你是活生生的人：聊完之後，心裡還掛著剛才的事，可能會去找誰——`);
     lines.push(`有衝突就去對質、宣示、挑撥、警告；有戲就去爆料、轉述、說溜嘴；聽到好玩的想分享；搞不懂的想問清楚；擔心想確認；八卦；告狀；炫耀；討救兵；或任何你會去找人的理由。`);
     lines.push(`會惹出麻煩也沒關係，那就是你會做的事。照你的個性、你跟那個人的關係、剛才聊的內容決定；真的沒有想找的就不找。`);
+    lines.push(SIDE_IN_CHARACTER);
     lines.push('');
     lines.push(`### 剛才的對話（最後 ${args.history.length} 則）`);
     lines.push(args.history.length ? args.history.join('\n') : '（沒有）');
@@ -208,7 +218,7 @@ export function buildSideThinkPrompt(args: SideThinkPromptArgs): string {
     lines.push('```');
     lines.push(`- actions 最多 ${SIDE_THINK_MAX_ACTIONS} 個；不找人就 "actions": []。`);
     lines.push(`- to 只能寫上面名單裡的名字。why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。`);
-    lines.push(`- messages 一到 ${SIDE_THINK_MAX_MESSAGES} 則，像真的在手機上連發，用你平常說話的口吻；不要寫動作描寫、不要寫成信。`);
+    lines.push(`- messages 一到 ${SIDE_THINK_MAX_MESSAGES} 則，像真的在手機上傳訊息，用你平常說話的口吻和習慣：話多的人才連發，話少的一則就夠；不要寫動作描寫、不要寫成信。`);
     return lines.join('\n');
 }
 
