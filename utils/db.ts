@@ -45,7 +45,8 @@ const DB_NAME = 'AetherOS_Data';
 // v74：單一貼文池 moment_posts（朋友圈，用戶/角色/NPC 共用一個池子，見 plans/moments-pool-design.md）。
 // v75：購物中心訂單 mall_orders（配送狀態照付款時間算，不存，見 plans/mall-redesign.md）。
 // v81：行事曆的約定層 calendar_events（待辦、紀念日、約好的事；時光契約的 tasks／anniversaries 搬進來，見 plans/calendar.md）。
-const DB_VERSION = 86;
+// v87：記憶宮殿的整理紀錄 memory_tidy_runs（整理舊記憶每次收下的帳，能撤回，見 plans/memory-palace-cleanup.md 3.2）。
+const DB_VERSION = 87;
 
 const STORE_CHARACTERS = 'characters';
 const STORE_CHAR_GROUPS = 'character_groups'; // 角色分組定義（角色通過 groupId 指向；與群聊 groups 無關）
@@ -69,6 +70,7 @@ const STORE_BONDS = 'bonds'; // v83：羈絆空間（plans/bond.md）
 const STORE_BOND_ENTRIES = 'bond_entries'; // v84：羈絆的卡（片刻、隨筆…，plans/bond-batch2.md）
 const STORE_BOND_LEDGER = 'bond_ledger'; // v85：羈絆的完成紀錄與積點（plans/bond-batch4.md 1.3）
 const STORE_BOND_FEELING_LOG = 'bond_feeling_log'; // v86：親近與信任的事件帳（plans/bond-batch4.md 1.8）
+const STORE_MEMORY_TIDY_RUNS = 'memory_tidy_runs'; // v87：記憶宮殿的整理紀錄（plans/memory-palace-cleanup.md 3.2）
 const STORE_ROOM_TODOS = 'room_todos'; 
 const STORE_ROOM_NOTES = 'room_notes'; 
 const STORE_GROUPS = 'groups'; 
@@ -517,6 +519,12 @@ export const openDB = (): Promise<IDBDatabase> => {
       if (!db.objectStoreNames.contains('digest_reports')) {
           const drStore = db.createObjectStore('digest_reports', { keyPath: 'id' });
           drStore.createIndex('charId', 'charId', { unique: false });
+      }
+
+      // ─── 整理紀錄（v87，整理舊記憶每次收下的帳，能撤回） ─────
+      if (!db.objectStoreNames.contains(STORE_MEMORY_TIDY_RUNS)) {
+          const tidyStore = db.createObjectStore(STORE_MEMORY_TIDY_RUNS, { keyPath: 'id' });
+          tidyStore.createIndex('charId', 'charId', { unique: false });
       }
 
       // ─── v48 一次性強制清空記憶宮殿（EventBox 體系，舊 boxId 數據不兼容） ───
@@ -4409,7 +4417,7 @@ export const DB = {
           STORE_VR_NOVELS, STORE_VR_ANNOTATIONS, STORE_CC_PARTS, STORE_VR_MUSIC, STORE_VR_GUESTBOOK, STORE_VR_SCRIPTS, STORE_VR_PLAYS, STORE_VR_PRESETS, STORE_VR_LETTERS, STORE_VR_SETTINGS,
           STORE_WORLDS, STORE_WORLD_EPISODES,
           'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-          'room_plates', 'digest_reports',
+          'room_plates', 'digest_reports', 'memory_tidy_runs',
           'memory_batches', 'pixel_home_assets', 'pixel_home_layouts'
       ].filter(name => db.objectStoreNames.contains(name));
 
@@ -4496,6 +4504,7 @@ export const DB = {
           data.eventBoxes !== undefined,
           data.roomPlates !== undefined,
           data.digestReports !== undefined,
+          data.memoryTidyRuns !== undefined,
           data.memoryBatches !== undefined,
           data.dailySchedules !== undefined,
           data.handbooks !== undefined,
@@ -5028,6 +5037,10 @@ export const DB = {
           await clearAndAdd('digest_reports', data.digestReports, '消化日誌', false);
           data.digestReports = undefined as any;
       }, data.digestReports?.length || 0);
+      await runSection('記憶整理紀錄', data.memoryTidyRuns !== undefined, async () => {
+          await clearAndAdd(STORE_MEMORY_TIDY_RUNS, data.memoryTidyRuns, '記憶整理紀錄', false);
+          data.memoryTidyRuns = undefined as any;
+      }, data.memoryTidyRuns?.length || 0);
       await runSection('記憶批次', data.memoryBatches !== undefined, async () => {
           await clearAndAdd('memory_batches', data.memoryBatches, '記憶批次', false);
           data.memoryBatches = undefined as any;

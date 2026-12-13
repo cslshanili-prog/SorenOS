@@ -8,9 +8,9 @@ import { openDB } from '../db';
 import type {
     MemoryNode, MemoryVector, MemoryLink, MemoryBatch,
     TopicBox, Anticipation, MemoryRoom, BoxStatus, AnticipationStatus,
-    EventBox, RoomPlate, PlateRoom, DigestReport,
+    EventBox, RoomPlate, PlateRoom, DigestReport, MemoryTidyRun,
 } from './types';
-import { DIGEST_REPORT_KEEP } from './types';
+import { DIGEST_REPORT_KEEP, MEMORY_TIDY_RUN_KEEP } from './types';
 import { bm25Index } from './bm25Index';
 import { notifyMemoryNodesChanged } from './nodeChanges';
 import type { VectorIndexEntry as VectorBackupIndexEntry } from '../backupFormat';
@@ -26,6 +26,7 @@ const STORE_ANTICIPATIONS  = 'anticipations';
 const STORE_EVENT_BOXES    = 'event_boxes';
 const STORE_ROOM_PLATES    = 'room_plates';
 const STORE_DIGEST_REPORTS = 'digest_reports';
+const STORE_MEMORY_TIDY_RUNS = 'memory_tidy_runs';
 
 // ─── 通用輔助 ──────────────────────────────────────────
 
@@ -758,6 +759,29 @@ export const DigestReportDB = {
             .then(list => list.sort((a, b) => b.createdAt - a.createdAt)),
 
     delete: (id: string) => deleteByKey(STORE_DIGEST_REPORTS, id),
+};
+
+// ─── MemoryTidyRun CRUD（整理紀錄，plans/memory-palace-cleanup.md 3.2） ────
+
+export const MemoryTidyRunDB = {
+    /** 保存並修剪：每角色只留最近 MEMORY_TIDY_RUN_KEEP 次 */
+    save: async (run: MemoryTidyRun): Promise<void> => {
+        await put<MemoryTidyRun>(STORE_MEMORY_TIDY_RUNS, run);
+        try {
+            const all = await getAllByIndex<MemoryTidyRun>(STORE_MEMORY_TIDY_RUNS, 'charId', run.charId);
+            if (all.length > MEMORY_TIDY_RUN_KEEP) {
+                const overflow = all.sort((a, b) => b.createdAt - a.createdAt).slice(MEMORY_TIDY_RUN_KEEP);
+                for (const old of overflow) await deleteByKey(STORE_MEMORY_TIDY_RUNS, old.id);
+            }
+        } catch { /* 修剪失敗不影響本次保存 */ }
+    },
+
+    getById: (id: string) => getByKey<MemoryTidyRun>(STORE_MEMORY_TIDY_RUNS, id),
+
+    /** 按時間倒序（最新在前） */
+    getByCharId: (charId: string): Promise<MemoryTidyRun[]> =>
+        getAllByIndex<MemoryTidyRun>(STORE_MEMORY_TIDY_RUNS, 'charId', charId)
+            .then(list => list.sort((a, b) => b.createdAt - a.createdAt)),
 };
 
 // ─── Anticipation CRUD ────────────────────────────────
