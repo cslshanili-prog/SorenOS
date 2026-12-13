@@ -1,6 +1,6 @@
 # 私下找人 2.0：角色自己去找人、自己惹事
 
-> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**三批都做完**（見文末「第 1 批實況」「第 2 批實況」「第 3 批實況」）。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
+> 狀態：Liora 2026-12-12 照建議定案（數字照第 4 節括號）。**三批都做完**（見文末「第 1 批實況」「第 2 批實況」「第 3 批實況」；2026-12-13 角色之間說話一律改用各自的主動消息 API，見第 8 節）。上層：[`side-messages.md`](./side-messages.md)（第 1 版：PRIVATE／DM 標記、名單、拉黑擋、額度）。
 
 ## 0. 為什麼要改
 
@@ -170,4 +170,16 @@ Liora 的定調（2026-12-12）：
 - **只交你的私聊這個場合**：角色私聊、群聊結束後的想一想本來就要 App 開著才會發生，照舊本機跑；被私訊完的那位在雲端那串裡已經接著想。
 - **設定**：主動消息 2.0 功能總覽多一張「私下找人」卡（`components/settings/AmsgSideCard.tsx`，交給雲端／有人私下找你時通知，沒設過＝都開），能力表多一行 `side`。
 - **埋點**：新的 `私下找人交给云端`（结果）、`切换私下找人云端`（which、action）；`角色私下找人`、`角色聊完想找人` 多 `跑在`（本机／云端）。
+
+## 8. 角色之間說話用誰的 API（2026-12-13，Liora 定）
+
+原本角色私聊頁、私訊來回用主 API，聊完想一想用角色自己的對話 API；主 API 通常是比較貴、比較聰明的模型，這些背景的話不該都打它。
+改成**誰開口就用誰的主動消息 API**，順序跟主動消息一樣：角色自己開的「使用單獨 API」 ＞ 系統設置 API 中心的「主動消息單獨 API」 ＞ 角色的對話模型 ＞ 主 API，
+一律走 `utils/characterApi.ts` 的 `resolveCharacterAmsgApi`。
+
+- **角色私聊頁**（含「讓他們聊一輪」「讓 Y 回」）：A 用 A 的、B 用 B 的（`runPairRound`／`runRealConversation` 的 `api`＋`apiB`）；聊完歸檔的兩段摘要各用各的（`archivePairIfNeeded` 的 `apiA`／`apiB`），羈絆片段與自動日記照舊用主 API。
+- **私訊來回**（`deliverSideDm`）：每一回合照誰開口換 API。
+- **想一想**（`sideThinkRun.ts`）：用想的那位的。
+- **雲端**：每張名片的 `credId` 是 `char:<id>/side`（值是那位的 `resolveCharacterAmsgApi`），雲端那串每次開口用開口那位的名片憑據；任務的 `credId`／`mainCredId` 都是想的那位的 `side`（`mainCredId` 留給舊 Worker）。沒拿 `friends` 那行，因為新的朋友的 `alt-decide` 用它放對話 API，兩邊會互相蓋掉。`AMSG_BUNDLE_VERSION` 升到 `2026-12-13`。
+- **不動**：查手機裡真角色雙向對話照舊用查手機的 API；你的私聊、群聊照各自原本的設定。
 

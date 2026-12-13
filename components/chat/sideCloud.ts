@@ -17,7 +17,7 @@ import { isAmsg2WorkerActive } from '../../utils/amsgGlobalGate';
 import { charCredId, toCredentialValue, type LlmCredentialRow } from '../../utils/amsgLlmCredentials';
 import type { AmsgResultContext } from '../../utils/amsgResults';
 import { trackEvent } from '../../utils/analytics';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
+import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { isChatBlocked } from '../../utils/chatBlock';
 import { lineFor, lineView } from '../../utils/chatLine';
 import { isPersonaLinesEnabled } from '../../utils/devDebug';
@@ -152,11 +152,11 @@ async function syncOnce(thinkerId: string): Promise<void> {
         changed.push(card);
     }
     if (changed.length) {
-        // 被私訊後想一想用的是各自的對話 API
+        // 想一想、私訊回一句都用各自的主動消息 API（跟本機同一個順序）
         const rows: LlmCredentialRow[] = [];
         for (const card of changed) {
             const c = reach.find(x => x.id === card.charId);
-            const value = c && toCredentialValue(resolveCharacterChatApi(c, apiConfig));
+            const value = c && toCredentialValue(resolveCharacterAmsgApi(c, apiConfig));
             if (value) rows.push({ credId: card.credId, value });
         }
         if (rows.length) await ActiveMsgClient.putLlmCredentials(rows);
@@ -207,7 +207,7 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
     });
     if (!inputs || inputs === 'skip') return false;
     const config = await loadConfig();
-    const gate = await sideCloudGate([inputs.api, apiConfig], config);
+    const gate = await sideCloudGate([inputs.api], config);
     if (gate !== 'ok') {
         if (gate !== 'off' && gate !== 'no-worker' && gate !== 'paused') console.log(HEADER, `${char.name} 這次在本機想（${gate}）`);
         return false;
@@ -229,7 +229,8 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
     const tz = resolveCharTimeZone(char);
     const job: SideThinkJob = {
         v: 1, jobId, charId, personaKey, lineKey, replyAt: line.replyAt,
-        credId: charCredId(charId, 'friends'), mainCredId: charCredId(charId, 'side'),
+        // 想一想、私訊回一句都用各人自己的主動消息 API（名片上的 credId）；mainCredId 給還沒更新的 worker 用
+        credId: charCredId(charId, 'side'), mainCredId: charCredId(charId, 'side'),
         notify: resolveSideCloud(config).notify,
         system: think.template, time: think.time, ...(tz ? { tz } : {}),
         prompt: inputs.prompt, ...(blocked.length ? { blocked } : {}),
@@ -240,8 +241,6 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
     const prevPending = readSideCloudPending()[lineKey];
     let uuid = '';
     try {
-        // 私訊的來回用主 API（跟本機 deliverSideDm 一樣），記在想的那位名下
-        await ActiveMsgClient.putLlmCredentials([{ credId: job.mainCredId, value: toCredentialValue(apiConfig)! }]);
         ({ uuid } = await ActiveMsgClient.scheduleBackgroundJob({
             kind: SIDE_THINK_KIND, charId, charName: char.name,
             jobKey: sideThinkJobKey(lineKey), jobId, jobInput: job,

@@ -11,7 +11,7 @@
  */
 import type { APIConfig, CharacterProfile, GroupProfile, Message, UserProfile } from '../../types';
 import { ContextBuilder } from '../../utils/context';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
+import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { extractContent, safeFetchJson } from '../../utils/safeApi';
 import { lineFor, lineView } from '../../utils/chatLine';
 import { isOnStage } from '../../utils/castRole';
@@ -196,7 +196,8 @@ export async function sideThinkInputs(args: {
         chars: sv.allowDm ? all.chars.filter(c => !sv.excludeChars.includes(c.id)) : [],
     };
     if (!targets.personas.length && !targets.chars.length) return 'skip';
-    const api = resolveCharacterChatApi(sv.view, args.apiConfig);
+    // 想一想跟開口私訊同一組：角色的主動消息 API（不照線，免得同一個人換腦袋）
+    const api = resolveCharacterAmsgApi(char, args.apiConfig);
     if (!api.baseUrl || !api.apiKey) return null;
     return {
         sv, targets, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },

@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-12.2";
+var AMSG_BUNDLE_VERSION = "2026-12-13";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -10503,7 +10503,7 @@ async function runSideCloudChain(args) {
     });
     let raw = "";
     try {
-      raw = stripLeakedReasoning(await call({ credId: job.mainCredId, messages: [{ role: "user", content: prompt }], temperature: SIDE_SPEAK_TEMPERATURE, purpose: "speak", charId: speakerId })).content;
+      raw = stripLeakedReasoning(await call({ credId: card.credId || job.mainCredId, messages: [{ role: "user", content: prompt }], temperature: SIDE_SPEAK_TEMPERATURE, purpose: "speak", charId: speakerId })).content;
     } catch {
       return { replied: false, ended: true, lines: 0 };
     }

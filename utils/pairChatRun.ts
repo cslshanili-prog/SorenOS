@@ -51,7 +51,9 @@ export async function runPairRound(args: {
     userA: UserProfile;
     userB: UserProfile;
     samePersona: boolean;
+    /** A 說話用的 API；B 用 apiB（沒給就跟 A 同一組）。角色私聊、私下找人照 resolveCharacterAmsgApi 各算各的 */
     api: MiniApiConfig;
+    apiB?: MiniApiConfig;
     asB?: string;
     /**
      * asB 是不是你冒充的（預設是）。群聊裡成員真的私訊了對方（[[DM]]）時傳 false，
@@ -82,7 +84,7 @@ export async function runPairRound(args: {
     const archived = Math.min(aToB?.archivedThru ?? 0, aAll.length);
     const recent = aAll.slice(archived);
     const result = await runRealConversation({
-        a, b, user: args.userA, userB: args.userB, samePersona: args.samePersona, api: args.api,
+        a, b, user: args.userA, userB: args.userB, samePersona: args.samePersona, api: args.api, apiB: args.apiB,
         affinityA: aToB?.affinity ?? 0, affinityB: bToA?.affinity ?? 0,
         existingDetail: serializeTurns(recent),
         aNote: bToA?.note, bNote: aToB?.note,
@@ -162,6 +164,8 @@ export const PAIR_ARCHIVE_EVERY = 100;
  */
 export async function archivePairIfNeeded(args: {
     a: CharacterProfile; b: CharacterProfile; aFull: string; api: MiniApiConfig; updateCharacter: Updater;
+    /** 兩人各自濃縮成話題盒用的 API（照 resolveCharacterAmsgApi 各算各的）；沒給＝api。拾光、自動日記照舊用 api */
+    apiA?: MiniApiConfig; apiB?: MiniApiConfig;
 }): Promise<number> {
     const { a, b, aFull, api, updateCharacter } = args;
     // 拾光改版（plans/bond-moments-v2.md）：聊完一輪順手把他們前幾天還沒寫的拾光片段補上（空間開著才寫，今天的等過了再寫）
@@ -175,8 +179,8 @@ export async function archivePairIfNeeded(args: {
     while (lines.length - mark >= PAIR_ARCHIVE_EVERY) {
         const aChunk = serializeTurns(lines.slice(mark, mark + PAIR_ARCHIVE_EVERY));
         const [aSum, bSum] = await Promise.all([
-            summarizeConversation({ api, speakerName: a.name, speakerId: a.id, otherName: b.name, transcript: aChunk }),
-            summarizeConversation({ api, speakerName: b.name, speakerId: b.id, otherName: a.name, transcript: flipTranscript(aChunk) }),
+            summarizeConversation({ api: args.apiA || api, speakerName: a.name, speakerId: a.id, otherName: b.name, transcript: aChunk }),
+            summarizeConversation({ api: args.apiB || api, speakerName: b.name, speakerId: b.id, otherName: a.name, transcript: flipTranscript(aChunk) }),
         ]);
         const ts = Date.now();
         const mk = () => `tp-${ts}-${Math.random().toString(36).slice(2, 7)}`;

@@ -5,6 +5,7 @@
 import type { APIConfig, CharacterProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { trackEvent } from './analytics';
+import { resolveCharacterAmsgApi } from './characterApi';
 import { chainCanContinue, chainOfMeta, nextChain, noteSideSent, noteSideThinkScene } from './sideThink';
 
 /** 埋點的「场合」：從 from 看是群聊、角色私聊還是你的私聊 */
@@ -118,13 +119,15 @@ export async function deliverSideDm(args: {
     const samePersona = personaKeyForChar(profileBase, to) === personaKeyForChar(profileBase, from);
     const maxRounds = Math.max(1, args.maxRounds ?? SIDE_DM_MAX_ROUNDS);
     let added = 0;
+    // 誰說話就用誰的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 角色的對話模型 ＞ 主 API）
+    const apiOf = (c: CharacterProfile) => resolveCharacterAmsgApi(c, args.apiConfig);
     const commit = (a: CharacterProfile, b: CharacterProfile, round: PairRoundResult) => {
         added += round.added;
         commitPairToPhones({ a, b, round, updateCharacter: args.updateCharacter });
     };
     // 第一回合：私訊那幾句記成 from 說的，to 回
     const first = await runPairRound({
-        a: to, b: from, api: args.apiConfig as any, userA: userOf(to), userB: userOf(from), samePersona,
+        a: to, b: from, api: apiOf(to), userA: userOf(to), userB: userOf(from), samePersona,
         asB: args.content, asBImpersonated: false, ...(args.meta ? { asBMeta: args.meta } : {}), endNote: maxRounds > 1,
     });
     commit(to, from, first);
@@ -132,10 +135,10 @@ export async function deliverSideDm(args: {
     let ended = !first.aReplied || !!first.result.aEnded;
     for (let i = 1; i < maxRounds && !ended; i++) {
         // 找人的那位接著回
-        const back = await runPairRound({ a: from, b: to, api: args.apiConfig as any, userA: userOf(from), userB: userOf(to), samePersona, aReplyOnly: true, endNote: true });
+        const back = await runPairRound({ a: from, b: to, api: apiOf(from), userA: userOf(from), userB: userOf(to), samePersona, aReplyOnly: true, endNote: true });
         commit(from, to, back);
         if (!back.aReplied || back.result.aEnded) break;
-        const again = await runPairRound({ a: to, b: from, api: args.apiConfig as any, userA: userOf(to), userB: userOf(from), samePersona, aReplyOnly: true, endNote: true });
+        const again = await runPairRound({ a: to, b: from, api: apiOf(to), userA: userOf(to), userB: userOf(from), samePersona, aReplyOnly: true, endNote: true });
         commit(to, from, again);
         ended = !again.aReplied || !!again.result.aEnded;
     }

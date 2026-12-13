@@ -10,6 +10,7 @@ import { pairLineId, pairSpeakerOf, parsePairLineId } from '../../utils/pairLine
 import { addImpersonatedPairMessage, archivePairIfNeeded, commitPairToPhones, loadPairMessages, nextOpener, runPairRound } from '../../utils/pairChatRun';
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
 import { trackEvent } from '../../utils/analytics';
+import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDetail } from '../../utils/sideMessageRun';
 import { noteSideThinkScene, sideMotiveOf } from '../../utils/sideThink';
@@ -101,11 +102,14 @@ const PairChatPage: React.FC<{
      */
     const run = async (replyTo?: string) => {
         if (!left || !right || busy) return;
-        if (!apiConfig.apiKey) { addToast('請先配置 API', 'error'); return; }
         // 讓 X 回：A＝回話的那位，B＝你代說的那位；不然誰最後說話就換另一個先開口
         const [aId, bId] = replyTo ? [replyTo === left.id ? right.id : left.id, replyTo] : nextOpener(msgs, left.id, right.id);
         const a = charOf(aId) as CharacterProfile;
         const b = charOf(bId) as CharacterProfile;
+        // 兩個人各用自己的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 角色的對話模型 ＞ 主 API）
+        const apiA = resolveCharacterAmsgApi(a, apiConfig);
+        const apiB = resolveCharacterAmsgApi(b, apiConfig);
+        if (!apiA.apiKey || (!replyTo && !apiB.apiKey)) { addToast('請先配置 API', 'error'); return; }
         const plot = direction.trim();
         // 私下找人照這一對自己的設定（不看兩人聊天設定裡的那顆，那顆只管 TA 跟你的私聊）
         const pairSet = pairSettingsFor(a, b);
@@ -119,7 +123,7 @@ const PairChatPage: React.FC<{
                 allowPrivate, allowDm, excludeCharId: other.id,
             });
             const round = await runPairRound({
-                a, b, api: apiConfig as any,
+                a, b, api: apiA, apiB,
                 userA: resolveUserProfileForChar(userProfileBase, a), userB: resolveUserProfileForChar(userProfileBase, b),
                 samePersona: personaKeyForChar(userProfileBase, a) === personaKeyForChar(userProfileBase, b),
                 aReplyOnly: !!replyTo,
@@ -149,7 +153,7 @@ const PairChatPage: React.FC<{
             }
             dispatchPairAltTags(a, round.result.altA, userProfileBase);
             if (!replyTo) dispatchPairAltTags(b, round.result.altB, userProfileBase);
-            void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, updateCharacter })
+            void archivePairIfNeeded({ a, b, aFull: round.aFull, api: apiConfig as any, apiA, apiB, updateCharacter })
                 .then(mark => { if (mark) addToast(`更早的 ${mark} 條已經整理成兩邊的話題記憶`, 'info'); });
             trackEvent('让他们聊一轮', { 方式: replyTo ? '代说后回复' : '聊一轮' });
             if (plot) { setDirection(''); setShowDirection(false); trackEvent('角色私聊给剧情方向'); }

@@ -432,7 +432,10 @@ interface RunRealConversationParams {
     userB?: UserProfile;
     /** A、B 認識的是不是同一張身份卡；不是的話兩邊各加一句「那是不同的人」 */
     samePersona?: boolean;
+    /** A 說話用的 API（沒給 apiB 時 B 也用它） */
     api: MiniApiConfig;
+    /** B 說話用的 API（兩個人各用各的；沒給＝跟 A 同一組） */
+    apiB?: MiniApiConfig;
     /** A 對 B 的當前好感 */
     affinityA: number;
     /** B 對 A 的當前好感 */
@@ -609,7 +612,7 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
 如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}${p.altNoteB || ''}`;
         let bRaw = '';
         try {
-            bRaw = await chatCompletion(api, bPrompt, undefined, { appName: '角色私聊', charId: b.id, charName: b.name, purpose: `跟「${a.name}」聊天` });
+            bRaw = await chatCompletion(p.apiB || api, bPrompt, undefined, { appName: '角色私聊', charId: b.id, charName: b.name, purpose: `跟「${a.name}」聊天` });
         } catch {
             break;
         }

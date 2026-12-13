@@ -203,3 +203,17 @@ describe('runRealConversation · 私下找人來回（endNote，plans/side-messa
     });
 });
 
+describe('runRealConversation · 兩個人各用各的 API（Liora 2026-12-13）', () => {
+    it('A 用 api、B 用 apiB；沒給 apiB 就跟 A 同一組', async () => {
+        const urls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            urls.push(url);
+            return new Response(JSON.stringify({ choices: [{ message: { content: '嗯\n[[Δ:0]]' } }] }), { status: 200 });
+        }));
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, apiB: { ...api, baseUrl: 'https://b.test/v1' }, affinityA: 0, affinityB: 0, rounds: 1 });
+        expect(urls.map(u => new URL(u).host)).toEqual(['llm.test', 'b.test']);
+        urls.length = 0;
+        await runRealConversation({ a: char('a', '阿澤'), b: char('b', 'Sully'), user, api, affinityA: 0, affinityB: 0, rounds: 1 });
+        expect(urls.map(u => new URL(u).host)).toEqual(['llm.test', 'llm.test']);
+    });
+});
