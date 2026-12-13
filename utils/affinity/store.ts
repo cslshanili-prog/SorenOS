@@ -159,8 +159,11 @@ export function requestAffinityBuild(char: Pick<CharacterProfile, 'id' | 'primar
 // ─── 事件 ───
 
 /** 接在最後面（時間最新）：逐筆套上去，不用整條重放 */
-async function appendEvents(record: AffinityRecord, fresh: AffinityEvent[]): Promise<AffinityRecord> {
+async function appendEvents(record: AffinityRecord, incoming: AffinityEvent[]): Promise<AffinityRecord> {
     if (!record.start || !record.state) return commit(record);
+    // 重放只看起點之後的事件：剛建檔的同一毫秒落下的事件往後挪 1ms，不然重算時會被當成建檔前的
+    const startAt = record.start.at;
+    const fresh = incoming.map(e => (e.at > startAt ? e : { ...e, at: startAt + 1 }));
     const prior = (await DB.getAffinityEvents(record.id).catch(() => [] as AffinityEvent[])).filter(e => e.at > record.start!.at);
     const latest = prior.reduce((m, e) => Math.max(m, e.at), 0);
     // 萬一時鐘倒退、新事件比舊的還早：整條重放

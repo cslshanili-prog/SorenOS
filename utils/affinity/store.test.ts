@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterProfile } from '../../types';
 import { DB } from '../db';
 import { affinityForChar, setAffinityRegistry } from './registry';
@@ -75,6 +75,25 @@ describe('好感度的讀寫', () => {
         expect(rec.state!.actual).toBe(17.6);
         const events = await DB.getAffinityEvents(rec.id);
         expect(events.find(e => e.messageIds?.includes(7))!.deletedWhy).toBe('regenerate');
+    });
+
+    it('建檔同一毫秒落下的事件：重放時照樣算、撤回也留得住', async () => {
+        const char = mkChar();
+        const spy = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+        try {
+            await applyAffinityBuild(char, { stage: 3, dims: caseADims }, { how: 'manual' });
+            await landAffinity(char, { affinity: { events: [{ fact: '一起把展看完', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [7] });
+            await landAffinity(char, { affinity: { events: [{ fact: '她記得他討厭臨時邀約', tag: 'understood', dims: [{ key: 'understood', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [9] });
+            expect(affinityForChar(char)!.state!.actual).toBe(18.6);
+            await rollbackAffinityForMessages(char.id, [7], 'regenerate');
+            const rec = affinityForChar(char)!;
+            expect(rec.state!.actual).toBe(17.6);
+            const events = await DB.getAffinityEvents(rec.id);
+            expect(events.find(e => e.messageIds?.includes(7))!.deletedWhy).toBe('regenerate');
+            expect(events.find(e => e.messageIds?.includes(9))!.deletedWhy).toBeUndefined();
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('換權重、手動改階段：實際好感不動；登記表重讀一致', async () => {
