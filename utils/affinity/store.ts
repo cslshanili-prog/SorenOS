@@ -81,6 +81,14 @@ const recentOf = (events: AffinityEvent[]) => events
     .slice(0, RECENT_KEEP)
     .map(e => ({ id: e.id, fact: e.fact! }));
 
+/** 最近一筆還在的事實動了多少；沒有事實就不寫 */
+const lastChangeOf = (events: AffinityEvent[]): number | undefined => {
+    const last = events
+        .filter(e => e.kind === 'fact' && !e.deletedAt && typeof e.change === 'number')
+        .sort((a, b) => b.at - a.at)[0];
+    return last ? last.change : undefined;
+};
+
 /** 從起點把整條重放一次，回要存的紀錄和事件 */
 export function rebuildFrom(record: AffinityRecord, events: AffinityEvent[]): { record: AffinityRecord; events: AffinityEvent[] } {
     if (!record.start) return { record, events };
@@ -88,7 +96,7 @@ export function rebuildFrom(record: AffinityRecord, events: AffinityEvent[]): { 
     const r = replay(record.start.snapshot, after);
     const marks = stageMarks(record.start.snapshot.stage, record.start.stageFact, record.start.at, r.events);
     return {
-        record: { ...record, state: r.state, stageLog: marks, recent: recentOf(r.events), updatedAt: Date.now() },
+        record: { ...record, state: r.state, stageLog: marks, recent: recentOf(r.events), lastChange: lastChangeOf(r.events), updatedAt: Date.now() },
         events: r.events,
     };
 }
@@ -205,7 +213,7 @@ async function appendEvents(record: AffinityRecord, incoming: AffinityEvent[]): 
         if (r.after) state = r.after;
     }
     const marks = stageMarks(record.start.snapshot.stage, record.start.stageFact, record.start.at, done);
-    return commit({ ...record, state, stageLog: marks, recent: recentOf(done), updatedAt: Date.now() }, written);
+    return commit({ ...record, state, stageLog: marks, recent: recentOf(done), lastChange: lastChangeOf(done), updatedAt: Date.now() }, written);
 }
 
 const sameIndicators = (a: AffinitySnapshot['indicators'], b: AffinitySnapshot['indicators'] | undefined) => {

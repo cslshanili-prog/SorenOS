@@ -35,6 +35,7 @@ import { assembleMeetingPreset } from './meetingPreset/assemble';
 import { buildLengthLine, presetLengthGlobals, scenarioText } from './dateExtras';
 import type { MeetingPresetDoc, MeetingPresetGeneration, MeetingPresetSlot } from './meetingPreset/types';
 import { withGlobalWorldbooks } from './globalWorldbooks';
+import { affinityMacroValues, affinityStatusLine, withAffinityStatusLine } from './affinity/presetMacros';
 
 const join = (...parts: string[]) => parts.filter(part => part && part.trim()).map(part => part.trim()).join('\n\n');
 
@@ -133,7 +134,8 @@ export const buildMeetingPresetPayload = async (input: {
         .filter(message => message.content.trim());
 
     const last = (role: string) => [...presetHistory].reverse().find(message => message.role === role)?.content;
-    const { messages } = assembleMeetingPreset({
+    const affinity = affinityMacroValues(char);
+    const { messages: assembled } = assembleMeetingPreset({
         doc: preset,
         slots,
         history: presetHistory,
@@ -153,8 +155,11 @@ export const buildMeetingPresetPayload = async (input: {
             model: input.model,
             timeZone: resolveCharTimeZone(char),
             ...(clock ? { now: new Date(clock.now) } : {}),
+            ...(affinity ? { affinity } : {}),
         },
     });
+    // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
+    const messages = withAffinityStatusLine(assembled, affinityStatusLine(preset, affinity));
 
     return {
         messages,

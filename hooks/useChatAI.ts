@@ -387,8 +387,8 @@ export async function evaluateEmotionBackground(
         const ambientSection = (options.ambient !== false && shouldRequestAmbient(charData.id) ? buildAmbientEvalSection(charData) : '')
             // 親近與信任（plans/bond-batch4.md 1.8）：這條線開始記了才加；見面那條（applyRaw）不帶
             + (options.applyRaw ? '' : feelingEvalSectionFor(charData, userProfile.name))
-            // 好感度（plans/affinity.md 第 4 節）：開著、建檔好了才加；見面那條（applyRaw）第 2 批再接
-            + (options.applyRaw ? '' : affinityEvalSectionFor(charData, userProfile.name));
+            // 好感度（plans/affinity.md 第 4 節）：開著、建檔好了才加；見面那條（applyRaw）也帶，由 applyRaw 自己落（utils/dateEmotion.ts）
+            + affinityEvalSectionFor(charData, userProfile.name);
         const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection);
 
         const baseUrl = api.baseUrl.replace(/\/+$/, '');

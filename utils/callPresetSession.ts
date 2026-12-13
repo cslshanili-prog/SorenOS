@@ -16,6 +16,7 @@ import type { CallSorenSlot, MeetingPresetDoc, MeetingPresetGroup, MeetingPreset
 import { DB } from './db';
 import { resolveCallPresetId } from './presetBinding';
 import { resolveCharTimeZone } from './timezone';
+import { affinityMacroValues, affinityStatusLine, withAffinityStatusLine } from './affinity/presetMacros';
 
 export const CALL_BUILTIN_PRESET_NAME = '電話 · 內建';
 
@@ -146,7 +147,8 @@ export const assembleCallPreset = (input: {
         return hit ? flatten(hit.content) : undefined;
     };
     const lastUser = last('user');
-    return assembleMeetingPreset({
+    const affinity = affinityMacroValues(input.char);
+    const messages = assembleMeetingPreset({
         doc: input.doc,
         slots: input.slots,
         history,
@@ -164,8 +166,11 @@ export const assembleCallPreset = (input: {
             lastCharMessage: last('assistant'),
             input: lastUser,
             timeZone: resolveCharTimeZone(input.char),
+            ...(affinity ? { affinity } : {}),
         },
     }).messages;
+    // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
+    return withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity));
 };
 
 /** 這個角色電話用哪份自訂預設；null＝內建。沒選、場景也沒設就不碰 DB */

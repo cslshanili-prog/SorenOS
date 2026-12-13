@@ -24,6 +24,7 @@ import { CHAT_STYLE_ANCHOR, CHAT_STYLE_EXPRESSION, CHAT_STYLE_TALK } from './cha
 import { assembleMeetingPreset, type PresetMessage } from './meetingPreset/assemble';
 import type { ChatSorenSlot, MeetingPresetDoc, MeetingPresetGroup, MeetingPresetPrompt, MeetingPresetSlot, MeetingPromptRole } from './meetingPreset/types';
 import { resolveCharTimeZone } from './timezone';
+import { affinityMacroValues, affinityStatusLine, withAffinityStatusLine } from './affinity/presetMacros';
 
 export const CHAT_BUILTIN_PRESET_NAME = '私聊 · 內建';
 
@@ -177,6 +178,7 @@ export const assembleChatPreset = (input: {
         return hit ? flatten(hit.content) : undefined;
     };
     const lastUser = last('user');
+    const affinity = affinityMacroValues(input.char);
     const { messages } = assembleMeetingPreset({
         doc: input.doc,
         slots: input.slots,
@@ -196,9 +198,11 @@ export const assembleChatPreset = (input: {
             input: lastUser,
             model: input.model,
             timeZone: resolveCharTimeZone(input.char),
+            ...(affinity ? { affinity } : {}),
         },
     });
-    return messages;
+    // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
+    return withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity));
 };
 
 /**

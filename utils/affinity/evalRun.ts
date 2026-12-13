@@ -77,11 +77,16 @@ async function exchangeIds(char: CharacterProfile): Promise<number[]> {
 }
 
 /** 評估原文落下來（情緒評估的共用落點 applyEmotionEvalRaw、單獨評估都走這裡）。失敗只記日誌 */
-export async function landAffinityFromEval(rawText: string, char: CharacterProfile, opts: { bondId?: string; scene?: LandOptions['scene'] } = {}): Promise<boolean> {
+export async function landAffinityFromEval(
+    rawText: string,
+    char: CharacterProfile,
+    /** messageIds：呼叫端知道這一輪是哪幾則（見面、電話）就直接給；沒給照私聊那套往回找 */
+    opts: { bondId?: string; scene?: LandOptions['scene']; messageIds?: number[] } = {},
+): Promise<boolean> {
     try {
         const view = affinityCharFor(char, opts.bondId);
         if (!affinityOn(view)) return false;
-        const messageIds = affinityForChar(view)?.state ? await exchangeIds(view) : [];
+        const messageIds = !affinityForChar(view)?.state ? [] : opts.messageIds ? [...opts.messageIds] : await exchangeIds(view);
         return await landAffinity(view, rawText, { scene: opts.scene || 'chat', messageIds });
     } catch (e: any) {
         console.warn('💞 [Affinity] land failed (non-fatal):', e?.message);
@@ -89,8 +94,8 @@ export async function landAffinityFromEval(rawText: string, char: CharacterProfi
     }
 }
 
-const historyText = (apiMessages: Array<{ role: string; content: any }>, charName: string, otherName: string) => apiMessages
-    .slice(-24)
+const historyText = (apiMessages: Array<{ role: string; content: any }>, charName: string, otherName: string, limit = 24) => apiMessages
+    .slice(-limit)
     .map(m => {
         const text = typeof m.content === 'string' ? m.content
             : Array.isArray(m.content) ? m.content.map((p: any) => (p?.type === 'text' ? p.text : '[圖片]')).join(' ') : '';
@@ -107,13 +112,23 @@ export async function runAffinityOnlyEval(
     systemPrompt: string,
     apiMessages: Array<{ role: string; content: any }>,
     api: { baseUrl: string; apiKey: string; model: string },
-    opts: { scene?: LandOptions['scene']; appName?: string } = {},
+    opts: {
+        scene?: LandOptions['scene']; appName?: string; messageIds?: number[];
+        /** 往回帶幾則（預設 24；電話整通逐字稿會給大一點） */
+        historyLimit?: number;
+        /** 對話那段的標題（預設「最近的對話」） */
+        historyTitle?: string;
+    } = {},
 ): Promise<boolean> {
     const record = builtRecord(char);
     const input = record && sectionInput(record, char.name, otherName);
     if (!input || !api.baseUrl) return false;
     try {
-        const prompt = buildAffinityOnlyPrompt({ ...input, context: systemPrompt, history: historyText(apiMessages, char.name, otherName) });
+        const prompt = buildAffinityOnlyPrompt({
+            ...input, context: systemPrompt,
+            history: historyText(apiMessages, char.name, otherName, opts.historyLimit),
+            ...(opts.historyTitle ? { historyTitle: opts.historyTitle } : {}),
+        });
         const data = await safeFetchJson(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey || 'sk-none'}` },
@@ -121,7 +136,7 @@ export async function runAffinityOnlyEval(
         }, 2, 0, { appName: opts.appName || '消息', charId: char.id, charName: char.name, purpose: '好感度評估' });
         const raw = extractAssistantText(data?.choices?.[0]?.message);
         if (!raw) return false;
-        return await landAffinityFromEval(raw, char, { scene: opts.scene });
+        return await landAffinityFromEval(raw, char, { scene: opts.scene, messageIds: opts.messageIds });
     } catch (e: any) {
         console.warn('💞 [Affinity] standalone eval failed:', e?.message);
         return false;

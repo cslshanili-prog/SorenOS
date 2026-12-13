@@ -81,10 +81,10 @@ ${evalBody(input, '這一輪真的有了新依據才寫，在上述 JSON 裡額�
 }
 
 /** 沒開情緒評估的角色：單獨跑一次同一段 */
-export function buildAffinityOnlyPrompt(input: EvalSectionInput & { context: string; history: string }): string {
+export function buildAffinityOnlyPrompt(input: EvalSectionInput & { context: string; history: string; historyTitle?: string }): string {
     return `${input.context}
 
-## 最近的對話
+## ${input.historyTitle || '最近的對話'}
 ${input.history || '（沒有）'}
 
 ## 任務：${input.charName}對${input.otherName}的看法有沒有變化

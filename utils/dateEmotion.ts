@@ -23,6 +23,7 @@ import { isEmotionEvalSkipped } from './devDebug';
 import { patchDateStory } from './dateStory';
 import { resolveCharacterMeterApi } from './characterApi';
 import type { ApiLike } from './apiCenter';
+import { landAffinityFromEval, runAffinityOnlyEval } from './affinity/evalRun';
 
 export const isDateEmotionIndependent = (char: Pick<CharacterProfile, 'dateEmotionIndependent'>): boolean =>
     char.dateEmotionIndependent === true;
@@ -111,7 +112,11 @@ export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProf
 export const patchDateEmotion = (char: CharacterProfile, storyId: string, patch: Partial<EmotionState>) =>
     patchDateStory(storyId, prev => ({ emotion: { ...(prev.emotion ?? chatEmotionState(char)), ...patch } }));
 
-/** 見面回覆落庫後呼叫；不 await 也行，失敗走情緒評估共用的提示 */
+/**
+ * 見面回覆落庫後呼叫；不 await 也行，失敗走情緒評估共用的提示。
+ * 好感度（plans/affinity.md 第 2 批）也在這裡結算：情緒評估跑的話搭同一次（評估段由 evaluateEmotionBackground 帶、
+ * 這裡落），沒跑就單獨評一次。好感度跟著線走，不分故事、也不看情緒獨不獨立。
+ */
 export const runDateEmotionEval = async (input: {
     char: CharacterProfile;
     story: DateStory | null | undefined;
@@ -120,21 +125,31 @@ export const runDateEmotionEval = async (input: {
     reply: string;
     /** 全局那份 apiConfig（帶系統設置的情緒／日程槽 meterApi） */
     apiConfig: ApiLike & { baseUrl: string; apiKey: string; model: string; stream?: boolean };
+    /** 這一輪的訊息 id（你那則＋這則回覆），好感度記在事件上，重擲、刪除時照它撤回 */
+    messageIds?: number[];
 }): Promise<void> => {
     const { char, story, apiConfig } = input;
-    if (!shouldEvaluateDateEmotion(char) || isEmotionEvalSkipped()) return;
-    // 獨立的那份存在故事上，沒有故事就沒地方寫
-    const independent = isDateEmotionIndependent(char);
-    if (independent && !story) return;
+    const messageIds = (input.messageIds || []).filter((id): id is number => typeof id === 'number' && id > 0);
     // 情緒 API 跟私聊同一個口徑（resolveCharacterMeterApi）：角色自己配的 ＞ 系統設置的情緒／日程 API ＞ 主 API；串流跟著開關
     const meter = resolveCharacterMeterApi(char, apiConfig);
     const own = char.emotionConfig?.api?.baseUrl ? char.emotionConfig.api : null;
     const api = { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model, stream: (own as any)?.stream ?? !!apiConfig.stream };
     const { systemPrompt, history } = splitForEmotionEval(input.messages, input.reply);
+    // 獨立的那份存在故事上，沒有故事就沒地方寫
+    const independent = isDateEmotionIndependent(char);
+    const emotionRuns = shouldEvaluateDateEmotion(char) && !isEmotionEvalSkipped() && !(independent && !story);
+    if (!emotionRuns) {
+        await runAffinityOnlyEval(char, input.userProfile.name, systemPrompt, history, api, { scene: 'date', appName: '見面', messageIds });
+        return;
+    }
     const { evaluateEmotionBackground } = await import('../hooks/useChatAI');
     await evaluateEmotionBackground(withStoryEmotion(char, story), input.userProfile, systemPrompt, history, api, {
         appName: '見面',
         ambient: false,
-        applyRaw: raw => independent && story ? applyDateEmotionRaw(raw, char, story.id) : applySharedDateEmotionRaw(raw, char),
+        applyRaw: async raw => {
+            const out = independent && story ? await applyDateEmotionRaw(raw, char, story.id) : await applySharedDateEmotionRaw(raw, char);
+            await landAffinityFromEval(raw, char, { scene: 'date', messageIds });
+            return out;
+        },
     });
 };

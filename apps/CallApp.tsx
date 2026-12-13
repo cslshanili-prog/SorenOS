@@ -32,6 +32,8 @@ import { PRESET_THEMES } from '../components/chat/ChatConstants';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 import { buildIncomingCallGreeting } from '../utils/charCall';
 import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
+import { settleCallAffinity } from '../utils/affinity/callSettle';
+import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import VRMVideoCallStage from '../components/call/VRMVideoCallStage';
 import Live2DActionSettings from '../components/call/Live2DActionSettings';
 import VRoidBetaWarning from '../components/call/VRoidBetaWarning';
@@ -400,6 +402,8 @@ const CallApp: React.FC = () => {
   // 通話訊息讀寫用 lineArgOf / lineMsgFields，改角色卡走下面的 updateCharacter（寫到那條線上）。
   const characters = useMemo(() => rawCharacters.map(c => lineView(c, activeLineFor(c))), [rawCharacters, activeLineFor]);
   const lineCharsRef = useRef(characters);
+  // 這通電話最後一輪的系統提示詞：掛斷時好感度結算拿它當背景（plans/affinity.md 第 2 批）
+  const callSystemPromptRef = useRef<{ sessionId: string; prompt: string } | null>(null);
   lineCharsRef.current = characters;
   const updateCharacter = useCallback((id: string, updates: Parameters<typeof updateCharacterRaw>[1]) => {
     const view = lineCharsRef.current.find(c => c.id === id);
@@ -1591,6 +1595,16 @@ const CallApp: React.FC = () => {
       // 打髒即傳，微任務內就會沖刷上傳。
       markCallTurnDirty();
       runCallMemoryPalaceHook(selectedChar);
+      // 好感度：整通電話照逐字稿算一次（背景跑，不擋掛斷）
+      const meter = resolveCharacterMeterApi(selectedChar, apiConfig);
+      const lastPrompt = callSystemPromptRef.current?.sessionId === currentSessionId ? callSystemPromptRef.current.prompt : '';
+      void settleCallAffinity({
+        char: selectedChar,
+        otherName: userProfile.name,
+        sessionId: currentSessionId,
+        systemPrompt: lastPrompt || ContextBuilder.buildCoreContext(selectedChar, userProfile, true),
+        api: { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model },
+      });
     }
     clearSuspendedCall();
     resetCurrentCall();
@@ -1835,6 +1849,7 @@ ${sentencePlan}`;
       userCameraEmotionContext,
       userCameraSnapshot,
     });
+    callSystemPromptRef.current = { sessionId: currentSessionId, prompt: baseSystemPrompt };
     const sendChatRequest = (
       nextMessages: any[],
       nextSystemPrompt: string,
@@ -2611,6 +2626,8 @@ ${sentencePlan}`;
       .map(message => message.metadata?.cameraSnapshotRef)
       .filter((value): value is string => typeof value === 'string' && value.length > 0)));
     if (ids.length) await DB.deleteMessages(ids);
+    // 這通電話結算過的好感度跟著撤回
+    if (ids.length) void rollbackAffinityForMessages(record.characterId, ids, 'message');
     for (const snapshotRef of snapshotRefs) await deleteBlobRef(snapshotRef);
     if (recordDetailId === record.id) {
       setRecordDetailId('');

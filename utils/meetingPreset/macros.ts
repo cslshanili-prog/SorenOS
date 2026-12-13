@@ -27,6 +27,8 @@ export interface MacroEnv {
     now?: Date;
     /** IANA 時區；不給就用裝置時區 */
     timeZone?: string;
+    /** 好感度（utils/affinity/presetMacros.ts 填）；沒建檔就沒有，巨集吐空字串 */
+    affinity?: { actual: string; stage: string; change: string };
     rng?: () => number;
 }
 
@@ -148,6 +150,9 @@ const HANDLERS: Record<string, Handler> = {
     lastcharmessage: (_a, env) => env.lastCharMessage ?? '',
     input: (_a, env) => env.input ?? '',
     model: (_a, env) => env.model ?? '',
+    affinity: (_a, env) => env.affinity?.actual ?? '',
+    affinity_stage: (_a, env) => env.affinity?.stage ?? '',
+    affinity_change: (_a, env) => env.affinity?.change ?? '',
     ismobile: () => 'false',
     newline: () => '\n',
     space: () => ' ',
