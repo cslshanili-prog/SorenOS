@@ -108,7 +108,7 @@ export async function runSideCloudChain(args: {
         });
         let raw = '';
         try {
-            raw = stripLeakedReasoning(await call({ credId: job.mainCredId, messages: [{ role: 'user', content: prompt }], temperature: SIDE_SPEAK_TEMPERATURE, purpose: 'speak', charId: speakerId })).content;
+            raw = stripLeakedReasoning(await call({ credId: card.credId || job.mainCredId, messages: [{ role: 'user', content: prompt }], temperature: SIDE_SPEAK_TEMPERATURE, purpose: 'speak', charId: speakerId })).content;
         } catch {
             return { replied: false, ended: true, lines: 0 };
         }

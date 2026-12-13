@@ -73,8 +73,9 @@ export const normalizeChatApiUrl = (baseUrl: string): string =>
  *   friends  新的朋友（plans/new-friends.md 第 4 批）：這個角色自己的對話 API——本人想要不要開小號、
  *            世界裡的人想要不要來加你。每次交任務、刷新時順手覆蓋
  *   stranger 新的朋友：照這個角色的世界生一個路人，用的是主 API（跟本機那條路一樣）。掛在當底的那位角色名下
- *   side     私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：私訊的來回用的主 API（跟本機那條路一樣）。
- *            掛在想一想的那位名下，每次交任務時順手覆蓋；想一想本身用 friends（這個角色自己的對話 API）
+ *   side     私下找人交給雲端（plans/side-messages-lively.md 第 3 批）：這個角色在角色之間說話用的那份——
+ *            想一想、私訊回一句都是它，照 characterApi.ts 的 resolveCharacterAmsgApi（角色自己開的主動消息單獨 API
+ *            ＞ 系統設置的主動消息單獨 API ＞ 角色的對話模型 ＞ 主 API）。名片傳上去、交任務時順手覆蓋
  */
 export type LlmCredentialPurpose = 'chat' | 'instant' | 'emotion' | 'memory' | 'cloudgen' | 'friends' | 'stranger' | 'side';
 

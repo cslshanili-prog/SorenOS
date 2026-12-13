@@ -1,5 +1,5 @@
 import { CharacterProfile } from '../types';
-import { globalMeterApi, type ApiLike } from './apiCenter';
+import { globalAmsgApi, globalMeterApi, isUsableSecondaryApi, type ApiLike } from './apiCenter';
 
 export interface ResolvedChatApi {
   baseUrl: string;
@@ -10,6 +10,18 @@ export interface ResolvedChatApi {
 /** 角色專屬 chatApi（聊天設置裡的「對話模型」）> 全局 apiConfig。 */
 export function resolveCharacterChatApi(char: CharacterProfile, apiConfig: ResolvedChatApi): ResolvedChatApi {
   return char.chatApi?.baseUrl ? char.chatApi : apiConfig;
+}
+
+/**
+ * 角色之間說話用的 API（角色私聊「讓他們聊一輪」、私下找人的想一想與私訊來回、聊滿一段整理成記憶；本機和雲端同一份）：
+ * 跟主動消息同一個順序——角色自己開的主動消息 2.0 單獨 API ＞ 系統設置的主動消息單獨 API ＞ 角色的對話模型 ＞ 主 API。
+ * 照說話的那一位算，兩個人各用各的（Liora 2026-12-13 定：主 API 多半是貴的聰明模型，這類背景對話走主動消息那組）。
+ * 查手機裡跟真角色的對話照舊用查手機自己的 API，不走這裡。
+ */
+export function resolveCharacterAmsgApi(char: Pick<CharacterProfile, 'activeMsg2Config' | 'chatApi'>, apiConfig: ApiLike): ResolvedChatApi {
+  const own = char.activeMsg2Config;
+  if (own?.useSecondaryApi && isUsableSecondaryApi(own.secondaryApi)) return own.secondaryApi;
+  return globalAmsgApi(apiConfig) || resolveCharacterChatApi(char as CharacterProfile, apiConfig);
 }
 
 /**

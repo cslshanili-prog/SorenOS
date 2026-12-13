@@ -3,11 +3,11 @@ import type { CharacterProfile, UserProfile } from '../types';
 
 // 角色私聊一回合換成假的：照腳本回、記下誰被叫
 type Round = { aReplied: boolean; added: number; result: { aEnded?: boolean } };
-const calls: Array<{ a: string; b: string; asB?: string; aReplyOnly?: boolean; endNote?: boolean }> = [];
+const calls: Array<{ a: string; b: string; asB?: string; aReplyOnly?: boolean; endNote?: boolean; model?: string }> = [];
 let script: Round[] = [];
 vi.mock('./pairChatRun', () => ({
     runPairRound: vi.fn(async (p: any) => {
-        calls.push({ a: p.a.id, b: p.b.id, asB: p.asB, aReplyOnly: p.aReplyOnly, endNote: p.endNote });
+        calls.push({ a: p.a.id, b: p.b.id, asB: p.asB, aReplyOnly: p.aReplyOnly, endNote: p.endNote, model: p.api?.model });
         return script.shift() || { aReplied: false, added: 0, result: {} };
     }),
     commitPairToPhones: vi.fn(),
@@ -37,6 +37,12 @@ describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）',
         expect(calls.map(c => c.a)).toEqual(['Julian', 'Camille', 'Julian', 'Camille', 'Julian']);
         expect(calls[0]).toMatchObject({ asB: '她以為我是你朋友', endNote: true });
         expect(calls.slice(1).every(c => c.aReplyOnly && c.endNote)).toBe(true);
+    });
+    it('誰說話就用誰的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 對話模型 ＞ 主 API）', async () => {
+        script = [replied(), replied(), replied(1, true)];
+        const julian = { ...to, activeMsg2Config: { useSecondaryApi: true, secondaryApi: { baseUrl: 'u', apiKey: 'k', model: 'julian-own' } } } as CharacterProfile;
+        await deliverSideDm({ ...base, to: julian, apiConfig: { baseUrl: 'm', apiKey: 'k', model: 'main', amsgApi: { baseUrl: 'g', apiKey: 'k', model: 'global-light' } } as any, now: 1 });
+        expect(calls.map(c => [c.a, c.model])).toEqual([['Julian', 'julian-own'], ['Camille', 'global-light'], ['Julian', 'julian-own']]);
     });
     it('誰寫了 [[完]] 就停', async () => {
         script = [replied(), replied(1, true)];

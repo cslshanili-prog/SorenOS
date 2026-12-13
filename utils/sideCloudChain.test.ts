@@ -11,7 +11,7 @@ const edge = (pairId: string, otherName: string, extra: Partial<SideEdge> = {}):
 });
 
 const card = (id: string, name: string, edges: Record<string, SideEdge>, extra: Partial<SideCard> = {}): SideCard => ({
-    v: 1, charId: id, name, refreshedAt: 0, credId: `${id}--friends`, canThink: true, thinkCore: `核心 ${name}\n${SIDE_TIME_TOKEN}`, thinkTime: null,
+    v: 1, charId: id, name, refreshedAt: 0, credId: `${id}--side`, canThink: true, thinkCore: `核心 ${name}\n${SIDE_TIME_TOKEN}`, thinkTime: null,
     userName: '小月', speakerCore: `說話核心 ${name}\n`, recent: '（暫無最近聊天）',
     targets: { personas: [{ key: 'p1', name: '小月' }], chars: [{ id: 'a', name: '阿青' }, { id: 'b', name: '白玉' }, { id: 'c', name: '春生' }].filter(c => c.id !== id) as any },
     log: [], edges, ...extra,
@@ -24,7 +24,7 @@ const cards: Record<string, SideCard> = {
 };
 
 const job: SideThinkJob = {
-    v: 1, jobId: 'j1', charId: 'a', personaKey: 'p1', lineKey: 'a::p1', replyAt: 1000, credId: 'a--friends', mainCredId: 'a--side', notify: true,
+    v: 1, jobId: 'j1', charId: 'a', personaKey: 'p1', lineKey: 'a::p1', replyAt: 1000, credId: 'a--side', mainCredId: 'legacy-main', notify: true,
     system: `系統\n${SIDE_TIME_TOKEN}`, time: null, tz: 'Asia/Taipei',
     prompt: { speakerName: '阿青', userName: '小月', history: ['小月：晚安', '阿青：晚安'], targets: cards.a.targets, allowPrivate: true, allowDm: true },
     dmLast: {}, names: { a: '阿青', b: '白玉', c: '春生' }, createdAt: 1000,
@@ -84,11 +84,13 @@ describe('runSideCloudChain', () => {
         expect(dm.rounds[0].learned).toBe('阿青很在意');
         // 白玉回第一句時看到的是：原本的「早」＋阿青私訊的那兩行（一則）
         expect(calls[0].messages[0].content).toContain('白玉: 早\n阿青: 你昨天怎麼不理我\n說清楚');
-        expect(calls[0].credId).toBe('a--side');
+        // 誰說話就用誰自己的主動消息 API（名片上的 credId），不再是想的那位的主 API
+        expect(calls[0].credId).toBe('b--side');
+        expect(calls[1].credId).toBe('a--side');
         // 阿青接著回時：私訊那兩行已經在對話裡、排在白玉的回覆前面
         expect(calls[1].messages[0].content).toContain('阿青: 你昨天怎麼不理我\n阿青: 說清楚\n白玉: 你昨天去哪了？');
-        // 白玉接著想：用自己的對話 API、名單扣掉這一串碰過的人、歷史帶上這段
-        expect(calls[3].credId).toBe('b--friends');
+        // 白玉接著想：用自己的主動消息 API、名單扣掉這一串碰過的人、歷史帶上這段
+        expect(calls[3].credId).toBe('b--side');
         expect(calls[3].messages[1].content).toContain('白玉：好吧');
         expect(calls[3].messages[1].content).not.toContain('· 阿青');
         const follow = out.events[3] as any;

@@ -159,7 +159,7 @@ export async function buildSideCard(args: {
     }
     const tz = resolveCharTimeZone(c);
     return {
-        v: 1, charId: c.id, name: c.name, refreshedAt: now, credId: charCredId(c.id, 'friends'),
+        v: 1, charId: c.id, name: c.name, refreshedAt: now, credId: charCredId(c.id, 'side'),
         canThink: !c.sideMessagesOff, ...(tz ? { tz } : {}),
         thinkCore: think.template, thinkTime: think.time, userName: user.name,
         speakerCore: base.template, recent: base.recent,
