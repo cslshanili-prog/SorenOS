@@ -4,7 +4,7 @@ import { DB } from '../db';
 import { GENERAL_WEIGHTS, buildSnapshot, openHurts, replay, settleFact } from './engine';
 import { affinityPromptLines, buildAffinityEvalSection, parseAffinityEval } from './prompt';
 import { affinityForChar, setAffinityRegistry } from './registry';
-import { applyAffinityBuild, importLegacyFeeling, landAffinity, noteAffinityNeglect, rebaseAffinityStart, repairAffinityHurt, undoAffinityEvent } from './store';
+import { applyAffinityBuild, importLegacyFeeling, landAffinity, rebaseAffinityStart, repairAffinityHurt, undoAffinityEvent } from './store';
 import { carriedHurtsFromFeeling, legacyEventsFromFeeling } from './legacyFeeling';
 import { migrateLegacyFeeling } from '../../components/affinity/legacyFeelingRun';
 
@@ -177,20 +177,6 @@ describe('好感度第 3 批：羈絆的親近與信任搬過來', () => {
         expect(r!.state!.actual).toBe(built.state!.actual);
         expect(r!.lastChange).toBeUndefined();
         expect(r!.recent ?? []).toEqual([]);
-    });
-});
-
-describe('好感度第 3 批：冷落', () => {
-    it('一週以上沒說話記一筆冷落（牽掛往下一點），一週內不重記', async () => {
-        const char = mkChar();
-        const rec = await applyAffinityBuild(char, { stage: 3, dims: { care: 30 } }, { how: 'estimate' });
-        const now = Date.now() + 10 * 86_400_000;
-        expect(await noteAffinityNeglect(rec.id, now - 3 * 86_400_000, now)).toBeNull();
-        const r = await noteAffinityNeglect(rec.id, Date.now(), now);
-        expect(r!.state!.dims.care.value).toBe(28);
-        expect(openHurts(r!.state)).toEqual([]);
-        expect(await noteAffinityNeglect(rec.id, Date.now(), now + 3 * 86_400_000)).toBeNull();
-        expect(await noteAffinityNeglect(rec.id, Date.now(), now + 8 * 86_400_000)).not.toBeNull();
     });
 });
 

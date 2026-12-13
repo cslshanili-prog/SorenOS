@@ -26,8 +26,6 @@ import { listPersonaSpaces } from '../../utils/bond/spaces';
 import { saveBondLedgerRows } from '../../utils/bond/ledgerStore';
 import { saveBondEntries } from '../../utils/bond/entries';
 import { updateBond } from '../../utils/bond/store';
-import { noteAffinityNeglect } from '../../utils/affinity/store';
-import { affinityById, affinityIdForLine, affinityOn } from '../../utils/affinity/registry';
 import { parseBondId } from '../../utils/bond/model';
 import { pagePublished } from '../../utils/bond/diary';
 import { dayFacts, type DayFacts } from '../../utils/bond/taskCheck';
@@ -275,12 +273,8 @@ export async function runPactTick(scope: { characters: CharacterProfile[]; userP
                 await closeOncePromises(fresh);
                 trackGains(fresh, false);
             }
-            // 好感度建檔了的：一週以上你沒說話，記一次冷落（plans/affinity.md 第 12 節）
-            if (affinityById(affinityIdForLine(bondId))?.state && affinityOn(char)) {
-                let lastUser = [...msgs].reverse().find(m => m.role === 'user')?.timestamp || 0;
-                if (!lastUser) lastUser = (await DB.getRecentMessagesByCharId(lineArgOf(char, personaKey) as any, 60, true).catch(() => [] as Message[])).reverse().find(m => m.role === 'user')?.timestamp || 0;
-                await noteAffinityNeglect(affinityIdForLine(bondId), lastUser, now).catch(() => {});
-            }
+            // 不再照「你多久沒來」記冷落（Liora 2026-12-13：很多人不會天天玩，現實裡沒開 App 不等於故事裡冷落 TA）。
+            // 故事裡真的冷落了（聊天裡說了、做了），照樣由評估記 tag: 'neglect' 的事實。
             scan[bondId] = today;
             const levelUp = levelChange(bondId, [...existing.values()]);
             // 等級到了的事件卡開出來（plans/bond-batch4.md 2.2）

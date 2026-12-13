@@ -256,8 +256,8 @@ interface AffinityEvent {
   - 舊的 `bond_feeling_log` 每一筆變成一筆 `kind: 'state'`、`scene: 'summary'` 的事件（id `legacy_<舊 id>`），原文、時間、類別照存，原本的 Δ 放在 `legacy`；撤回過的照樣標撤回；不帶訊息 id（刪訊息不會動到它）。**不計分**：建檔時已經拿那兩個數字當參考，第 1 批以後兩套又並行，再算一次就重複了。紀錄頁照時間列著，寫「舊的親近與信任紀錄（不另計）」，不能撤回。
   - 還沒修好的傷帶過來（id `legacy_hurt_<舊 id>`，扣掉的量＝當初親近和信任扣的加起來、補過的記在 `recovered`）：建檔了的放進起點再重放；沒建檔的先記在紀錄的 `carriedHurts`，建檔時放進起點。
   - 羈絆那邊的 `bonds.feeling`、`bond_feeling_log` 不刪（表照舊備份），只是沒人再讀寫；刪角色、刪身份卡、刪關係時照舊一起清。
-- **冷落**：以前要按「開始記」才會有，現在凡是羈絆空間開著、好感度建了檔（而且開著）的線都算：一週以上你沒說話，pact 的 tick 記一筆 `tag: 'neglect'`、`scene: 'summary'` 的事實（牽掛 tiny −2），一週最多一次（`noteAffinityNeglect`，照事件帳裡最近那筆冷落算）。
+- **冷落不照現實時間記**：羈絆以前「一週沒說話記一筆冷落」的規則不搬過來（Liora 2026-12-13：很多人不會天天玩，現實裡沒開 App 不等於故事裡冷落 TA）。故事裡真的冷落了（聊天裡說了、做了），照樣由評估記 `tag: 'neglect'` 的事實。
 - **拿掉的**：情緒評估的 `bondFeeling` 段（本機、雲端即時對話模板）與落地、每日總結後的親近與信任結算、「開始記」與起點估算、親近與信任的詳細頁（羈絆裡同一個入口改開好感度紀錄頁）、`utils/bond/feeling.ts`、`components/bond/feelingRun.ts`、`BondFeelingPage.tsx`。`utils/bond/feelingStore.ts` 只剩刪舊帳的三個函式。
 - **提示詞**：羈絆的關係段不再帶親近與信任（`bondPromptBlock`；只有 `feeling` 沒有別的內容的空間，這段就不出現了）。好感段（`affinityPromptBlock`）多兩句：還沒修好的事；羈絆開著又定了路線的那句規範（友情不獨佔不曖昧、戀愛可以要專一但不能控制、親情不情緒勒索，`AFFINITY_ROUTE_LINE`）。沒有傷、沒有路線時跟第 2 批一字不差。
 - **事件卡**：「先把沒修好的事談開」的擋法和提早開的判斷都讀好感度（`lineHasOpenHurt`）。
-- 測試：`utils/affinity/batch3.test.ts`（傷的記法、70% 上限、重放、評估段與解析、讀寫流程、重估保留、搬資料兩種情況、冷落、提示詞）。舊的 `utils/bond/bondFeeling.test.ts` 跟著程式拿掉。
+- 測試：`utils/affinity/batch3.test.ts`（傷的記法、70% 上限、重放、評估段與解析、讀寫流程、重估保留、搬資料兩種情況、提示詞）。舊的 `utils/bond/bondFeeling.test.ts` 跟著程式拿掉。

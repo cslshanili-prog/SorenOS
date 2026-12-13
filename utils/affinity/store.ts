@@ -350,25 +350,6 @@ export function importLegacyFeeling(bondId: string, feeling: BondFeeling | undef
     });
 }
 
-/** 長期冷落：一段時間你都沒說話，記一筆「冷落」（牽掛細小地往下）；一週最多一次 */
-export const NEGLECT_DAYS = 7;
-export function noteAffinityNeglect(recordId: string, lastUserMessageAt: number, now = Date.now()): Promise<AffinityRecord | null> {
-    return queued(recordId, async () => {
-        const record = affinityById(recordId);
-        if (!record?.state || !record.start || !lastUserMessageAt) return null;
-        const days = Math.floor((now - lastUserMessageAt) / 86_400_000);
-        if (days < NEGLECT_DAYS) return null;
-        const events = await DB.getAffinityEvents(recordId).catch(() => [] as AffinityEvent[]);
-        const lastNeglect = events.filter(e => e.tag === 'neglect' && e.kind === 'fact' && !e.deletedAt).reduce((m, e) => Math.max(m, e.at), 0);
-        if (now - Math.max(lastNeglect, lastUserMessageAt) < NEGLECT_DAYS * 86_400_000) return null;
-        const ev: AffinityEvent = {
-            id: newAffinityEventId(), recordId, at: now, kind: 'fact', scene: 'summary', fact: `${days} 天沒有聯絡`, tag: 'neglect',
-            input: { dims: [{ key: 'care', level: 'tiny', dir: -1, amount: 2, why: '很久沒有聯絡' }] },
-        };
-        return appendEvents(record, [ev]);
-    });
-}
-
 /** 手動調整（改階段、維度、難度、權重）：都不加不扣，寫一筆可以撤回的紀錄 */
 export function adjustAffinity(recordId: string, set: NonNullable<AffinityEvent['set']>): Promise<AffinityRecord | null> {
     return queued(recordId, async () => {
