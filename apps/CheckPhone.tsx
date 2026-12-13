@@ -19,6 +19,10 @@ import {
     topicText, summarizeConversation, applyRealConversationToPhoneState, cleanTranscriptLeaks,
 } from '../utils/relationshipChat';
 import { archivePairIfNeeded, loadPairMessages, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
+import { pairAffinityBuilt } from '../utils/affinity/promptBlock';
+import { affinityForPair } from '../utils/affinity/registry';
+import { STAGE_MARK, STAGE_NAMES } from '../utils/affinity/engine';
+import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
 import { noteSideThinkScene } from '../utils/sideThink';
 import { pairLineId as pairLineIdOf } from '../utils/pairLine';
@@ -1965,8 +1969,10 @@ ${olderText}
             const bFull = round.bFull;
             // A 學到的寫進 A 對 B 的瞭解；B 學到的寫進 B 對 A 的瞭解。
             // 若對方通訊錄裡還沒有自己，commitConversationSide 會先建好聯繫人（帶名字+起始備註名）再掛消息。
-            await commitConversationSide(targetChar, contact.name, b.id, aFull, result.aDelta, contact.note, result.aLearnedNew, contact.identity);
-            await commitConversationSide(b, targetChar.name, targetChar.id, bFull, result.bDelta, bToA?.note, result.bLearnedNew, contact.identity);
+            // 好感度建了檔的方向（plans/affinity.md 13.3）：聯絡人的好感跟著好感度走，不加 Δ，聊完結算再寫回
+            await commitConversationSide(targetChar, contact.name, b.id, aFull, pairAffinityBuilt(targetChar, b.id) ? 0 : result.aDelta, contact.note, result.aLearnedNew, contact.identity);
+            await commitConversationSide(b, targetChar.name, targetChar.id, bFull, pairAffinityBuilt(b, targetChar.id) ? 0 : result.bDelta, bToA?.note, result.bLearnedNew, contact.identity);
+            void settlePairRound({ a: targetChar, b, messageIds: round.savedIds, apiConfig, updateCharacter });
             // 聊滿 100 條 → 各自第一人稱總結歸檔進話題盒
             // 聊完一輪也想一想（plans/side-messages-lively.md 第 2 批）：照這一對自己的私下找人設定
             {
@@ -3241,6 +3247,9 @@ ${olderText}
         const statusLabel = c.status === 'friend' ? '好友' : c.status === 'deleted' ? '已刪除' : c.status === 'blocked' ? '已拉黑' : '待定';
         const aff = affinityDraft ?? c.affinity;
         const commitAff = () => { if (affinityDraft != null) { handleSetAffinity(c, affinityDraft); setAffinityDraft(null); } };
+        // 機主對這位真角色的好感度建了檔：滑桿換成唯讀
+        const pairState = isReal && targetChar ? affinityForPair(targetChar.id, c.linkedCharId!)?.state : undefined;
+        const pairAff = pairState && affinityForPair(targetChar!.id, c.linkedCharId!)?.start ? { actual: Math.round(pairState.actual), stage: pairState.stage } : null;
         const closeProfile = () => { setShowProfile(false); setEditingIdentity(false); setEditingNote(false); setEditingName(false); };
         const avatarNode = (size: string, txt: string) => av
             ? <TokenImg value={av} alt="" className={`${size} rounded-2xl object-cover shrink-0`} />
@@ -3399,7 +3408,21 @@ ${olderText}
                                 </div>
                             </div>
 
-                            {/* 好感（可拖） */}
+                            {/* 好感：好感度建了檔（plans/affinity.md 13.3）就跟著好感度走、不能拖；沒建檔照舊可拖 */}
+                            {pairAff ? (
+                            <div className="rounded-2xl p-4 bg-white/[0.04] border border-white/[0.06]">
+                                <div className="flex items-center gap-2.5">
+                                    <span className="text-[11px] text-white/45 shrink-0">好感</span>
+                                    <div className="flex-1 h-2 rounded-full bg-white/[0.08] overflow-hidden">
+                                        <div className="h-full rounded-full" style={{ width: `${(pairAff.actual + 100) / 2}%`, background: affColor(pairAff.actual) }} />
+                                    </div>
+                                    <span className="text-[12px] font-bold tabular-nums shrink-0 w-9 text-right" style={{ color: affColor(pairAff.actual) }}>{pairAff.actual > 0 ? '+' : ''}{pairAff.actual}</span>
+                                </div>
+                                <div className="mt-2 text-[10.5px] text-white/40 leading-relaxed">
+                                    {STAGE_MARK[pairAff.stage]}{STAGE_NAMES[pairAff.stage]} · 跟著好感度走，聊過之後自己會變；要調整到角色頁的「關係」分頁。
+                                </div>
+                            </div>
+                            ) : (
                             <div className="rounded-2xl p-4 bg-white/[0.04] border border-white/[0.06]">
                                 <div className="flex items-center gap-2.5">
                                     <span className="text-[11px] text-white/45 shrink-0">好感</span>
@@ -3410,6 +3433,7 @@ ${olderText}
                                     <span className="text-[12px] font-bold tabular-nums shrink-0 w-9 text-right" style={{ color: affColor(aff) }}>{aff > 0 ? '+' : ''}{aff}</span>
                                 </div>
                             </div>
+                            )}
 
                             {/* 真人：備註名 / 關係（identity，可人工鎖定，後續掃描不覆蓋）；
                                 虛構 NPC：沒有"真名"兜底，直接編輯姓名本身——這是唯一的名字來源 */}

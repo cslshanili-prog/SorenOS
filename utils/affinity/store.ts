@@ -270,6 +270,11 @@ function parseLoose(raw: string): unknown {
     try { return JSON.parse(raw.slice(a, b + 1)); } catch { return null; }
 }
 
+/** 評估原文解析成事件（他們的故事先給你看、勾了才落） */
+export function parseAffinityRaw(raw: string): ParsedAffinity | null {
+    return parseAffinityEval(parseLoose(raw));
+}
+
 export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts: LandOptions): Promise<boolean> {
     if (!affinityOn(char)) return false;
     const raw = typeof rawIn === 'string' ? parseLoose(rawIn) : rawIn;

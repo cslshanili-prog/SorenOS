@@ -35,6 +35,7 @@ const SECTION_HINT: Partial<Record<StoryWriteItem['kind'], string>> = {
     letter: '進珍藏 › 信件；全文是寄信的那位另外寫的，寄出就到',
     diary: '進心意 › 日記，各自寫自己怎麼看',
     memory: '兩人各自記得（話題盒；開了記憶宮殿也送一份），標「用戶不在場」',
+    affinity: '照這一章，各自怎麼看對方（記進兩人之間的好感度；刪這一章會一起撤回）',
 };
 
 export const BondStoryWritebackPage: React.FC<{
@@ -128,6 +129,7 @@ export const BondStoryWritebackPage: React.FC<{
             case 'letter': return `${nameOf(it.from)} 寫給 ${nameOf(it.from === 'a' ? 'b' : 'a')}${it.about ? `・${it.about}` : ''}`;
             case 'diary': return `${nameOf(it.side)}的日記`;
             case 'memory': return `${nameOf(it.side)}記得的`;
+            case 'affinity': return `${nameOf(it.side)} 怎麼看 ${nameOf(it.side === 'a' ? 'b' : 'a')}`;
             default: return '';
         }
     };
@@ -179,9 +181,13 @@ export const BondStoryWritebackPage: React.FC<{
                                                 <input className="bond-input bond-serif text-[14.5px]" value={it.title} maxLength={it.kind === 'gift' ? 40 : 30}
                                                     placeholder={it.kind === 'gift' ? '送了什麼' : '標題（可以空著）'} onChange={e => patch(it.key, { title: e.target.value })} />
                                             )}
+                                            {it.kind === 'affinity' ? (
+                                                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--bond-ink-2)]">{it.text}</div>
+                                            ) : (
                                             <textarea className={`bond-input leading-relaxed ${long ? 'bond-serif min-h-[180px] text-[14px]' : 'min-h-[64px] text-[13.5px]'}`}
                                                 value={it.text} placeholder={it.kind === 'letter' ? '信沒寫出來；可以自己補，空著就不寫' : ''}
                                                 onChange={e => patch(it.key, { text: e.target.value })} />
+                                            )}
                                         </div>
                                     </div>
                                 );
@@ -238,7 +244,7 @@ export const BondStoryRetractPage: React.FC<{
     }
     const memCount = d.topics.length + d.palace.length;
     const stageChanged = d.entries.some(e => e.kind === 'milestone' && !!e.milestone?.stageTo);
-    const nothing = !all.length && !memCount && !d.proposals.length;
+    const nothing = !all.length && !memCount && !d.proposals.length && !d.affinity.some(r => r.eventIds.length);
     const nameOf = (id: string) => (id === space.char.id ? space.char.name : id === space.other?.id ? space.other.name : '');
     const toggle = (id: string) => setPicked(prev => { const next = new Set(prev || []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
     const pov = story.story.pov === 'narrator' ? '旁白' : '角色';
@@ -302,6 +308,11 @@ export const BondStoryRetractPage: React.FC<{
                             {mode === 'delete' ? '「一起刪」會刪掉；「留著」就當成他們一般的私下記憶。' : '勾了就撤掉，重新整理時再各寫一份。'}
                         </span>
                     </label>
+                )}
+                {d.affinity.some(r => r.eventIds.length) && (
+                    <p className="mt-4 text-[11.5px] leading-relaxed text-[var(--bond-muted)]">
+                        這一章記進好感度的 {d.affinity.reduce((n, r) => n + r.eventIds.length, 0)} 件事，{mode === 'delete' ? '「一起刪」會撤回；「留著」照舊算。' : '會先撤回，重新整理時照新內文再評一次。'}
+                    </p>
                 )}
                 {d.proposals.length > 0 && <p className="mt-4 text-[11.5px] text-[var(--bond-muted)]">還沒確認的關係轉折 {d.proposals.length} 張，會一起收掉。</p>}
                 {stageChanged && <p className="mt-2 text-[11.5px] text-[var(--bond-muted)]">這一章確認過的階段不會改回去；要改去「路線」頁。</p>}

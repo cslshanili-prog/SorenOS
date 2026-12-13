@@ -102,7 +102,7 @@ export async function runSideCloudChain(args: {
         const ctx = `${fillSideCore(card.speakerCore, { time: edge.time, palace: edge.palace, plates: edge.plates }, at)}${edge.bond}`;
         const prompt = buildPairSpeakerPrompt({
             ctx, recent: card.recent, selfName: card.name, otherName: edge.otherName, userName: card.userName, crossNote: edge.crossNote,
-            otherNote: edge.note, otherLearned: edge.learned, selfSummary: edge.summary, affinity: edge.affinity,
+            otherNote: edge.note, otherLearned: edge.learned, selfSummary: edge.summary, affinity: edge.affinity, affinityLines: edge.affinityLines,
             labeled: labeledTurns(turns, card.name, edge.otherName), replyMode: !!reply || turns.length > 0,
             actionsNote: edge.actionsNote, endNote: true,
         });

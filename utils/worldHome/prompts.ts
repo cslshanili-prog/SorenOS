@@ -12,6 +12,7 @@
 import type { CharacterProfile, WorldProfile, WorldHouse, WorldCharBeat, WorldHomeMode, WorldNarrativeStyle } from '../../types';
 import { dmThreadsOf, groupThreadOf, formatThreadForPrompt } from './threads';
 import { nowInTimeZone, tzLabel } from '../timezone';
+import { pairAffinityLines } from '../affinity/promptBlock';
 
 /** 大段正文的文風預設（世界編輯器裡選）。 */
 export const NARRATIVE_STYLES: Record<Exclude<WorldNarrativeStyle, 'custom'>, { name: string; guide: string }> = {
@@ -298,6 +299,13 @@ function describeRelationsFor(world: WorldProfile, charId: string, members: Char
     for (const r of outgoing) {
         const other = nameOf(r.toId);
         if (!other) continue;
+        // 好感度建了檔（plans/affinity.md 13.3）：照好感度給分寸，不給數字
+        const self = members.find(m => m.id === charId);
+        const aff = self && members.some(m => m.id === r.toId) ? pairAffinityLines(self, r.toId, other) : [];
+        if (aff.length) {
+            lines.push(`- 你對 ${other}：${r.label ? `理智上你稱之為「${r.label}」。` : ''}\n${aff.map(l => `  ${l}`).join('\n')}`);
+            continue;
+        }
         lines.push(`- 你對 ${other}：${r.label ? `理智上你稱之為「${r.label}」；` : ''}好感 ${r.value}（${relTone(r.value)}）——${relBehavior(r.value)}`);
     }
     for (const r of incoming) {

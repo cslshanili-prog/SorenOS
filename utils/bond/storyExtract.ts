@@ -12,6 +12,7 @@
  * - 信：故事裡只說「他留了一封信」，全文由寄信的那位另外寫（不從故事裡剪），寄出就到、沒有慢寄。
  */
 import type { BondEntry, BondEventDate, BondPromiseRepeat, BondRoute, BondSyncProposal } from '../../types';
+import type { ParsedAffinity } from '../affinity/prompt';
 import { newBondEntryId } from './ids';
 import { parseJsonObject } from './outputPromptCore';
 import { MILESTONE_KINDS, milestoneKindsFor, newHabit, newMilestone, newPromise, newWish, publishWish } from './pact';
@@ -153,16 +154,23 @@ export type StoryWriteItem =
     /** text 是寄信的那位另外寫的全文（還沒寫好是空的，空的不寫） */
     | { key: string; kind: 'letter'; from: StorySide; about: string; text: string }
     | { key: string; kind: 'diary'; side: StorySide; text: string }
-    | { key: string; kind: 'memory'; side: StorySide; text: string };
+    | { key: string; kind: 'memory'; side: StorySide; text: string }
+    /** 好感度（plans/affinity.md 13.3）：這一章讓 side 怎麼看另一位；勾了才落，text 是給你看的那幾件事（改了不影響） */
+    | { key: string; kind: 'affinity'; side: StorySide; parsed: ParsedAffinity; text: string };
 
 export type StoryWriteKind = StoryWriteItem['kind'];
 
 export const STORY_WRITE_LABEL: Record<StoryWriteKind, string> = {
-    moment: '片刻', milestone: '里程碑', wish: '願望', promise: '約定', habit: '默契', gift: '禮物', letter: '信', diary: '日記', memory: '記憶',
+    moment: '片刻', milestone: '里程碑', wish: '願望', promise: '約定', habit: '默契', gift: '禮物', letter: '信', diary: '日記', memory: '記憶', affinity: '好感度',
 };
 
-/** 清單的順序：片刻 → 里程碑 → 願望約定默契 → 禮物 → 信 → 日記 → 記憶 */
-export const STORY_WRITE_ORDER: StoryWriteKind[] = ['moment', 'milestone', 'wish', 'promise', 'habit', 'gift', 'letter', 'diary', 'memory'];
+/** 清單的順序：片刻 → 里程碑 → 願望約定默契 → 禮物 → 信 → 日記 → 記憶 → 好感度 */
+export const STORY_WRITE_ORDER: StoryWriteKind[] = ['moment', 'milestone', 'wish', 'promise', 'habit', 'gift', 'letter', 'diary', 'memory', 'affinity'];
+
+/** 好感度那一項給你看的字：一件事一行（沒有事件就空） */
+export function storyAffinityText(parsed: ParsedAffinity): string {
+    return parsed.events.map(e => `・${e.fact || e.sameAs || ''}`).filter(l => l.length > 1).join('\n');
+}
 
 /**
  * 抽出來的 → 清單。里程碑照路線篩：路線不允許的丟掉；會改階段的帶 sync；已經是那個階段、
@@ -323,6 +331,9 @@ export function planStoryWriteback(items: StoryWriteItem[], ctx: {
                 break;
             case 'memory':
                 if (it.text.trim()) out.memories.push({ side: it.side, text: it.text.trim() });
+                break;
+            case 'affinity':
+                // 好感度由 App 那半（storyWriteback）照 pairTarget 落，這裡不寫卡
                 break;
         }
     }

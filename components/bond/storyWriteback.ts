@@ -7,7 +7,7 @@
 import type { APIConfig, BondEntry, CharacterProfile, ConvTopic } from '../../types';
 import type { ResolvedSpace } from './space';
 import { ContextBuilder } from '../../utils/context';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
+import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../../utils/characterApi';
 import { globalMeterApi } from '../../utils/apiCenter';
 import { extractContent, safeFetchJson } from '../../utils/safeApi';
 import { milestoneLabel } from '../../utils/bond/pact';
@@ -18,8 +18,13 @@ import { addProposal } from './eventCardRun';
 import { contactOf, sendPairMemoriesToPalace } from '../../utils/pairChatRun';
 import { normName, upsertContact } from '../../utils/relationshipChat';
 import { trackEvent } from '../../utils/analytics';
+import { askAffinityOnly } from '../../utils/affinity/evalRun';
+import { affinityForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
+import { landAffinity, parseAffinityRaw } from '../../utils/affinity/store';
+import { mirrorPairContact } from '../affinity/pairSettleRun';
+import { pairAffinityContext } from '../affinity/pairMaterials';
 import {
-    STORY_WRITE_ORDER, buildStoryExtractPrompt, buildStoryLetterPrompt, buildStoryPersonalPrompt, cleanStoryLetter, countBucket,
+    STORY_WRITE_ORDER, buildStoryExtractPrompt, storyAffinityText, buildStoryLetterPrompt, buildStoryPersonalPrompt, cleanStoryLetter, countBucket,
     parseStoryExtract, parseStoryPersonal, planStoryWriteback, storyCandidates, storyPalaceContent,
     type StorySide, type StoryWriteItem,
 } from '../../utils/bond/storyExtract';
@@ -48,6 +53,11 @@ export async function askAs(char: CharacterProfile, apiConfig: APIConfig, prompt
         { role: 'user', content: prompt },
     ], { maxTokens, temperature: 0.85, char, purpose, signal });
 }
+
+/** 他們的故事：好感度評估的場合說明 */
+const STORY_AFFINITY_NOTE = (selfName: string, otherName: string) =>
+    `這是「${selfName}」和「${otherName}」兩個角色之間的事，寫成了一章故事，用戶不在場。只算這一章裡真的發生、「${selfName}」看得到的事，` +
+    `「${selfName}」怎麼看「${otherName}」；別人心裡想的、「${selfName}」不知道的不算。`;
 
 export interface StoryWritebackDraft {
     items: StoryWriteItem[];
@@ -110,7 +120,32 @@ export async function prepareStoryWriteback(space: ResolvedSpace, story: BondEnt
         }
     };
 
-    const [extracted, pa, pb] = await Promise.all([extractP, personal('a'), personal('b')]);
+    // 好感度（plans/affinity.md 13.3）：建好檔的方向，這一章讓 TA 怎麼看對方；先給你看，勾了才落
+    const affinityOf = async (side: StorySide): Promise<StoryWriteItem[]> => {
+        const self = side === 'a' ? a : b, other = side === 'a' ? b : a;
+        if (!affinityOn(self) || !affinityForPair(self.id, other.id)?.start) return [];
+        const api = resolveCharacterMeterApi(self, apiConfig);
+        if (!api.baseUrl) return [];
+        try {
+            const raw = await askAffinityOnly(self, other.name, pairAffinityContext(self, other), [], api, {
+                scene: 'story', appName: '羈絆',
+                historyText: story.text,
+                historyTitle: `你和「${other.name}」之間發生的一段事〈${story.title || '無題'}〉（寫成了故事）${povNote(self)}`,
+                sceneNote: STORY_AFFINITY_NOTE(self.name, other.name),
+                target: pairTarget(self.id, other.id),
+            });
+            if (signal?.aborted) return [];
+            const parsed = raw ? parseAffinityRaw(raw) : null;
+            if (!raw) { failed.push(`${self.name}的好感度`); return []; }
+            if (!parsed?.events.length) return [];
+            return [{ key: `affinity:${side}`, kind: 'affinity', side, parsed, text: storyAffinityText(parsed) }];
+        } catch {
+            failed.push(`${self.name}的好感度`);
+            return [];
+        }
+    };
+
+    const [extracted, pa, pb, fa, fb] = await Promise.all([extractP, personal('a'), personal('b'), affinityOf('a'), affinityOf('b')]);
     // 信：故事裡有人寫了信，寄信的那位另外寫全文
     const withLetters = await Promise.all(extracted.map(async it => {
         if (it.kind !== 'letter') return it;
@@ -126,7 +161,7 @@ export async function prepareStoryWriteback(space: ResolvedSpace, story: BondEnt
             return it;
         }
     }));
-    const items = [...withLetters, ...pa, ...pb].sort((x, y) => STORY_WRITE_ORDER.indexOf(x.kind) - STORY_WRITE_ORDER.indexOf(y.kind));
+    const items = [...withLetters, ...pa, ...pb, ...fa, ...fb].sort((x, y) => STORY_WRITE_ORDER.indexOf(x.kind) - STORY_WRITE_ORDER.indexOf(y.kind));
     if (!items.length && failed.length) throw new Error('這次沒整理出東西，再試一次');
     return { items, failed };
 }
@@ -164,10 +199,33 @@ export async function applyStoryWriteback(args: {
             };
         });
     }
+    // 好感度：勾了的方向照 pairTarget 落，事件 id 記在這一章上（刪改時撤回）
+    const affinity: Array<{ charId: string; toId: string; eventIds: string[] }> = [];
+    for (const it of items) {
+        if (it.kind !== 'affinity') continue;
+        const self = it.side === 'a' ? a : b, other = it.side === 'a' ? b : a;
+        let eventIds: string[] = [];
+        try {
+            await landAffinity(self, it.parsed, { scene: 'story', messageIds: [], target: pairTarget(self.id, other.id), onLanded: ids => { eventIds = ids; } });
+        } catch (e) {
+            console.warn('[他們的故事] 好感度沒落成', e);
+        }
+        if (eventIds.length) {
+            affinity.push({ charId: self.id, toId: other.id, eventIds });
+            mirrorPairContact(self, other, updateCharacter);
+        }
+    }
     const latest = bondEntryById(story.id) || story;
+    const prevDerived = latest.story!.derived;
     await saveBondEntry({
         ...latest, updatedAt: now,
-        story: { ...latest.story!, extractedAt: now, derived: { ...latest.story!.derived, topics: [...(latest.story!.derived?.topics || []), ...topics] } },
+        story: {
+            ...latest.story!, extractedAt: now,
+            derived: {
+                ...prevDerived, topics: [...(prevDerived?.topics || []), ...topics],
+                ...(affinity.length ? { affinity: [...(prevDerived?.affinity || []), ...affinity] } : {}),
+            },
+        },
     });
 
     // 記憶宮殿（開了才送；慢，背景跑完再把節點 id 記回這一章）

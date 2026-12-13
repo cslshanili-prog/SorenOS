@@ -37,6 +37,14 @@ export function crossPersonaNote(selfKnown: string, otherCharName: string, other
     return `（注意：你私下認識的「${selfKnown}」跟「${otherCharName}」私下認識的「${otherKnown}」是兩個不同的人，你不知道他們之間有任何關係。你和「${selfKnown}」的事是你自己的私事，不是你跟「${otherCharName}」的共同話題；「${otherCharName}」聊到「${otherKnown}」時，那是另一個人，別算到「${selfKnown}」頭上，也別主動提起「${otherKnown}」。）`;
 }
 
+/** 好感那一行：建了檔是分寸（不帶數字），沒建檔照舊是數字 */
+export const pairAffinityText = (affinity: number, lines?: string[]): string =>
+    lines?.length ? lines.join('\n') : `你對 TA 的當前好感度：${affinity}（-100~100；>0 親近、=0 普通、<0 才有反感）。`;
+
+/** 要不要它寫 [[Δ]]（建了檔就不要，好感度系統自己算）；帶結尾換行 */
+export const pairDeltaAsk = (lines: string[] | undefined, when: string): string =>
+    lines?.length ? '' : `然後另起一行，用 [[Δ:+N]] 標註${when}你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。\n`;
+
 /** 已經發生的對話，用名字標：「名字: 內容」一行一則 */
 export const labeledTurns = (turns: Array<{ speaker: 'A' | 'B'; text: string }>, aName: string, bName: string): string =>
     turns.length ? turns.map(t => `${t.speaker === 'A' ? aName : bName}: ${t.text}`).join('\n') : '';
@@ -57,6 +65,11 @@ export interface PairSpeakerPromptArgs {
     otherLearned?: string;
     selfSummary?: string;
     affinity: number;
+    /**
+     * 好感度建了檔（plans/affinity.md 13.3）：說話這位對對方的分寸（affinityPromptLines 那幾行）。
+     * 給了就不出現好感數字、也不要它寫 [[Δ]]；沒給時一字不差。
+     */
+    affinityLines?: string[];
     /** 已經發生的對話（labeledTurns 的結果；空字串＝還沒開始） */
     labeled: string;
     plotDirection?: string;
@@ -96,7 +109,7 @@ ${p.otherLearned}` : ''
 【你和「${b}」更早聊過的（你自己的記憶/印象，第一人稱——原文較久遠已歸檔，這是你記得的部分）：
 ${p.selfSummary}】` : ''
     }
-你對 TA 的當前好感度：${p.affinity}（-100~100；>0 親近、=0 普通、<0 才有反感）。
+${pairAffinityText(p.affinity, p.affinityLines)}
 
 ${p.selfSummary ? '最近的對話' : '已經發生的對話'}（"${a}:" 是你，"${b}:" 是對方）：
 """
@@ -120,8 +133,7 @@ ${p.replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活
 
 任務：以「${a}」的身份，${p.replyMode ? `回覆「${b}」剛說的話` : `發給「${b}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
 只輸出消息正文，不要加「${a}:」之類前綴，不要解釋、不要旁白。${p.actionsNote ? `\n${p.actionsNote}` : ''}
-然後另起一行，用 [[Δ:+N]] 標註說完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
-如果這次交流讓你對「${b}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNote || ''}${p.altNote || ''}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ''}`;
+${pairDeltaAsk(p.affinityLines, '說完這段後')}如果這次交流讓你對「${b}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNote || ''}${p.altNote || ''}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ''}`;
 }
 
 export interface PairReplyParsed<Alt> {

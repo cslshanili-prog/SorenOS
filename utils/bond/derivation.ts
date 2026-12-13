@@ -79,6 +79,8 @@ export interface StoryDerivatives {
     dependents: BondEntry[];
     topics: Array<{ charId: string; topicId: string }>;
     palace: Array<{ charId: string; nodeId: string }>;
+    /** 好感度記下的事件（兩個方向） */
+    affinity: Array<{ charId: string; toId: string; eventIds: string[] }>;
     /** 還沒按的承認卡 */
     proposals: BondSyncProposal[];
 }
@@ -98,6 +100,7 @@ export function storyDerivatives(entries: BondEntry[], story: BondEntry, pending
         entries: direct, dependents,
         topics: story.story?.derived?.topics || [],
         palace: story.story?.derived?.palace || [],
+        affinity: story.story?.derived?.affinity || [],
         proposals: pending.filter(p => p.evidence.storyId === story.id),
     };
 }

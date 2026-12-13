@@ -37,3 +37,8 @@ export function pairAffinityLines(from: Pick<CharacterProfile, 'id' | 'affinity'
     const route = bond && isBondOpen(bond) ? bond.route : undefined;
     return affinityPromptLines(state, toName || '對方', stageFactOf(record!), route);
 }
+
+/** from 對 to 建了檔沒（聯絡人好感改跟著它走、說話提示詞不再要 [[Δ]]） */
+export function pairAffinityBuilt(from: Pick<CharacterProfile, 'id' | 'affinity'>, toId: string): boolean {
+    return affinityOn(from) && !!affinityForPair(from.id, toId)?.start;
+}

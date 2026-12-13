@@ -21,7 +21,7 @@ import { SIDE_PALACE_TOKEN, SIDE_PLATES_TOKEN, SIDE_TIME_TOKEN, type SideTimeSpe
 import { resolveTimeAwareness } from './timeAwareness';
 import { resolveCharTimeZone } from './timezone';
 import { resolveCharCalendar } from './worldCalendar';
-import { appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairPlotDirectionNote, parsePairReply } from './pairSpeakerCore';
+import { appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairAffinityText, pairDeltaAsk, pairPlotDirectionNote, parsePairReply } from './pairSpeakerCore';
 
 import { withApiCallMeta, type ApiCallMeta } from './apiCallLog';
 import { bondForPair } from './bond/registry';
@@ -440,6 +440,9 @@ interface RunRealConversationParams {
     affinityA: number;
     /** B 對 A 的當前好感 */
     affinityB: number;
+    /** 好感度建了檔（plans/affinity.md 13.3）：兩邊各自的分寸，給了就不出現數字、也不要 [[Δ]] */
+    affinityLinesA?: string[];
+    affinityLinesB?: string[];
     /** 往返輪數（每輪 = A 說一次 + B 回一次），默認 3 */
     rounds?: number;
     /** 續寫時已有的 A 視角腳本（"我"=A） */
@@ -549,7 +552,7 @@ export async function runRealConversation(
         // ---- A 發 ----
         const aPrompt = buildPairSpeakerPrompt({
             ctx: ctxA, recent: recentA, selfName: a.name, otherName: b.name, userName: user.name, crossNote: noteForA,
-            otherNote: p.bNote, otherLearned: p.bLearned, selfSummary: p.aSummary, affinity: affinityA,
+            otherNote: p.bNote, otherLearned: p.bLearned, selfSummary: p.aSummary, affinity: affinityA, affinityLines: p.affinityLinesA,
             labeled: labeled(), plotDirection: p.plotDirection, replyMode,
             actionsNote: p.onlineActions ? PAIR_ONLINE_ACTIONS_NOTE : undefined,
             sideNote: p.sideNoteA, altNote: p.altNoteA, endNote: p.endNote,
@@ -592,7 +595,7 @@ ${p.aLearned}` : ''
 【你和「${a.name}」更早聊過的（你自己的記憶/印象，第一人稱——原文較久遠已歸檔，這是你記得的部分）：
 ${p.bSummary}】` : ''
         }
-你對 TA 的當前好感度：${affinityB}（-100~100；>0 親近、=0 普通、<0 才有反感）。
+${pairAffinityText(affinityB, p.affinityLinesB)}
 
 ${p.bSummary ? '最近的對話' : '對話記錄'}（"${b.name}:" 是你，"${a.name}:" 是對方）：
 """
@@ -608,8 +611,7 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
 
 任務：以「${b.name}」的身份回覆「${a.name}」（3-6 句、可連發幾條，IM 風格，信息量夠）。
 只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
-然後另起一行，用 [[Δ:+N]] 標註回完這段後你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。
-如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}${p.altNoteB || ''}`;
+${pairDeltaAsk(p.affinityLinesB, '回完這段後')}如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}${p.altNoteB || ''}`;
         let bRaw = '';
         try {
             bRaw = await chatCompletion(p.apiB || api, bPrompt, undefined, { appName: '角色私聊', charId: b.id, charName: b.name, purpose: `跟「${a.name}」聊天` });

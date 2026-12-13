@@ -1,4 +1,6 @@
 import { matchPerson } from '../personMatch';
+import { affinityForPair } from '../affinity/registry';
+import { settleWorldBeats, syncWorldRelationValues, undoWorldAffinity } from '../../components/affinity/worldSettleRun';
 import { loadCharacterContextMessages } from '../chatContextRange';
 /**
  * 「家園」演繹引擎 —— 一輪"觀測"的完整閉環。
@@ -97,8 +99,8 @@ export function applyRelationshipDeltas(world: WorldProfile, beats: WorldCharBea
                 rel = { fromId: beat.charId, toId: otherId, value: 0 };
                 world.relationships.push(rel);
             }
-            // 好感範圍 -100 ~ +100（可為負 = 嫌隙/敵意）
-            rel.value = Math.max(-100, Math.min(100, rel.value + rd.delta));
+            // 好感範圍 -100 ~ +100（可為負 = 嫌隙/敵意）；好感度建了檔的邊跟著好感度走（plans/affinity.md 13.3），不加 delta
+            if (!affinityForPair(beat.charId, otherId)?.start) rel.value = Math.max(-100, Math.min(100, rel.value + rd.delta));
             // 重大轉折時，角色對這段關係的看法（label）也會變
             if (rd.newLabel) rel.label = rd.newLabel;
         }
@@ -593,6 +595,13 @@ export async function runWorldEpisode(deps: WorldEpisodeDeps): Promise<WorldEpis
         await DB.saveWorldEpisode(episode);
 
         applyRelationshipDeltas(world, beats, members);
+        // 好感度（plans/affinity.md 13.3）：建好檔的成員之間照這一拍結算，關係值跟著實際好感
+        const affinityRefs = await settleWorldBeats({ world, beats, members, apiConfig, beatText: b => buildCardContent(world, storyTime, b) });
+        syncWorldRelationValues(world, members);
+        if (affinityRefs.length) {
+            episode.affinity = affinityRefs;
+            await DB.saveWorldEpisode(episode);
+        }
         // armed 伏筆本輪已爆發 → resolved；本輪注入過的用戶決策消費掉
         for (const seed of world.seeds || []) {
             if (seed.status === 'armed') seed.status = 'resolved';
@@ -735,6 +744,8 @@ export async function rerollWorldCharBeat(
             if (next) insertBefore.set(thread.id, next.id);
         }
         rollbackWorldBeat(world, episode, charId, members);
+        // 這一拍記下的好感度先撤回，演完再照新的一拍結算
+        await undoWorldAffinity(episode.affinity, charId);
 
         dispatch('world-episode-start', { worldId: world.id, worldName: world.name, storyTime: episode.storyTime, total: 1 });
         dispatch('world-beat-done', { worldId: world.id, stage: 'char', charId, charName: char.name, done: 0, total: 1 });
@@ -817,6 +828,10 @@ export async function rerollWorldCharBeat(
         applyBeatToThreads(world, beat, members, episode.round, episode.storyTime, insertBefore);
         collectSeeds(world, beat, episode.round, episode.storyTime);
         applyRelationshipDeltas(world, [beat], members);
+        const beatAffinity = await settleWorldBeats({ world, beats: [beat], members, apiConfig, beatText: b => buildCardContent(world, episode.storyTime, b) });
+        syncWorldRelationValues(world, members);
+        const keptAffinity = [...(episode.affinity || []).filter(r => r.charId !== charId), ...beatAffinity];
+        updatedEp.affinity = keptAffinity.length ? keptAffinity : undefined;
         await DB.replaceWorldBeat(world, updatedEp, charId, {
             personaKey: lineOf(char).personaKey,
             content: buildCardContent(world, episode.storyTime, beat),
@@ -884,6 +899,8 @@ export async function rerollWorldEpisodeAll(
         if (world.feedReactions) {
             world.feedReactions = Object.fromEntries(Object.entries(world.feedReactions).filter(([k]) => !k.startsWith(`${round}_`)));
         }
+        // 這一段記下的好感度全部撤回，演完再照新的一段結算
+        await undoWorldAffinity(episode.affinity);
         ensureThreads(world);
 
         dispatch('world-episode-start', { worldId: world.id, worldName: world.name, storyTime, total: members.length });
@@ -961,6 +978,8 @@ export async function rerollWorldEpisodeAll(
             world, members, round, storyTime, lastSummary, chapterAtmosphere: latestChapter?.atmosphere, beats, api, baseUrl,
         });
         applyRelationshipDeltas(world, beats, members);
+        const episodeAffinity = await settleWorldBeats({ world, beats, members, apiConfig, beatText: b => buildCardContent(world, storyTime, b) });
+        syncWorldRelationValues(world, members);
 
         const okIds = new Set(beats.map(b => b.charId));
         const failedCharIds = members.filter(m => !okIds.has(m.id)).map(m => m.id);
@@ -972,6 +991,7 @@ export async function rerollWorldEpisodeAll(
             beats,
             failedCharIds: failedCharIds.length > 0 ? failedCharIds : undefined,
             summary: buildSummary(storyTime, beats, npcHooks),
+            affinity: episodeAffinity.length ? episodeAffinity : undefined,
         };
         await DB.replaceWorldEpisode(world, updatedEp, members.map(m => m.id), beats.map(beat => ({
             charId: beat.charId,
