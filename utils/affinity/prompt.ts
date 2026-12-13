@@ -8,7 +8,7 @@
  */
 import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights } from '../../types';
 import {
-    AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators,
+    AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
 } from './engine';
 
 // ─── 程度描述（給模型看的都是字，不是數字） ───
@@ -50,12 +50,18 @@ function evalBody(input: EvalSectionInput, fieldIntro: string): string {
         lines.push(`最近已經記過的事（同一件事不要再記；跨私聊、電話、見面被重提也一樣，要提就寫 sameAs）：`);
         for (const r of recent) lines.push(`- ${r.id}：${r.fact}`);
     }
+    const hurts = openHurts(state);
+    if (hurts.length) {
+        lines.push(`還沒修好的事（${me}心裡還卡著）：`);
+        for (const h of hurts) lines.push(`- ${h.id}：${h.fact}`);
+        lines.push(`${other}真心道歉、而且有具體的補救行動，才寫一筆 tag 為 repair 的事實，用 "repairs" 指回上面那筆的 id；只有嘴上道歉的是 apology，不算修好。`);
+    }
     const next = state.stage < 8 ? state.stage + 1 : 0;
     return `${lines.join('\n')}
 
 ${fieldIntro}
 "affinity": {
-  "events": [ { "fact": "對方做了什麼（一句）", "known": "${me}怎麼知道的", "tag": "類別", "dims": [ { "key": "admire|ease|values|understood|trust|care", "level": "tiny|clear|shift|major", "dir": 1 或 -1, "amount": 數字（可省略）, "why": "為什麼這一維動了" } ], "stageUp": { "to": ${next || '（已經是最高階，不要寫）'}, "fact": "支持升階、可以核對的那句事實" }, "sameAs": "已記過的事件 id（是同一件事才寫，寫了就不會再算）" } ],
+  "events": [ { "fact": "對方做了什麼（一句）", "known": "${me}怎麼知道的", "tag": "類別", "dims": [ { "key": "admire|ease|values|understood|trust|care", "level": "tiny|clear|shift|major", "dir": 1 或 -1, "amount": 數字（可省略）, "why": "為什麼這一維動了" } ], "stageUp": { "to": ${next || '（已經是最高階，不要寫）'}, "fact": "支持升階、可以核對的那句事實" }, "sameAs": "已記過的事件 id（是同一件事才寫，寫了就不會再算）"${hurts.length ? ', "repairs": "修好的是哪一筆（tag 為 repair 才寫）"' : ''} } ],
   "indicators": { "attraction": 0-100, "desire": 0-100, "curiosity": 0-100, "romance": 0-100 },
   "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在（有變才寫）"
 }
@@ -101,6 +107,8 @@ export interface ParsedAffinityEvent {
     dims: Array<{ key: AffinityDimKey; level: AffinityLevel; dir: 1 | -1; amount?: number; why?: string }>;
     stageUp?: { to: number; fact: string };
     sameAs?: string;
+    /** tag 為 repair 時：修好的是哪一筆傷 */
+    repairs?: string;
 }
 export interface ParsedAffinity {
     events: ParsedAffinityEvent[];
@@ -144,12 +152,14 @@ export function parseAffinityEval(obj: unknown): ParsedAffinity | null {
         if (!fact && !sameAs) continue;
         if (!sameAs && !dims.length && !stageUp) continue;
         const tag = str(e.tag, 20);
+        const repairs = tag === 'repair' ? str(e.repairs, 60) : '';
         events.push({
             fact, dims,
             ...(str(e.known) ? { known: str(e.known, 120) } : {}),
             ...(tag && AFFINITY_TAGS[tag] ? { tag } : {}),
             ...(stageUp ? { stageUp } : {}),
             ...(sameAs ? { sameAs } : {}),
+            ...(repairs ? { repairs } : {}),
         });
     }
     const indicators = cleanIndicators(a.indicators);
@@ -195,6 +205,11 @@ export function affinityPromptLines(state: AffinitySnapshot | undefined, otherNa
     const r = state.indicators.romance;
     if (typeof r === 'number' && r < 30) lines.push(`- 你現在不想把這段關係定義成戀愛，也不想被逼著表態。`);
     if (state.conduct) lines.push(`- 你現在的分寸：${state.conduct}`);
+    // 還沒修好的事（從羈絆的親近與信任搬過來）：卡在心裡，不會因為親近就自動原諒
+    const hurts = openHurts(state);
+    if (hurts.length) {
+        lines.push(`- 還沒修好的事：${hurts.map(h => h.fact).filter(Boolean).join('；') || '之前那件讓你受傷的事'}。這件事還卡在你心裡：你可以冷淡、要求${otherName}道歉、要求一點空間；不可以若無其事，也不會因為親近就自動原諒。${otherName}真心道歉而且有具體的補救，你才會慢慢鬆動。`);
+    }
     lines.push(`- 照這個分寸說話做事：可以心動、可以靠近，但別因為一時的情緒就跳過該有的經歷——告白、交往、承諾、交出私事，都要真的走到那一步。`);
     return lines;
 }

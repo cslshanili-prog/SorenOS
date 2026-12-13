@@ -7,15 +7,16 @@
  * - 撤回、訊息被刪、重新生成都是「標 deletedAt → 從起點重放」。
  */
 import type {
-    AffinityDifficulty, AffinityDimKey, AffinityEvent, AffinityRecord, AffinitySnapshot, AffinityWeights, CharacterProfile,
+    AffinityDifficulty, AffinityDimKey, AffinityEvent, AffinityRecord, AffinitySnapshot, AffinityWeights, BondFeeling, BondFeelingEvent, CharacterProfile,
 } from '../../types';
 import { DB } from '../db';
-import { DIM_KEYS, GENERAL_WEIGHTS, applyEvent, buildSnapshot, replay, stageMarks, validWeights, type BuildInput } from './engine';
+import { DIM_KEYS, GENERAL_WEIGHTS, applyEvent, buildSnapshot, openHurts, replay, stageMarks, validWeights, type BuildInput } from './engine';
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
 import {
-    affinityById, affinityIdForChar, affinityOn, dropAffinityFromRegistry, putAffinityInRegistry, setAffinityRegistry,
+    affinityById, affinityIdForChar, affinityIdForLine, affinityOn, dropAffinityFromRegistry, putAffinityInRegistry, setAffinityRegistry,
 } from './registry';
-import { bondIdForChar } from '../bond/model';
+import { bondIdForChar, parseBondId } from '../bond/model';
+import { carriedHurtsFromFeeling, legacyEventsFromFeeling, mergeHurts } from './legacyFeeling';
 import { lineViewPersonaKey } from '../userPersona';
 
 export const AFFINITY_CHANGE_EVENT = 'soren-affinity-change';
@@ -135,7 +136,9 @@ export function rebaseAffinityStart(char: CharacterProfile, start: { stage: numb
         const old = base.start.snapshot;
         const dims: Partial<Record<AffinityDimKey, number | null>> = {};
         for (const k of DIM_KEYS) dims[k] = old.dims[k]?.judged ? old.dims[k].value : null;
-        const snapshot = buildSnapshot({ stage: start.stage, dims, weights: old.weights, difficulty: old.difficulty, indicators: old.indicators, conduct: old.conduct });
+        const built = buildSnapshot({ stage: start.stage, dims, weights: old.weights, difficulty: old.difficulty, indicators: old.indicators, conduct: old.conduct });
+        // 起點帶著的傷（搬過來的、重估時還沒修好的）跟著留
+        const snapshot: AffinitySnapshot = old.hurts?.length ? { ...built, hurts: old.hurts.map(h => ({ ...h })) } : built;
         const record: AffinityRecord = {
             ...base,
             setup: { ...(base.setup || {}), start },
@@ -163,11 +166,15 @@ export function applyAffinityBuild(char: CharacterProfile, input: Omit<BuildInpu
     return queued(id, async () => {
         const base = affinityById(id) || blankAffinityRecord(char);
         const now = Date.now();
-        const snapshot: AffinitySnapshot = buildSnapshot({ ...input, weights: weightsOf(char), difficulty: input.difficulty || difficultyOf(char, base) });
+        const built: AffinitySnapshot = buildSnapshot({ ...input, weights: weightsOf(char), difficulty: input.difficulty || difficultyOf(char, base) });
+        // 還沒修好的傷不因為重估就消失：舊狀態裡開著的＋搬過來還沒放進起點的
+        const carried = [...openHurts(base.state), ...(base.carriedHurts || [])];
+        const hurts = carried.filter((h, i) => carried.findIndex(x => x.id === h.id) === i).map(h => ({ ...h }));
+        const snapshot: AffinitySnapshot = hurts.length ? { ...built, hurts } : built;
         const record: AffinityRecord = {
             ...base,
             start: { how: meta.how, at: now, snapshot, ...(meta.stageFact ? { stageFact: meta.stageFact } : {}), ...(meta.why ? { why: meta.why } : {}), ...(meta.flagged ? { flagged: true } : {}) },
-            building: undefined, buildError: undefined,
+            building: undefined, buildError: undefined, carriedHurts: undefined,
         };
         const events = await DB.getAffinityEvents(id).catch(() => [] as AffinityEvent[]);
         const out = rebuildFrom(record, events);
@@ -265,6 +272,7 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
                 ...(opts.messageIds?.length ? { messageIds: opts.messageIds } : {}),
                 fact: e.known ? `${e.fact}（${e.known}）` : e.fact,
                 ...(e.tag ? { tag: e.tag } : {}),
+                ...(e.repairs ? { relates: e.repairs } : {}),
                 input: { dims: e.dims, ...(e.stageUp ? { stageUp: e.stageUp } : {}) },
             });
         });
@@ -287,6 +295,77 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
         if (!fresh.length) return false;
         await appendEvents(record, fresh);
         return true;
+    });
+}
+
+/**
+ * 好好談過、也補救了（羈絆的事件卡「好好談一次」、承認「和好了」、紀錄頁的按鈕）：寫一筆 repair 的事實，
+ * 修好指定的那筆傷（沒指定就最近那筆），回補照引擎的上限（最多那筆扣掉的 70%）。沒有開著的傷回 null。
+ */
+export function repairAffinityHurt(recordId: string, opts: { hurtId?: string; fact: string; scene?: AffinityEvent['scene']; messageIds?: number[] }): Promise<AffinityRecord | null> {
+    return queued(recordId, async () => {
+        const record = affinityById(recordId);
+        if (!record?.state) return null;
+        const open = openHurts(record.state);
+        const target = open.find(h => h.id === opts.hurtId) || open[0];
+        if (!target) return null;
+        const ev: AffinityEvent = {
+            id: newAffinityEventId(), recordId, at: Date.now(), kind: 'fact', scene: opts.scene || 'manual',
+            ...(opts.messageIds?.length ? { messageIds: opts.messageIds } : {}),
+            fact: opts.fact, tag: 'repair', relates: target.id,
+            input: { dims: [{ key: 'trust', level: 'shift', dir: 1, why: '好好談過，也有具體的補救' }, { key: 'care', level: 'clear', dir: 1, why: '願意再靠近一點' }] },
+        };
+        return appendEvents(record, [ev]);
+    });
+}
+
+/**
+ * 把羈絆的「親近與信任」搬進這條線（第 3 批，開機時 components/affinity/legacyFeelingRun.ts 叫）：
+ * 舊事件帳原樣留成紀錄（不計分）；還沒修好的傷，建檔了放進起點、沒建檔先記著。搬過一次就不再搬。
+ * 這條線還沒有紀錄也開一筆（只有身份卡 × 角色）。
+ */
+export function importLegacyFeeling(bondId: string, feeling: BondFeeling | undefined | null, log: BondFeelingEvent[], now = Date.now()): Promise<AffinityRecord | null> {
+    const parsed = parseBondId(bondId);
+    if (!parsed || parsed.kind !== 'persona') return Promise.resolve(null);
+    const id = affinityIdForLine(bondId);
+    return queued(id, async () => {
+        const existing = affinityById(id);
+        if (existing?.legacyFeelingAt) return null;
+        const base: AffinityRecord = existing || {
+            id, lineKey: bondId, charId: parsed.charId, toKind: 'persona', toId: parsed.personaKey || '', stageLog: [], updatedAt: now,
+        };
+        const legacy = legacyEventsFromFeeling(log, id);
+        const hurts = carriedHurtsFromFeeling(feeling);
+        let record: AffinityRecord = { ...base, legacyFeelingAt: now, updatedAt: now };
+        if (!hurts.length) return commit(record, legacy);
+        if (record.start) {
+            record = { ...record, start: { ...record.start, snapshot: { ...record.start.snapshot, hurts: mergeHurts(record.start.snapshot.hurts, hurts) } } };
+            const events = await DB.getAffinityEvents(id).catch(() => [] as AffinityEvent[]);
+            const known = new Set(events.map(e => e.id));
+            const out = rebuildFrom(record, [...events, ...legacy.filter(e => !known.has(e.id))]);
+            const replayed = new Set(out.events.map(e => e.id));
+            return commit(out.record, [...out.events, ...legacy.filter(e => !replayed.has(e.id) && !known.has(e.id))]);
+        }
+        return commit({ ...record, carriedHurts: mergeHurts(record.carriedHurts, hurts) }, legacy);
+    });
+}
+
+/** 長期冷落：一段時間你都沒說話，記一筆「冷落」（牽掛細小地往下）；一週最多一次 */
+export const NEGLECT_DAYS = 7;
+export function noteAffinityNeglect(recordId: string, lastUserMessageAt: number, now = Date.now()): Promise<AffinityRecord | null> {
+    return queued(recordId, async () => {
+        const record = affinityById(recordId);
+        if (!record?.state || !record.start || !lastUserMessageAt) return null;
+        const days = Math.floor((now - lastUserMessageAt) / 86_400_000);
+        if (days < NEGLECT_DAYS) return null;
+        const events = await DB.getAffinityEvents(recordId).catch(() => [] as AffinityEvent[]);
+        const lastNeglect = events.filter(e => e.tag === 'neglect' && e.kind === 'fact' && !e.deletedAt).reduce((m, e) => Math.max(m, e.at), 0);
+        if (now - Math.max(lastNeglect, lastUserMessageAt) < NEGLECT_DAYS * 86_400_000) return null;
+        const ev: AffinityEvent = {
+            id: newAffinityEventId(), recordId, at: now, kind: 'fact', scene: 'summary', fact: `${days} 天沒有聯絡`, tag: 'neglect',
+            input: { dims: [{ key: 'care', level: 'tiny', dir: -1, amount: 2, why: '很久沒有聯絡' }] },
+        };
+        return appendEvents(record, [ev]);
     });
 }
 
