@@ -5,7 +5,7 @@ import { lineViewPersonaKey } from './userPersona';
 import { parseLineScheduleId } from './chatLine';
 import { orderWorldEpisodes } from './worldHome/episodeOrder';
 import type { MeetingPresetRecord } from './meetingPreset/types';
-import type { AssistantSession, BondEntry, BondFeelingEvent, BondLedgerRow, BondRecord, DateStory, DateSummaryPreset } from '../types';
+import type { AffinityEvent, AffinityRecord, AssistantSession, BondEntry, BondFeelingEvent, BondLedgerRow, BondRecord, DateStory, DateSummaryPreset } from '../types';
 
 
 
@@ -46,7 +46,8 @@ const DB_NAME = 'AetherOS_Data';
 // v75：購物中心訂單 mall_orders（配送狀態照付款時間算，不存，見 plans/mall-redesign.md）。
 // v81：行事曆的約定層 calendar_events（待辦、紀念日、約好的事；時光契約的 tasks／anniversaries 搬進來，見 plans/calendar.md）。
 // v87：記憶宮殿的整理紀錄 memory_tidy_runs（整理舊記憶每次收下的帳，能撤回，見 plans/memory-palace-cleanup.md 3.2）。
-const DB_VERSION = 87;
+// v88：好感度系統 affinity_records（一條線一份）＋ affinity_events（事件帳，能撤回、能重放，見 plans/affinity.md）。
+const DB_VERSION = 88;
 
 const STORE_CHARACTERS = 'characters';
 const STORE_CHAR_GROUPS = 'character_groups'; // 角色分組定義（角色通過 groupId 指向；與群聊 groups 無關）
@@ -71,6 +72,8 @@ const STORE_BOND_ENTRIES = 'bond_entries'; // v84：羈絆的卡（片刻、隨�
 const STORE_BOND_LEDGER = 'bond_ledger'; // v85：羈絆的完成紀錄與積點（plans/bond-batch4.md 1.3）
 const STORE_BOND_FEELING_LOG = 'bond_feeling_log'; // v86：親近與信任的事件帳（plans/bond-batch4.md 1.8）
 const STORE_MEMORY_TIDY_RUNS = 'memory_tidy_runs'; // v87：記憶宮殿的整理紀錄（plans/memory-palace-cleanup.md 3.2）
+const STORE_AFFINITY_RECORDS = 'affinity_records'; // v88：好感度系統的關係紀錄（plans/affinity.md）
+const STORE_AFFINITY_EVENTS = 'affinity_events'; // v88：好感度系統的事件帳
 const STORE_ROOM_TODOS = 'room_todos'; 
 const STORE_ROOM_NOTES = 'room_notes'; 
 const STORE_GROUPS = 'groups'; 
@@ -356,6 +359,14 @@ export const openDB = (): Promise<IDBDatabase> => {
       if (!db.objectStoreNames.contains(STORE_BOND_FEELING_LOG)) { // v86
           const feelingStore = db.createObjectStore(STORE_BOND_FEELING_LOG, { keyPath: 'id' });
           feelingStore.createIndex('bondId', 'bondId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_AFFINITY_RECORDS)) { // v88
+          const affStore = db.createObjectStore(STORE_AFFINITY_RECORDS, { keyPath: 'id' });
+          affStore.createIndex('charId', 'charId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_AFFINITY_EVENTS)) { // v88
+          const affEvStore = db.createObjectStore(STORE_AFFINITY_EVENTS, { keyPath: 'id' });
+          affEvStore.createIndex('recordId', 'recordId', { unique: false });
       }
 
       if (!db.objectStoreNames.contains(STORE_ROOM_TODOS)) {
@@ -2463,6 +2474,62 @@ export const DB = {
       });
   },
 
+  // ─── 好感度系統（plans/affinity.md） ───
+  getAffinityRecords: async (): Promise<AffinityRecord[]> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_AFFINITY_RECORDS)) return [];
+      return new Promise((resolve, reject) => {
+          const request = db.transaction(STORE_AFFINITY_RECORDS, 'readonly').objectStore(STORE_AFFINITY_RECORDS).getAll();
+          request.onsuccess = () => resolve(request.result || []);
+          request.onerror = () => reject(request.error);
+      });
+  },
+  getAffinityRecord: async (id: string): Promise<AffinityRecord | null> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_AFFINITY_RECORDS)) return null;
+      return new Promise((resolve, reject) => {
+          const request = db.transaction(STORE_AFFINITY_RECORDS, 'readonly').objectStore(STORE_AFFINITY_RECORDS).get(id);
+          request.onsuccess = () => resolve(request.result || null);
+          request.onerror = () => reject(request.error);
+      });
+  },
+  /** 一條紀錄和它的事件一起寫（同一個交易，重放後的結果不會只寫一半） */
+  saveAffinity: async (record: AffinityRecord | null, events: AffinityEvent[] = [], deleteEventIds: string[] = []): Promise<void> => {
+      const db = await openDB();
+      await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction([STORE_AFFINITY_RECORDS, STORE_AFFINITY_EVENTS], 'readwrite');
+          if (record) tx.objectStore(STORE_AFFINITY_RECORDS).put(record);
+          const evStore = tx.objectStore(STORE_AFFINITY_EVENTS);
+          for (const e of events) evStore.put(e);
+          for (const id of deleteEventIds) evStore.delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+      });
+  },
+  getAffinityEvents: async (recordId?: string): Promise<AffinityEvent[]> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_AFFINITY_EVENTS)) return [];
+      return new Promise((resolve, reject) => {
+          const store = db.transaction(STORE_AFFINITY_EVENTS, 'readonly').objectStore(STORE_AFFINITY_EVENTS);
+          const request = recordId ? store.index('recordId').getAll(IDBKeyRange.only(recordId)) : store.getAll();
+          request.onsuccess = () => resolve(request.result || []);
+          request.onerror = () => reject(request.error);
+      });
+  },
+  /** 整條紀錄連事件一起刪（重新建檔、刪角色） */
+  deleteAffinityRecord: async (id: string): Promise<void> => {
+      const db = await openDB();
+      const events = await DB.getAffinityEvents(id);
+      await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction([STORE_AFFINITY_RECORDS, STORE_AFFINITY_EVENTS], 'readwrite');
+          tx.objectStore(STORE_AFFINITY_RECORDS).delete(id);
+          const evStore = tx.objectStore(STORE_AFFINITY_EVENTS);
+          for (const e of events) evStore.delete(e.id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+      });
+  },
+
   /**
    * 一條線上某個時間之後的私聊（約定的完成判定用，plans/bond-batch4.md 第 5 節）。從最新的往回掃，
    * 連續 50 則都比 since 早才停（匯入的舊訊息 id 大、時間早，不能看到一則就停）。照 id 排好回傳。
@@ -4247,7 +4314,7 @@ export const DB = {
           });
       };
 
-      const [characters, characterGroups, npcs, momentPosts, messages, themes, emojis, emojiCategories, assets, galleryImages, userProfiles, diaries, tasks, anniversaries, calendarEvents, trips, roomTodos, roomNotes, groups, journalStickers, socialPosts, courses, games, worldbooks, storyTheaters, storyTheaterPresets, storyTheaterMasks, novels, bankTx, bankData, xhsActivities, xhsOwnedPosts, xhsStockImages, songs, quizzes, guidebookSessions, scheduledMessages, lifeSimStates, handbooks, trackers, trackerEntries, hotNewsSnapshots, vrNovels, vrAnnotations, customCreatorParts, vrMusic, vrGuestbook, vrScripts, vrStagedPlays, vrPresets, vrLetters, vrSettings, worlds, worldEpisodes, lifeRecords, medPlans, lifeRecordSettings, meetingPresets, dateStories, dateSummaryPresets, bonds, bondEntries, bondLedger, bondFeelingLog, mallCategories, mallProducts, mallOrders] = await Promise.all([
+      const [characters, characterGroups, npcs, momentPosts, messages, themes, emojis, emojiCategories, assets, galleryImages, userProfiles, diaries, tasks, anniversaries, calendarEvents, trips, roomTodos, roomNotes, groups, journalStickers, socialPosts, courses, games, worldbooks, storyTheaters, storyTheaterPresets, storyTheaterMasks, novels, bankTx, bankData, xhsActivities, xhsOwnedPosts, xhsStockImages, songs, quizzes, guidebookSessions, scheduledMessages, lifeSimStates, handbooks, trackers, trackerEntries, hotNewsSnapshots, vrNovels, vrAnnotations, customCreatorParts, vrMusic, vrGuestbook, vrScripts, vrStagedPlays, vrPresets, vrLetters, vrSettings, worlds, worldEpisodes, lifeRecords, medPlans, lifeRecordSettings, meetingPresets, dateStories, dateSummaryPresets, bonds, bondEntries, bondLedger, bondFeelingLog, affinityRecords, affinityEvents, mallCategories, mallProducts, mallOrders] = await Promise.all([
           getAllFromStore(STORE_CHARACTERS),
           getAllFromStore(STORE_CHAR_GROUPS),
           getAllFromStore(STORE_NPCS),
@@ -4312,6 +4379,8 @@ export const DB = {
           getAllFromStore(STORE_BOND_ENTRIES),
           getAllFromStore(STORE_BOND_LEDGER),
           getAllFromStore(STORE_BOND_FEELING_LOG),
+          getAllFromStore(STORE_AFFINITY_RECORDS),
+          getAllFromStore(STORE_AFFINITY_EVENTS),
           getAllFromStore(STORE_MALL_CATEGORIES),
           getAllFromStore(STORE_MALL_PRODUCTS),
           getAllFromStore(STORE_MALL_ORDERS),
@@ -4352,6 +4421,8 @@ export const DB = {
           bondEntries,
           bondLedger,
           bondFeelingLog,
+          affinityRecords,
+          affinityEvents,
           mallCategories,
           mallProducts,
           mallOrders,
@@ -4474,6 +4545,8 @@ export const DB = {
           data.bondEntries !== undefined,
           data.bondLedger !== undefined,
           data.bondFeelingLog !== undefined,
+          data.affinityRecords !== undefined,
+          data.affinityEvents !== undefined,
           data.mallCategories !== undefined,
           data.mallProducts !== undefined,
           data.mallOrders !== undefined,
@@ -4795,6 +4868,14 @@ export const DB = {
           await clearAndAdd(STORE_BOND_FEELING_LOG, data.bondFeelingLog, '親近與信任的事件帳', false);
           data.bondFeelingLog = undefined as any;
       }, data.bondFeelingLog?.length || 0);
+      await runSection('好感度的關係紀錄', data.affinityRecords !== undefined, async () => {
+          await clearAndAdd(STORE_AFFINITY_RECORDS, data.affinityRecords, '好感度的關係紀錄', false);
+          data.affinityRecords = undefined as any;
+      }, data.affinityRecords?.length || 0);
+      await runSection('好感度的事件帳', data.affinityEvents !== undefined, async () => {
+          await clearAndAdd(STORE_AFFINITY_EVENTS, data.affinityEvents, '好感度的事件帳', false);
+          data.affinityEvents = undefined as any;
+      }, data.affinityEvents?.length || 0);
       // 購物中心：三張一起（訂單的商品是下單當下的快照，不靠商品表；分類跟商品照 id 對）
       await runSection('購物中心分類', data.mallCategories !== undefined, async () => {
           await clearAndAdd(STORE_MALL_CATEGORIES, data.mallCategories, '購物中心分類', false);
