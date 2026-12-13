@@ -9,6 +9,8 @@
  */
 import type { CharacterProfile, Message, PhoneEvidence } from '../types';
 import { DB } from './db';
+import { rollbackAffinityForMessages } from './affinity/store';
+import { mirrorPairContact } from '../components/affinity/pairSettleRun';
 import { normName } from './relationshipChat';
 import { pairLineId, pairSpeakerOf, pairTranscript } from './pairLine';
 
@@ -184,9 +186,18 @@ export async function applyPairEdit(args: {
 }): Promise<Message[]> {
     const { a, b, plan } = args;
     for (const u of plan.updates) await DB.updateMessage(u.id, u.content);
-    if (plan.deleteIds.length) await DB.deleteMessages(plan.deleteIds);
+    if (plan.deleteIds.length) {
+        // 好感度（plans/affinity.md 13.3）：刪掉的那幾則記過的事一起撤回（兩個方向都掃）；失敗不擋刪除
+        await rollbackAffinityForMessages(null, plan.deleteIds, 'message').catch(e => console.warn('💞 [Affinity] pair rollback failed', e));
+        await DB.deleteMessages(plan.deleteIds);
+    }
     const msgs = sortPairMessages(await DB.getMessagesByCharId(pairLineId(a.id, b.id), true));
     await syncPairPhones({ a, b, msgs, removedTurns: plan.removedTurns, grow: plan.grow, updateCharacter: args.updateCharacter });
+    if (plan.deleteIds.length) {
+        // 撤回之後聯絡人那格跟著好感度回去
+        mirrorPairContact(a, b, args.updateCharacter);
+        mirrorPairContact(b, a, args.updateCharacter);
+    }
     return msgs;
 }
 

@@ -14,6 +14,7 @@ import { syncPairPhones } from './pairLineEdit';
 import { pairClockFor, pairSettingsFor } from './pairSettings';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
+import { pairAffinityBuilt, pairAffinityLines } from './affinity/promptBlock';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
 
 type Updater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
@@ -39,6 +40,8 @@ export interface PairRoundResult {
     added: number;
     /** 冒充 B 那種：A 有沒有回 */
     aReplied: boolean;
+    /** 這一輪新存進線的訊息 id（好感度結算記它，刪改時照它撤回） */
+    savedIds: number[];
 }
 
 /**
@@ -86,6 +89,8 @@ export async function runPairRound(args: {
     const result = await runRealConversation({
         a, b, user: args.userA, userB: args.userB, samePersona: args.samePersona, api: args.api, apiB: args.apiB,
         affinityA: aToB?.affinity ?? 0, affinityB: bToA?.affinity ?? 0,
+        // 好感度建了檔（plans/affinity.md 13.3）：數字換成分寸、不再要它寫 [[Δ]]
+        affinityLinesA: pairAffinityLines(a, b.id, b.name), affinityLinesB: pairAffinityLines(b, a.id, a.name),
         existingDetail: serializeTurns(recent),
         aNote: bToA?.note, bNote: aToB?.note,
         bLearned: aToB?.learned, aLearned: bToA?.learned,
@@ -106,6 +111,7 @@ export async function runPairRound(args: {
     const now = args.now ?? Date.now();
     const fresh = newPairMessages({ pairId, aId: a.id, bId: b.id, aDetail: result.aDetail, existingLines: recent.length, now });
     let seenA = false;
+    const savedIds: number[] = [];
     for (const m of fresh) {
         const speaker = m.metadata?.pairSpeakerId;
         if (speaker === a.id) seenA = true;
@@ -113,12 +119,13 @@ export async function runPairRound(args: {
         if (args.asB && !seenA && speaker === b.id) {
             m.metadata = { ...m.metadata, ...(args.asBImpersonated === false ? {} : { impersonated: true }), ...(args.asBMeta || {}) };
         }
-        await DB.saveMessage(m as any);
+        savedIds.push(await DB.saveMessage(m as any));
     }
     const aFull = serializeTurns([...aAll.slice(0, archived), ...parseTranscript(result.aDetail)]);
     return {
         result, aFull, bFull: flipTranscript(aFull), added: fresh.length,
         aReplied: parseTranscript(result.aDetail).slice(-1)[0]?.isMe === true,
+        savedIds,
     };
 }
 
@@ -152,8 +159,10 @@ export function commitPairToPhones(args: {
             }).phoneState,
         }));
     };
-    side(a, b, round.aFull, round.result.aDelta, round.result.aLearnedNew);
-    side(b, a, round.bFull, round.result.bDelta, round.result.bLearnedNew);
+    // 好感度建了檔的方向：聯絡人的好感跟著好感度走（結算完由 components/affinity/pairSettleRun.ts 寫回），這裡不再加 Δ
+    const deltaOf = (owner: CharacterProfile, partner: CharacterProfile, delta: number) => (pairAffinityBuilt(owner, partner.id) ? 0 : delta);
+    side(a, b, round.aFull, deltaOf(a, b, round.result.aDelta), round.result.aLearnedNew);
+    side(b, a, round.bFull, deltaOf(b, a, round.result.bDelta), round.result.bLearnedNew);
 }
 
 export const PAIR_ARCHIVE_EVERY = 100;

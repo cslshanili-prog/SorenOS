@@ -18,7 +18,7 @@ import { extractAssistantText } from '../../utils/emotionApply';
 import { parseJsonObject } from '../../utils/bond/outputPromptCore';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, GENERAL_WEIGHTS, STAGE_NAMES, validWeights } from '../../utils/affinity/engine';
 import { buildWeightSuggestPrompt, parseWeightSuggest } from '../../utils/affinity/prompt';
-import { affinityIdForPersona } from '../../utils/affinity/registry';
+import { affinityIdForPair, affinityIdForPersona, affinityRecordsOfChar, pairTarget } from '../../utils/affinity/registry';
 import { applyDefaultDifficulty, applyWeightsToRecords, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { signed, stageLabel } from '../../utils/affinity/view';
 import { AffinityRecordsPage } from './AffinityRecordsPage';
@@ -123,12 +123,44 @@ const LineRow: React.FC<{
     );
 };
 
+/** 對另一個角色（plans/affinity.md 13.3）：階段、實際好感；沒建檔可以先開始記 */
+const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpen: () => void }> = ({ char, other, onOpen }) => {
+    const record = useAffinityRecordById(affinityIdForPair(char.id, other.id));
+    const state = record?.start ? record.state : undefined;
+    return (
+        <div className="rounded-2xl border border-slate-100 bg-white px-3.5 py-3" data-affinity-pair={other.id}>
+            <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-bold text-slate-700">對「{other.name}」</div>
+                    <div className="text-[11px] text-slate-400">
+                        {state ? <>{stageLabel(state.stage)} · 好感 <span className="font-bold tabular-nums text-rose-500">{signed(state.actual)}</span></>
+                            : record?.building ? '正在估算…' : '還沒開始'}
+                    </div>
+                </div>
+                {state
+                    ? <button type="button" onClick={onOpen} className="flex items-center gap-0.5 text-[12px] font-bold text-slate-500 active:opacity-60">紀錄<CaretRight size={12} weight="bold" /></button>
+                    : !record?.building && <button type="button" onClick={() => { requestAffinityBuild(char, pairTarget(char.id, other.id)); trackEvent('好感度开始记', { 来源: '角色页' }); }}
+                        className="rounded-full bg-rose-50 px-3 py-1 text-[11.5px] font-bold text-rose-500">開始記</button>}
+            </div>
+            {record?.buildError && !state && <p className="mt-1 text-[11px] text-rose-500">上次沒估出來：{record.buildError}</p>}
+        </div>
+    );
+};
+
 export const CharacterRelationTab: React.FC<{
     char: CharacterProfile;
     onChange: (patch: { affinity: CharacterAffinitySettings }) => void;
 }> = ({ char, onChange }) => {
-    const { userProfileBase, apiConfig, addToast } = useOS();
-    useAffinityTick();
+    const { userProfileBase, apiConfig, addToast, characters } = useOS();
+    const tick = useAffinityTick();
+    const [openPair, setOpenPair] = useState<string | null>(null);
+    // 對其他角色：已經有紀錄的，加上手機裡連著真角色的聯絡人（小號、自己不列）
+    const pairOthers = useMemo(() => {
+        const ids = new Set<string>(affinityRecordsOfChar(char.id).filter(r => r.toKind === 'char').map(r => r.toId));
+        for (const c of char.phoneState?.contacts || []) if (c.linkedCharId) ids.add(c.linkedCharId);
+        ids.delete(char.id);
+        return characters.filter(c => ids.has(c.id) && !c.altOf);
+    }, [char.id, char.phoneState?.contacts, characters, tick]);
     const settings = char.affinity || {};
     const on = settings.enabled !== false;
     const custom = validWeights(settings.weights);
@@ -280,7 +312,22 @@ export const CharacterRelationTab: React.FC<{
                         <LineRow key={k} char={char} personaKey={k} personaName={personaNameForKey(userProfileBase, k)} onOpen={() => { setOpenLine(k); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
                     ))}
                 </section>
+
+                {pairOthers.length > 0 && (
+                    <section className="space-y-2">
+                        <h3 className="px-1 text-[13px] font-bold text-slate-700">對其他角色</h3>
+                        <p className="px-1 text-[11px] leading-relaxed text-slate-400">{char.name}和別的角色私下聊天、寫進他們的故事、在家園裡相處，也照同一套記。</p>
+                        {pairOthers.map(o => (
+                            <PairRow key={o.id} char={char} other={o} onOpen={() => { setOpenPair(o.id); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
+                        ))}
+                    </section>
+                )}
             </>}
+
+            {openPair && (() => {
+                const other = characters.find(c => c.id === openPair);
+                return other ? <AffinityRecordsPage char={char} toChar={other} otherName={other.name} onClose={() => setOpenPair(null)} from="relation" /> : null;
+            })()}
 
             {openChar && (
                 <AffinityRecordsPage char={openChar} otherName={resolveUserProfileForChar(userProfileBase, openChar).name || '你'} onClose={() => setOpenLine(null)} from="relation" />

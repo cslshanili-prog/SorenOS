@@ -10,6 +10,8 @@ import { deleteBondEntries, saveBondEntries, saveBondEntry } from '../../utils/b
 import { bondEntriesOf, bondEntryById } from '../../utils/bond/entryRegistry';
 import { updateBond } from '../../utils/bond/store';
 import { planDerivedRemoval, planStoryRetract, storyDerivatives } from '../../utils/bond/derivation';
+import { undoAffinityEventIds } from '../../utils/affinity/store';
+import { mirrorPairContact } from '../affinity/pairSettleRun';
 
 type Updater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
 
@@ -51,6 +53,22 @@ async function deletePalaceNodes(refs: Array<{ charId: string; nodeId: string }>
     }
 }
 
+/** 這一章記下的好感度撤回（兩個方向），聯絡人那格跟著回去 */
+async function undoStoryAffinity(space: ResolvedSpace, refs: Array<{ charId: string; toId: string; eventIds: string[] }>, updateCharacter: Updater): Promise<void> {
+    const ids = refs.flatMap(r => r.eventIds);
+    if (!ids.length) return;
+    try {
+        await undoAffinityEventIds(ids, 'undo');
+        const people = [space.char, space.other].filter((c): c is CharacterProfile => !!c);
+        for (const r of refs) {
+            const x = people.find(c => c.id === r.charId), y = people.find(c => c.id === r.toId);
+            if (x && y) mirrorPairContact(x, y, updateCharacter);
+        }
+    } catch (e) {
+        console.warn('[他們的故事] 好感度沒撤回成', e);
+    }
+}
+
 const dropProposals = (bondId: string, storyId: string) =>
     updateBond(bondId, b => ({ ...b, syncPending: (b.syncPending || []).filter(p => p.evidence.storyId !== storyId) }));
 
@@ -65,7 +83,10 @@ export async function retractStory(args: {
     if (plan.updates.length) await saveBondEntries(plan.updates);
     await deleteBondEntries(plan.deleteIds);
     patchTopics(args.updateCharacter, d.topics, mode === 'cascade' ? 'remove' : 'detach');
-    if (mode === 'cascade') await deletePalaceNodes(d.palace, args.remoteVectorConfig);
+    if (mode === 'cascade') {
+        await deletePalaceNodes(d.palace, args.remoteVectorConfig);
+        await undoStoryAffinity(space, d.affinity, args.updateCharacter);
+    }
     await dropProposals(space.id, story.id);
 }
 
@@ -86,8 +107,11 @@ export async function clearForRewrite(args: {
         patchTopics(args.updateCharacter, d.topics, 'remove');
         await deletePalaceNodes(d.palace, args.remoteVectorConfig);
     }
+    // 好感度一律撤回：重新整理會照新內文再評一次，不撤就會算兩次
+    await undoStoryAffinity(space, d.affinity, args.updateCharacter);
     await dropProposals(space.id, story.id);
     const cur = bondEntryById(story.id) || story;
     const { extractedAt: _x, derived, ...rest } = cur.story!;
-    await saveBondEntry({ ...cur, updatedAt: Date.now(), story: { ...rest, ...(args.memories || !derived ? {} : { derived }) } });
+    const kept = derived && !args.memories ? (({ affinity: _a, ...r }) => r)(derived) : undefined;
+    await saveBondEntry({ ...cur, updatedAt: Date.now(), story: { ...rest, ...(kept ? { derived: kept } : {}) } });
 }

@@ -31,6 +31,8 @@ import { GroupPacketMeta, PacketReceiptMeta, ClaimResult, claimPacket, claimantP
 import { messageLogText } from '../utils/groupChat/format';
 import { trackEvent } from '../utils/analytics';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
+import { settleGroupRoundAffinity } from '../components/affinity/groupSettleRun';
+import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { globalPersonaKey, groupPersonaSource, personaAliasesForKey, personaAvatarForKey, personaKeyForChar, personaKeyForGroup, personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { markAmsgStateDirty, type AmsgDirtyReason } from '../utils/amsgStateSync';
 import { DEFAULT_MEMBER_TIMELINE_CAP } from '../utils/groupChat/timeline';
@@ -726,6 +728,13 @@ const GroupChat: React.FC = () => {
         }).catch(e => console.warn('[GroupChat] 想一想沒登記上', e));
     };
 
+    /** 一輪結束：成員各自算對在場的你的看法（plans/affinity.md 13.1，只有看得到、也認識那張卡的才算） */
+    const settleGroupAffinity = (group: GroupProfile, since: number) => {
+        void settleGroupRoundAffinity({
+            group, characters, profileBase: userProfileBase, apiConfig, roundFrom: since, fallbackKey: groupPersonaKey,
+        });
+    };
+
     // Data State
     const [emojis, setEmojis] = useState<{name: string, url: string, categoryId?: string}[]>([]);
     const [categories, setCategories] = useState<EmojiCategory[]>([]); // New
@@ -925,6 +934,7 @@ const GroupChat: React.FC = () => {
     const handleDeleteSingleMessage = async () => {
         if (!selectedMessage) return;
         await DB.deleteMessage(selectedMessage.id);
+        void rollbackAffinityForMessages(null, [selectedMessage.id], 'message');
         setMessages(prev => prev.filter(m => m.id !== selectedMessage.id));
         setModalType('none');
         setSelectedMessage(null);
@@ -960,6 +970,7 @@ const GroupChat: React.FC = () => {
     const deleteSelectedMessages = async () => {
         if (selectedMsgIds.size === 0) return;
         await DB.deleteMessages(Array.from(selectedMsgIds));
+        void rollbackAffinityForMessages(null, Array.from(selectedMsgIds), 'message');
         setMessages(prev => prev.filter(m => !selectedMsgIds.has(m.id)));
         setSelectionMode(false);
         setSelectedMsgIds(new Set());
@@ -983,6 +994,8 @@ const GroupChat: React.FC = () => {
 
         if (toDeleteIds.length === 0) return;
 
+        // 這一輪重來：成員們照這一輪算的好感先撤回（plans/affinity.md 13.1），重來那輪結束時再算
+        await rollbackAffinityForMessages(null, toDeleteIds, 'regenerate').catch(() => {});
         await DB.deleteMessages(toDeleteIds);
         const newHistory = messages.slice(0, index + 1);
         setMessages(newHistory);
@@ -1850,6 +1863,7 @@ const GroupChat: React.FC = () => {
             abortRef.current = null;
             translateGroupRoundInBackground(activeGroup.id, roundStoredFrom);
             noteGroupThink(activeGroup, roundStoredFrom);
+            settleGroupAffinity(activeGroup, roundStoredFrom);
             // 中途報錯 / 用戶點停也照打：已經落庫的那幾條同樣進了成員的私聊背景
             markGroupMembersDirty(activeGroup.members);
             runGroupTopicArchive();
@@ -2056,6 +2070,7 @@ const GroupChat: React.FC = () => {
             abortRef.current = null;
             translateGroupRoundInBackground(activeGroup.id, roundStoredFrom);
             noteGroupThink(activeGroup, roundStoredFrom);
+            settleGroupAffinity(activeGroup, roundStoredFrom);
             // 同導演模式：跑到一半被打斷也要打髒，已發言成員的話已經落庫了
             markGroupMembersDirty(activeGroup.members);
             runGroupTopicArchive();

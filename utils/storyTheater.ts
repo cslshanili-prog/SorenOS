@@ -977,6 +977,53 @@ export const reconcileStoryAffinityScores = (
     });
 };
 
+/**
+ * 真實時間陪伴：角色對你的那半照好感度系統（plans/affinity.md 13.2）。系統的實際好感是 -100～100、
+ * 面板是 0～100（50 起），照 50＋實際/2 換算。
+ */
+export const storyPanelScoreOf = (actual: number): number => clampAffinityScore(50 + actual / 2);
+
+export interface StorySystemScore {
+    characterId: string;
+    characterName: string;
+    /** 好幾個你同場時才給 */
+    userKey?: string;
+    userName?: string;
+    /** 面板刻度（0～100） */
+    score: number;
+    /** 這一段系統算的變化（面板刻度） */
+    delta: number;
+}
+
+/** 這一段寫完、系統算完：面板裡角色對你的分數換成系統的（找不到那一格就不動） */
+export const overrideStoryCToUScores = (content: string, scores: StorySystemScore[], users: StoryAffinityUser[] = []): string => {
+    if (!scores.length) return content;
+    const multi = users.length >= 2;
+    const personPattern = /(<affinity_person\b[^>]*>)([\s\S]*?)(<\/affinity_person\s*>)/gi;
+    return content.replace(personPattern, (whole, opening: string, body: string, closing: string) => {
+        const id = affinityIdentityKey(affinityTagValue(body, 'character_id'));
+        const name = affinityIdentityKey(affinityTagValue(body, 'character_name'));
+        const user = multi ? (affinityUserOf(body, users) || users[0]) : undefined;
+        const hit = scores.find(sc => (affinityIdentityKey(sc.characterId) === id || affinityIdentityKey(sc.characterName) === name)
+            && (!user || (sc.userKey ? affinityIdentityKey(sc.userKey) === affinityIdentityKey(user.key) : user.key === users[0].key)));
+        if (!hit) return whole;
+        let next = setAffinityTagValue(body, 'c_to_u_score', String(clampAffinityScore(hit.score)));
+        const d = clampAffinityDelta(hit.delta);
+        next = setAffinityTagValue(next, 'c_to_u_delta', d >= 0 ? `+${d}` : String(d));
+        return `${opening}${next}${closing}`;
+    });
+};
+
+/** 給模型的那句：這幾格角色對你的分數由系統記，照抄、變化寫 +0（沒有就空字串） */
+export const buildStorySystemScoreNote = (scores: Array<Pick<StorySystemScore, 'characterName' | 'userName' | 'score'>>, userName: string): string => {
+    if (!scores.length) return '';
+    return [
+        '【角色對你的溫度由系統記】',
+        '這是真實時間陪伴：下面這幾格 C→U 照角色真實經歷另外結算，<c_to_u_score> 照抄這裡的數字、<c_to_u_delta> 寫 +0，這一段寫完系統會自己算變化；其他欄位照常寫。',
+        ...scores.map(sc => `- ${sc.characterName} → ${sc.userName || userName}：${sc.score}`),
+    ].join('\n');
+};
+
 export const buildStoryMultiAffinityGuide = (characters: Array<{ id: string; name: string }>, users: StoryAffinityUser[] = []): string => {
     if (characters.length === 0) return '';
     // 用戶側在場不只一位：每位角色對每一位各記一組（只有一位時下面多的那幾行都不出現，跟以前一樣）

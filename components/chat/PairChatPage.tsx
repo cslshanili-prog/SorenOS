@@ -7,6 +7,7 @@ import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import { sortByCast } from '../../utils/castRole';
 import { pairLineId, pairSpeakerOf, parsePairLineId } from '../../utils/pairLine';
+import { settlePairRound, trailingImpersonatedIds } from '../affinity/pairSettleRun';
 import { addImpersonatedPairMessage, archivePairIfNeeded, commitPairToPhones, loadPairMessages, nextOpener, runPairRound } from '../../utils/pairChatRun';
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
 import { trackEvent } from '../../utils/analytics';
@@ -136,6 +137,8 @@ const PairChatPage: React.FC<{
             });
             if (!round.added) { addToast(replyTo ? `${a.name} 沒回，再試一次` : '他們沒說話，再試一次', 'error'); return; }
             commitPairToPhones({ a, b, round, updateCharacter });
+            // 好感度（plans/affinity.md 13.3）：兩個方向各結算一次，你代說的那幾句算在這一輪
+            void settlePairRound({ a, b, messageIds: [...(replyTo ? trailingImpersonatedIds(msgs) : []), ...round.savedIds], apiConfig, updateCharacter });
             const budget = newSideBudget();
             const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) } };
             // 關掉的那種就算模型自己寫了也不送

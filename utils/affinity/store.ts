@@ -14,6 +14,7 @@ import { DIM_KEYS, GENERAL_WEIGHTS, applyEvent, buildSnapshot, openHurts, replay
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
 import {
     affinityById, affinityIdForChar, affinityIdForLine, affinityOn, dropAffinityFromRegistry, putAffinityInRegistry, setAffinityRegistry,
+    type AffinityTarget,
 } from './registry';
 import { bondIdForChar, parseBondId } from '../bond/model';
 import { carriedHurtsFromFeeling, legacyEventsFromFeeling, mergeHurts } from './legacyFeeling';
@@ -24,7 +25,12 @@ export interface AffinityChangeDetail { ids: string[]; charIds: string[] }
 
 /** 要建檔了（store 不直接叫 API：建檔在 components/affinity/buildRun.ts，OSContext 聽這個去跑） */
 export const AFFINITY_BUILD_REQUEST_EVENT = 'soren-affinity-build-request';
-export interface AffinityBuildRequestDetail { charId: string; personaKey?: string }
+export interface AffinityBuildRequestDetail {
+    charId: string;
+    personaKey?: string;
+    /** 角色之間（第 4 批）：看的是哪個角色。有它就是 pair 那條線的這個方向，personaKey 不看 */
+    toCharId?: string;
+}
 
 const RECENT_KEEP = 8;
 
@@ -69,11 +75,20 @@ export function difficultyOf(char: Pick<CharacterProfile, 'affinity'>, record?: 
     return record?.setup?.difficulty || char.affinity?.difficulty || 'normal';
 }
 
+/** 這張角色卡（某條線的視圖）對這條線上的你 */
+export function personaTarget(char: Pick<CharacterProfile, 'id' | 'primaryPersonaKey'>): AffinityTarget {
+    const personaKey = lineViewPersonaKey(char) || char.primaryPersonaKey;
+    return { id: affinityIdForChar(char), lineKey: bondIdForChar(char), charId: char.id, toKind: 'persona', toId: personaKey || '' };
+}
+
+/** 一筆的空紀錄 */
+export function blankRecordFor(target: AffinityTarget, now = Date.now()): AffinityRecord {
+    return { id: target.id, lineKey: target.lineKey, charId: target.charId, toKind: target.toKind, toId: target.toId, stageLog: [], updatedAt: now };
+}
+
 /** 一條線（角色卡的線視圖）的空紀錄 */
 export function blankAffinityRecord(char: Pick<CharacterProfile, 'id' | 'primaryPersonaKey'>, now = Date.now()): AffinityRecord {
-    const lineKey = bondIdForChar(char);
-    const personaKey = lineViewPersonaKey(char) || char.primaryPersonaKey;
-    return { id: affinityIdForChar(char), lineKey, charId: char.id, toKind: 'persona', toId: personaKey || '', stageLog: [], updatedAt: now };
+    return blankRecordFor(personaTarget(char), now);
 }
 
 const recentOf = (events: AffinityEvent[]) => events
@@ -110,10 +125,10 @@ async function commit(record: AffinityRecord, events: AffinityEvent[] = [], dele
 }
 
 /** 改這條線的設定（難度、起始關係）；已經建檔的換難度寫成一筆手動調整 */
-export function saveAffinitySetup(char: CharacterProfile, setup: AffinityRecord['setup']): Promise<AffinityRecord> {
-    const id = affinityIdForChar(char);
+export function saveAffinitySetup(char: CharacterProfile, setup: AffinityRecord['setup'], target: AffinityTarget = personaTarget(char)): Promise<AffinityRecord> {
+    const id = target.id;
     return queued(id, async () => {
-        const base = affinityById(id) || blankAffinityRecord(char);
+        const base = affinityById(id) || blankRecordFor(target);
         const record: AffinityRecord = { ...base, setup: { ...(setup || {}) }, updatedAt: Date.now() };
         const nextDiff = difficultyOf(char, record);
         if (record.state && record.state.difficulty !== nextDiff) {
@@ -128,8 +143,8 @@ export function saveAffinitySetup(char: CharacterProfile, setup: AffinityRecord[
  * 已經建檔的線改起始關係：當場換掉起點（同一個時間點、原本估的六維留著），起點之後的事件照新起點重放。
  * 不是寫一筆手動調整——那是「後來怎麼看」，這是「一開始就是這樣」，所以實際好感會照新階段的上限重算。
  */
-export function rebaseAffinityStart(char: CharacterProfile, start: { stage: number; reason: string }): Promise<AffinityRecord | null> {
-    const id = affinityIdForChar(char);
+export function rebaseAffinityStart(char: CharacterProfile, start: { stage: number; reason: string }, target: AffinityTarget = personaTarget(char)): Promise<AffinityRecord | null> {
+    const id = target.id;
     return queued(id, async () => {
         const base = affinityById(id);
         if (!base?.start) return null;
@@ -161,10 +176,13 @@ export interface BuildMeta {
 }
 
 /** 收下一份建檔結果（新的起點；起點之前的事件留著當紀錄、不再重放） */
-export function applyAffinityBuild(char: CharacterProfile, input: Omit<BuildInput, 'weights' | 'difficulty'> & { difficulty?: AffinityDifficulty }, meta: BuildMeta): Promise<AffinityRecord> {
-    const id = affinityIdForChar(char);
+export function applyAffinityBuild(
+    char: CharacterProfile, input: Omit<BuildInput, 'weights' | 'difficulty'> & { difficulty?: AffinityDifficulty }, meta: BuildMeta,
+    target: AffinityTarget = personaTarget(char),
+): Promise<AffinityRecord> {
+    const id = target.id;
     return queued(id, async () => {
-        const base = affinityById(id) || blankAffinityRecord(char);
+        const base = affinityById(id) || blankRecordFor(target);
         const now = Date.now();
         const built: AffinitySnapshot = buildSnapshot({ ...input, weights: weightsOf(char), difficulty: input.difficulty || difficultyOf(char, base) });
         // 還沒修好的傷不因為重估就消失：舊狀態裡開著的＋搬過來還沒放進起點的
@@ -182,16 +200,20 @@ export function applyAffinityBuild(char: CharacterProfile, input: Omit<BuildInpu
     });
 }
 
-export function markAffinityBuilding(char: CharacterProfile, on: boolean, error?: string): Promise<AffinityRecord> {
-    const id = affinityIdForChar(char);
+export function markAffinityBuilding(char: CharacterProfile, on: boolean, error?: string, target: AffinityTarget = personaTarget(char)): Promise<AffinityRecord> {
+    const id = target.id;
     return queued(id, async () => {
-        const base = affinityById(id) || blankAffinityRecord(char);
+        const base = affinityById(id) || blankRecordFor(target);
         return commit({ ...base, building: on ? Date.now() : undefined, buildError: on ? undefined : error, updatedAt: Date.now() });
     });
 }
 
-export function requestAffinityBuild(char: Pick<CharacterProfile, 'id' | 'primaryPersonaKey'>): void {
+export function requestAffinityBuild(char: Pick<CharacterProfile, 'id' | 'primaryPersonaKey'>, target?: AffinityTarget): void {
     if (typeof window === 'undefined') return;
+    if (target?.toKind === 'char') {
+        window.dispatchEvent(new CustomEvent<AffinityBuildRequestDetail>(AFFINITY_BUILD_REQUEST_EVENT, { detail: { charId: target.charId, toCharId: target.toId } }));
+        return;
+    }
     const personaKey = lineViewPersonaKey(char) || char.primaryPersonaKey;
     window.dispatchEvent(new CustomEvent<AffinityBuildRequestDetail>(AFFINITY_BUILD_REQUEST_EVENT, { detail: { charId: char.id, ...(personaKey ? { personaKey } : {}) } }));
 }
@@ -232,6 +254,10 @@ export interface LandOptions {
     scene: AffinityEvent['scene'];
     messageIds?: number[];
     now?: number;
+    /** 落在哪一筆（沒給＝char 這個線視圖對你；角色之間給 pairTarget） */
+    target?: AffinityTarget;
+    /** 寫下的事件 id（他們的故事要記在章節上，撤回時一起撤） */
+    onLanded?: (eventIds: string[]) => void;
 }
 
 /**
@@ -244,16 +270,22 @@ function parseLoose(raw: string): unknown {
     try { return JSON.parse(raw.slice(a, b + 1)); } catch { return null; }
 }
 
+/** 評估原文解析成事件（他們的故事先給你看、勾了才落） */
+export function parseAffinityRaw(raw: string): ParsedAffinity | null {
+    return parseAffinityEval(parseLoose(raw));
+}
+
 export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts: LandOptions): Promise<boolean> {
     if (!affinityOn(char)) return false;
     const raw = typeof rawIn === 'string' ? parseLoose(rawIn) : rawIn;
     const parsed: ParsedAffinity | null = raw && typeof raw === 'object' && 'events' in (raw as object) && !('affinity' in (raw as object))
         ? raw as ParsedAffinity
         : parseAffinityEval(raw);
-    const id = affinityIdForChar(char);
+    const target = opts.target || personaTarget(char);
+    const id = target.id;
     const current = affinityById(id);
     if (!current?.start || !current.state) {
-        if (!current?.building) requestAffinityBuild(char);
+        if (!current?.building) requestAffinityBuild(char, target);
         return false;
     }
     if (!parsed) return false;
@@ -294,6 +326,7 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
         }
         if (!fresh.length) return false;
         await appendEvents(record, fresh);
+        opts.onLanded?.(fresh.map(e => e.id));
         return true;
     });
 }
@@ -382,15 +415,27 @@ export function undoAffinityEvent(recordId: string, eventId: string): Promise<Af
 }
 
 /**
+ * 撤回一批事件（不知道在哪幾筆紀錄上：他們的故事一章撤回、家園退回一拍）。
+ * why 用 'message'＝來源沒了（跟刪訊息同一個說法）。
+ */
+export async function undoAffinityEventIds(eventIds: string[], why: NonNullable<AffinityEvent['deletedWhy']> = 'message'): Promise<void> {
+    if (!eventIds.length) return;
+    const ids = new Set(eventIds);
+    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.start);
+    for (const r of records) await queued(r.id, () => markDeleted(r.id, e => ids.has(e.id), why));
+}
+
+/**
  * 某幾則訊息不算了：
  * - regenerate：那一輪重來，碰到這幾則的事件都撤回（呼叫端把重來的回覆和前面你那幾則一起給）；
  * - message：刪訊息。一筆事件記的那幾則都不在了才撤回（只刪一個打錯的氣泡不影響那件事）。
  * 不知道是哪條線就把這個角色的紀錄都看一遍（一則訊息只會在一條線上）。
+ * charId 給 null＝所有人的紀錄都看（群聊、劇情、角色私聊：一則訊息可能被好幾個人結算過，第 4 批）。
  */
-export async function rollbackAffinityForMessages(charId: string, messageIds: number[], why: 'message' | 'regenerate'): Promise<void> {
+export async function rollbackAffinityForMessages(charId: string | null, messageIds: number[], why: 'message' | 'regenerate'): Promise<void> {
     if (!messageIds.length) return;
     const ids = new Set(messageIds);
-    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.charId === charId && r.start);
+    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => (charId === null || r.charId === charId) && r.start);
     for (const r of records) {
         let pick = (e: AffinityEvent) => !!e.messageIds?.some(m => ids.has(m));
         if (why === 'message') {
@@ -430,9 +475,9 @@ export async function deleteAffinityRecord(id: string): Promise<void> {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<AffinityChangeDetail>(AFFINITY_CHANGE_EVENT, { detail: { ids: [id], charIds: [] } }));
 }
 
-/** 刪角色：它的紀錄都刪 */
+/** 刪角色：它的紀錄都刪（別人對它的看法也刪，角色之間那種） */
 export async function deleteAffinityOfChar(charId: string): Promise<void> {
-    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.charId === charId);
+    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.charId === charId || (r.toKind === 'char' && r.toId === charId));
     for (const r of records) await DB.deleteAffinityRecord(r.id);
     dropAffinityFromRegistry(records.map(r => r.id));
 }

@@ -29,6 +29,7 @@ import { resolveTimeAwareness } from '../../utils/timeAwareness';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
+import { pairAffinityLines } from '../../utils/affinity/promptBlock';
 import { SIDE_TIME_TOKEN, type SideCard, type SideEdge, type SideTimeSpec } from '../../utils/sideCloudJob';
 
 /** 能有名片的人：關係線開著、在戲上、不是小號（私訊名單本來就不列小號） */
@@ -124,6 +125,7 @@ export async function buildSideEdge(args: {
     const recent = (await DB.getRecentMessagesByCharId(pairId, 40)).filter(m => typeof m.content === 'string' && m.content.trim());
     const { palace, plates } = await palaceFor(a, b, userA, base, now);
     const summary = topicText(contact?.topicBox);
+    const affinityLines = pairAffinityLines(a, b.id, b.name);
     return {
         pairId, otherName: b.name, time, palace, plates,
         bond: pairBondSuffix(a, b.name, b.id),
@@ -132,6 +134,7 @@ export async function buildSideEdge(args: {
         ...(contact?.learned ? { learned: contact.learned } : {}),
         ...(summary ? { summary } : {}),
         affinity: contact?.affinity ?? 0,
+        ...(affinityLines.length ? { affinityLines } : {}),
         ...(pairSettingsFor(a, b).onlineActions ? { actionsNote: PAIR_ONLINE_ACTIONS_NOTE } : {}),
         tail: aAll.slice(archived),
         history: recent.slice(-20).map(m => ({ isMe: pairSpeakerOf(m) === a.id, text: String(m.content) })),

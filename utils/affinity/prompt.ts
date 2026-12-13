@@ -87,14 +87,14 @@ ${evalBody(input, '這一輪真的有了新依據才寫，在上述 JSON 裡額�
 }
 
 /** 沒開情緒評估的角色：單獨跑一次同一段 */
-export function buildAffinityOnlyPrompt(input: EvalSectionInput & { context: string; history: string; historyTitle?: string }): string {
+export function buildAffinityOnlyPrompt(input: EvalSectionInput & { context: string; history: string; historyTitle?: string; sceneNote?: string }): string {
     return `${input.context}
 
 ## ${input.historyTitle || '最近的對話'}
 ${input.history || '（沒有）'}
 
 ## 任務：${input.charName}對${input.otherName}的看法有沒有變化
-${evalBody(input, '只輸出一個 JSON 物件（不要別的字）：')}
+${input.sceneNote ? `${input.sceneNote}\n` : ''}${evalBody(input, '只輸出一個 JSON 物件（不要別的字）：')}
 沒有新事實、指標和分寸也沒變，就輸出 {"affinity": {"events": []}}。`;
 }
 
@@ -239,6 +239,11 @@ export interface EstimateInput {
     oldHints: string[];
     /** 上一次估得不合理的原因（退回重估時帶） */
     retryReason?: string;
+    /** 兩段材料的標題（角色之間：「你們之間更早的事」「你們最近的私下聊天」；沒給照私聊那套） */
+    memoriesTitle?: string;
+    historyTitle?: string;
+    /** 對象是另一個角色（第 4 批）：提醒不是用戶 */
+    otherIsChar?: boolean;
 }
 
 export function buildAffinityEstimatePrompt(input: EstimateInput): string {
@@ -246,15 +251,15 @@ export function buildAffinityEstimatePrompt(input: EstimateInput): string {
     const stages = STAGE_NAMES.slice(1).map((n, i) => `${STAGE_MARK[i + 1]}${n}：${STAGE_RULES[i + 1]}`).join('\n');
     return `${input.context}
 
-## ${me}的記憶與過往
+## ${input.memoriesTitle || `${me}的記憶與過往`}
 ${input.memories || '（沒有）'}
 
-## 最近的對話
+## ${input.historyTitle || '最近的對話'}
 ${input.history || '（沒有）'}
 
 ## 任務：替「${me}對${other}的看法」建檔
 這是一份有方向的關係紀錄：只寫${me}怎麼看${other}，不替${other}決定任何心意。
-${input.setupStart ? `用戶已經指定起始關係：${STAGE_MARK[input.setupStart.stage]}${STAGE_NAMES[input.setupStart.stage]}，理由：「${input.setupStart.reason}」。階段照這個，其他照依據估。\n` : ''}${input.oldHints.length ? `舊的數字只當參考（以前是模型直接打分，容易偏高，不要照抄）：${input.oldHints.join('；')}\n` : ''}${input.retryReason ? `上一次估得不合理：${input.retryReason}。這次每一項都要有事實依據。\n` : ''}
+${input.otherIsChar ? `${other}是另一個角色、不是用戶；${me}跟用戶之間的事不算在${other}頭上。\n` : ''}${input.setupStart ? `用戶已經指定起始關係：${STAGE_MARK[input.setupStart.stage]}${STAGE_NAMES[input.setupStart.stage]}，理由：「${input.setupStart.reason}」。階段照這個，其他照依據估。\n` : ''}${input.oldHints.length ? `舊的數字只當參考（以前是模型直接打分，容易偏高，不要照抄）：${input.oldHints.join('；')}\n` : ''}${input.retryReason ? `上一次估得不合理：${input.retryReason}。這次每一項都要有事實依據。\n` : ''}
 共同經歷階段（只選有充分依據的那一階；沒有共同前史就是①）：
 ${stages}
 

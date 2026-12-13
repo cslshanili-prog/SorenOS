@@ -97,6 +97,8 @@ export interface SideEdge {
     learned?: string;
     summary?: string;
     affinity: number;
+    /** 好感度建好了才有：名片主人對對方的分寸（有了就不再叫模型報 Δ） */
+    affinityLines?: string[];
     /** 動作描寫那段（這一對開了才有） */
     actionsNote?: string;
     /** 這段私聊還沒歸檔的部分（名片主人的視角；私訊回一句用） */
@@ -244,6 +246,7 @@ const isTurns = (x: unknown): x is SideTurn[] => Array.isArray(x) && x.every(t =
 function parseEdge(x: unknown): SideEdge | null {
     if (!isObj(x) || !isStr(x.pairId) || !isStr(x.otherName) || !isTime(x.time) || !isStr(x.palace) || !isStr(x.plates)
         || !isStr(x.bond) || !isStr(x.crossNote) || typeof x.affinity !== 'number' || !isTurns(x.tail) || !isTurns(x.history)) return null;
+    if (x.affinityLines !== undefined && !(Array.isArray(x.affinityLines) && x.affinityLines.every(isStr))) return null;
     return x as unknown as SideEdge;
 }
 

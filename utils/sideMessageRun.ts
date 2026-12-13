@@ -19,6 +19,7 @@ const isAfterThink = (from: Record<string, unknown> | undefined): boolean => !!(
 import { lineFor } from './chatLine';
 import { personaKeyForChar, resolveUserProfileForChar } from './userPersona';
 import { commitPairToPhones, loadPairMessages, runPairRound, type PairRoundResult } from './pairChatRun';
+import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { pairLineId, pairMessage, pairTranscript } from './pairLine';
 import { flipTranscript, parseTranscript, serializeTurns } from './relationshipChat';
 import { resolveDmTarget, resolvePrivateTarget, sideTargets, SIDE_MESSAGE_EVENT, type SideBudget, type SideMessageDetail, type SideMessages } from './sideMessage';
@@ -119,10 +120,12 @@ export async function deliverSideDm(args: {
     const samePersona = personaKeyForChar(profileBase, to) === personaKeyForChar(profileBase, from);
     const maxRounds = Math.max(1, args.maxRounds ?? SIDE_DM_MAX_ROUNDS);
     let added = 0;
+    const roundIds: number[] = [];
     // 誰說話就用誰的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 角色的對話模型 ＞ 主 API）
     const apiOf = (c: CharacterProfile) => resolveCharacterAmsgApi(c, args.apiConfig);
     const commit = (a: CharacterProfile, b: CharacterProfile, round: PairRoundResult) => {
         added += round.added;
+        roundIds.push(...round.savedIds);
         commitPairToPhones({ a, b, round, updateCharacter: args.updateCharacter });
     };
     // 第一回合：私訊那幾句記成 from 說的，to 回
@@ -145,6 +148,8 @@ export async function deliverSideDm(args: {
     if (added && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<PairUnreadDetail>(PAIR_UNREAD_EVENT, { detail: { pairId, count: added } }));
     }
+    // 好感度（plans/affinity.md 13.3）：整段來回結束後兩個方向各結算一次
+    void settlePairRound({ a: from, b: to, messageIds: roundIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
     // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手
     const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
     if (replied && chainCanContinue(chain)) noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
@@ -166,17 +171,20 @@ export async function landCloudSideDm(args: {
     rounds: Array<{ speakerId: string; lines: string[]; delta: number; learned: string; at: number }>;
     at: number;
     updateCharacter: Parameters<typeof deliverSideDm>[0]['updateCharacter'];
+    /** 有給才結算好感度（兩個方向各一次，用各自的情緒 API） */
+    apiConfig?: APIConfig;
 }): Promise<number> {
     const { from, to, pairId, at } = args;
     const sent = args.content.split('\n').map(l => l.trim()).filter(Boolean);
     let saved = 0;
+    const savedIds: number[] = [];
     for (const [i, text] of sent.entries()) {
-        await DB.saveMessage(pairMessage(pairId, from.id, text, at + i, args.meta) as any);
+        savedIds.push(await DB.saveMessage(pairMessage(pairId, from.id, text, at + i, args.meta) as any));
         saved += 1;
     }
     for (const r of args.rounds) {
         for (const [i, text] of r.lines.entries()) {
-            await DB.saveMessage(pairMessage(pairId, r.speakerId, text, r.at + i) as any);
+            savedIds.push(await DB.saveMessage(pairMessage(pairId, r.speakerId, text, r.at + i) as any));
             saved += 1;
         }
     }
@@ -190,10 +198,13 @@ export async function landCloudSideDm(args: {
                 a: speaker, b: other, now: r.at, updateCharacter: args.updateCharacter,
                 round: {
                     result: { aDetail: aFull, bDetail: flipTranscript(aFull), aDelta: r.delta, bDelta: 0, aLearnedNew: r.learned, bLearnedNew: '' },
-                    aFull, bFull: flipTranscript(aFull), added: r.lines.length, aReplied: r.lines.length > 0,
+                    aFull, bFull: flipTranscript(aFull), added: r.lines.length, aReplied: r.lines.length > 0, savedIds: [],
                 },
             });
         }
+    }
+    if (args.apiConfig && savedIds.length) {
+        void settlePairRound({ a: from, b: to, messageIds: savedIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
     }
     markSideDm(pairId, at);
     noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at, timing: 'after' });

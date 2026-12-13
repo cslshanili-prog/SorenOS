@@ -16,8 +16,8 @@ import { LINE_VIEW_PERSONA } from '../userPersona';
 import { safeFetchJson } from '../safeApi';
 import { extractAssistantText } from '../emotionApply';
 import { buildAffinityEvalSection, buildAffinityOnlyPrompt, type EvalSectionInput } from './prompt';
-import { affinityForChar, affinityOn } from './registry';
-import { landAffinity, requestAffinityBuild, type LandOptions } from './store';
+import { affinityById, affinityForChar, affinityOn, type AffinityTarget } from './registry';
+import { landAffinity, personaTarget, requestAffinityBuild, type LandOptions } from './store';
 
 /** 一輪評估往回看多久的訊息（評估跑得慢，回覆可能剛落庫） */
 const EXCHANGE_WINDOW_MS = 15 * 60_000;
@@ -41,12 +41,12 @@ function sectionInput(record: AffinityRecord, charName: string, otherName: strin
     return { state: record.state, charName, otherName, ...(stageFact ? { stageFact } : {}), recent: record.recent || [] };
 }
 
-/** 是不是要算這條線（開著、建檔好了）；沒建檔就發建檔請求 */
-function builtRecord(char: CharacterProfile): AffinityRecord | null {
+/** 是不是要算這條線（開著、建檔好了）；沒建檔就發建檔請求。target 沒給＝char 這個線視圖對你 */
+export function builtRecord(char: CharacterProfile, target?: AffinityTarget): AffinityRecord | null {
     if (!affinityOn(char)) return null;
-    const record = affinityForChar(char);
+    const record = target ? affinityById(target.id) : affinityForChar(char);
     if (record?.start && record.state) return record;
-    if (!record?.building) requestAffinityBuild(char);
+    if (!record?.building) requestAffinityBuild(char, target || personaTarget(char));
     return null;
 }
 
@@ -81,13 +81,23 @@ export async function landAffinityFromEval(
     rawText: string,
     char: CharacterProfile,
     /** messageIds：呼叫端知道這一輪是哪幾則（見面、電話）就直接給；沒給照私聊那套往回找 */
-    opts: { bondId?: string; scene?: LandOptions['scene']; messageIds?: number[] } = {},
+    opts: {
+        bondId?: string; scene?: LandOptions['scene']; messageIds?: number[];
+        /** 落在哪一筆（群聊、劇情照線視圖就好；角色之間給 pairTarget，messageIds 一定要給） */
+        target?: AffinityTarget;
+        onLanded?: LandOptions['onLanded'];
+    } = {},
 ): Promise<boolean> {
     try {
-        const view = affinityCharFor(char, opts.bondId);
+        const view = opts.target ? char : affinityCharFor(char, opts.bondId);
         if (!affinityOn(view)) return false;
-        const messageIds = !affinityForChar(view)?.state ? [] : opts.messageIds ? [...opts.messageIds] : await exchangeIds(view);
-        return await landAffinity(view, rawText, { scene: opts.scene || 'chat', messageIds });
+        const record = opts.target ? affinityById(opts.target.id) : affinityForChar(view);
+        const messageIds = !record?.state ? [] : opts.messageIds ? [...opts.messageIds] : await exchangeIds(view);
+        return await landAffinity(view, rawText, {
+            scene: opts.scene || 'chat', messageIds,
+            ...(opts.target ? { target: opts.target } : {}),
+            ...(opts.onLanded ? { onLanded: opts.onLanded } : {}),
+        });
     } catch (e: any) {
         console.warn('💞 [Affinity] land failed (non-fatal):', e?.message);
         return false;
@@ -118,27 +128,52 @@ export async function runAffinityOnlyEval(
         historyLimit?: number;
         /** 對話那段的標題（預設「最近的對話」） */
         historyTitle?: string;
+        /** 已經排好的對話（群聊、劇情、角色之間：說話的人不只兩個，呼叫端自己標名字）；給了就不看 apiMessages */
+        historyText?: string;
+        /** 這個場合要特別說的（例如群聊：別人之間的事不算在你頭上） */
+        sceneNote?: string;
+        target?: AffinityTarget;
+        onLanded?: LandOptions['onLanded'];
     } = {},
 ): Promise<boolean> {
-    const record = builtRecord(char);
+    const raw = await askAffinityOnly(char, otherName, systemPrompt, apiMessages, api, opts);
+    if (!raw) return false;
+    return landAffinityFromEval(raw, char, {
+        scene: opts.scene, messageIds: opts.messageIds,
+        ...(opts.target ? { target: opts.target } : {}),
+        ...(opts.onLanded ? { onLanded: opts.onLanded } : {}),
+    });
+}
+
+/**
+ * 只問、不落地（他們的故事是先整理、收下才寫，所以拆開）。沒開、沒建檔、沒 API 回 null。
+ */
+export async function askAffinityOnly(
+    char: CharacterProfile,
+    otherName: string,
+    systemPrompt: string,
+    apiMessages: Array<{ role: string; content: any }>,
+    api: { baseUrl: string; apiKey: string; model: string },
+    opts: Parameters<typeof runAffinityOnlyEval>[5] = {},
+): Promise<string | null> {
+    const record = builtRecord(char, opts?.target);
     const input = record && sectionInput(record, char.name, otherName);
-    if (!input || !api.baseUrl) return false;
+    if (!input || !api.baseUrl) return null;
     try {
         const prompt = buildAffinityOnlyPrompt({
             ...input, context: systemPrompt,
-            history: historyText(apiMessages, char.name, otherName, opts.historyLimit),
-            ...(opts.historyTitle ? { historyTitle: opts.historyTitle } : {}),
+            history: opts?.historyText ?? historyText(apiMessages, char.name, otherName, opts?.historyLimit),
+            ...(opts?.historyTitle ? { historyTitle: opts.historyTitle } : {}),
+            ...(opts?.sceneNote ? { sceneNote: opts.sceneNote } : {}),
         });
         const data = await safeFetchJson(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey || 'sk-none'}` },
             body: JSON.stringify({ model: api.model, messages: [{ role: 'user', content: prompt }], temperature: 0.6, max_tokens: 3000, stream: false }),
-        }, 2, 0, { appName: opts.appName || '消息', charId: char.id, charName: char.name, purpose: '好感度評估' });
-        const raw = extractAssistantText(data?.choices?.[0]?.message);
-        if (!raw) return false;
-        return await landAffinityFromEval(raw, char, { scene: opts.scene, messageIds: opts.messageIds });
+        }, 2, 0, { appName: opts?.appName || '消息', charId: char.id, charName: char.name, purpose: '好感度評估' });
+        return extractAssistantText(data?.choices?.[0]?.message) || null;
     } catch (e: any) {
         console.warn('💞 [Affinity] standalone eval failed:', e?.message);
-        return false;
+        return null;
     }
 }

@@ -337,7 +337,7 @@ export async function applySideThinkCloudResult(payload: unknown, context?: Amsg
             await landCloudSideDm({
                 from, to, pairId: ev.pairId, content: ev.content, at: ev.at,
                 meta: { sideFrom: { ...fromOf(ev), ...(ev.why ? { why: ev.why } : {}), ...(ev.thought ? { thought: ev.thought } : {}), chain: ev.chain } },
-                rounds: ev.rounds, updateCharacter: d.updateCharacter,
+                rounds: ev.rounds, updateCharacter: d.updateCharacter, apiConfig: d.apiConfig(),
             });
         } catch (e) {
             console.warn(HEADER, '有一件沒落成', ev.type, e);

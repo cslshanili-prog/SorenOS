@@ -2128,6 +2128,8 @@ export interface WorldEpisode {
     observationNumber?: number;
     /** 本輪關係變化之前的快照，供重演恢復數值和標籤。 */
     relationshipsBefore?: WorldRelationship[];
+    /** 好感度（plans/affinity.md 13.3）：這一段讓成員之間記下的事件 id；重演時撤回 */
+    affinity?: Array<{ charId: string; toId: string; eventIds: string[] }>;
     id: string;
     worldId: string;
     /** 第幾輪（= 演繹完成後的 storyClock） */
@@ -7017,6 +7019,8 @@ export interface BondStory {
     derived?: {
         topics?: Array<{ charId: string; topicId: string }>;
         palace?: Array<{ charId: string; nodeId: string }>;
+        /** 好感度（plans/affinity.md 13.3）：這一章讓 charId 怎麼看 toId 記下的事件 id；刪這一章、重新整理時撤回 */
+        affinity?: Array<{ charId: string; toId: string; eventIds: string[] }>;
     };
 }
 
