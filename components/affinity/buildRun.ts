@@ -1,0 +1,155 @@
+/**
+ * 好感度建檔（plans/affinity.md 4.3）：一條線第一次要用時，背景裡估一次起點。
+ *
+ * 讀的材料：私聊真的會送出去的那份系統提示詞（只看不送：角色卡、世界、關係、記憶…）、這條線的每日總結、
+ * 最近的聊天；舊數字當參考（日程/情緒的好感度舊分、羈絆的親近與信任）。用戶指定了起始關係就照它的階段。
+ * 估得不合理（沒前史卻很高、六維全滿）退回重估一次；還是一樣就照①的上限收，標成待確認。
+ *
+ * OSContext 聽 AFFINITY_BUILD_REQUEST_EVENT 叫 runAffinityBuild；同一條線同時只跑一份。
+ */
+import type { APIConfig, CharacterProfile, GroupProfile, UserProfile } from '../../types';
+import { DB } from '../../utils/db';
+import { buildChatRequestPayload } from '../../utils/chatRequestPayload';
+import { resolveCharacterMeterApi } from '../../utils/characterApi';
+import { safeFetchJson } from '../../utils/safeApi';
+import { extractAssistantText } from '../../utils/emotionApply';
+import { parseJsonObject } from '../../utils/bond/outputPromptCore';
+import { memoriesForLine } from '../../utils/bond/timeline';
+import { bondForChar } from '../../utils/bond/registry';
+import { lineArgOf, linePatchForChar, lineView, type ChatLine } from '../../utils/chatLine';
+import { lineViewPersonaKey } from '../../utils/userPersona';
+import { anomalyReason } from '../../utils/affinity/engine';
+import { buildAffinityEstimatePrompt, parseAffinityEstimate, type ParsedEstimate } from '../../utils/affinity/prompt';
+import { affinityForChar, affinityIdForChar, affinityOn } from '../../utils/affinity/registry';
+import { applyAffinityBuild, markAffinityBuilding } from '../../utils/affinity/store';
+import { trackEvent } from '../../utils/analytics';
+
+export interface AffinityBuildDeps {
+    userProfile: UserProfile;
+    groups: GroupProfile[];
+    apiConfig: APIConfig;
+}
+
+/** 日程/情緒以前的「好感度」預設條目（plans/affinity.md 第 7 節：建檔時拿它的分數當參考） */
+export const STARTER_AFFECTION_PREFIX = 'cm_starter_aff_affection_';
+
+/**
+ * 建檔用過舊分之後，把那條線的舊「好感度」條目拿掉（plans/affinity.md 第 7 節；用戶自己加的條目不動）。
+ * 回要存到角色卡（本人，不是視圖）上的 patch；這條線沒有那條就回 null。
+ */
+export function retireStarterAffectionPatch(base: CharacterProfile, line: ChatLine): Partial<CharacterProfile> | null {
+    const list = lineView(base, line).affinities || [];
+    const kept = list.filter(m => !m.id.startsWith(STARTER_AFFECTION_PREFIX));
+    if (kept.length === list.length) return null;
+    return linePatchForChar(base, line, { affinities: kept });
+}
+
+const running = new Set<string>();
+
+const flatten = (content: any): string => typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((p: any) => (p?.type === 'text' ? p.text : '[圖片]')).join(' ') : '';
+
+/** 舊數字（只當參考） */
+export function oldHintsFor(char: CharacterProfile): string[] {
+    const hints: string[] = [];
+    const meter = (char.affinities || []).find(m => m.id.startsWith(STARTER_AFFECTION_PREFIX) && typeof m.value === 'number');
+    if (meter) hints.push(`以前「${meter.title || '好感度'}」記的是 ${meter.value}${meter.range === 'bipolar' ? '（-100～100）' : '（0～100）'}${meter.statusNote ? `，當時的說法：「${meter.statusNote}」` : ''}`);
+    const feeling = bondForChar(char)?.feeling;
+    if (feeling) hints.push(`羈絆那邊記的親近 ${Math.round(feeling.closeness)}、信任 ${Math.round(feeling.trust)}（0～100）`);
+    return hints;
+}
+
+async function ask(char: CharacterProfile, apiConfig: APIConfig, prompt: string): Promise<ParsedEstimate | null> {
+    const api = resolveCharacterMeterApi(char, apiConfig);
+    if (!api.baseUrl) throw new Error('還沒設定 API');
+    const data = await safeFetchJson(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey || 'sk-none'}` },
+        body: JSON.stringify({ model: api.model, messages: [{ role: 'user', content: prompt }], temperature: 0.4, max_tokens: 3000, stream: false }),
+    }, 2, 120_000, { appName: '好感度', charId: char.id, charName: char.name, purpose: '好感度建檔' });
+    return parseAffinityEstimate(parseJsonObject(extractAssistantText(data?.choices?.[0]?.message) || ''));
+}
+
+/**
+ * 替這條線（char 是那條線的視圖）建檔。force＝重新估（已經建過也照樣跑，頁面上的「重估」）。
+ */
+export async function runAffinityBuild(char: CharacterProfile, deps: AffinityBuildDeps, opts: { force?: boolean } = {}): Promise<boolean> {
+    if (!affinityOn(char)) return false;
+    const id = affinityIdForChar(char);
+    if (running.has(id)) return false;
+    const existing = affinityForChar(char);
+    if (existing?.start && !opts.force) return false;
+    // 上次失敗的：半小時內不自動再試（每輪聊天都會來要），頁面上按「重估」不擋
+    if (!opts.force && existing?.buildError && Date.now() - existing.updatedAt < 30 * 60_000) return false;
+    running.add(id);
+    try {
+        await markAffinityBuilding(char, true);
+        const otherName = deps.userProfile.name || '你';
+
+        // 私聊真的會送出去的那份（只看不送）：拿系統提示詞當角色那頭的材料
+        const { messages } = await DB.getRecentMessagesWithCount(lineArgOf(char), 60).catch(() => ({ messages: [] as any[], totalCount: 0 }));
+        let context = '';
+        let history = '';
+        try {
+            const payload = await buildChatRequestPayload({
+                char: { ...char }, userProfile: deps.userProfile, groups: deps.groups, emojis: [], categories: [],
+                historyMsgs: messages, contextLimit: Math.max(1, messages.length),
+                visionApiConfig: deps.apiConfig.visionApi, recallEntryPoint: 'chat_app', inspect: true,
+            });
+            context = payload.systemPrompt || '';
+            history = payload.cleanedApiMessages.slice(-40)
+                .map((m: any) => `${m.role === 'assistant' ? char.name : otherName}：${flatten(m.content).slice(0, 600)}`).join('\n');
+        } catch (e) {
+            console.warn('[好感度] 建檔組上下文失敗，改用簡單版', e);
+            context = `你是${char.name}。\n${char.systemPrompt || ''}`;
+            history = messages.slice(-40).map(m => `${m.role === 'assistant' ? char.name : otherName}：${String(m.content || '').slice(0, 600)}`).join('\n');
+        }
+        const summaries = memoriesForLine(char.memories, lineViewPersonaKey(char) || char.primaryPersonaKey, char.primaryPersonaKey)
+            .sort((a, b) => a.date.localeCompare(b.date)).slice(-60)
+            .map(m => `［${m.date}］${(m.summary || '').replace(/\s+/g, ' ').slice(0, 240)}`);
+        const hasHistory = messages.length >= 4 || summaries.length > 0;
+        const setupStart = existing?.setup?.start;
+
+        const base = {
+            charName: char.name, otherName, context,
+            memories: summaries.join('\n'), history,
+            ...(setupStart ? { setupStart } : {}),
+            oldHints: oldHintsFor(char),
+        };
+        let est = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt(base));
+        if (!est) est = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: '上一次輸出不是要求的 JSON' }));
+        if (!est) throw new Error('這次沒估出來');
+        if (setupStart) est = { ...est, stage: setupStart.stage, stageFact: setupStart.reason };
+
+        let flagged = false;
+        const problem = setupStart ? null : anomalyReason(est, hasHistory);
+        if (problem) {
+            const again = await ask(char, deps.apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: problem })).catch(() => null);
+            if (again && !anomalyReason(again, hasHistory)) est = again;
+            else {
+                // 還是一樣：照①收（實際好感不超過①的上限），標待確認
+                est = { ...(again || est), stage: 1 };
+                flagged = true;
+            }
+        }
+
+        await applyAffinityBuild(char, {
+            stage: est.stage, dims: est.dims,
+            ...(est.indicators ? { indicators: est.indicators } : {}),
+            ...(est.conduct ? { conduct: est.conduct } : {}),
+        }, {
+            how: hasHistory ? 'estimate' : 'fresh',
+            ...(est.stageFact ? { stageFact: est.stageFact } : {}),
+            ...(est.why ? { why: est.why } : {}),
+            ...(flagged ? { flagged: true } : {}),
+        });
+        trackEvent('好感度建档', { 方式: setupStart ? '指定起始' : hasHistory ? '估算' : '第一印象', 待确认: flagged ? '是' : '否' });
+        return true;
+    } catch (e: any) {
+        console.warn('[好感度] 建檔失敗', e);
+        await markAffinityBuilding(char, false, e?.message || '建檔失敗').catch(() => {});
+        return false;
+    } finally {
+        running.delete(id);
+    }
+}

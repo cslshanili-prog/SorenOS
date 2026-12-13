@@ -4,6 +4,8 @@
  * 原本已有的條目不動，模板接在後面。
  *
  * 都是每 10 輪對話自動更新一次、帶進聊天（好感度只帶那句狀態、不帶數字）；好感度是單向 0～100。
+ * 「好感度」那條 2026-12-13 退休（plans/affinity.md 第 7 節）：交給好感度系統，模板只留佔有慾、焦慮、醋意；
+ * 已經放過的舊角色在那條線建檔後拿掉（components/affinity/buildRun.ts 的 retireStarterAffectionPatch）。
  * 放的時機：開 App 載入角色時（OSContext 的搬遷）、之後新建或匯入的角色在 OSContext 的 effect 補上。
  */
 
@@ -49,12 +51,6 @@ export const STARTER_INNER_VOICES: StarterDef[] = [
 ];
 
 export const STARTER_AFFINITIES: StarterDef[] = [
-    {
-        key: 'affection',
-        title: '好感度',
-        prompt: '你對對方整體的喜歡程度。0＝沒感覺甚至討厭；30＝認識但不熟；50＝普通朋友的好感；70＝很有好感、常常想到對方；85 以上＝放在心上、很難割捨；100＝無可取代。照最近的互動上下調整，平常一次變動不超過 10，除非發生了重大的事（告白、吵架、被背叛、被救了一次）。',
-        color: '#f7a8b8',
-    },
     {
         key: 'possessive',
         title: '佔有慾',

@@ -6,6 +6,7 @@ import { CHAT_GEN_EVENTS } from './chatGenEvents';
 import { settleBuffs } from './emotionDecay';
 import { lineArgOf, lineFor } from './chatLine';
 import { parseBondId } from './bond/model';
+import { landAffinityFromEval } from './affinity/evalRun';
 
 // 情緒評估失敗的用戶可見信號（OSContext 監聽彈 toast）。本函數是本地 / instant(worker)
 // 兩條路徑的共用落點，在這裡派發能覆蓋「worker 推回的 raw 解析全滅」這類雲端失敗。
@@ -472,6 +473,8 @@ export async function applyEmotionEvalRaw(
         await landAmbientEventFromEval(result, charData);
         // 親近與信任（plans/bond-batch4.md 1.8）：同一招順風車，開始記了的關係才會有；失敗只丟這幾筆
         await landFeelingFromEval(rawText, charData, opts.bondId);
+        // 好感度（plans/affinity.md 第 4 節）：同一份原文；沒建檔的線只發建檔請求
+        await landAffinityFromEval(rawText, charData, { bondId: opts.bondId });
 
         if (!result.changed) {
             console.log('🎭 [Emotion] No change detected, skipping buff update');

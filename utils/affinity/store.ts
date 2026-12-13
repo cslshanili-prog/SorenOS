@@ -52,7 +52,12 @@ export async function refreshAffinityRegistry(): Promise<AffinityRecord[]> {
     return records;
 }
 
-export const newAffinityEventId = () => `A-${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 4)}`;
+let idSeq = 0;
+/** 事件 id（模型用 sameAs 指回來，所以要短；同一毫秒連發好幾筆也不能撞） */
+export const newAffinityEventId = () => {
+    idSeq = (idSeq + 1) % 1296;
+    return `A-${Date.now().toString(36).slice(-6)}${idSeq.toString(36).padStart(2, '0')}${Math.random().toString(36).slice(2, 4)}`;
+};
 
 export function weightsOf(char: Pick<CharacterProfile, 'affinity'>): AffinityWeights {
     const w = char.affinity?.weights;
@@ -281,15 +286,30 @@ export function undoAffinityEvent(recordId: string, eventId: string): Promise<Af
 }
 
 /**
- * 某幾則訊息不算了（刪掉、重新生成）：那幾則結算的事件標撤回、重放。
+ * 某幾則訊息不算了：
+ * - regenerate：那一輪重來，碰到這幾則的事件都撤回（呼叫端把重來的回覆和前面你那幾則一起給）；
+ * - message：刪訊息。一筆事件記的那幾則都不在了才撤回（只刪一個打錯的氣泡不影響那件事）。
  * 不知道是哪條線就把這個角色的紀錄都看一遍（一則訊息只會在一條線上）。
  */
 export async function rollbackAffinityForMessages(charId: string, messageIds: number[], why: 'message' | 'regenerate'): Promise<void> {
     if (!messageIds.length) return;
     const ids = new Set(messageIds);
-    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.charId === charId);
+    const records = (await DB.getAffinityRecords().catch(() => [] as AffinityRecord[])).filter(r => r.charId === charId && r.start);
     for (const r of records) {
-        await queued(r.id, () => markDeleted(r.id, e => !!e.messageIds?.some(m => ids.has(m)), why));
+        let pick = (e: AffinityEvent) => !!e.messageIds?.some(m => ids.has(m));
+        if (why === 'message') {
+            const events = await DB.getAffinityEvents(r.id).catch(() => [] as AffinityEvent[]);
+            const gone = new Set<string>();
+            for (const e of events) {
+                if (e.deletedAt || !pick(e)) continue;
+                const rest = e.messageIds!.filter(m => !ids.has(m));
+                const alive = await Promise.all(rest.map(m => DB.getMessageById(m).then(x => !!x).catch(() => true)));
+                if (!alive.some(Boolean)) gone.add(e.id);
+            }
+            if (!gone.size) continue;
+            pick = e => gone.has(e.id);
+        }
+        await queued(r.id, () => markDeleted(r.id, pick, why));
     }
 }
 

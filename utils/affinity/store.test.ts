@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { CharacterProfile } from '../../types';
 import { DB } from '../db';
 import { affinityForChar, setAffinityRegistry } from './registry';
+import { affinityCharFor, affinityEvalSectionFor, exchangeIdsOf } from './evalRun';
+import { affinityPromptBlock } from './promptBlock';
+import type { Message } from '../../types';
 import {
     adjustAffinity, applyAffinityBuild, applyWeightsToRecords, landAffinity, refreshAffinityRegistry, rollbackAffinityForMessages,
     undoAffinityEvent,
@@ -95,5 +98,61 @@ describe('好感度的讀寫', () => {
         await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate' });
         const off = { ...char, affinity: { enabled: false } } as CharacterProfile;
         expect(await landAffinity(off, { affinity: { events: [{ fact: 'x', dims: [{ key: 'ease', level: 'tiny', dir: 1 }] }] } }, { scene: 'chat' })).toBe(false);
+    });
+
+    it('刪訊息：一筆事件記的訊息都不在了才撤回', async () => {
+        const char = mkChar();
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'manual' });
+        const line = { charId: char.id };
+        const a = await DB.saveMessage({ charId: char.id, role: 'user', type: 'text', content: '那天謝謝你', timestamp: Date.now() } as any);
+        const b = await DB.saveMessage({ charId: char.id, role: 'assistant', type: 'text', content: '沒什麼', timestamp: Date.now() } as any);
+        await landAffinity(char, { affinity: { events: [{ fact: '她道謝', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [a, b] });
+        expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+        await DB.deleteMessage(b);
+        await rollbackAffinityForMessages(char.id, [b], 'message');
+        expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+        await DB.deleteMessage(a);
+        await rollbackAffinityForMessages(char.id, [a], 'message');
+        expect(affinityForChar(char)!.state!.actual).toBe(16.8);
+        void line;
+    });
+});
+
+describe('跟評估接上', () => {
+    it('這一輪＝最後一串回覆＋前面你那幾則', () => {
+        const now = 10_000_000;
+        const m = (id: number, role: 'user' | 'assistant', ago = 0) => ({ id, role, timestamp: now - ago } as Message);
+        expect(exchangeIdsOf([m(1, 'user', 3600_000), m(2, 'assistant'), m(3, 'user'), m(4, 'user'), m(5, 'assistant'), m(6, 'assistant')], now)).toEqual([3, 4, 5, 6]);
+        // 回覆還沒落庫：只有你那幾則
+        expect(exchangeIdsOf([m(2, 'assistant'), m(3, 'user')], now)).toEqual([3]);
+        expect(exchangeIdsOf([m(1, 'user', 3600_000)], now)).toEqual([]);
+    });
+
+    it('評估那段：關著、沒建檔是空字串（提示詞一字不差）；建了檔有 affinity 區塊', async () => {
+        const char = mkChar();
+        expect(affinityEvalSectionFor({ ...char, affinity: { enabled: false } } as CharacterProfile, '林小姐')).toBe('');
+        expect(affinityEvalSectionFor(char, '林小姐')).toBe('');
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'manual', stageFact: '第一次見面' });
+        const sec = affinityEvalSectionFor(char, '林小姐');
+        expect(sec).toContain('(affinity)');
+        expect(sec).toContain('Julian對林小姐');
+    });
+
+    it('雲端的 bondId 換成那條線', () => {
+        const char = mkChar({ knownPersonaKeys: ['p1', 'p2'] } as any);
+        expect(affinityCharFor(char, `${char.id}::p2`)).not.toBe(char);
+        expect(affinityCharFor(char, `${char.id}::p1`)).toBe(char);
+    });
+
+    it('核心上下文那段：沒建檔空字串；建了檔寫走到哪了、不出現數字', async () => {
+        const char = mkChar();
+        expect(affinityPromptBlock(char, '林小姐')).toBe('');
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims, conduct: '願意再單獨約她。' }, { how: 'manual', stageFact: '她替同事解圍' });
+        const block = affinityPromptBlock(char, '林小姐');
+        expect(block).toContain('### 你跟林小姐走到哪了');
+        expect(block).toContain('她替同事解圍');
+        expect(block).toContain('願意再單獨約她');
+        expect(block.replace(/[②③④⑤⑥⑦⑧①]/g, '')).not.toMatch(/\d/);
+        expect(affinityPromptBlock({ ...char, affinity: { enabled: false } } as CharacterProfile, '林小姐')).toBe('');
     });
 });

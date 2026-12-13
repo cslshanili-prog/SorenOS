@@ -131,7 +131,9 @@ import { loadMusicPlaybackSnapshot } from './MusicContext';
 import { setCharNameRegistry, setWorldRegistry } from '../utils/charNameRegistry';
 import { refreshTripRegistry } from '../utils/trips';
 import { deleteBondsOfChar, deleteBondsOfPersona, refreshBondRegistry, updateBond, BOND_CHANGE_EVENT, type BondChangeDetail } from '../utils/bond/store';
-import { deleteAffinityOfChar, refreshAffinityRegistry } from '../utils/affinity/store';
+import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
+import { retireStarterAffectionPatch, runAffinityBuild } from '../components/affinity/buildRun';
+import { runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { parseBondId, personaBondId } from '../utils/bond/model';
 import { deleteBondEntriesOfChar, deleteBondEntriesOfPersona, refreshBondEntryRegistry } from '../utils/bond/entries';
 import { deleteBondLedgerOfChar, deleteBondLedgerOfPersona, refreshBondLedgerRegistry } from '../utils/bond/ledgerStore';
@@ -2944,6 +2946,42 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       window.addEventListener(BOND_CHANGE_EVENT, onBondChange);
       return () => window.removeEventListener(BOND_CHANGE_EVENT, onBondChange);
   }, []);
+  // 好感度改了（走到哪了、分寸進私聊提示詞）：那幾個角色的雲端上下文重傳（plans/affinity.md 第 5 節）
+  useEffect(() => {
+      const onAffinityChange = (e: Event) => {
+          const charIds = new Set((e as CustomEvent<AffinityChangeDetail>).detail?.charIds || []);
+          const chars = charactersRef.current.filter(c => charIds.has(c.id));
+          if (!chars.length) return;
+          markAmsgStateDirtyForAll({
+              characters: chars,
+              userProfileBase: userProfileBaseRef.current,
+              groups: groupsRef.current,
+              realtimeConfig: realtimeConfigRef.current,
+          });
+      };
+      window.addEventListener(AFFINITY_CHANGE_EVENT, onAffinityChange);
+      return () => window.removeEventListener(AFFINITY_CHANGE_EVENT, onAffinityChange);
+  }, []);
+  // 好感度建檔（plans/affinity.md 4.3）：評估或提示詞碰到還沒建檔的線就來要，背景裡估一次
+  useEffect(() => {
+      const onBuildRequest = (e: Event) => {
+          const detail = (e as CustomEvent<AffinityBuildRequestDetail>).detail;
+          const base = charactersRef.current.find(c => c.id === detail?.charId);
+          if (!base) return;
+          const view = lineView(base, lineFor(base, detail.personaKey));
+          const line = lineFor(base, detail.personaKey);
+          void runAffinityBuild(view, { userProfile: userForChar(view), groups: groupsRef.current, apiConfig: apiConfigRef.current })
+              .then(built => {
+                  if (!built) return;
+                  // 日程/情緒以前的「好感度」預設條目退休（舊分已經當參考用過了）
+                  const now = charactersRef.current.find(c => c.id === base.id);
+                  const patch = now && retireStarterAffectionPatch(now, line);
+                  if (patch) void updateCharacterRef.current(base.id, patch);
+              });
+      };
+      window.addEventListener(AFFINITY_BUILD_REQUEST_EVENT, onBuildRequest);
+      return () => window.removeEventListener(AFFINITY_BUILD_REQUEST_EVENT, onBuildRequest);
+  }, []);
   const memoryPalaceConfigRef = useRef(memoryPalaceConfig);
   memoryPalaceConfigRef.current = memoryPalaceConfig;
 
@@ -3212,6 +3250,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           })
                           .catch(() => {});
                   }
+              } else if (!payload.flags.promptBuildSkipped) {
+                  // 好感度（plans/affinity.md 第 4 節）：沒開情緒評估的角色另外判一次
+                  const meter = resolveCharacterMeterApi(char, apiConfigRef.current);
+                  void runAffinityOnlyEval(char, userForChar(char).name, systemPrompt, apiMessages,
+                      { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model }, { appName: '主動消息' });
               }
 
               // 4. API call

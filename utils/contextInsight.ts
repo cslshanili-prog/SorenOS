@@ -174,6 +174,7 @@ const CORE_LABELS: Record<keyof CoreContextSections, [InsightGroupKey, string]> 
     userProfile: ['you', '你的身份卡'],
     impression: ['you', '印象'],
     bond: ['you', '羈絆'],
+    affinity: ['you', '好感度（走到哪了、分寸）'],
     relations: ['you', '身邊的人（關係清單）'],
     roomPlates: ['memory', '門牌'],
     memoryBank: ['memory', '記憶庫'],

@@ -212,7 +212,7 @@ export const buildGroupMemberBlock = async (
         const profile = resolveUserProfileForChar(profileBase, lv);
         const sections = ContextBuilder.buildCoreSections(lv, profile, false);
         // 這條線沒有記憶時那段只是一句佔位，不放
-        const about = [sections.impression, sections.bond, sections.memoryBank.includes('暫無特定記憶') ? '' : sections.memoryBank]
+        const about = [sections.impression, sections.bond, sections.affinity, sections.memoryBank.includes('暫無特定記憶') ? '' : sections.memoryBank]
             .join('').trim().split('\n').filter(Boolean).map(x => `  ${x}`).join('\n');
         return {
             key, name: nameOfKey(key), about,
