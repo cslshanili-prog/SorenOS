@@ -149,6 +149,8 @@ export async function wipeAllMemoryPalace(options: {
     const local = await clearLocalStores();
     const localRowsTotal = Object.values(local).reduce((s, v) => s + v, 0);
     const hwm = clearHighWatermarks();
+    // 手動區間總結的「整理過哪些」也一起清，不然清空後再選那段會被當成做過了
+    try { const { clearAllManualRanges } = await import('./processedRanges'); await clearAllManualRanges(); } catch { /* ignore */ }
 
     // 同步清空內存中的 BM25 倒排索引（否則下次查詢會拿到孤兒 nodeId）
     bm25Index.dropAll();

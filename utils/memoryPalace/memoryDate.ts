@@ -35,3 +35,30 @@ export function formatMemoryDateWithDistance(
     const calendarDate = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
     return `${calendarDate}（${relative}）`;
 }
+
+/**
+ * 事件盒的日期：一件事橫跨好幾天時寫成「2026年11月3日～11月20日（約23天前的事）」，距離從最後一天算。
+ * 同一天就跟 formatMemoryDateWithDistance 一樣。（plans/memory-palace-cleanup.md 2.1 第 3 點）
+ */
+export function formatMemorySpanWithDistance(
+    start: number,
+    end: number,
+    now: number = Date.now(),
+): string {
+    const from = new Date(Math.min(start, end));
+    const to = new Date(Math.max(start, end));
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return formatMemoryDateWithDistance(end, now);
+    if (localDayNumber(from) === localDayNumber(to)) return formatMemoryDateWithDistance(to.getTime(), now);
+    const single = formatMemoryDateWithDistance(to.getTime(), now);
+    const tail = single.slice(single.indexOf('（'));
+    const toText = from.getFullYear() === to.getFullYear()
+        ? `${to.getMonth() + 1}月${to.getDate()}日`
+        : `${to.getFullYear()}年${to.getMonth() + 1}月${to.getDate()}日`;
+    return `${from.getFullYear()}年${from.getMonth() + 1}月${from.getDate()}日～${toText}${tail}`;
+}
+
+/** 一群記憶的起訖（拿來算事件盒的時間範圍）；沒有可用日期回 null。 */
+export function memorySpan(nodes: { createdAt: number }[]): { start: number; end: number } | null {
+    const times = nodes.map(n => n.createdAt).filter(t => Number.isFinite(t) && t > 0);
+    return times.length ? { start: Math.min(...times), end: Math.max(...times) } : null;
+}

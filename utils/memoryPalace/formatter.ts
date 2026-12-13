@@ -17,8 +17,8 @@ import { memoryLineLabel, type MemoryLineLabels } from './lineLabels';
 import { ROOM_CONFIGS, getRoomLabel } from './types';
 import { MemoryNodeDB, EventBoxDB } from './db';
 import { recordRecallReceipt } from './recallReceipts';
-import { formatMemoryDateWithDistance } from './memoryDate';
-import { memoryContentWithDates } from './relativeTime';
+import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
+import { memoryContentForRecall } from './relativeTime';
 
 const DEFAULT_MAX_OUTPUT_ITEMS = 15;
 const MAX_LIVE_NODES_PER_BOX = 8; // 單盒最多展開多少條活節點（防止超大盒汙染）
@@ -203,7 +203,7 @@ export async function expandAndFormat(
     output += `以下是你腦海中浮現的相關記憶片段，它們可能影響你此刻的感受和反應。`;
     // 每條前面的日期是「那件事」發生的時間。原文被歸檔到只剩幾條時，模型容易把最早那條的
     // 「N 天前」當成兩個人多久沒聯絡（2026-10-05 回報的 72 天），這裡先講清楚。
-    output += `每條前面的日期是那件事發生的時間，跟你們最近有沒有聯絡無關；你們最近一次說話是什麼時候，以聊天記錄為準。\n\n`;
+    output += `每條前面的日期是那件事發生的時間，跟你們最近有沒有聯絡無關；你們最近一次說話是什麼時候，以聊天記錄為準。內文裡如果出現「今天、昨天、上週」，指的是那條記憶當時，不是現在（後面〔〕裡是換算好的日期）。\n\n`;
 
     // 4a. 便利貼置頂記憶
     if (pinnedNodes.length > 0) {
@@ -216,7 +216,7 @@ export async function expandAndFormat(
         for (const node of pinnedNodes) {
             const daysLeft = Math.ceil((node.pinnedUntil! - now) / (24 * 60 * 60 * 1000));
             const pLabel = memoryLineLabel(node, lineLabels);
-            output += `- [${formatMemoryDateWithDistance(node.createdAt, now)}]${pLabel ? ` ${pLabel}` : ''} ${memoryContentWithDates(node)}（剩餘 ${daysLeft} 天）\n`;
+            output += `- [${formatMemoryDateWithDistance(node.createdAt, now)}]${pLabel ? ` ${pLabel}` : ''} ${memoryContentForRecall(node)}（剩餘 ${daysLeft} 天）\n`;
         }
         output += `\n`;
         console.log(`📌 [MemoryPalace] 便利貼置頂 ${pinnedNodes.length} 條`);
@@ -264,7 +264,7 @@ function buildStandaloneItem(r: ScoredMemory, now: number, lineLabels?: MemoryLi
     const node = r.node;
     const date = formatMemoryDateWithDistance(node.createdAt, now);
     const label = memoryLineLabel(node, lineLabels);
-    const body = `(${date}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${memoryContentWithDates(node)}`;
+    const body = `(${date}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${memoryContentForRecall(node)}`;
     return {
         guaranteed: r.recallGuarantee === 'explicit_entity',
         score: r.finalScore,
@@ -278,6 +278,19 @@ function buildStandaloneItem(r: ScoredMemory, now: number, lineLabels?: MemoryLi
 }
 
 // ─── 子渲染：整個 EventBox（summary + 活節點） ──────────
+
+/**
+ * 整合回憶涵蓋的時間：盒裡已封存的成員（被壓進摘要的那些）最早～最晚；
+ * 本機沒有成員資料時用摘要自己記的起訖，再沒有就用摘要的 createdAt。
+ */
+function summaryDateSpan(box: EventBox, summary: MemoryNode, localNodeMap: Map<string, MemoryNode>): { start: number; end: number } {
+    const members = (box.archivedMemoryIds || [])
+        .map(id => localNodeMap.get(id))
+        .filter((n): n is MemoryNode => Boolean(n && !n.isBoxSummary));
+    return memorySpan(members)
+        ?? (summary.spanStart && summary.spanEnd ? { start: summary.spanStart, end: summary.spanEnd } : null)
+        ?? { start: summary.createdAt, end: summary.createdAt };
+}
 
 async function buildBoxItem(
     box: EventBox,
@@ -307,7 +320,10 @@ async function buildBoxItem(
     const repNode = summary || liveNodes.reduce((acc, n) => (n.importance > acc.importance ? n : acc), liveNodes[0]);
     const room = repNode.room;
     const importance = repNode.importance;
-    const createdAt = summary?.createdAt || liveNodes[liveNodes.length - 1]?.createdAt || box.updatedAt;
+    // 摘要的日期照盒裡成員算（舊的摘要 createdAt 是整合那天，照成員算才對得上那件事）
+    const summarySpan = summary ? summaryDateSpan(box, summary, localNodeMap) : null;
+    const lastLive = liveNodes[liveNodes.length - 1]?.createdAt;
+    const createdAt = Math.max(summarySpan?.end || 0, lastLive || 0) || box.updatedAt;
 
     // 渲染：盒子標題 + summary（如有）+ 活節點條目
     const liveToShow = liveNodes.slice(0, MAX_LIVE_NODES_PER_BOX);
@@ -318,10 +334,10 @@ async function buildBoxItem(
     body += '\n';
 
     if (summary) {
-        const sDate = formatMemoryDateWithDistance(summary.createdAt, now);
+        const sDate = formatMemorySpanWithDistance(summarySpan!.start, summarySpan!.end, now);
         const sLabel = memoryLineLabel(summary, lineLabels);
         body += `_整合回憶_ (${sDate}, 重要性 ${summary.importance}, 已壓縮 ${box.compressionCount} 次)${sLabel ? ` ${sLabel}` : ''}\n`;
-        body += `${summary.content}\n`;
+        body += `${memoryContentForRecall(summary, summarySpan!.end)}\n`;
     }
 
     if (liveToShow.length > 0) {
@@ -329,7 +345,7 @@ async function buildBoxItem(
         for (const n of liveToShow) {
             const d = formatMemoryDateWithDistance(n.createdAt, now);
             const nLabel = memoryLineLabel(n, lineLabels);
-            body += `- [${d}]${nLabel ? ` ${nLabel}` : ''} ${memoryContentWithDates(n)}\n`;
+            body += `- [${d}]${nLabel ? ` ${nLabel}` : ''} ${memoryContentForRecall(n)}\n`;
         }
         if (omitted > 0) body += `（另有 ${omitted} 條同盒活節點未展示）\n`;
     }

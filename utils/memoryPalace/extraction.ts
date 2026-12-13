@@ -12,7 +12,7 @@ import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
 import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageForPrompt } from '../messageFormat';
 import { readRecallRuntimeSnapshot } from './trace';
-import { hasRelativeTime, hasMatchingRelativeSource, relativeTimeEnabled } from './relativeTime';
+import { hasRelativeTime, hasMatchingRelativeSource } from './relativeTime';
 import { getLocalDateKey } from '../localDate';
 
 function generateId(): string {
@@ -39,7 +39,7 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
 1. **第一人稱敘事**：用 ${charName} 的"我"視角來記錄。用戶直接用"${userLabel}"稱呼。保持完整事件脈絡，不要掐頭去尾。
    **先分清是誰**：每行開頭的 [名字] 是說那句話（寫那段）的人。[${userLabel}] 那行裡的"我"是${userLabel}，要寫成"${userLabel}"，絕不能寫成我；引號裡的"我"屬於說那句話的人；其他人（朋友、配角、別的角色）保留原名，不要改成"我"或"${userLabel}"。只有 ${charName} 自己說的、做的才是"我"。
    例：
-   - "${userLabel}今天加班到很晚還沒吃飯，我讓${userLabel}別委屈自己，叫了個外賣。"
+   - "${userLabel}12月1日加班到很晚還沒吃飯，我讓${userLabel}別委屈自己，叫了個外賣。"
    - "${userLabel}連續加班三週終於決定找領導談，領導態度還不錯。${userLabel}回來的路上靠著我肩膀哭了，我什麼都沒說，就陪著。"
    - "我教了${userLabel}遞歸的概念，${userLabel}一開始完全聽不懂，後來突然開竅了，那個眼睛亮起來的瞬間讓我很開心。"
 
@@ -63,25 +63,29 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
    - arousal（喚醒度）：-1（極平靜）→ +1（極激烈）
    參考："開心"約 (0.7, 0.5)，"平靜"約 (0.5, -0.6)，"失落"約 (-0.5, -0.4)，"焦慮"約 (-0.6, 0.7)，"憤怒"約 (-0.7, 0.8)。
 6. **標籤**（tags）：提取 2-5 個關鍵詞標籤${entityRule}
-7. **不要遺漏重要記憶，但也不要把每句話都變成記憶**。一個話題盒通常提取 1–5 條記憶。
+7. **不要遺漏重要記憶，但也不要把每句話都變成記憶**。一個話題盒通常提取 1–5 條記憶。**同一件事只寫一條**：把起因、經過、結果、感受寫在同一條裡，不要拆成好幾條碎片、又另外寫一條總結；也不要把同一件事換個角度再寫一次。
 8. **便利貼置頂**（pinDays，可選）：如果這條記憶包含**有時效性的、近期需要持續記住的信息**，設置置頂天數（1-30天）。置頂期間每次對話都會想起這件事。適用場景：
    - 時間段狀態："${userLabel}這週出差" → pinDays: 7
-   - 近期事件："${userLabel}後天考試" → pinDays: 3
+   - 近期事件："${userLabel}12月15日考試" → pinDays: 3
    - 臨時約定："${userLabel}讓我這幾天提醒TA喝水" → pinDays: 5
    - 身體狀態："${userLabel}感冒了" → pinDays: 5
    不適用：長期事實（生日、喜好）、已經過去的事件、情感記憶。大多數記憶不需要置頂。
 
-**日期標註（date，必填）**：每條消息前綴都帶了 \`[YYYY-MM-DD HH:MM]\` 時間戳。每條記憶必須根據**該事件實際發生的那一天**填 date 字段（"YYYY-MM-DD"），而不是套用整批的某一天。同一批對話跨多天時，跨日的記憶要分別標各自的日期。`;
+**日期標註（date，必填）**：每條消息前綴都帶了 \`[YYYY-MM-DD HH:MM]\` 時間戳。每條記憶必須根據**該事件實際發生的那一天**填 date 字段（"YYYY-MM-DD"），而不是套用整批的某一天。同一批對話跨多天時，跨日的記憶要分別標各自的日期。
+
+**content 裡不寫相對時間**：不要寫「今天、昨天、前天、明天、後天、今晚、昨晚、這週、上週、剛剛、最近、前幾天、幾天前」這類說法。這條記憶會在幾週、幾個月以後才被想起，到時候「昨天」指的就是錯的那天。要提時間就照訊息行首的日期寫成日期（如「12月1日」「12月第一週」「12月1日晚上」），不重要的時間直接省略。原話裡說的「昨天」，要換算成**說那句話的那天**的前一天。
+   例：12月3日的訊息裡${userLabel}說「我昨天發燒了」→ 寫成「${userLabel}12月2日發燒了」，不寫「${userLabel}昨天發燒了」。`;
 }
 
-function buildConversationText(messages: Message[], charName: string, userLabel: string, linkDates = false): string {
+function buildConversationText(messages: Message[], charName: string, userLabel: string): string {
     // 每行帶 [YYYY-MM-DD HH:MM] 時間戳前綴。
     // 沒有這個 LLM 完全看不到日期，多日 batch 提取出來的記憶全部會被壓到一個時間點
     // （見 parseMemoryNodesFromBuffer 的 midTime 兜底），跨日時間線就亂了。
     const pad2 = (n: number) => String(n).padStart(2, '0');
     return messages
         .map((m, index) => {
-            const body = (linkDates ? `[M${index}] ` : '') + formatMessageForPrompt(m, charName, userLabel).slice(0, 600);
+            // [M#] 編號一律帶：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）
+            const body = `[M${index}] ` + formatMessageForPrompt(m, charName, userLabel).slice(0, 600);
             const ts = m.timestamp;
             if (!ts || ts <= 0) return body;
             const d = new Date(ts);
@@ -98,7 +102,7 @@ const VALID_ROOMS: MemoryRoom[] = [
 
 /** 從消息緩衝區直接解析記憶節點（不依賴 TopicBox） */
 function parseMemoryNodesFromBuffer(
-    parsed: any[], charId: string, messages: Message[], _batchLabel: string, includeEntities: boolean, linkDates = false,
+    parsed: any[], charId: string, messages: Message[], _batchLabel: string, includeEntities: boolean,
 ): MemoryNode[] {
     if (parsed.length === 0) return [];
 
@@ -188,7 +192,8 @@ function parseMemoryNodesFromBuffer(
             };
             if (includeEntities) memory.entities = parseEntities(item.entities);
             // No anchor guesses from event dates or the extraction batch. Only a valid original message reference.
-            if (linkDates && relativeTimeEnabled() && hasRelativeTime(memory.content)
+            // 不看「相對時間補註」開關：有來源就記，存入前（vectorStore 的 settleRelativeTime）照它換成日期。
+            if (hasRelativeTime(memory.content)
                 && typeof item.relativeTimeSource === 'string' && /^M\d+$/.test(item.relativeTimeSource)) {
                 const source = messages[Number(item.relativeTimeSource.slice(1))];
                 if (source && Number.isFinite(source.timestamp) && source.timestamp > 0
@@ -230,6 +235,7 @@ export function buildRelatedToRule(): string {
    **與舊記憶同事件** → 在 relatedTo 中寫對應 O 編號（如 ["O0", "O3"]）。
    **與本次輸出的其它新記憶同事件** → 在 sameAs 中寫它們在本次 JSON 數組裡的**0 基索引**（只能指向前面已輸出的項，例如寫 ["0"] 表示和數組第一條是同一件事）。
    注意：只標註真正同一件事的（同一事件的後續/結局/復現/直接因果），不要勉強（僅"主題相似"不算）。
+   **已經記過的別再寫**：上面「已有記憶」裡已經記下的事，這次對話只是又提起、重述、回憶，沒有新的事實或進展 → **不要再寫一條**。只有出現新進展、結果或重要的新細節時才寫，而且只寫新的那部分，並用 relatedTo 指回那條舊記憶。
    只要 relatedTo 或 sameAs 任一非空，必須同時寫：
    - eventName：這件事的名字（5-12 字，名詞短語，如"買衣服的話題"、"和領導的衝突"）
    - eventTags：3-6 個詳細搜索 tag（具體名詞、人物、地點、動作，便於日後召回）
@@ -405,9 +411,8 @@ export async function extractMemoriesFromBuffer(
     if (messages.length === 0) return { memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
 
     const includeEntities = readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter;
-    const linkDates = relativeTimeEnabled();
     const userLabel = userName || '用戶';
-    const conversationText = buildConversationText(messages, charName, userLabel, linkDates);
+    const conversationText = buildConversationText(messages, charName, userLabel);
     const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
     const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
 
@@ -437,10 +442,10 @@ export async function extractMemoriesFromBuffer(
 
     const systemPrompt = `你是 ${charName}。根據給定的對話內容，以你的第一人稱視角（"我"）提取值得記住的記憶。${contextBlock}${relatedBlock}${pinnedBlock}
 
-${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${storyBoundary ? `\n\n${storyBoundary}` : ''}${linkDates ? `
+${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${storyBoundary ? `\n\n${storyBoundary}` : ''}
 
 ## 相對時間來源
-content 保留原消息的相對時間措辭，不要自行添加日期括號。含“昨天、前天、幾天前、上週、上個月、去年”等措辭時，額外輸出 relativeTimeSource 字段，值為說出該措辭的原消息編號（例如 "M0"）。系統將以該消息的發送日補註，不使用 date 事件日。不同說話日期的相對時間應拆成不同記憶。沒有可靠來源、跨時區語義不明或無法使用同一個參照日時，省略該字段，禁止猜測。` : ''}
+每則訊息前面有編號 [M0]、[M1]…。照上面的規則，content 應該寫日期、不寫相對時間；萬一某條 content 還是留了「昨天、前天、幾天前、上週、上個月、去年」之類的說法，額外輸出 relativeTimeSource 字段，值為說出那句話的原訊息編號（例如 "M0"），系統會照那則訊息的日期換成日期。不同天說的相對時間要拆成不同記憶。找不到可靠來源就省略這個字段，不要猜。
 
 ## 輸出格式
 
@@ -506,7 +511,7 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
         const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
         const batchLabel = fmt(d1) === fmt(d2) ? fmt(d1) : `${fmt(d1)}-${fmt(d2)}`;
 
-        const memories = parseMemoryNodesFromBuffer(parsed, charId, messages, batchLabel, includeEntities, linkDates);
+        const memories = parseMemoryNodesFromBuffer(parsed, charId, messages, batchLabel, includeEntities);
 
         // 解析跨時間關聯（→ EventBox 綁定信號）+ eventName/eventTags 提示
         const { crossTimeLinks, eventBoxHints } = parseRelatedToAndHints(

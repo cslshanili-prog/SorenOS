@@ -116,14 +116,16 @@ function reply(source: unknown = 'M0') {
 }
 async function extract() { return (await extractMemoriesFromBuffer(messages, 'relative-char', '角色', config)).memories[0]; }
 
-describe('提取時嚴格按開關綁定原消息日期', () => {
-    it('默認關閉時提示詞和輸入不增加編號，模型擅自返回來源也不存關聯', async () => {
+describe('提取時照原消息日期綁定（記憶整理第 1 批起不看開關）', () => {
+    it('開關沒開也一律帶編號、教模型不寫相對時間，有效來源照樣記下', async () => {
         fetchJson.mockResolvedValue(reply());
         const memory = await extract();
         const body = JSON.parse(String((fetchJson.mock.calls[0][1] as RequestInit).body));
-        expect(body.messages[0].content).not.toContain('relativeTimeSource');
-        expect(body.messages[1].content).not.toContain('[M0]');
-        expect(memory).not.toHaveProperty('relativeTimeAnchor');
+        expect(body.messages[0].content).toContain('relativeTimeSource');
+        expect(body.messages[0].content).toContain('content 裡不寫相對時間');
+        expect(body.messages[0].content).not.toContain('今天加班到很晚');
+        expect(body.messages[1].content).toContain('[M0]');
+        expect(memory.relativeTimeAnchor).toEqual({ dateKey: '2026-09-16', source: 'message', messageId: 16 });
         expect(memory.content).toBe('用戶昨天休假。');
     });
 
@@ -139,10 +141,10 @@ describe('提取時嚴格按開關綁定原消息日期', () => {
         expect(await extract()).not.toHaveProperty('relativeTimeAnchor');
     });
 
-    it('請求途中關閉開關，完成時也不落入日期關聯', async () => {
+    it('開關只管畫面上要不要顯示補註，請求途中關掉也照樣記來源', async () => {
         enabled(true);
         fetchJson.mockImplementation(async () => { enabled(false); return reply(); });
-        expect(await extract()).not.toHaveProperty('relativeTimeAnchor');
+        expect((await extract()).relativeTimeAnchor?.dateKey).toBe('2026-09-16');
     });
 
     it('模型改寫相對措辭時，不把不匹配的原消息強行關聯', async () => {
@@ -154,20 +156,26 @@ describe('提取時嚴格按開關綁定原消息日期', () => {
     });
 });
 
-describe('召回同樣遵守開關和節點邊界', () => {
-    it('獨立節點開關可逆，底層正文不變', async () => {
+describe('召回不看開關，一律把舊記憶的相對時間補上日期', () => {
+    it('獨立節點開不開都補，底層正文不變', async () => {
         const memory = node('昨天開始休假');
         await MemoryNodeDB.save(memory);
         const results = [{ node: memory, finalScore: 1 }] as any;
         const before = await expandAndFormat(results, memory.charId);
+        expect(before).toContain('昨天〔2026年9月15日〕');
+        expect(before).toContain('指的是那條記憶當時，不是現在');
         enabled(true);
-        expect(await expandAndFormat(results, memory.charId)).toContain('昨天〔2026年9月15日〕');
-        enabled(false);
         expect(await expandAndFormat(results, memory.charId)).toBe(before);
         expect((await MemoryNodeDB.getById(memory.id))?.content).toBe(memory.content);
     });
 
-    it('事件盒只補活節點，不補二次摘要', async () => {
+    it('沒有來源的舊記憶照記憶日期補、標左右', async () => {
+        const memory = { ...node('昨天開始休假'), id: 'no-anchor', relativeTimeAnchor: undefined };
+        await MemoryNodeDB.save(memory);
+        expect(await expandAndFormat([{ node: memory, finalScore: 1 }] as any, memory.charId)).toContain('昨天〔2026年9月14日左右〕開始休假');
+    });
+
+    it('事件盒的活節點照來源補，二次摘要照盒裡日期補、標左右', async () => {
         enabled(true);
         const live = { ...node('昨天休假'), id: 'box-live', eventBoxId: 'time-box' };
         const summary = { ...node('昨天去了公園'), id: 'box-summary', isBoxSummary: true, eventBoxId: 'time-box' };
@@ -176,8 +184,7 @@ describe('召回同樣遵守開關和節點邊界', () => {
             summaryNodeId: summary.id, compressionCount: 1, updatedAt: live.createdAt, createdAt: live.createdAt } as any);
         const output = await expandAndFormat([{ node: live, finalScore: 1 }] as any, live.charId);
         expect(output).toContain('昨天〔2026年9月15日〕休假');
-        expect(output).toContain('昨天去了公園');
-        expect(output).not.toContain('昨天〔2026年9月15日〕去了公園');
+        expect(output).toContain('昨天〔2026年9月14日左右〕去了公園');
     });
 });
 

@@ -1,5 +1,5 @@
 import type { MemoryNode } from './types';
-import { addLocalDays, parseLocalDateKey } from '../localDate';
+import { addLocalDays, getLocalDateKey, parseLocalDateKey } from '../localDate';
 
 /** Strict opt-in. Missing, malformed and old config all preserve the original text. */
 export function relativeTimeEnabled(): boolean {
@@ -8,7 +8,7 @@ export function relativeTimeEnabled(): boolean {
 }
 
 const numberPattern = '[0-9零〇一二兩三四五六七八九十百千]+';
-const expressionPattern = `昨天|昨晚|前天|今天|明天|後天|上週|上個月|去年|${numberPattern}天前|${numberPattern}個月前`;
+const expressionPattern = `昨天|昨晚|前天|今天|今晚|明天|明晚|後天|上週|上個月|去年|${numberPattern}天前|${numberPattern}個月前`;
 export interface RelativeTimeAnnotation { start: number; end: number; expression: string; label: string }
 
 function readNumber(text: string): number | null {
@@ -60,13 +60,12 @@ function chineseDate(key: string): string {
     return `${y}年${m}月${d}日`;
 }
 
-export function relativeTimeAnnotations(node: MemoryNode, enabled: boolean): RelativeTimeAnnotation[] {
-    if (!enabled || node.archived || node.isBoxSummary || !node.relativeTimeAnchor) return [];
-    const key = node.relativeTimeAnchor.dateKey;
+/** 一段文字裡每個相對時間照參照日（YYYY-MM-DD）換算成的日期；不看開關、不看節點狀態。 */
+export function relativeTimeLabels(content: string, key: string): RelativeTimeAnnotation[] {
     const anchor = parseLocalDateKey(key);
     if (!anchor) return [];
-    const dayOffsets: Record<string, number> = { 昨天: -1, 昨晚: -1, 前天: -2, 今天: 0, 明天: 1, 後天: 2, 上週: -7 };
-    return expressions(node.content).flatMap(match => {
+    const dayOffsets: Record<string, number> = { 昨天: -1, 昨晚: -1, 前天: -2, 今天: 0, 今晚: 0, 明天: 1, 明晚: 1, 後天: 2, 上週: -7 };
+    return expressions(content).flatMap(match => {
         const expression = match[0];
         let label: string;
         if (expression in dayOffsets) {
@@ -86,6 +85,77 @@ export function relativeTimeAnnotations(node: MemoryNode, enabled: boolean): Rel
         }
         return [{ start: match.index!, end: match.index! + expression.length, expression, label }];
     });
+}
+
+export function relativeTimeAnnotations(node: MemoryNode, enabled: boolean): RelativeTimeAnnotation[] {
+    if (!enabled || node.archived || node.isBoxSummary || !node.relativeTimeAnchor) return [];
+    return relativeTimeLabels(node.content, node.relativeTimeAnchor.dateKey);
+}
+
+// ─── 記憶整理第 1 批（plans/memory-palace-cleanup.md 2.1）：新記憶不帶相對時間 ─────────
+
+const PART_OF_DAY: Record<string, string> = { 昨晚: '晚上', 今晚: '晚上', 明晚: '晚上' };
+/** 沒有原訊息來源、只能拿記憶日期當參照時，「今天」以外的都只是大概 */
+const approximateLabel = (a: RelativeTimeAnnotation) => (a.expression === '今天' || a.label.endsWith('前後')) ? a.label : `${a.label}左右`;
+
+/**
+ * 把相對時間直接換成日期（「TA昨天加班」→「TA2026年12月1日加班」）。
+ * approximate：參照日只是記憶日期、不是說那句話的那天，換出來的日期加「約」。
+ */
+export function absolutizeRelativeTime(content: string, key: string, approximate = false): string {
+    let out = content;
+    for (const a of relativeTimeLabels(content, key).reverse()) {
+        const exact = a.label + (PART_OF_DAY[a.expression] || '');
+        const text = approximate && a.expression !== '今天' && !a.label.endsWith('前後') ? `約${exact}` : exact;
+        out = out.slice(0, a.start) + text + out.slice(a.end);
+    }
+    return out;
+}
+
+/** 保留原字、後面補日期（「昨天〔2026年12月1日〕」），外部搬家這種不能動原文的用。 */
+export function annotateRelativeTime(content: string, key: string, approximate = false): string {
+    let out = content;
+    for (const a of relativeTimeLabels(content, key).reverse()) {
+        out = out.slice(0, a.end) + `〔${approximate ? approximateLabel(a) : a.label}〕` + out.slice(a.end);
+    }
+    return out;
+}
+
+/** 記憶那天（本地日期鍵） */
+function nodeDateKey(ts: number): string | null {
+    return Number.isFinite(ts) && ts > 0 ? getLocalDateKey(new Date(ts)) : null;
+}
+
+/**
+ * 新記憶進宮殿前把殘留的相對時間定下來（plans/memory-palace-cleanup.md 2.1 第 2 點）。
+ * 有原訊息來源（relativeTimeAnchor）照說那句話的那天換；沒有就照記憶日期換、標「約」。
+ * replace＝直接換成日期（換完就不需要來源了，順手拿掉）；annotate＝保留原字補日期。
+ */
+export function settleRelativeTime(node: MemoryNode, mode: 'replace' | 'annotate', fallbackAt?: number): MemoryNode {
+    if (!node.content || !hasRelativeTime(node.content)) return node;
+    const anchorKey = node.relativeTimeAnchor?.dateKey;
+    const key = anchorKey && parseLocalDateKey(anchorKey) ? anchorKey : nodeDateKey(fallbackAt ?? node.createdAt);
+    if (!key) return node;
+    const approximate = !(anchorKey && parseLocalDateKey(anchorKey));
+    const content = mode === 'replace'
+        ? absolutizeRelativeTime(node.content, key, approximate)
+        : annotateRelativeTime(node.content, key, approximate);
+    if (content === node.content) return node;
+    const next: MemoryNode = { ...node, content };
+    if (mode === 'replace') delete next.relativeTimeAnchor;
+    return next;
+}
+
+/**
+ * 召回時給模型看的內文（plans/memory-palace-cleanup.md 2.1 第 4 點）：舊記憶裡還有「昨天」的，**不看開關**一律補上指哪天。
+ * 有原訊息來源照來源；沒有照記憶日期（事件盒摘要傳成員最晚那天），標「左右」。底層正文不動。
+ */
+export function memoryContentForRecall(node: MemoryNode, fallbackAt?: number): string {
+    if (!node.content || !hasRelativeTime(node.content)) return node.content || '';
+    const anchorKey = node.relativeTimeAnchor?.dateKey;
+    if (anchorKey && parseLocalDateKey(anchorKey) && !node.isBoxSummary) return annotateRelativeTime(node.content, anchorKey);
+    const key = nodeDateKey(fallbackAt ?? node.createdAt);
+    return key ? annotateRelativeTime(node.content, key, true) : node.content;
 }
 
 export function memoryContentWithDates(node: MemoryNode, enabled = relativeTimeEnabled()): string {

@@ -391,7 +391,7 @@ export async function summarizeConversation(p: {
 """
 ${p.transcript}
 """
-請用**第一人稱、帶你自己的主觀色彩**，把這段聊天濃縮成一段你自己的記憶/印象（3-5 句）：你們聊了什麼、你當時的感受和判斷、對 TA 的看法有沒有變化。只輸出這段記憶本身，別加「我:」之類前綴、別解釋、別旁白。`;
+請用**第一人稱、帶你自己的主觀色彩**，把這段聊天濃縮成一段你自己的記憶/印象（3-5 句）：你們聊了什麼、你當時的感受和判斷、對 TA 的看法有沒有變化。不要寫「今天、昨天、剛剛、最近」這類相對時間——這段記憶會在很久以後才被想起，到時候就指錯了；時間不重要就省略。只輸出這段記憶本身，別加「我:」之類前綴、別解釋、別旁白。`;
     try {
         const out = await chatCompletion(p.api, prompt, 0.7, { appName: '角色私聊', charId: p.speakerId, charName: p.speakerName, purpose: '對話整理成記憶' });
         return out.replace(/^[「"']|[」"']$/g, '').trim();

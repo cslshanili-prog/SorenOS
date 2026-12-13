@@ -22,6 +22,7 @@ import { DB } from '../db';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
 import { extractGroupMemoriesFromBuffer } from './groupExtraction';
+import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDuplicates, type NearDupCandidate } from './nearDuplicate';
 import { isMessageSemanticallyRelevant } from '../messageFormat';
 
 // ─── 群聊水位線：私聊用 200/100，群聊更寬鬆 300/200 ─────────────────
@@ -266,7 +267,10 @@ export async function processGroupNewMessages(
                 const texts = drafts.map(d => d.content);
                 const vectors = await getEmbeddings(texts, memberEmb);
 
-                let storedForMember = 0;
+                // 6c. 先決定哪些要存：> 0.90 直接跳過；0.80～0.90 跟最像的舊記憶一起問副 API
+                //     （plans/memory-palace-cleanup.md 2.2；群記憶不進事件盒，same_event 就照常存）
+                const preexistingCount = existingVectors.length;
+                const pending: { node: MemoryNode; vector: number[] | Float32Array; band: { memoryId: string; similarity: number }[] }[] = [];
                 for (let i = 0; i < drafts.length; i++) {
                     const draft = drafts[i];
                     const vector = vectors[i];
@@ -275,7 +279,13 @@ export async function processGroupNewMessages(
                     // ev.vector 聲明上有 number[] / Float32Array / Uint8Array 三態，
                     // ensureFloat32 統一（DB 層已經轉好，這裡是恆等返回），別讓
                     // cosineSimilarity 把 Uint8Array 的原始字節當成分量讀。
-                    const isDup = existingVectors.some(ev => cosineSimilarity(vector, ensureFloat32(ev.vector)) > DEDUP_THRESHOLD);
+                    let isDup = false;
+                    const band: { memoryId: string; similarity: number }[] = [];
+                    for (let k = 0; k < existingVectors.length; k++) {
+                        const sim = cosineSimilarity(vector, ensureFloat32(existingVectors[k].vector));
+                        if (sim > DEDUP_THRESHOLD) { isDup = true; break; }
+                        if (k < preexistingCount && sim >= NEAR_DUP_LOW) band.push({ memoryId: existingVectors[k].memoryId, similarity: sim });
+                    }
                     if (isDup) {
                         console.log(`♻️ [GroupPalace] ${member.name}：重複群記憶跳過 "${draft.content.slice(0, 30)}..."`);
                         continue;
@@ -300,6 +310,30 @@ export async function processGroupNewMessages(
                         groupId: group.id,
                         groupName: group.name,
                     };
+                    band.sort((x, y) => y.similarity - x.similarity);
+                    pending.push({ node, vector, band: band.slice(0, NEAR_DUP_MAX_MATCHES) });
+                    // 同批後面的草稿也要跟這條比（> 0.90 的同批重複）
+                    existingVectors.push({ memoryId: node.id, charId: member.id, vector, dimensions: memberEmb.dimensions, model: memberEmb.model });
+                }
+
+                const candidates: NearDupCandidate[] = [];
+                for (const p of pending) {
+                    if (p.band.length === 0) continue;
+                    const matches: NearDupCandidate['matches'] = [];
+                    for (const m of p.band) {
+                        const existing = await MemoryNodeDB.getById(m.memoryId);
+                        if (existing) matches.push({ node: existing, similarity: m.similarity });
+                    }
+                    if (matches.length > 0) candidates.push({ node: p.node, matches });
+                }
+                const decisions = await judgeNearDuplicates(candidates, { llm: lightLLM, charId: member.id, charName: member.name });
+
+                let storedForMember = 0;
+                for (const { node, vector } of pending) {
+                    if (decisions.get(node.id)?.verdict === 'dup') {
+                        console.log(`♻️ [GroupPalace] ${member.name}：模型判斷已經記過，跳過 "${node.content.slice(0, 30)}..."`);
+                        continue;
+                    }
                     await MemoryNodeDB.save(node);
 
                     const memVec: MemoryVector = {
@@ -319,7 +353,6 @@ export async function processGroupNewMessages(
                         } catch { /* 忽略動態導入失敗 */ }
                     }
 
-                    existingVectors.push(memVec);
                     storedForMember++;
                 }
 

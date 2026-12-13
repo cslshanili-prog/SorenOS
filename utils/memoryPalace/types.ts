@@ -124,6 +124,12 @@ export interface MemoryNode {
     eventBoxId?: string | null;  // 所屬事件盒 ID，null/undefined = 獨立記憶（"地上的球"）
     archived?: boolean;          // true = 已被壓入 box summary，不再參與召回（可復活）
     isBoxSummary?: boolean;      // true = 此節點是某 EventBox 的壓縮總結
+    /**
+     * 事件盒摘要才有：盒裡成員最早／最晚那天（plans/memory-palace-cleanup.md 2.1）。
+     * 摘要的 createdAt＝spanEnd（那件事最後發生的那天），不是整合當天。
+     */
+    spanStart?: number;
+    spanEnd?: number;
 
     // ─── 群聊記憶來源（獨立管線，私聊代碼不感知這兩個字段） ─────────────
     /** 這條記憶來自哪個群（groupPipeline 提取時打上）；undefined = 來自私聊 */
