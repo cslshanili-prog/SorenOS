@@ -67,6 +67,7 @@ import { buildClaudeProxyCompatibilityBody, shouldRetryClaudeProxyCompatibility 
 import { routeMiniAppToolCall } from '../utils/miniAppToolRoute';
 import { applyEmotionEvalRaw, extractAssistantText } from '../utils/emotionApply';
 import { feelingEvalSectionFor } from '../utils/bond/feelingStore';
+import { affinityEvalSectionFor, runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { announceChatGen, CHAT_GEN_EVENTS } from '../utils/chatGenEvents';
 import {
     advanceSARModuleAfterReply,
@@ -385,7 +386,9 @@ export async function evaluateEmotionBackground(
     try {
         const ambientSection = (options.ambient !== false && shouldRequestAmbient(charData.id) ? buildAmbientEvalSection(charData) : '')
             // 親近與信任（plans/bond-batch4.md 1.8）：這條線開始記了才加；見面那條（applyRaw）不帶
-            + (options.applyRaw ? '' : feelingEvalSectionFor(charData, userProfile.name));
+            + (options.applyRaw ? '' : feelingEvalSectionFor(charData, userProfile.name))
+            // 好感度（plans/affinity.md 第 4 節）：開著、建檔好了才加；見面那條（applyRaw）第 2 批再接
+            + (options.applyRaw ? '' : affinityEvalSectionFor(charData, userProfile.name));
         const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection);
 
         const baseUrl = api.baseUrl.replace(/\/+$/, '');
@@ -980,6 +983,13 @@ export const useChatAI = ({
                         setEmotionStatus('');
                     });
             } : null;
+            // 好感度（plans/affinity.md 第 4 節）：沒開情緒評估的角色另外跑一次，跟主請求並行（本機、即時對話都是）。
+            // 開了情緒評估的在評估那段一起判，這裡不跑。
+            const fireAffinityOnlyEval = (!promptBuildSkipped && !emotionEvalEnabled) ? () => {
+                const meter = resolveCharacterMeterApi(char, apiConfig);
+                void runAffinityOnlyEval(charForGen, userProfile.name, systemPrompt, cleanedApiMessages,
+                    { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model });
+            } : null;
             // 交給雲端跑的那份評估配置（提示詞模板 + 副 API 憑據），即時對話把它放進任務
             // metadata.amsgEmotionEval（那份走加密信封）。
             const cloudEmotionEval = (emotionEvalEnabled && instantChatRoute && emotionApi)
@@ -989,6 +999,7 @@ export const useChatAI = ({
                     prompt: buildEmotionEvalPrompt(
                         charForGen, userProfile, systemPrompt, cleanedApiMessages, false,
                         (shouldRequestAmbient(charForGen.id) ? buildAmbientEvalSection(charForGen) : '') + feelingEvalSectionFor(charForGen, userProfile.name)
+                            + affinityEvalSectionFor(charForGen, userProfile.name)
                     ),
                     api: { baseUrl: emotionApi.baseUrl, apiKey: emotionApi.apiKey, model: emotionApi.model },
                 }
@@ -1287,6 +1298,7 @@ export const useChatAI = ({
                     // 這次 POST 已經把權威的那份 fire_pack 傳上去了，收尾不必再打髒重傳一遍。
                     instantChatAccepted = true;
                     tickCustomMeterTurns();
+                    fireAffinityOnlyEval?.();
                     // 202 只說明雲端收下了，不說明角色真的讀到過這些回執：那一輪可能空輸出被
                     // 判 skip-push，也可能 fire 重試打光標 failed。所以這裡只記帳不銷帳，等回覆
                     // 真的落庫那一刻（activeMsgRuntime 認末段到齊）再調
@@ -1361,6 +1373,7 @@ export const useChatAI = ({
 
             // 主請求即將發出 → 立即並行發射情緒評估（錯峰延遲已按用戶要求取消，見定義處註釋）。
             fireLocalEmotionEval?.();
+            fireAffinityOnlyEval?.();
 
             // 本地路徑：主請求即將發出，算一輪（雲端那條在上面送出成功時已經算過了）。
             tickCustomMeterTurns();

@@ -15,6 +15,10 @@ interface CustomMeterPanelProps {
     /** 傳整條 entry：生成時要接著上一次的結果寫 */
     onGenerate: (entry: CharacterCustomMeter) => Promise<Partial<Pick<CharacterCustomMeter, 'content' | 'value' | 'statusNote'>> | null>;
     emptyHint: string;
+    /** 「+ 新增…」那顆的字（沒給用 heading） */
+    addLabel?: string;
+    /** 標題說明底下多放的東西（好感度系統的連結） */
+    note?: React.ReactNode;
 }
 
 function randomPastelHex(): string {
@@ -52,7 +56,7 @@ function formToAutoUpdate(mode: AutoMode, interval: string): CharacterCustomMete
 }
 
 const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
-    kind, heading, icon, description, entries, onChange, onGenerate, emptyHint
+    kind, heading, icon, description, entries, onChange, onGenerate, emptyHint, addLabel, note
 }) => {
     const [adding, setAdding] = useState(false);
     const [newTitle, setNewTitle] = useState('');
@@ -216,6 +220,7 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
             <div>
                 <div className="text-xs font-bold text-slate-700 mb-1">{icon} {heading}</div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">{description}</p>
+                {note}
             </div>
 
             {entries.length === 0 && !adding && (
@@ -364,7 +369,7 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
                     onClick={() => setAdding(true)}
                     className="w-full py-2 rounded-xl border border-dashed border-slate-300 text-slate-400 text-xs font-bold hover:bg-slate-50 transition-colors"
                 >
-                    + 新增{heading}
+                    + 新增{addLabel || heading}
                 </button>
             )}
         </div>

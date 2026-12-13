@@ -1,7 +1,8 @@
 /**
  * 角色名片（plans/character-card.md）：私聊、群聊點角色頭像跳出來的置中卡（不是半窗）。
  * 左上角直排三個分頁（照上游的樣子，2026-12-01 票選後改）：
- * 「現在」看心聲、此刻在做什麼、還沒褪掉的情緒；「今天」看今天的日程；
+ * 「現在」看心聲、此刻在做什麼、還沒褪掉的情緒；「關係」看好感度（六邊形、階段、最近，plans/affinity.md 6.1）
+ * 和心裡的溫度（自訂的數值量表）；「今天」看今天的日程；
  * 「設定」把角色頁的設定直接嵌進來改（apps/Character.tsx 的 embedded 模式），不跳頁。
  * 底下沒有按鈕列了；群聊的名片在名字下面多一顆「去私聊」。
  *
@@ -31,12 +32,15 @@ import { appReturn, calendarLaunch } from '../../utils/appLaunch';
 import { trackEvent } from '../../utils/analytics';
 import { formatMeterValue } from '../../utils/customMeterContext';
 import { formatRelativeAge } from '../../utils/groupChat/relativeTime';
+import { resolveUserProfileForChar } from '../../utils/userPersona';
+import { AffinityPanel } from '../affinity/AffinityPanel';
+import { AffinityRecordsPage } from '../affinity/AffinityRecordsPage';
 
 // 角色頁很大，切到「設定」才載（跟桌面開神經鏈接是同一包）
 const CharacterSettings = React.lazy(() => import('../../apps/Character'));
 
-type Tab = 'now' | 'today' | 'settings';
-const TABS: ReadonlyArray<readonly [Tab, string]> = [['now', '現在'], ['today', '今天'], ['settings', '設定']];
+type Tab = 'now' | 'relation' | 'today' | 'settings';
+const TABS: ReadonlyArray<readonly [Tab, string]> = [['now', '現在'], ['relation', '關係'], ['today', '今天'], ['settings', '設定']];
 
 export interface CharacterCardProps {
     char: CharacterProfile;
@@ -88,8 +92,11 @@ const fmtClock = (timeZone?: string) => {
 };
 
 const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, meters }) => {
-    const { characterGroups, openApp, setActiveCharacterId } = useOS();
+    const { characterGroups, openApp, setActiveCharacterId, userProfileBase } = useOS();
     const [tab, setTab] = useState<Tab>('now');
+    const [recordsOpen, setRecordsOpen] = useState(false);
+    // 這條線上的你（好感度是角色對這張卡的看法）
+    const otherName = resolveUserProfileForChar(userProfileBase, char).name || '你';
     const [now, setNow] = useState(() => Date.now());
     const [thought, setThought] = useState(() => getLastInnerState(char.id));
     const [schedule, setSchedule] = useState<DailySchedule | null>(null);
@@ -99,11 +106,14 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     // 生成要等一陣子，存的時候拿最新的那份清單（中間聊天那頭可能又改了別條）
     const charRef = useRef(char);
     charRef.current = char;
+    const recordsOpenRef = useRef(recordsOpen);
+    recordsOpenRef.current = recordsOpen;
 
     useEffect(() => { trackEvent('打开角色名片', { from }); }, [from]);
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
     useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+        // 全螢幕紀錄頁開著時，Escape 先關它（那頁自己有返回鍵）
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !recordsOpenRef.current) onClose(); };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     }, [onClose]);
@@ -189,6 +199,8 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     // 「設定」底下那條連結：記憶、印象這些在完整的角色頁，按返回回到聊天
     const openFullCharacter = () => goApp(AppID.Character, () => characterLaunch.request({ charId: char.id, backToCaller: true }));
     const openCalendar = () => goApp(AppID.Calendar, () => calendarLaunch.request({ tab: 'theirs' }));
+    // 好感度的開關、難度、權重在角色頁的「關係」分頁
+    const openRelationSettings = () => goApp(AppID.Character, () => characterLaunch.request({ charId: char.id, backToCaller: true, detailTab: 'relation' }));
 
     const card = (
         <div className="sully-char-card-backdrop fixed inset-0 z-[130] flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-2.5 animate-fade-in"
@@ -303,10 +315,26 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                                 </section>
                             )}
 
-                            {/* 你自訂的好感度：有分數的才列，旁邊那句是 TA 第一人稱的狀態 */}
+                        </div>
+                    )}
+
+                    {tab === 'relation' && <>
+                        <div className="sully-char-card-title shrink-0 border-b border-slate-200/70 pb-2.5 pl-3 pr-12 pt-4">
+                            <div className="truncate text-[12px] tracking-wider text-slate-400">{char.name} → {otherName}</div>
+                            <h2 className="text-[20px] font-bold leading-tight tracking-wide text-slate-800">關係</h2>
+                        </div>
+                        <div className="sully-char-card-body min-h-0 flex-1 space-y-3 overflow-y-auto no-scrollbar px-3 pb-6 pt-3" role="tabpanel" aria-label="關係">
+                            <AffinityPanel char={char} otherName={otherName} now={now}
+                                onOpenRecords={() => { setRecordsOpen(true); trackEvent('打开好感度纪录页', { 来源: '名片' }); }}
+                                onOpenSettings={openRelationSettings} />
+
+                            {/* 心裡的溫度（plans/affinity.md 6.1 第 8 點）：這條線的自訂數值量表，跟上面那套分開、不進公式 */}
                             {affinityEntries.length > 0 && (
-                                <section className="sully-char-card-affinities space-y-1.5" aria-label="你自訂的好感度">
-                                    <div className="px-1 text-[10px] font-bold tracking-widest text-slate-400">好感度</div>
+                                <section className="sully-char-card-affinities space-y-1.5" aria-label="心裡的溫度">
+                                    <div className="flex items-center gap-1.5 px-1">
+                                        <span className="text-[10px] font-bold tracking-widest text-slate-400">心裡的溫度</span>
+                                        <span className="rounded-full bg-slate-100 px-1.5 py-px text-[9px] font-bold text-slate-400">自訂</span>
+                                    </div>
                                     {affinityEntries.map(entry => (
                                         <div key={entry.id} className="sully-char-card-affinity rounded-2xl border border-slate-100 bg-white px-3.5 py-2.5">
                                             <div className="flex items-center gap-2">
@@ -324,7 +352,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                                 </section>
                             )}
                         </div>
-                    )}
+                    </>}
 
                     {tab === 'today' && <>
                         <div className="sully-char-card-title shrink-0 border-b border-slate-200/70 pb-2.5 pl-3 pr-12 pt-4">
@@ -391,7 +419,11 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
             </div>
         </div>
     );
-    return typeof document === 'undefined' ? card : createPortal(card, document.body);
+    const withPages = <>
+        {card}
+        {recordsOpen && <AffinityRecordsPage char={char} otherName={otherName} onClose={() => setRecordsOpen(false)} />}
+    </>;
+    return typeof document === 'undefined' ? withPages : createPortal(withPages, document.body);
 };
 
 export default CharacterCard;

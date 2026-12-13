@@ -131,6 +131,9 @@ import { loadMusicPlaybackSnapshot } from './MusicContext';
 import { setCharNameRegistry, setWorldRegistry } from '../utils/charNameRegistry';
 import { refreshTripRegistry } from '../utils/trips';
 import { deleteBondsOfChar, deleteBondsOfPersona, refreshBondRegistry, updateBond, BOND_CHANGE_EVENT, type BondChangeDetail } from '../utils/bond/store';
+import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
+import { retireStarterAffectionPatch, runAffinityBuild } from '../components/affinity/buildRun';
+import { runAffinityOnlyEval } from '../utils/affinity/evalRun';
 import { parseBondId, personaBondId } from '../utils/bond/model';
 import { deleteBondEntriesOfChar, deleteBondEntriesOfPersona, refreshBondEntryRegistry } from '../utils/bond/entries';
 import { deleteBondLedgerOfChar, deleteBondLedgerOfPersona, refreshBondLedgerRegistry } from '../utils/bond/ledgerStore';
@@ -2709,6 +2712,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   useEffect(() => { void refreshTripRegistry(); }, []);
   // 羈絆空間的登記表（提示詞同步讀，plans/bond.md 3.1）
   useEffect(() => { void refreshBondRegistry(); void refreshBondEntryRegistry(); void refreshBondLedgerRegistry(); void refreshGiftOrderRegistry(); }, []);
+  // 好感度的登記表（提示詞同步讀，plans/affinity.md 第 2 節）
+  useEffect(() => { void refreshAffinityRegistry(); }, []);
   // 羈絆的日記登記表（plans/bond-batch3.md 第 2 節）：角色讀進來後讀一次，順便替舊交換日記補上掛在哪段關係
   const diaryRegistryLoadedRef = useRef(false);
   useEffect(() => {
@@ -2940,6 +2945,42 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       };
       window.addEventListener(BOND_CHANGE_EVENT, onBondChange);
       return () => window.removeEventListener(BOND_CHANGE_EVENT, onBondChange);
+  }, []);
+  // 好感度改了（走到哪了、分寸進私聊提示詞）：那幾個角色的雲端上下文重傳（plans/affinity.md 第 5 節）
+  useEffect(() => {
+      const onAffinityChange = (e: Event) => {
+          const charIds = new Set((e as CustomEvent<AffinityChangeDetail>).detail?.charIds || []);
+          const chars = charactersRef.current.filter(c => charIds.has(c.id));
+          if (!chars.length) return;
+          markAmsgStateDirtyForAll({
+              characters: chars,
+              userProfileBase: userProfileBaseRef.current,
+              groups: groupsRef.current,
+              realtimeConfig: realtimeConfigRef.current,
+          });
+      };
+      window.addEventListener(AFFINITY_CHANGE_EVENT, onAffinityChange);
+      return () => window.removeEventListener(AFFINITY_CHANGE_EVENT, onAffinityChange);
+  }, []);
+  // 好感度建檔（plans/affinity.md 4.3）：評估或提示詞碰到還沒建檔的線就來要，背景裡估一次
+  useEffect(() => {
+      const onBuildRequest = (e: Event) => {
+          const detail = (e as CustomEvent<AffinityBuildRequestDetail>).detail;
+          const base = charactersRef.current.find(c => c.id === detail?.charId);
+          if (!base) return;
+          const view = lineView(base, lineFor(base, detail.personaKey));
+          const line = lineFor(base, detail.personaKey);
+          void runAffinityBuild(view, { userProfile: userForChar(view), groups: groupsRef.current, apiConfig: apiConfigRef.current })
+              .then(built => {
+                  if (!built) return;
+                  // 日程/情緒以前的「好感度」預設條目退休（舊分已經當參考用過了）
+                  const now = charactersRef.current.find(c => c.id === base.id);
+                  const patch = now && retireStarterAffectionPatch(now, line);
+                  if (patch) void updateCharacterRef.current(base.id, patch);
+              });
+      };
+      window.addEventListener(AFFINITY_BUILD_REQUEST_EVENT, onBuildRequest);
+      return () => window.removeEventListener(AFFINITY_BUILD_REQUEST_EVENT, onBuildRequest);
   }, []);
   const memoryPalaceConfigRef = useRef(memoryPalaceConfig);
   memoryPalaceConfigRef.current = memoryPalaceConfig;
@@ -3209,6 +3250,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           })
                           .catch(() => {});
                   }
+              } else if (!payload.flags.promptBuildSkipped) {
+                  // 好感度（plans/affinity.md 第 4 節）：沒開情緒評估的角色另外判一次
+                  const meter = resolveCharacterMeterApi(char, apiConfigRef.current);
+                  void runAffinityOnlyEval(char, userForChar(char).name, systemPrompt, apiMessages,
+                      { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model }, { appName: '主動消息' });
               }
 
               // 4. API call
@@ -4826,6 +4872,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
     try {
         // 羈絆空間：身份卡 × 他、他 × 任何角色（plans/bond.md）
         await deleteBondsOfChar(id).catch(e => console.warn('[deleteCharacter] 羈絆空間刪除失敗', e));
+        await deleteAffinityOfChar(id).catch(e => console.warn('[deleteCharacter] 好感度紀錄刪除失敗', e));
         await deleteBondEntriesOfChar(id).catch(e => console.warn('[deleteCharacter] 羈絆的卡刪除失敗', e));
         await deleteBondLedgerOfChar(id).catch(e => console.warn('[deleteCharacter] 羈絆的完成紀錄刪除失敗', e));
         await deleteFeelingLogOfChar(id).catch(e => console.warn('[deleteCharacter] 親近與信任的事件帳刪除失敗', e));
@@ -5654,6 +5701,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               'life_records', 'med_plans', 'life_record_settings',
               // 羈絆空間與裡面的卡（plans/bond.md、bond-batch2.md）
               'bonds', 'bond_entries', 'bond_ledger', 'bond_feeling_log',
+              'affinity_records', 'affinity_events',
               // 2026-11-26 補：以下幾張 importFullData 早就會還原（購物中心是這次一起補上），
               // 但一直漏在這份清單外，設置頁的備份根本沒打包（DB.exportFullData 有，所以 roundtrip 測試是綠的）。
               'calendar_events', 'trips',                                    // 行事曆的約定層、旅行
@@ -5968,7 +6016,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // Stores that never contain base64 image data — skip recursive traversal
           const noImageStores = new Set([
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports', 'memory_tidy_runs',
+              'room_plates', 'digest_reports', 'memory_tidy_runs', 'affinity_records', 'affinity_events',
               'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
               'character_groups',
               'story_theaters', 'story_theater_presets',
@@ -6056,6 +6104,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               bond_entries: 'bondEntries',
               bond_ledger: 'bondLedger',
               bond_feeling_log: 'bondFeelingLog',
+              affinity_records: 'affinityRecords',
+              affinity_events: 'affinityEvents',
               calendar_events: 'calendarEvents',
               trips: 'trips',
               date_stories: 'dateStories',
@@ -6368,6 +6418,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   case 'bond_entries': backupData.bondEntries = processedData; break;
                   case 'bond_ledger': backupData.bondLedger = processedData; break;
                   case 'bond_feeling_log': backupData.bondFeelingLog = processedData; break;
+                  case 'affinity_records': backupData.affinityRecords = processedData; break;
+                  case 'affinity_events': backupData.affinityEvents = processedData; break;
                   case 'calendar_events': backupData.calendarEvents = processedData; break;
                   case 'trips': backupData.trips = processedData; break;
                   case 'date_stories': backupData.dateStories = processedData; break;

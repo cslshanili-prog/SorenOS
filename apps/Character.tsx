@@ -33,6 +33,7 @@ import CharacterSpriteManager, { CharacterSpritePanel } from '../components/char
 import TokenImg from '../components/os/TokenImg';
 import { resolveBlobRefsDeep, migrateDataUrlToRef } from '../utils/blobRef';
 import { characterLaunch } from '../utils/characterLaunch';
+import { CharacterRelationTab } from '../components/affinity/CharacterRelationTab';
 import { changedCharFields, charFormSavable } from '../utils/charFormPatch';
 import { appReturn, memoryPalaceLaunch } from '../utils/appLaunch';
 import { safeFetchJson, extractContent } from '../utils/safeApi';
@@ -133,7 +134,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
           return next;
       });
   };
-  const [detailTab, setDetailTab] = useState<'identity' | 'memory' | 'impression' | 'plates' | 'chibi' | 'context'>(() => launchIntent?.openChibiStudio ? 'chibi' : launchIntent?.detailTab || 'identity');
+  const [detailTab, setDetailTab] = useState<'identity' | 'memory' | 'impression' | 'relation' | 'plates' | 'chibi' | 'context'>(() => launchIntent?.openChibiStudio ? 'chibi' : launchIntent?.detailTab || 'identity');
   // QQ捏人工坊（手辦櫃）全屏覆蓋層
   const [showChibiStudio, setShowChibiStudio] = useState(() => !!launchIntent?.openChibiStudio);
   const [showSpriteManager, setShowSpriteManager] = useState(false);
@@ -1449,6 +1450,7 @@ ${isInitialGeneration ? `
                        <button onClick={() => { setDetailTab('identity'); trackEvent('切换角色详情标签页', { tab: 'identity' }); }} className={`pb-2 transition-colors relative ${detailTab === 'identity' ? 'text-slate-800' : ''}`}>設定{detailTab === 'identity' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('memory'); trackEvent('切换角色详情标签页', { tab: 'memory' }); }} className={`pb-2 transition-colors relative ${detailTab === 'memory' ? 'text-slate-800' : ''}`}>記憶 ({(formData.memories || []).length}){detailTab === 'memory' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('impression'); trackEvent('切换角色详情标签页', { tab: 'impression' }); }} className={`pb-2 transition-colors relative ${detailTab === 'impression' ? 'text-slate-800' : ''}`}>印象{detailTab === 'impression' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
+                       <button onClick={() => { setDetailTab('relation'); trackEvent('切换角色详情标签页', { tab: 'relation' }); }} className={`pb-2 transition-colors relative ${detailTab === 'relation' ? 'text-slate-800' : ''}`}>關係{detailTab === 'relation' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('plates'); trackEvent('切换角色详情标签页', { tab: 'plates' }); }} className={`pb-2 transition-colors relative ${detailTab === 'plates' ? 'text-slate-800' : ''}`}>門牌{detailTab === 'plates' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('chibi'); trackEvent('切换角色详情标签页', { tab: 'chibi' }); }} className={`pb-2 transition-colors relative ${detailTab === 'chibi' ? 'text-slate-800' : ''}`}>形象{detailTab === 'chibi' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
                        <button onClick={() => { setDetailTab('context'); trackEvent('切换角色详情标签页', { tab: 'context' }); }} className={`pb-2 transition-colors relative shrink-0 ${detailTab === 'context' ? 'text-slate-800' : ''}`}>上下文{detailTab === 'context' && <div className="absolute bottom-0 left-0 w-full h-0.5 bg-primary rounded-full"></div>}</button>
@@ -1940,6 +1942,15 @@ ${isInitialGeneration ? `
                                </div>
                            </div>
 
+                           {/* 名片裡嵌的角色頁沒有分頁列：好感度的設定直接放在這裡（plans/affinity.md 6.3） */}
+                           {embedded && formData.id && (
+                               <div className="pt-2">
+                                   <h3 className="mb-2 px-1 text-[13px] font-bold text-slate-700">關係（好感度）</h3>
+                                   <CharacterRelationTab char={formData}
+                                       onChange={patch => setFormData(prev => prev && prev.id === formData.id ? { ...prev, ...patch } : prev)} />
+                               </div>
+                           )}
+
                            {/* Export Card Button */}
                            <div className="pt-4">
                                <button
@@ -1992,6 +2003,11 @@ ${isInitialGeneration ? `
                        </div>
                    )}
 
+                   {/* 好感度（plans/affinity.md 6.3）：開關、難度、權重、每條線的起始關係 */}
+                   {detailTab === 'relation' && formData.id && (
+                       <CharacterRelationTab char={formData}
+                           onChange={patch => setFormData(prev => prev && prev.id === formData.id ? { ...prev, ...patch } : prev)} />
+                   )}
                    {detailTab === 'impression' && (
                        <ImpressionPanel
                            impression={editView?.impression}

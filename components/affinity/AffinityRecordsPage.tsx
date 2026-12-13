@@ -1,0 +1,238 @@
+/**
+ * 好感度的全螢幕頁（plans/affinity.md 6.2）：全部紀錄（照時間、可篩場景、可撤回）＋調整
+ * （改階段、手動改六維、這條線的難度、重估）。手動的一律寫成 scene: 'manual' 的事件，不加不扣實際好感、可以撤回。
+ * 頭像卡「關係」分頁和角色頁「關係」分頁都開它。掛到 body。
+ */
+import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowsClockwise, CaretLeft } from '@phosphor-icons/react';
+import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfile } from '../../types';
+import { useOS } from '../../context/OSContext';
+import { resolveUserProfileForChar } from '../../utils/userPersona';
+import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, STAGE_NAMES, STAGE_RULES } from '../../utils/affinity/engine';
+import { adjustAffinity, difficultyOf, saveAffinitySetup } from '../../utils/affinity/store';
+import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from '../../utils/affinity/view';
+import { runAffinityBuild } from './buildRun';
+import { AffinityEventRow } from './AffinityEventRow';
+import { useAffinityEvents, useAffinityRecord } from './useAffinity';
+import { trackEvent } from '../../utils/analytics';
+
+type PageTab = 'records' | 'adjust';
+type SceneFilter = 'all' | AffinityEvent['scene'];
+
+const fmtDate = (at: number) => new Date(at).toLocaleString('zh-TW', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+export const AffinityRecordsPage: React.FC<{
+    char: CharacterProfile;
+    otherName: string;
+    onClose: () => void;
+    initialTab?: PageTab;
+}> = ({ char, otherName, onClose, initialTab = 'records' }) => {
+    const { userProfileBase, groups, apiConfig, addToast } = useOS();
+    const record = useAffinityRecord(char);
+    const events = useAffinityEvents(record);
+    const [tab, setTab] = useState<PageTab>(initialTab);
+    const [scene, setScene] = useState<SceneFilter>('all');
+    const [showGone, setShowGone] = useState(false);
+    const state = record?.start ? record.state : undefined;
+
+    // ── 調整 ──
+    const [stage, setStage] = useState<number>(state?.stage || 1);
+    const [stageWhy, setStageWhy] = useState('');
+    const [dims, setDims] = useState<Record<AffinityDimKey, string>>(() =>
+        Object.fromEntries(DIM_KEYS.map(k => [k, state?.dims[k].judged ? String(Math.round(state.dims[k].value)) : ''])) as Record<AffinityDimKey, string>);
+    const [dimsWhy, setDimsWhy] = useState('');
+    const [busy, setBusy] = useState<string | null>(null);
+
+    const scenes = useMemo(() => [...new Set(events.map(e => e.scene))], [events]);
+    const shown = (showGone ? [...events].sort((a, b) => b.at - a.at) : visibleEvents(events))
+        .filter(e => scene === 'all' || e.scene === scene);
+    const goneCount = events.filter(e => e.deletedAt).length;
+
+    const run = async (key: string, fn: () => Promise<unknown>, done: string) => {
+        if (busy) return;
+        setBusy(key);
+        try {
+            await fn();
+            addToast(done, 'success');
+        } catch (e: any) {
+            addToast(`沒成功：${String(e?.message || e).slice(0, 80)}`, 'error');
+        } finally {
+            setBusy(null);
+        }
+    };
+
+    const saveStage = () => record && state && run('stage', async () => {
+        await adjustAffinity(record.id, { stage, reason: stageWhy.trim() || `手動改成${stageLabel(stage)}` });
+        setStageWhy('');
+        trackEvent('手动调整好感度', { 项目: '阶段' });
+    }, '階段改好了');
+
+    const changedDims = (): Partial<Record<AffinityDimKey, number | null>> => {
+        const out: Partial<Record<AffinityDimKey, number | null>> = {};
+        for (const k of DIM_KEYS) {
+            const raw = dims[k].trim();
+            const next = raw === '' ? null : Math.max(-100, Math.min(100, Number(raw)));
+            if (next !== null && !Number.isFinite(next)) continue;
+            const cur = state!.dims[k];
+            const curVal = cur.judged ? Math.round(cur.value) : null;
+            if (next !== curVal) out[k] = next;
+        }
+        return out;
+    };
+    const saveDims = () => record && state && run('dims', async () => {
+        const changed = changedDims();
+        if (!Object.keys(changed).length) throw new Error('六維沒有改動');
+        await adjustAffinity(record.id, { dims: changed, reason: dimsWhy.trim() || '手動改了六維' });
+        setDimsWhy('');
+        trackEvent('手动调整好感度', { 项目: '六维' });
+    }, '六維改好了（實際好感不動，之後的事照新的看法算）');
+
+    const lineDifficulty = record?.setup?.difficulty;
+    const saveDifficulty = (d: AffinityDifficulty | undefined) => run('difficulty', async () => {
+        await saveAffinitySetup(char, { ...(record?.setup || {}), difficulty: d });
+        trackEvent('手动调整好感度', { 项目: '难度' });
+    }, d ? `這條線改成${DIFFICULTY_LABEL[d]}` : '這條線跟著角色的難度預設');
+
+    const rebuild = () => run('rebuild', async () => {
+        const ok = await runAffinityBuild(char, { userProfile: resolveUserProfileForChar(userProfileBase, char), groups, apiConfig }, { force: true });
+        if (!ok) throw new Error('這次沒估出來，再試一次');
+        trackEvent('好感度建档', { 方式: '重估', 待确认: '否' });
+    }, '重新估好了');
+
+    const page = (
+        <div className="sully-affinity-page fixed inset-0 z-[140] flex flex-col bg-slate-50 animate-fade-in" data-affinity-page>
+            <div className="shrink-0 border-b border-slate-100 bg-white px-3" style={{ paddingTop: 'calc(0.6rem + var(--safe-top))', paddingBottom: '0.6rem' }}>
+                <div className="flex items-center gap-2">
+                    <button type="button" onClick={onClose} aria-label="返回" className="rounded-full p-1.5 text-slate-500 active:bg-slate-100"><CaretLeft size={20} weight="bold" /></button>
+                    <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11px] text-slate-400">{char.name} → {otherName}</div>
+                        <h1 className="truncate text-[16px] font-bold text-slate-800">好感度</h1>
+                    </div>
+                    {state && <span className="text-[18px] font-black tabular-nums text-rose-500">{signed(state.actual)}</span>}
+                </div>
+                <div className="mt-2 flex gap-1.5" role="tablist">
+                    {([['records', '全部紀錄'], ['adjust', '調整']] as const).map(([id, label]) => (
+                        <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+                            className={`rounded-full px-3.5 py-1 text-[12.5px] font-bold ${tab === id ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>
+                    ))}
+                </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-3" style={{ paddingBottom: 'calc(2.5rem + var(--safe-bottom, 0px))' }}>
+                {!state && (
+                    <p className="py-16 text-center text-[13px] leading-relaxed text-slate-400">
+                        {record?.building ? '正在估算起點，好了這裡就會有東西。' : '這條線還沒開始記。'}
+                    </p>
+                )}
+
+                {state && tab === 'records' && <>
+                    <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                        {(['all', ...scenes] as SceneFilter[]).map(s => (
+                            <button key={s} type="button" onClick={() => setScene(s)}
+                                className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold ${scene === s ? 'border-rose-300 bg-rose-50 text-rose-500' : 'border-slate-200 bg-white text-slate-500'}`}>
+                                {s === 'all' ? '全部' : SCENE_LABEL[s]}
+                            </button>
+                        ))}
+                        {goneCount > 0 && (
+                            <label className="ml-auto flex items-center gap-1 text-[11.5px] text-slate-500">
+                                <input type="checkbox" checked={showGone} onChange={e => setShowGone(e.target.checked)} />顯示撤回的（{goneCount}）
+                            </label>
+                        )}
+                    </div>
+                    <div className="space-y-2">
+                        {shown.map(ev => <AffinityEventRow key={ev.id} ev={ev} from="page" />)}
+                        {!shown.length && <p className="py-6 text-center text-[12px] text-slate-400">這裡還沒有紀錄。</p>}
+                    </div>
+                    {record!.start && (
+                        <div className="mt-4 rounded-2xl border border-dashed border-rose-200 bg-rose-50/50 px-3.5 py-3 text-[12px] leading-relaxed text-slate-600">
+                            <div className="font-bold text-rose-500">起點 · {BUILD_HOW_LABEL[record!.start.how]}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">{fmtDate(record!.start.at)}</div>
+                            <div className="mt-1">{stageLabel(record!.start.snapshot.stage)}，好感 {signed(record!.start.snapshot.actual)}</div>
+                            {record!.start.stageFact && <div className="mt-0.5">「{record!.start.stageFact}」</div>}
+                            {record!.start.why && <div className="mt-0.5 text-slate-500">{record!.start.why}</div>}
+                            {record!.start.flagged && <div className="mt-1 text-amber-600">估出來的數字不太合理，先照①的上限收了。可以到「調整」改或重估。</div>}
+                        </div>
+                    )}
+                </>}
+
+                {state && tab === 'adjust' && <div className="space-y-4">
+                    <p className="px-1 text-[11.5px] leading-relaxed text-slate-500">手動調整不加不扣實際好感，只改「怎麼看」；每一次都留一筆，可以在紀錄裡撤回。</p>
+
+                    <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
+                        <h2 className="text-[13px] font-bold text-slate-700">共同經歷階段</h2>
+                        <div className="mt-2 space-y-1">
+                            {STAGE_NAMES.slice(1).map((name, i) => {
+                                const n = i + 1;
+                                return (
+                                    <label key={n} className={`flex cursor-pointer items-start gap-2 rounded-xl px-2.5 py-1.5 ${stage === n ? 'bg-rose-50' : ''}`}>
+                                        <input type="radio" name="aff-stage" checked={stage === n} onChange={() => setStage(n)} className="mt-1" />
+                                        <span className="min-w-0 text-[12px] leading-relaxed">
+                                            <span className="font-bold text-slate-700">{stageLabel(n)}</span>{n === state.stage && <span className="ml-1 text-[10.5px] text-rose-400">現在</span>}
+                                            <span className="block text-slate-500">{STAGE_RULES[n]}</span>
+                                        </span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                        <input value={stageWhy} onChange={e => setStageWhy(e.target.value)} placeholder="為什麼（例如：大學室友四年）"
+                            className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-[12.5px]" />
+                        <button type="button" onClick={saveStage} disabled={!!busy || stage === state.stage}
+                            className="mt-2 w-full rounded-xl bg-rose-500 py-2 text-[13px] font-bold text-white disabled:opacity-40">改階段</button>
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
+                        <h2 className="text-[13px] font-bold text-slate-700">六個面向</h2>
+                        <p className="mt-0.5 text-[11px] text-slate-400">−100～100，空著＝還沒有依據（未判定）。</p>
+                        <div className="mt-2 space-y-2">
+                            {DIM_KEYS.map(k => (
+                                <label key={k} className="block">
+                                    <span className="flex items-center gap-2">
+                                        <span className="w-16 shrink-0 text-[12px] font-bold text-slate-700">{DIM_LABEL[k]}</span>
+                                        <input inputMode="numeric" value={dims[k]} onChange={e => setDims(d => ({ ...d, [k]: e.target.value.replace(/[^\d-]/g, '') }))}
+                                            placeholder="未判定" className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-right text-[12.5px] tabular-nums" />
+                                    </span>
+                                    <span className="mt-0.5 block text-[10.5px] leading-relaxed text-slate-400">{DIM_QUESTION[k]}</span>
+                                </label>
+                            ))}
+                        </div>
+                        <input value={dimsWhy} onChange={e => setDimsWhy(e.target.value)} placeholder="為什麼改"
+                            className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-[12.5px]" />
+                        <button type="button" onClick={saveDims} disabled={!!busy}
+                            className="mt-2 w-full rounded-xl bg-rose-500 py-2 text-[13px] font-bold text-white disabled:opacity-40">改六維</button>
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
+                        <h2 className="text-[13px] font-bold text-slate-700">這條線的難度</h2>
+                        <p className="mt-0.5 text-[11px] text-slate-400">現在是{DIFFICULTY_LABEL[difficultyOf(char, record)]}{lineDifficulty ? '（這條線自己設的）' : '（跟著角色的預設）'}。</p>
+                        <div className="mt-2 grid grid-cols-2 gap-1.5">
+                            {DIFFICULTIES.map(d => (
+                                <button key={d} type="button" onClick={() => saveDifficulty(d)} disabled={!!busy}
+                                    className={`rounded-xl border px-2.5 py-2 text-left ${lineDifficulty === d ? 'border-rose-300 bg-rose-50' : 'border-slate-200 bg-white'}`}>
+                                    <span className="block text-[12.5px] font-bold text-slate-700">{DIFFICULTY_LABEL[d]}</span>
+                                    <span className="block text-[10.5px] leading-snug text-slate-400">{DIFFICULTY_HINT[d]}</span>
+                                </button>
+                            ))}
+                        </div>
+                        {lineDifficulty && (
+                            <button type="button" onClick={() => saveDifficulty(undefined)} disabled={!!busy}
+                                className="mt-2 w-full rounded-xl border border-slate-200 py-1.5 text-[12px] font-bold text-slate-500">跟著角色的預設</button>
+                        )}
+                    </section>
+
+                    <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
+                        <h2 className="text-[13px] font-bold text-slate-700">重新估起點</h2>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">照現在的人設、記憶和最近的聊天重新估一次。以前記的事留著當紀錄，不再算進新的起點。</p>
+                        <button type="button" onClick={rebuild} disabled={!!busy}
+                            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-[13px] font-bold text-rose-500 disabled:opacity-40">
+                            <ArrowsClockwise size={14} weight="bold" className={busy === 'rebuild' ? 'animate-spin motion-reduce:animate-none' : ''} />{busy === 'rebuild' ? '正在估…' : '重估'}
+                        </button>
+                    </section>
+                </div>}
+            </div>
+        </div>
+    );
+    return typeof document === 'undefined' ? page : createPortal(page, document.body);
+};
+
+export default AffinityRecordsPage;

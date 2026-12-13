@@ -1,0 +1,177 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CharacterProfile } from '../../types';
+import { DB } from '../db';
+import { affinityForChar, setAffinityRegistry } from './registry';
+import { affinityCharFor, affinityEvalSectionFor, exchangeIdsOf } from './evalRun';
+import { affinityPromptBlock } from './promptBlock';
+import type { Message } from '../../types';
+import {
+    adjustAffinity, applyAffinityBuild, applyWeightsToRecords, landAffinity, refreshAffinityRegistry, rollbackAffinityForMessages,
+    undoAffinityEvent,
+} from './store';
+
+let n = 0;
+const mkChar = (patch: Partial<CharacterProfile> = {}): CharacterProfile => ({
+    id: `aff_c${++n}_${Date.now()}`, name: 'Julian', avatar: '', description: '', systemPrompt: '', memories: [], primaryPersonaKey: 'p1',
+    ...patch,
+} as unknown as CharacterProfile);
+
+const caseADims = { admire: 26, ease: 24, values: 20, understood: 14, trust: 8.5, care: null };
+
+beforeEach(() => setAffinityRegistry([]));
+
+describe('好感度的讀寫', () => {
+    it('還沒建檔：不結算（等建檔讀到這一輪）', async () => {
+        const char = mkChar();
+        expect(await landAffinity(char, { affinity: { events: [{ fact: 'x', dims: [{ key: 'ease', level: 'tiny', dir: 1 }] }] } }, { scene: 'chat' })).toBe(false);
+        expect(affinityForChar(char)).toBeUndefined();
+    });
+
+    it('建檔 → 結算 → 同一件事 sameAs 不再算 → 指標 → 撤回重放', async () => {
+        const char = mkChar({ affinity: { difficulty: 'hard' } });
+        const built = await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate', stageFact: '她替同事解圍時的分寸讓他留下印象' });
+        expect(built.state!.weighted).toBeCloseTo(16.8, 6);
+        expect(built.state!.actual).toBe(16.8);
+        expect(built.state!.difficulty).toBe('hard');
+        expect(built.stageLog[0].fact).toContain('解圍');
+
+        const raw = JSON.stringify({ buffs: [], affinity: {
+            events: [{ fact: '她替他擋下公開追問，也守住受託的私事', known: '他親自確認', tag: 'boundary', dims: [
+                { key: 'understood', level: 'shift', dir: 1, amount: 20 }, { key: 'trust', level: 'clear', dir: 1, amount: 5 },
+            ] }],
+            indicators: { attraction: 94.4, romance: 12 },
+            conduct: '願意再單獨約她，暫時不願對外定義兩人的關係。',
+        } });
+        expect(await landAffinity(char, raw, { scene: 'date', messageIds: [101] })).toBe(true);
+        let rec = affinityForChar(char)!;
+        expect(rec.state!.actual).toBe(18.3);
+        expect(rec.state!.indicators.romance).toBe(12);
+        expect(rec.state!.conduct).toContain('願意再單獨約她');
+        const evId = rec.recent![0].id;
+        expect(rec.recent![0].fact).toContain('他親自確認');
+
+        // 電話裡又提起同一件事：沿用，不再算
+        expect(await landAffinity(char, { affinity: { events: [{ fact: '又提起那件事', sameAs: evId, dims: [] }] } }, { scene: 'call', messageIds: [102] })).toBe(false);
+        expect(affinityForChar(char)!.state!.actual).toBe(18.3);
+
+        // 指標一樣、分寸一樣：不多寫一筆
+        expect(await landAffinity(char, { affinity: { events: [], indicators: { attraction: 94.4 } } }, { scene: 'chat' })).toBe(false);
+
+        // 撤回那筆：回到 16.8，指標也回去
+        rec = (await undoAffinityEvent(rec.id, evId))!;
+        expect(rec.state!.actual).toBe(16.8);
+        expect(rec.state!.indicators.romance).toBeUndefined();
+        expect(rec.recent).toEqual([]);
+    });
+
+    it('重新生成：那則訊息結算的事件撤回、後面的照新起點重算', async () => {
+        const char = mkChar();
+        await applyAffinityBuild(char, { stage: 3, dims: caseADims }, { how: 'manual' });
+        await landAffinity(char, { affinity: { events: [{ fact: '一起把展看完', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [7] });
+        await landAffinity(char, { affinity: { events: [{ fact: '她記得他討厭臨時邀約', tag: 'understood', dims: [{ key: 'understood', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [9] });
+        expect(affinityForChar(char)!.state!.actual).toBe(18.6); // 16.8 + 自在 5×20% + 被理解 5×15%
+        await rollbackAffinityForMessages(char.id, [7], 'regenerate');
+        const rec = affinityForChar(char)!;
+        expect(rec.state!.actual).toBe(17.6);
+        const events = await DB.getAffinityEvents(rec.id);
+        expect(events.find(e => e.messageIds?.includes(7))!.deletedWhy).toBe('regenerate');
+    });
+
+    it('建檔同一毫秒落下的事件：重放時照樣算、撤回也留得住', async () => {
+        const char = mkChar();
+        const spy = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+        try {
+            await applyAffinityBuild(char, { stage: 3, dims: caseADims }, { how: 'manual' });
+            await landAffinity(char, { affinity: { events: [{ fact: '一起把展看完', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [7] });
+            await landAffinity(char, { affinity: { events: [{ fact: '她記得他討厭臨時邀約', tag: 'understood', dims: [{ key: 'understood', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [9] });
+            expect(affinityForChar(char)!.state!.actual).toBe(18.6);
+            await rollbackAffinityForMessages(char.id, [7], 'regenerate');
+            const rec = affinityForChar(char)!;
+            expect(rec.state!.actual).toBe(17.6);
+            const events = await DB.getAffinityEvents(rec.id);
+            expect(events.find(e => e.messageIds?.includes(7))!.deletedWhy).toBe('regenerate');
+            expect(events.find(e => e.messageIds?.includes(9))!.deletedWhy).toBeUndefined();
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('換權重、手動改階段：實際好感不動；登記表重讀一致', async () => {
+        const char = mkChar();
+        const built = await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate' });
+        await applyWeightsToRecords(char.id, { admire: 20, ease: 25, values: 10, understood: 20, trust: 20, care: 5 });
+        let rec = affinityForChar(char)!;
+        expect(rec.state!.actual).toBe(16.8);
+        expect(rec.state!.weighted).toBeCloseTo(17.7, 6);
+        rec = (await adjustAffinity(built.id, { stage: 4, reason: '補登：大學室友四年' }))!;
+        expect(rec.state!.stage).toBe(4);
+        expect(rec.state!.actual).toBe(16.8);
+        expect(rec.stageLog.at(-1)!.fact).toBe('補登：大學室友四年');
+        setAffinityRegistry([]);
+        await refreshAffinityRegistry();
+        expect(affinityForChar(char)!.state!.stage).toBe(4);
+    });
+
+    it('角色把系統關掉：不結算', async () => {
+        const char = mkChar();
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate' });
+        const off = { ...char, affinity: { enabled: false } } as CharacterProfile;
+        expect(await landAffinity(off, { affinity: { events: [{ fact: 'x', dims: [{ key: 'ease', level: 'tiny', dir: 1 }] }] } }, { scene: 'chat' })).toBe(false);
+    });
+
+    it('刪訊息：一筆事件記的訊息都不在了才撤回', async () => {
+        const char = mkChar();
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'manual' });
+        const line = { charId: char.id };
+        const a = await DB.saveMessage({ charId: char.id, role: 'user', type: 'text', content: '那天謝謝你', timestamp: Date.now() } as any);
+        const b = await DB.saveMessage({ charId: char.id, role: 'assistant', type: 'text', content: '沒什麼', timestamp: Date.now() } as any);
+        await landAffinity(char, { affinity: { events: [{ fact: '她道謝', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat', messageIds: [a, b] });
+        expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+        await DB.deleteMessage(b);
+        await rollbackAffinityForMessages(char.id, [b], 'message');
+        expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+        await DB.deleteMessage(a);
+        await rollbackAffinityForMessages(char.id, [a], 'message');
+        expect(affinityForChar(char)!.state!.actual).toBe(16.8);
+        void line;
+    });
+});
+
+describe('跟評估接上', () => {
+    it('這一輪＝最後一串回覆＋前面你那幾則', () => {
+        const now = 10_000_000;
+        const m = (id: number, role: 'user' | 'assistant', ago = 0) => ({ id, role, timestamp: now - ago } as Message);
+        expect(exchangeIdsOf([m(1, 'user', 3600_000), m(2, 'assistant'), m(3, 'user'), m(4, 'user'), m(5, 'assistant'), m(6, 'assistant')], now)).toEqual([3, 4, 5, 6]);
+        // 回覆還沒落庫：只有你那幾則
+        expect(exchangeIdsOf([m(2, 'assistant'), m(3, 'user')], now)).toEqual([3]);
+        expect(exchangeIdsOf([m(1, 'user', 3600_000)], now)).toEqual([]);
+    });
+
+    it('評估那段：關著、沒建檔是空字串（提示詞一字不差）；建了檔有 affinity 區塊', async () => {
+        const char = mkChar();
+        expect(affinityEvalSectionFor({ ...char, affinity: { enabled: false } } as CharacterProfile, '林小姐')).toBe('');
+        expect(affinityEvalSectionFor(char, '林小姐')).toBe('');
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'manual', stageFact: '第一次見面' });
+        const sec = affinityEvalSectionFor(char, '林小姐');
+        expect(sec).toContain('(affinity)');
+        expect(sec).toContain('Julian對林小姐');
+    });
+
+    it('雲端的 bondId 換成那條線', () => {
+        const char = mkChar({ knownPersonaKeys: ['p1', 'p2'] } as any);
+        expect(affinityCharFor(char, `${char.id}::p2`)).not.toBe(char);
+        expect(affinityCharFor(char, `${char.id}::p1`)).toBe(char);
+    });
+
+    it('核心上下文那段：沒建檔空字串；建了檔寫走到哪了、不出現數字', async () => {
+        const char = mkChar();
+        expect(affinityPromptBlock(char, '林小姐')).toBe('');
+        await applyAffinityBuild(char, { stage: 2, dims: caseADims, conduct: '願意再單獨約她。' }, { how: 'manual', stageFact: '她替同事解圍' });
+        const block = affinityPromptBlock(char, '林小姐');
+        expect(block).toContain('### 你跟林小姐走到哪了');
+        expect(block).toContain('她替同事解圍');
+        expect(block).toContain('願意再單獨約她');
+        expect(block.replace(/[②③④⑤⑥⑦⑧①]/g, '')).not.toMatch(/\d/);
+        expect(affinityPromptBlock({ ...char, affinity: { enabled: false } } as CharacterProfile, '林小姐')).toBe('');
+    });
+});

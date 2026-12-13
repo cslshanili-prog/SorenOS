@@ -22,7 +22,7 @@ const STORE_LABELS: Record<string, string> = {
     vr_guestbook: '彼方留言', vr_letters: '彼方信件', vr_settings: '彼方設定', vr_scripts: '彼方劇本',
     vr_plays: '彼方話劇', vr_presets: '彼方預設', worlds: '家園', world_episodes: '家園演繹',
     life_records: '生活記錄', med_plans: '藥盒', life_record_settings: '生活記錄設定',
-    bonds: '羈絆', bond_entries: '羈絆', bond_ledger: '羈絆', bond_feeling_log: '羈絆',
+    bonds: '羈絆', bond_entries: '羈絆', bond_ledger: '羈絆', bond_feeling_log: '羈絆', affinity_records: '好感度', affinity_events: '好感度',
     mall_categories: '購物中心', mall_products: '購物中心', mall_orders: '購物中心',
     calendar_events: '行事曆', trips: '旅行', meeting_presets: '預設', assistant_sessions: 'Sore 對話',
 };

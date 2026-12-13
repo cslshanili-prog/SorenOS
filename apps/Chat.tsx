@@ -1,4 +1,5 @@
 import { getPendingTasks } from '../utils/amsg2Tasks';
+import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { reactionsOf, rememberRecentReaction, toggleReaction, withReactions } from '../utils/chatReactions';
 import type { ReactionPickSource } from '../components/chat/MessageContextMenu';
 import { charSubtitle } from '../utils/charIdentity';
@@ -179,6 +180,7 @@ import { withApiCallMeta } from '../utils/apiCallLog';
 import { resolveBondInvite } from '../utils/bond/inviteActions';
 import { resolveBondProposal } from '../utils/bond/pactActions';
 import { appReturn, bondLaunch, chatBondRefLaunch, chatJumpLaunch } from '../utils/appLaunch';
+import { characterLaunch } from '../utils/characterLaunch';
 import { BOND_REF_KIND_LABEL, BOND_REF_OPEN_EVENT, type BondRefMeta } from '../utils/bond/bondRef';
 import { bondIdForChar } from '../utils/bond/model';
 import { plannedGiftFromProduct } from '../utils/bond/gift';
@@ -2113,6 +2115,12 @@ const Chat: React.FC = () => {
 
         if (toDeleteIds.length === 0) return;
 
+        // 好感度（plans/affinity.md 4.4）：這一輪重來，這輪結算的事件撤回（回覆＋前面你那幾則）
+        if (char) {
+            const exchange = [...toDeleteIds];
+            for (let i = index; i >= 0 && messages[i].role === 'user'; i--) exchange.push(messages[i].id);
+            await rollbackAffinityForMessages(char.id, exchange, 'regenerate').catch(e => console.warn('[好感度] 重新生成撤回失敗', e));
+        }
         await DB.deleteMessages(toDeleteIds);
         discardVoiceForMessages(toDeleteIds);
         // 重 roll 也刪了消息：正常路徑下這輪生成結束會再打髒一次，這裡先打是兜住
@@ -3516,6 +3524,7 @@ const Chat: React.FC = () => {
         const deletedId = selectedMessage.id;
         await DB.deleteMessage(deletedId);
         discardVoiceForMessages([deletedId]);
+        if (char) void rollbackAffinityForMessages(char.id, [deletedId], 'message').catch(() => {});
         // 滿血主動消息：雲端 fire_pack 裡帶最近對話原文，刪了消息不打髒的話，角色到點
         // 還會提起這條已經不存在的消息（快照的消息在 flush 時從 DB 重讀，這裡只管打髒）。
         markAmsgStateDirty({ char, userProfile: chatUserProfile, groups, realtimeConfig });
@@ -3723,6 +3732,7 @@ const Chat: React.FC = () => {
         if (ids.length > 0) {
             await DB.deleteMessages(ids);
             discardVoiceForMessages(ids);
+            if (char) void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
         }
 
         const migMap = new Map(migrations.map(m => [m.targetId, m.chain]));
@@ -4616,6 +4626,12 @@ const Chat: React.FC = () => {
                 onGenerateInnerVoice={(entry) => generateInnerVoiceContent(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
                     .then(content => content === null ? null : { content })}
                 onSaveAffinities={(affinities) => updateCharacter(char.id, { affinities })}
+                onOpenRelationSettings={() => {
+                    setModalType('none');
+                    characterLaunch.request({ charId: char.id, backToCaller: true, detailTab: 'relation' });
+                    appReturn.set(AppID.Character, () => { setActiveCharacterId(char.id); openApp(AppID.Chat); });
+                    openApp(AppID.Character);
+                }}
                 onGenerateAffinity={(entry) => generateAffinityValue(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
                     .then(result => result === null ? null : { value: result.value, statusNote: result.note })}
              />
