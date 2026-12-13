@@ -5860,6 +5860,7 @@ export interface FullBackupData {
     eventBoxes?: any[];
     roomPlates?: any[];      // 房間門牌（情景→語義固化層）
     digestReports?: any[];   // 消化日誌（每角色最近 30 條）
+    memoryTidyRuns?: any[];  // 記憶整理紀錄（每角色最近 30 次，plans/memory-palace-cleanup.md 3.2）
     memoryPalaceHighWaterMarks?: Record<string, number>; // charId → lastProcessedMsgId
     memoryPalaceFlags?: Record<string, string>; // mp_personality_tried_* / mp_first_archive_notice_* 等 UI 標記
     cloudBackupConfig?: CloudBackupConfig;

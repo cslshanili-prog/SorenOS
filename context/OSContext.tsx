@@ -5637,7 +5637,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               'quizzes', 'guidebook', 'scheduled_messages', 'life_sim',
               'handbook', 'trackers', 'tracker_entries', 'hotnews_snapshots',
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports',
+              'room_plates', 'digest_reports', 'memory_tidy_runs',
               'daily_schedule', 'memory_batches',
               'pixel_home_assets', 'pixel_home_layouts',
               // 「彼方」虛擬世界各房間 store —— 早期導出清單漏了，導致備份不含房間數據
@@ -5968,7 +5968,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // Stores that never contain base64 image data — skip recursive traversal
           const noImageStores = new Set([
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports',
+              'room_plates', 'digest_reports', 'memory_tidy_runs',
               'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
               'character_groups',
               'story_theaters', 'story_theater_presets',
@@ -6034,6 +6034,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               event_boxes: 'eventBoxes',
               room_plates: 'roomPlates',
               digest_reports: 'digestReports',
+              memory_tidy_runs: 'memoryTidyRuns',
               daily_schedule: 'dailySchedules',
               memory_batches: 'memoryBatches',
               pixel_home_assets: 'pixelHomeAssets',
@@ -6343,6 +6344,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   case 'event_boxes': backupData.eventBoxes = processedData; break;
                   case 'room_plates': backupData.roomPlates = processedData; break;
                   case 'digest_reports': backupData.digestReports = processedData; break;
+                  case 'memory_tidy_runs': backupData.memoryTidyRuns = processedData; break;
                   case 'daily_schedule': backupData.dailySchedules = processedData; break;
                   case 'memory_batches': backupData.memoryBatches = processedData; break;
                   case 'pixel_home_assets': backupData.pixelHomeAssets = processedData; break;

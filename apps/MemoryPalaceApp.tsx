@@ -12,6 +12,8 @@ import { MainApiMemoryChoice, SkipVectorMemoryChoice } from '../components/Memor
 import { useFirstUseGuideStep, GUIDE_SULLY_ID } from '../utils/firstUseGuide';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
+import MemoryTidyPage from '../components/memoryPalace/MemoryTidyPage';
+import { onTidyChange, tidyJobState } from '../utils/memoryPalace/tidyRun';
 import { useOS } from '../context/OSContext';
 import {
     MemoryRoom, MemoryNode, ROOM_CONFIGS, ROOM_LABELS, getRoomLabel,
@@ -792,6 +794,13 @@ export default function MemoryPalaceApp() {
     const [digestReports, setDigestReports] = useState<DigestReport[] | null>(null);
     const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
     useEffect(() => { setDigestReports(null); setExpandedReportId(null); }, [char?.id]);
+    // 整理記憶（plans/memory-palace-cleanup.md 第 3 節）：全螢幕頁；掃描在背景跑，入口顯示進度
+    const [tidyOpen, setTidyOpen] = useState(false);
+    const [tidyTick, setTidyTick] = useState(0);
+    useEffect(() => onTidyChange(() => setTidyTick(t => t + 1)), []);
+    useEffect(() => { setTidyOpen(false); }, [char?.id]);
+    const tidyJob = char ? tidyJobState(char.id) : undefined;
+    void tidyTick;
     // 門牌歷史回填（老用戶把積壓立牌）
     const [bootstrapping, setBootstrapping] = useState(false);
     const [bootstrapStatus, setBootstrapStatus] = useState<string | null>(null);
@@ -4607,6 +4616,33 @@ create table if not exists memory_vectors (
                     </button>
                 </div>
 
+                {/* 整理記憶：舊記憶的時間、人稱、重複、事件盒日期（全螢幕頁） */}
+                <div style={{ marginTop: 16, background: '#faf8ff', borderRadius: 16, padding: 16, border: '1px solid #ede9fe' }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#5b21b6', marginBottom: 8 }}>整理記憶</div>
+                    <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 12, lineHeight: 1.6 }}>
+                        把舊記憶裡的「今天、昨天」換成日期、寫錯人的改過來、同一件事記了好幾條的合起來，事件盒的日期也重算一次。
+                        掃完列出要改的地方，勾了才改，收下之後也能撤回。
+                    </div>
+                    <button
+                        onClick={() => setTidyOpen(true)}
+                        style={{ width: '100%', padding: '10px 0', borderRadius: 12, border: 'none', fontWeight: 700, fontSize: 13, color: 'white', background: '#7c3aed', cursor: 'pointer' }}
+                    >
+                        {tidyJob?.running ? `整理中（${tidyJob.done}/${tidyJob.total || '…'}）— 點開看` : '打開整理記憶'}
+                    </button>
+                </div>
+                {tidyOpen && char && (
+                    <MemoryTidyPage
+                        char={char}
+                        userName={memoryPalaceUserProfile?.name || '用戶'}
+                        userProfileBase={userProfileBase}
+                        light={memoryPalaceConfig.lightLLM}
+                        embedding={memoryPalaceConfig.embedding}
+                        remote={remoteVectorConfig}
+                        onClose={() => setTidyOpen(false)}
+                        toast={(msg, type) => addToast(msg, type)}
+                    />
+                )}
+
                 {/* 認知消化（手動觸發/測試） */}
                 <div style={{ marginTop: 16, background: '#f0fdf4', borderRadius: 16, padding: 16, border: '1px solid #bbf7d0' }}>
                     <div style={{ fontSize: 12, fontWeight: 700, color: '#166534', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -5531,6 +5567,7 @@ create table if not exists memory_vectors (
                                 <span>{node.mood}</span>
                                 <span>{new Date(node.createdAt).toLocaleDateString('zh-CN')}</span>
                                 <span>訪問 {node.accessCount} 次</span>
+                                {node.mergedInto && <span style={{ color: '#7c3aed' }}>已合併進別條（封存，不會被想起）</span>}
                             </div>
                             {node.tags.length > 0 && (
                                 <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -5934,6 +5971,7 @@ create table if not exists memory_vectors (
                                 <span>{node.mood}</span>
                                 <span>{new Date(node.createdAt).toLocaleDateString('zh-CN')}</span>
                                 <span>訪問 {node.accessCount} 次</span>
+                                {node.mergedInto && <span style={{ color: '#7c3aed' }}>已合併進別條（封存，不會被想起）</span>}
                             </div>
                             {node.tags.length > 0 && (
                                 <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>

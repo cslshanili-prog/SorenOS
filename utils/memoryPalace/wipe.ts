@@ -22,6 +22,7 @@ const MP_STORES = [
     'event_boxes',
     'room_plates',
     'digest_reports',
+    'memory_tidy_runs',
 ];
 
 /** 清空 localStorage 中所有 mp_lastMsgId_<charId> 高水位標記 */
@@ -151,6 +152,7 @@ export async function wipeAllMemoryPalace(options: {
     const hwm = clearHighWatermarks();
     // 手動區間總結的「整理過哪些」也一起清，不然清空後再選那段會被當成做過了
     try { const { clearAllManualRanges } = await import('./processedRanges'); await clearAllManualRanges(); } catch { /* ignore */ }
+    try { const { clearAllTidyKeys } = await import('./tidyRun'); await clearAllTidyKeys(); } catch { /* ignore */ }
 
     // 同步清空內存中的 BM25 倒排索引（否則下次查詢會拿到孤兒 nodeId）
     bm25Index.dropAll();

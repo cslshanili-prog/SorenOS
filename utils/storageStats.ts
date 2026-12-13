@@ -137,6 +137,7 @@ const STORE_CATEGORY: Record<string, StorageCategoryKey> = {
     event_boxes: 'memory',
     room_plates: 'memory',
     digest_reports: 'memory',
+    memory_tidy_runs: 'memory',
 };
 
 /** 圖片和模型混住的那張表，二進制部分要按 MIME 二次分流。 */

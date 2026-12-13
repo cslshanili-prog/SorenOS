@@ -17,6 +17,16 @@
 
 設定裡的「相對時間補註」（`relativeTimeAnnotations`）現在只管**畫面**：宮殿列表／詳情／編輯預覽要不要顯示紫色補註，以及宮殿 JSON 導出要不要帶補註（`relativeTimeExport.originalContent` 保存原文，導入驗證相符後恢復，開關可逆）。補註只對活節點（不含 isBoxSummary、archived）；編輯頁只讀展示參照日，改成具體日期就不再補註。昨天／前天／今晚／明晚／阿拉伯及中文數字天數按日曆日算，上週按七天前「前後」，上個月／數字個月前只標年月，去年只標年份；參照日固定，不隨當前日期或時區重建。
 
+### 整理記憶：舊記憶的時間、人稱、重複（2026-12-13 記憶整理第 2 批，[`plans/memory-palace-cleanup.md`](../plans/memory-palace-cleanup.md) 第 3 節）
+
+角色記憶設置裡「整理記憶」開一個全螢幕頁（`components/memoryPalace/MemoryTidyPage.tsx`），一次整理一個角色：
+
+- **掃什麼**（純邏輯 `memoryTidy.ts`）：時間（內文還有今天／昨天／最近這類的，副 API 照那條的日期改寫；換算得出來卻沒改到的照日期機械換，標「照日期換算」）、人稱（把你寫成「我」、寫錯人的）、重複（向量 ≥ 0.90，或 ≥ 0.80 且日期相差 14 天內，同一條線、同一個來處才比，一群最多 6 條，副 API 提議合併成一條／綁成同一件事／不是重複）、事件盒日期（照盒裡成員重算摘要的 `createdAt`／`spanStart`／`spanEnd`，不用 AI）。只看沒封存的記憶（含事件盒摘要）。
+- **跑法**（`tidyRun.ts`）：模組層級背景工作，離開頁面照跑；時間人稱一批 20 條、重複一批 6 群；每批存進度（assets `mp_tidy_session_v1_<charId>`），停了或出錯「接著掃」從下一批開始。AI 判成不是重複的、你按「不是重複」的，兩兩記在 `mp_tidy_dismissed_v1_<charId>`，之後分群不再連。一鍵清空記憶宮殿時一起清。
+- **收下**：勾了才改，能改內文。改寫＝同一個 id 換內文、重新向量化（`updateStoredMemoryNode`）；合併＝新寫一條（`buildMergedNode`：日期取最早那條、房間心情跟最重要的那條；向量化成功才算），舊的 `archived`＋`mergedInto` 封存不刪、從事件盒拿出來，新的放進最早那條的盒；綁成同一件事走 `bindMemoriesIntoEventBox`；掃描之後內文改過的不收。每次收下記一筆 `memory_tidy_runs`（`MemoryTidyRunDB`，每角色留 30 次），記下動到的記憶改之前的欄位、事件盒原本整個樣子、新寫的記憶、新開的盒。
+- **撤回**：最近一次還沒撤回的才能撤（`undoableRunId`）：內文改回去（重新向量化）、封存的放回來、事件盒整個放回去、新開的盒刪掉、合併出來的那條封存。
+- 被合併掉的記憶在房間／全部記憶清單上標「已合併進別條」；封存的本來就不進召回（`hybridSearch`、`formatter`、遠端 `archived` 欄都擋）。
+
 ### 神經鏈接：新自動歸檔關聯宮殿，舊檔案保持原樣
 
 神經鏈接繼續使用同一個 MemoryArchivist，原有日度/月度組織、導入清洗和文本導出保持不變。不遷移舊數據，不另設宮殿列表或舊檔案界面。
@@ -363,6 +373,8 @@ active(新建) → anchor(7天+，心理錨點) → fulfilled / disappointed
 | `nearDuplicate.ts` | 0.80～0.90 的新記憶交給副 API 判斷 dup／same_event／new |
 | `processedRanges.ts` | 手動區間總結整理過哪些、跟水位線一起算重疊 |
 | `relativeTime.ts` | 相對時間換算：存前換成日期、召回補註、畫面補註 |
+| `memoryTidy.ts` | 整理舊記憶的純邏輯：挑哪些、提示詞與解析、重複分群、合併出來的那條、事件盒日期 |
+| `tidyRun.ts` | 整理舊記憶的跑法：背景掃描（分段、能停、接著跑）、收下、撤回、不是重複的清單 |
 | `links.ts` | 鏈接構建 |
 | `consolidation.ts` | 短期→長期晉升 |
 | `hybridSearch.ts` | 向量+BM25融合 |

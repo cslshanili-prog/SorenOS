@@ -130,6 +130,11 @@ export interface MemoryNode {
      */
     spanStart?: number;
     spanEnd?: number;
+    /**
+     * 整理記憶時被合併掉的那幾條（plans/memory-palace-cleanup.md 3.2）：指向合併出來的新記憶。
+     * 有這個欄位的一定 archived，不再被想起；撤回那次整理會拿掉。
+     */
+    mergedInto?: string;
 
     // ─── 群聊記憶來源（獨立管線，私聊代碼不感知這兩個字段） ─────────────
     /** 這條記憶來自哪個群（groupPipeline 提取時打上）；undefined = 來自私聊 */
@@ -347,6 +352,49 @@ export interface DigestReport {
 
 /** 每角色保留的消化報告條數上限 */
 export const DIGEST_REPORT_KEEP = 30;
+
+// ─── 整理紀錄（MemoryTidyRun — 整理舊記憶每次收下的帳，能撤回） ───
+
+/** 整理動到一條記憶之前的樣子（只記整理會改的欄位；undefined＝原本沒有這個欄位） */
+export interface MemoryTidyNodeBefore {
+    id: string;
+    content: string;
+    relativeTimeAnchor?: MemoryNode['relativeTimeAnchor'];
+    archived?: boolean;
+    mergedInto?: string;
+    eventBoxId?: string | null;
+    createdAt: number;
+    spanStart?: number;
+    spanEnd?: number;
+}
+
+export interface MemoryTidyRunItem {
+    /** 收下的是哪一種提議（plans/memory-palace-cleanup.md 3.2） */
+    kind: 'rewrite' | 'merge' | 'bind' | 'span';
+    proposalId: string;
+    nodesBefore: MemoryTidyNodeBefore[];
+    /** 動到的事件盒原本整個長什麼樣（撤回時整個放回去） */
+    boxesBefore: EventBox[];
+    /** 這次新寫的記憶（合併出來的那條）；撤回時封存 */
+    createdNodeIds: string[];
+    /** 這次新開的事件盒；撤回時刪掉 */
+    createdBoxIds: string[];
+}
+
+/** `memory_tidy_runs` 表：一次「收下」一筆 */
+export interface MemoryTidyRun {
+    id: string;
+    charId: string;
+    createdAt: number;
+    items: MemoryTidyRunItem[];
+    /** 各種各收了幾項（列表上顯示用） */
+    counts: { rewrite: number; merge: number; bind: number; span: number };
+    /** 撤回過就記時間，不再能撤回 */
+    undoneAt?: number;
+}
+
+/** 每角色留最近幾次整理紀錄 */
+export const MEMORY_TIDY_RUN_KEEP = 30;
 
 // ─── 期盼（窗台） ─────────────────────────────────────
 
