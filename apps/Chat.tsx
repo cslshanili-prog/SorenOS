@@ -180,6 +180,7 @@ import { withApiCallMeta } from '../utils/apiCallLog';
 import { resolveBondInvite } from '../utils/bond/inviteActions';
 import { resolveBondProposal } from '../utils/bond/pactActions';
 import { appReturn, bondLaunch, chatBondRefLaunch, chatJumpLaunch } from '../utils/appLaunch';
+import { characterLaunch } from '../utils/characterLaunch';
 import { BOND_REF_KIND_LABEL, BOND_REF_OPEN_EVENT, type BondRefMeta } from '../utils/bond/bondRef';
 import { bondIdForChar } from '../utils/bond/model';
 import { plannedGiftFromProduct } from '../utils/bond/gift';
@@ -4625,6 +4626,12 @@ const Chat: React.FC = () => {
                 onGenerateInnerVoice={(entry) => generateInnerVoiceContent(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
                     .then(content => content === null ? null : { content })}
                 onSaveAffinities={(affinities) => updateCharacter(char.id, { affinities })}
+                onOpenRelationSettings={() => {
+                    setModalType('none');
+                    characterLaunch.request({ charId: char.id, backToCaller: true, detailTab: 'relation' });
+                    appReturn.set(AppID.Character, () => { setActiveCharacterId(char.id); openApp(AppID.Chat); });
+                    openApp(AppID.Character);
+                }}
                 onGenerateAffinity={(entry) => generateAffinityValue(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig), entry)
                     .then(result => result === null ? null : { value: result.value, statusNote: result.note })}
              />

@@ -185,6 +185,8 @@ interface ChatModalsProps {
     onSaveInnerVoices?: (entries: CharacterCustomMeter[]) => void;
     onGenerateInnerVoice?: (entry: CharacterCustomMeter) => Promise<Partial<Pick<CharacterCustomMeter, 'content' | 'value' | 'statusNote'>> | null>;
     onSaveAffinities?: (entries: CharacterCustomMeter[]) => void;
+    /** 好感度的設定在角色頁「關係」分頁（plans/affinity.md 6.3）：日程／情緒那區只放連結 */
+    onOpenRelationSettings?: () => void;
     onGenerateAffinity?: (entry: CharacterCustomMeter) => Promise<Partial<Pick<CharacterCustomMeter, 'content' | 'value' | 'statusNote'>> | null>;
     onClearBuffs?: () => void;
 }
@@ -225,7 +227,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     isMemoryPalaceEnabled, isVectorizing, vectorizePendingCount, vectorizeProgress,
     retainRecentForVectorize, setRetainRecentForVectorize, vectorizeResult, onForceVectorize,
     apiPresets, onSaveEmotion, onClearBuffs, onSaveChatApi, onChatBlockAction,
-    onSaveInnerVoices, onGenerateInnerVoice, onSaveAffinities, onGenerateAffinity,
+    onSaveInnerVoices, onGenerateInnerVoice, onSaveAffinities, onGenerateAffinity, onOpenRelationSettings,
 }) => {
     const [visibilitySelection, setVisibilitySelection] = useState<Set<string>>(new Set());
     const [historyPage, setHistoryPage] = useState(0);
@@ -1270,13 +1272,22 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                         <div className="mt-4 pt-4 border-t border-slate-100">
                             <CustomMeterPanel
                                 kind="number"
-                                heading="好感度"
-                                icon="💗"
-                                description="針對你自定義的標題，評估一個數值條：雙向 -100～100（可以掉到負的）或單向 0～100，新增時選。"
+                                heading="心裡的溫度"
+                                addLabel="數值"
+                                icon="🌡️"
+                                description="佔有慾、焦慮、醋意這類自訂的數值條（照你寫的提示詞評估，雙向 -100～100 或單向 0～100，新增時選）。跟好感度分開，不進公式。"
+                                note={onOpenRelationSettings && (
+                                    <button type="button" onClick={onOpenRelationSettings} data-chat-settings-action="affinity-relation"
+                                        className="mt-2 flex w-full items-center gap-2 rounded-xl border border-rose-100 bg-rose-50/70 px-3 py-2 text-left text-[11.5px] leading-relaxed text-slate-600 active:bg-rose-100">
+                                        <span aria-hidden="true">💗</span>
+                                        <span className="min-w-0 flex-1">好感度改成系統記了（六個面向、共同經歷、關係分寸）。開關、難度、權重在角色頁的「關係」。</span>
+                                        <span className="shrink-0 font-bold text-rose-500">去設定</span>
+                                    </button>
+                                )}
                                 entries={activeCharacter.affinities || []}
                                 onChange={onSaveAffinities}
                                 onGenerate={onGenerateAffinity}
-                                emptyHint="還沒有好感度條目——點下面「+ 新增好感度」，填個標題和提示詞試試。"
+                                emptyHint="還沒有數值條目——點下面「+ 新增數值」，填個標題和提示詞試試。"
                             />
                         </div>
                     )}

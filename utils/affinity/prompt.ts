@@ -6,7 +6,7 @@
  * - 給角色看的：只帶關係分寸，不出現任何數字（分數一給，角色很容易出戲說「我對你好感 17」）。
  * - 建檔：讀角色卡和過往，估階段、六維、四項指標、關係分寸。
  */
-import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot } from '../../types';
+import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights } from '../../types';
 import {
     AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators,
 } from './engine';
@@ -274,4 +274,34 @@ export function parseAffinityEstimate(obj: unknown): ParsedEstimate | null {
         why: str(o.why, 300),
         ...(indicators ? { indicators } : {}),
     };
+}
+
+// ─── 權重：照人設幫我配（plans/affinity.md 6.2） ───
+
+export function buildWeightSuggestPrompt(input: { charName: string; persona: string }): string {
+    return `${input.persona}
+
+## 任務：替${input.charName}配一組「看人時最在意什麼」的權重
+六個面向（加總剛好 100，每項 0～40 的整數）：
+${DIM_KEYS.map(k => `- ${k}（${DIM_LABEL[k]}）：${DIM_QUESTION[k]}`).join('\n')}
+通用的配法是 admire 20、ease 20、values 15、understood 15、trust 20、care 10。照${input.charName}的個性調：例如多疑的人信任佔比高、重感情的人情感牽掛高、驕傲的人欣賞高。差不多就照通用的，不用硬改。
+只輸出 JSON：{"weights":{"admire":數字,"ease":數字,"values":數字,"understood":數字,"trust":數字,"care":數字},"why":"一兩句理由，用${input.charName}的個性說明"}`;
+}
+
+/** 解析權重建議：加總不是 100 就照比例換算成 100（整數），有負數或全零回 null */
+export function parseWeightSuggest(obj: unknown): { weights: AffinityWeights; why: string } | null {
+    if (!obj || typeof obj !== 'object') return null;
+    const o = obj as Record<string, unknown>;
+    const raw = (o.weights && typeof o.weights === 'object' ? o.weights : o) as Record<string, unknown>;
+    const vals = DIM_KEYS.map(k => Number(raw[k]));
+    if (vals.some(v => !Number.isFinite(v) || v < 0)) return null;
+    const sum = vals.reduce((a, b) => a + b, 0);
+    if (sum <= 0) return null;
+    const scaled = vals.map(v => Math.floor((v / sum) * 100));
+    // 捨去的零頭補給小數部分最大的那幾項，加總剛好 100
+    const rest = 100 - scaled.reduce((a, b) => a + b, 0);
+    const order = vals.map((v, i) => [((v / sum) * 100) - scaled[i], i] as const).sort((a, b) => b[0] - a[0]);
+    for (let n = 0; n < rest; n++) scaled[order[n % order.length][1]] += 1;
+    const weights = Object.fromEntries(DIM_KEYS.map((k, i) => [k, scaled[i]])) as AffinityWeights;
+    return { weights, why: str(o.why, 300) };
 }
