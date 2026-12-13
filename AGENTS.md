@@ -40,7 +40,7 @@
 | **開發調試面板 / 開關** | [`docs/dev-debug.md`](./docs/dev-debug.md) | 加 dev-only 開關、加調試日誌、排查"角色怎麼又不說話了"。含逐步指南 |
 | **彼方 · 書庫分類與閱讀偏好** | [`docs/kanata-library.md`](./docs/kanata-library.md) | 改書籍歸類、批量整理、角色選書輪換或書庫備份前必讀；按分類模式不得回退全書庫 |
 | **彼方 · 活動選擇與自動範圍** | [`docs/kanata-activities.md`](./docs/kanata-activities.md) | 改房間/SAR 隨機選取、手動子玩法路由或高級排除設置前必讀；自動全禁用不得回退，手動可繞過 |
-| **記憶系統** | [`docs/memory-system-overview.md`](./docs/memory-system-overview.md) | 涉及長期記憶、月度總結、向量化記憶宮殿、情感空間。改記憶相關邏輯前必讀 |
+| **記憶系統** | [`docs/memory-system-overview.md`](./docs/memory-system-overview.md)、[`plans/memory-palace-cleanup.md`](./plans/memory-palace-cleanup.md)（2026-12-13 整理計劃：時間、重複、舊記憶） | 涉及長期記憶、月度總結、向量化記憶宮殿、情感空間。改記憶相關邏輯前必讀；改記憶的寫法、去重、事件盒日期或做舊記憶整理前先看整理計劃 |
 | **查手機 · 人際關係系統** | [`docs/relationship-system.md`](./docs/relationship-system.md) | 改「查手機」聊天/通訊錄、角色聯繫人/好感、真假甄別、真角色雙向對話、虛構 NPC 約束前必讀 |
 | **查手機 · 自訂 App** | [`docs/phone-custom-apps.md`](./docs/phone-custom-apps.md) | 改查手機的「Add App」、自訂 App 存在哪、或「一次裝給好幾個角色」前必讀：App 是每個角色自己的 `phoneState.customApps`，沒有全域清單；裝到別的角色的規矩只在 `utils/phoneCustomAppInstall.ts`（先比 id 再比名字；對方已經有就換設定但**留對方的 id**，不然它的記錄找不到），選人頁 `components/phone/PhoneAppTargetsPage.tsx` |
 | **見面改版 · 線下故事＋自訂預設** | [`plans/offline-date-redesign.md`](./plans/offline-date-redesign.md) | 改見面一般模式（線下故事、ST 預設匯入／巨集／正則、裝飾 iframe、劇情大綱、開場白、總結、完結、情緒褪色、關閉線上、畫面美化、語音標籤）前必讀；GAL／立繪在這次改版拿掉，匯入的預設不轉繁體 |
