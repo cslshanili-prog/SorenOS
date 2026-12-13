@@ -19,9 +19,9 @@ import { contactOf, sendPairMemoriesToPalace } from '../../utils/pairChatRun';
 import { normName, upsertContact } from '../../utils/relationshipChat';
 import { trackEvent } from '../../utils/analytics';
 import { askAffinityOnly } from '../../utils/affinity/evalRun';
-import { affinityForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
+import { pairTarget } from '../../utils/affinity/registry';
 import { landAffinity, parseAffinityRaw } from '../../utils/affinity/store';
-import { mirrorPairContact } from '../affinity/pairSettleRun';
+import { ensurePairBuilt, mirrorPairContact } from '../affinity/pairSettleRun';
 import { pairAffinityContext } from '../affinity/pairMaterials';
 import {
     STORY_WRITE_ORDER, buildStoryExtractPrompt, storyAffinityText, buildStoryLetterPrompt, buildStoryPersonalPrompt, cleanStoryLetter, countBucket,
@@ -123,7 +123,8 @@ export async function prepareStoryWriteback(space: ResolvedSpace, story: BondEnt
     // 好感度（plans/affinity.md 13.3）：建好檔的方向，這一章讓 TA 怎麼看對方；先給你看，勾了才落
     const affinityOf = async (side: StorySide): Promise<StoryWriteItem[]> => {
         const self = side === 'a' ? a : b, other = side === 'a' ? b : a;
-        if (!affinityOn(self) || !affinityForPair(self.id, other.id)?.start) return [];
+        // 還沒建檔：發建檔請求（第一次有事要記時才建），這一章先不算
+        if (!ensurePairBuilt(self, other)) return [];
         const api = resolveCharacterMeterApi(self, apiConfig);
         if (!api.baseUrl) return [];
         try {

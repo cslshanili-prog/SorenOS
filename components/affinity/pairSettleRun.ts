@@ -9,6 +9,7 @@ import type { APIConfig, CharacterProfile } from '../../types';
 import { resolveCharacterMeterApi } from '../../utils/characterApi';
 import { runAffinityOnlyEval } from '../../utils/affinity/evalRun';
 import { affinityForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
+import { requestAffinityBuild } from '../../utils/affinity/store';
 import { contactOf, loadPairMessages } from '../../utils/pairChatRun';
 import { pairAffinityContext, pairHistoryText } from './pairMaterials';
 
@@ -31,6 +32,18 @@ export function mirrorPairContact(owner: CharacterProfile, partner: CharacterPro
         if (!contacts || !hit || hit.affinity === value) return {};
         return { phoneState: { ...prev.phoneState!, contacts: contacts.map(c => (c === hit ? { ...c, affinity: value } : c)) } };
     });
+}
+
+/**
+ * x 對 y 還沒建檔：發建檔請求（OSContext 收到後跑 runPairAffinityBuild，估算會讀到這一輪），這次先不算。
+ * 跟你的私聊一樣：第一次有事要記時才建。正在建、關掉好感度的不發。回 true＝已經建好可以結算。
+ */
+export function ensurePairBuilt(x: CharacterProfile, y: CharacterProfile): boolean {
+    if (!affinityOn(x)) return false;
+    const rec = affinityForPair(x.id, y.id);
+    if (rec?.start) return true;
+    if (!rec?.building) requestAffinityBuild(x, pairTarget(x.id, y.id));
+    return false;
 }
 
 /** 線尾你代說的那幾則（按「讓 TA 回」之前存的；結算時跟回覆算同一輪） */
@@ -56,7 +69,7 @@ export async function settlePairRound(args: {
     if (!ids.length) return [];
     const landed: Array<{ fromId: string; toId: string }> = [];
     try {
-        const dirs = [[a, b], [b, a]].filter(([x, y]) => affinityOn(x) && affinityForPair(x.id, y.id)?.start);
+        const dirs = [[a, b], [b, a]].filter(([x, y]) => ensurePairBuilt(x, y));
         if (!dirs.length) return [];
         const msgs = await loadPairMessages(a.id, b.id);
         const names = new Map([[a.id, a.name], [b.id, b.name]]);

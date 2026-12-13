@@ -82,9 +82,12 @@ export function allAffinityRecords(): AffinityRecord[] {
     return [...__records.values()];
 }
 
-/** 這條線（羈絆的 id：charId::personaKey）有沒有還沒修好的事（羈絆的事件卡照它擋、提早開，第 3 批） */
+/** 這條線（羈絆的 id：charId::personaKey；角色之間 pair~A~B 看兩個方向）有沒有還沒修好的事（羈絆的事件卡照它擋、提早開，第 3 批） */
 export function lineHasOpenHurt(lineKey: string): boolean {
-    return !!__records.get(affinityIdForLine(lineKey))?.state?.hurts?.some(h => !h.repairedAt);
+    const own = __records.get(affinityIdForLine(lineKey));
+    if (own) return !!own.state?.hurts?.some(h => !h.repairedAt);
+    // 角色之間（pair~A~B）：兩個方向各一筆，任一邊有沒修好的就算
+    return [...__records.values()].some(r => r.lineKey === lineKey && !!r.state?.hurts?.some(h => !h.repairedAt));
 }
 
 /** 系統開著沒（角色層開關，沒設＝開） */

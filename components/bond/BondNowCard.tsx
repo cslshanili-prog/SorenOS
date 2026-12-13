@@ -14,7 +14,8 @@ import type { ResolvedSpace } from './space';
 import { BondAvatar, BusyIcon } from './bondUi';
 import { DB } from '../../utils/db';
 import { useAffinityRecordById } from '../affinity/useAffinity';
-import { affinityIdForLine } from '../../utils/affinity/registry';
+import { affinityIdForLine, affinityIdForPair } from '../../utils/affinity/registry';
+import { AffinityRecordsPage } from '../affinity/AffinityRecordsPage';
 import { openHurts } from '../../utils/affinity/engine';
 import { stageLabel } from '../../utils/affinity/view';
 import { overviewStale, storyChapters } from '../../utils/bond/story';
@@ -77,6 +78,10 @@ export const BondNowCard: React.FC<{
 }> = ({ space, bond, onBond, apiConfig, entries, timelineItems, counter, onWrite, writing, onEditMine, onOpenFeeling, addToast }) => {
     const isPair = space.kind === 'pair';
     const aff = useAffinityRecordById(isPair ? undefined : affinityIdForLine(space.id));
+    // 角色之間：兩個方向各一筆好感度（plans/affinity.md 13.3）；沒建檔的方向照舊讀手機聯絡人的好感
+    const affAB = useAffinityRecordById(isPair && space.other ? affinityIdForPair(space.char.id, space.other.id) : undefined);
+    const affBA = useAffinityRecordById(isPair && space.other ? affinityIdForPair(space.other.id, space.char.id) : undefined);
+    const [pairPage, setPairPage] = useState<{ from: CharacterProfile; to: CharacterProfile } | null>(null);
     const [collapsed, setCollapsed] = useState(() => readCollapsed(space.id));
     const [groups, setGroups] = useState<GroupProfile[]>([]);
     const [refreshing, setRefreshing] = useState(false);
@@ -95,7 +100,9 @@ export const BondNowCard: React.FC<{
     const stats = useMemo<Stat[]>(() => {
         if (isPair) {
             const a = space.char, b = space.other!;
-            return [[a, b], [b, a]].flatMap(([from, to]) => {
+            return ([[a, b, affAB], [b, a, affBA]] as const).flatMap(([from, to, rec]) => {
+                const st = rec?.start ? rec.state : undefined;
+                if (st) return [{ key: `aff:${from.id}`, icon: Heart, label: `${from.name} 對 ${to.name} 的好感`, value: Math.round(st.actual), min: -100, max: 100, note: stageLabel(st.stage) }];
                 const v = contactAffinity(from, to.id);
                 return typeof v === 'number' ? [{ key: `aff:${from.id}`, icon: Heart, label: `${from.name} 對 ${to.name} 的好感`, value: v, min: -100, max: 100 }] : [];
             });
@@ -111,9 +118,11 @@ export const BondNowCard: React.FC<{
         for (const m of space.view?.affinities || []) if (typeof m.value === 'number') out.push(meterStat(m));
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isPair, space, aff]);
+    }, [isPair, space, aff, affAB, affBA]);
     const textMeters = !isPair ? (space.view?.affinities || []).filter(m => typeof m.value !== 'number' && m.content) : [];
     const hurts = !isPair ? openHurts(aff?.state) : [];
+    const pairHurts = isPair && space.other ? ([[space.char, affAB], [space.other, affBA]] as const)
+        .flatMap(([from, rec]) => openHurts(rec?.state).map(h => `${from.name}：${h.fact}`)) : [];
 
     // 概覽：pair 是讀者視角的「故事走到哪了」；persona 是 TA 寫的此刻的我們
     const charText = bond.ourNow?.char?.text;
@@ -195,6 +204,14 @@ export const BondNowCard: React.FC<{
                         </button>
                     )}
                     {hurts.length > 0 && <div className="text-[11.5px] text-[var(--bond-accent)]">還有沒修好的事：{hurts.map(h => h.fact).join('；')}</div>}
+                    {pairHurts.length > 0 && <div className="text-[11.5px] text-[var(--bond-accent)]">還有沒修好的事：{pairHurts.join('；')}</div>}
+                    {isPair && space.other && (affAB?.start || affBA?.start) && (
+                        <div className="-mt-2 flex flex-wrap gap-x-4 gap-y-1">
+                            {([[space.char, space.other, affAB], [space.other, space.char, affBA]] as const).filter(([, , r]) => r?.start).map(([from, to]) => (
+                                <button key={from.id} type="button" onClick={() => setPairPage({ from, to })} className="text-[11.5px] text-[var(--bond-ink-2)]">{from.name} 的好感度紀錄 ›</button>
+                            ))}
+                        </div>
+                    )}
                     {!isPair && aff?.state && onOpenFeeling && (
                         <button type="button" onClick={onOpenFeeling} className="-mt-2 text-[11.5px] text-[var(--bond-ink-2)]">好感度的紀錄 ›</button>
                     )}
@@ -285,6 +302,9 @@ export const BondNowCard: React.FC<{
                         </label>
                     )}
                 </div>
+            )}
+            {pairPage && (
+                <AffinityRecordsPage char={pairPage.from} toChar={pairPage.to} otherName={pairPage.to.name} onClose={() => setPairPage(null)} from="bond" />
             )}
         </section>
     );

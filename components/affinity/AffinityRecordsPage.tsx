@@ -12,11 +12,11 @@ import { useOS } from '../../context/OSContext';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts } from '../../utils/affinity/engine';
 import { adjustAffinity, difficultyOf, repairAffinityHurt, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
-import { affinityOn } from '../../utils/affinity/registry';
+import { affinityIdForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
 import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from '../../utils/affinity/view';
-import { runAffinityBuild } from './buildRun';
+import { runAffinityBuild, runPairAffinityBuild } from './buildRun';
 import { AffinityEventRow } from './AffinityEventRow';
-import { useAffinityEvents, useAffinityRecord } from './useAffinity';
+import { useAffinityEvents, useAffinityRecord, useAffinityRecordById } from './useAffinity';
 import { trackEvent } from '../../utils/analytics';
 
 type PageTab = 'records' | 'adjust';
@@ -31,9 +31,14 @@ export const AffinityRecordsPage: React.FC<{
     initialTab?: PageTab;
     /** 從哪裡開的（只給埋點） */
     from?: 'card' | 'relation' | 'bond';
-}> = ({ char, otherName, onClose, initialTab = 'records', from = 'card' }) => {
+    /** 角色對角色（plans/affinity.md 13.3）：char 怎麼看 toChar；沒給＝對你這條線 */
+    toChar?: CharacterProfile;
+}> = ({ char, otherName, onClose, initialTab = 'records', from = 'card', toChar }) => {
     const { userProfileBase, groups, apiConfig, addToast } = useOS();
-    const record = useAffinityRecord(char);
+    const target = toChar ? pairTarget(char.id, toChar.id) : undefined;
+    const personaRecord = useAffinityRecord(toChar ? null : char);
+    const pairRecord = useAffinityRecordById(toChar ? affinityIdForPair(char.id, toChar.id) : undefined);
+    const record = toChar ? pairRecord : personaRecord;
     const events = useAffinityEvents(record);
     const [tab, setTab] = useState<PageTab>(initialTab);
     const [scene, setScene] = useState<SceneFilter>('all');
@@ -94,7 +99,7 @@ export const AffinityRecordsPage: React.FC<{
 
     const lineDifficulty = record?.setup?.difficulty;
     const saveDifficulty = (d: AffinityDifficulty | undefined) => run('difficulty', async () => {
-        await saveAffinitySetup(char, { ...(record?.setup || {}), difficulty: d });
+        await saveAffinitySetup(char, { ...(record?.setup || {}), difficulty: d }, target);
         trackEvent('手动调整好感度', { 项目: '难度' });
     }, d ? `這條線改成${DIFFICULTY_LABEL[d]}` : '這條線跟著角色的難度預設');
 
@@ -106,12 +111,14 @@ export const AffinityRecordsPage: React.FC<{
     }, '記下了：好好談過，也補救了');
 
     const startBuild = () => {
-        requestAffinityBuild(char);
+        requestAffinityBuild(char, target);
         trackEvent('好感度开始记', { 来源: from === 'bond' ? '羁绊' : from === 'relation' ? '角色页' : '名片' });
     };
 
     const rebuild = () => run('rebuild', async () => {
-        const ok = await runAffinityBuild(char, { userProfile: resolveUserProfileForChar(userProfileBase, char), groups, apiConfig }, { force: true });
+        const ok = toChar
+            ? await runPairAffinityBuild(char, toChar, { apiConfig }, { force: true })
+            : await runAffinityBuild(char, { userProfile: resolveUserProfileForChar(userProfileBase, char), groups, apiConfig }, { force: true });
         if (!ok) throw new Error('這次沒估出來，再試一次');
         trackEvent('好感度建档', { 方式: '重估', 待确认: '否' });
     }, '重新估好了');

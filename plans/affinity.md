@@ -1,6 +1,6 @@
 # 好感度系統（關係紀錄）
 
-> 狀態：2026-12-13 規劃，Liora 定案方向：**全部共用一套**；同日補定：自訂量表放在同一頁另一塊、設定放角色頁（不卡在聊天設定）。來源是 Liora 的《角色好感度系統規劃書 V3.0》，這份是照 Soren 現況調整後的落地版。分四批，目標是完整版。**第 1、2 批做完**（2026-12-13，見文末「第 1 批落地」「第 2 批落地」）。
+> 狀態：2026-12-13 規劃，Liora 定案方向：**全部共用一套**；同日補定：自訂量表放在同一頁另一塊、設定放角色頁（不卡在聊天設定）。來源是 Liora 的《角色好感度系統規劃書 V3.0》，這份是照 Soren 現況調整後的落地版。分四批，目標是完整版。**四批都做完**（第 1～3 批 2026-12-13、第 4 批 2026-12-14，見文末各批「落地」）。
 
 ## 0. 為什麼要做
 
@@ -285,6 +285,17 @@ interface AffinityEvent {
 ### 13.3 角色之間
 - **角色私聊、私訊來回、查手機的對聊、雲端私訊落地**：每一輪存好之後，兩個方向各算一次（`scene: 'pair'`），事件記這一輪新存的訊息 id。背景是 `pairAffinityContext`（人設、角色卡上的關係、聯絡人的備註與瞭解、話題盒、羈絆段；你不在場，跟你的事不放）。
 - 建檔（`runPairAffinityBuild`）：材料同上，加角色私聊最近 60 則、他們的故事每章摘要；舊的聯絡人好感、家園關係值只當參考。
-- 刪改角色私聊（`utils/pairLineEdit.ts`）：刪掉、從這裡重來照訊息 id 撤回；清空整條也撤回。
-- **他們的故事**：存下那一章、回寫時兩個方向各算一次（對話換成這一章的正文），事件 id 記在 `story.derived.affinity`；撤回、重寫這一章時一起撤。
+- 刪改角色私聊（`utils/pairLineEdit.ts`）：刪掉、從這裡重來照訊息 id 撤回；清空整條跟私聊的清空一樣不撤回。
+- **他們的故事**：整理回寫時兩個方向各算一次（對話換成這一章的正文），清單裡多一組「好感度」給你看、勾了才落，事件 id 記在 `story.derived.affinity`；一起刪、重新整理這一章時撤回（「留著」照舊算）。
 - **家園**：成員之間的 `WorldRelationship` 跟這套接上——每拍結束，模型寫的關係變化改成兩人之間的事實，照同一個引擎算（`scene: 'pair'`），值顯示系統的實際好感；那一拍的事件 id 記在 `WorldEpisode`，退回那一拍時撤回。NPC 不是角色卡，照舊用家園自己的數字。
+
+### 13.4 第 4 批落地（2026-12-14）
+- **核心**：`AffinityTarget`／`pairTarget`／`affinityIdForPair`（`registry.ts`），store 的建檔、設定、落地都帶 `target`（沒給＝身份卡那條線），落地的 `onLanded` 回寫下的事件 id，`undoAffinityEventIds` 照 id 撤回，`rollbackAffinityForMessages(null, …)` 不限角色。刪角色時別人對它的看法一起刪。`lineHasOpenHurt` 對 `pair~A~B` 看兩個方向。
+- **建檔**：角色之間跟你的私聊一樣，第一次有事要記時才建（`components/affinity/pairSettleRun.ts` 的 `ensurePairBuilt` 發 `{ charId, toCharId }`，OSContext 跑 `buildRun.ts` 的 `runPairAffinityBuild`）；角色頁「關係」分頁的「對其他角色」也能按「開始記」。
+- **群聊**：`utils/affinity/groupSettle.ts`（純邏輯：誰算、哪幾則）＋`components/affinity/groupSettleRun.ts`，`GroupChat` 一輪結束叫；刪、多選刪、重新生成撤回。
+- **劇情**：`components/affinity/storySettleRun.ts`（在場且認識的你、結算、面板改寫），面板換算 `utils/storyTheater.ts` 的 `storyPanelScoreOf`／`overrideStoryCToUScores`，送出前加 `buildStorySystemScoreNote` 叫模型照抄；那段記 `metadata.theaterAffinityLanded`，回覆下方一行小字。
+- **角色之間**：`settlePairRound`（兩個方向，背景 `components/affinity/pairMaterials.ts`）接在角色私聊頁（你代說的那幾句算同一輪，`trailingImpersonatedIds`）、私訊來回（`deliverSideDm` 整段結束一次）、雲端私訊落地（`landCloudSideDm` 帶 `apiConfig`）、查手機的雙向對話；結算完 `mirrorPairContact` 把聯絡人的好感改成實際好感。建了檔的方向：提示詞（`pairSpeakerCore.ts` 的 `pairAffinityText`／`pairDeltaAsk`，本機與 worker 同一份；雲端名片 `SideEdge.affinityLines`）給分寸、不要 `[[Δ]]`，`commitPairToPhones`／查手機不加 Δ；查手機聯絡人的好感滑桿換成唯讀。刪、從這裡重來在 `applyPairEdit` 撤回。
+- **他們的故事**：`components/bond/storyWriteback.ts` 整理時 `askAffinityOnly`（只問不落），清單項目 `kind: 'affinity'`（`utils/bond/storyExtract.ts`），收下時 `landAffinity` 帶 `pairTarget`；撤回在 `components/bond/storyRetract.ts`。
+- **家園**：`components/affinity/worldSettleRun.ts`——一拍碰到誰（給了關係變化或提到名字）、各自結算、`syncWorldRelationValues` 把建好檔的邊改成實際好感；`utils/worldHome/engine.ts` 三條路（演一段、重演一拍、整段重演）都接，事件記 `WorldEpisode.affinity`、重演先撤回；建好檔的邊 `applyRelationshipDeltas` 不再加 delta（label 照舊）、提示詞（`prompts.ts` 的 `describeRelationsFor`）給分寸不給數字。
+- **畫面**：角色頁「關係」分頁多「對其他角色」（有紀錄的＋手機裡連著真角色的聯絡人）；全螢幕紀錄頁帶 `toChar` 就是角色對角色；羈絆「他們現在」兩條好感讀這套（沒建檔的方向照舊讀聯絡人），能開兩邊的紀錄頁，列還沒修好的事。
+

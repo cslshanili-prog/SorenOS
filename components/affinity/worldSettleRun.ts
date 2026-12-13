@@ -15,13 +15,14 @@ import { affinityForPair, affinityOn, pairTarget } from '../../utils/affinity/re
 import { undoAffinityEventIds } from '../../utils/affinity/store';
 import { matchPerson } from '../../utils/personMatch';
 import { pairAffinityContext } from './pairMaterials';
+import { ensurePairBuilt } from './pairSettleRun';
 
 export type WorldAffinityRef = { charId: string; toId: string; eventIds: string[] };
 
 const built = (x: CharacterProfile, y: CharacterProfile) => affinityOn(x) && !!affinityForPair(x.id, y.id)?.start;
 
 /** 這一拍碰到了哪幾位成員（建好檔的那幾位） */
-export function worldBeatTargets(beat: WorldCharBeat, beatText: string, members: CharacterProfile[]): CharacterProfile[] {
+export function worldBeatTargets(beat: WorldCharBeat, beatText: string, members: CharacterProfile[], includeUnbuilt = false): CharacterProfile[] {
     const self = members.find(m => m.id === beat.charId);
     if (!self) return [];
     const ids = new Set<string>();
@@ -34,11 +35,19 @@ export function worldBeatTargets(beat: WorldCharBeat, beatText: string, members:
         const names = [m.name, ...(m.aliases || [])].map(n => n?.trim()).filter((n): n is string => !!n && n.length >= 2);
         if (names.some(n => beatText.includes(n))) ids.add(m.id);
     }
-    return members.filter(m => ids.has(m.id) && built(self, m));
+    return members.filter(m => ids.has(m.id) && (includeUnbuilt ? affinityOn(self) : built(self, m)));
+}
+
+/** 這一拍碰到、還沒建檔的那幾位：發建檔請求（跟角色私聊一樣，第一次有事要記時才建） */
+export function requestWorldBeatBuilds(beat: WorldCharBeat, beatText: string, members: CharacterProfile[]): void {
+    const self = members.find(m => m.id === beat.charId);
+    if (!self) return;
+    const all = worldBeatTargets(beat, beatText, members, true);
+    for (const other of all) ensurePairBuilt(self, other);
 }
 
 export const WORLD_SETTLE_NOTE = (worldName: string, selfName: string, otherName: string) =>
-    `這是家園「${worldName}」裡「${selfName}」這半天的經歷（他自己的視角），用戶不在場。只算這半天裡跟「${otherName}」之間真的發生、` +
+    `這是家園「${worldName}」裡「${selfName}」這半天的經歷（TA 自己的視角），用戶不在場。只算這半天裡跟「${otherName}」之間真的發生、` +
     `「${selfName}」知道的事，「${selfName}」怎麼看「${otherName}」；之前的事已經算過了。`;
 
 /** 幾拍各自結算（每位成員對他碰到的人），回傳落下的事件 */
@@ -56,6 +65,7 @@ export async function settleWorldBeats(args: {
             const self = args.members.find(m => m.id === beat.charId);
             if (!self) continue;
             const text = args.beatText(beat);
+            requestWorldBeatBuilds(beat, text, args.members);
             for (const other of worldBeatTargets(beat, text, args.members)) {
                 const api = resolveCharacterMeterApi(self, args.apiConfig);
                 if (!api.baseUrl) continue;

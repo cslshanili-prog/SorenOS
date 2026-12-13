@@ -2,13 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterProfile, UserProfile } from '../types';
 
 // 角色私聊一回合換成假的：照腳本回、記下誰被叫
-type Round = { aReplied: boolean; added: number; result: { aEnded?: boolean } };
+type Round = { aReplied: boolean; added: number; result: { aEnded?: boolean }; savedIds?: number[] };
 const calls: Array<{ a: string; b: string; asB?: string; aReplyOnly?: boolean; endNote?: boolean; model?: string }> = [];
 let script: Round[] = [];
 vi.mock('./pairChatRun', () => ({
     runPairRound: vi.fn(async (p: any) => {
         calls.push({ a: p.a.id, b: p.b.id, asB: p.asB, aReplyOnly: p.aReplyOnly, endNote: p.endNote, model: p.api?.model });
-        return script.shift() || { aReplied: false, added: 0, result: {} };
+        const r = script.shift() || { aReplied: false, added: 0, result: {} };
+        return { savedIds: [], ...r };
     }),
     commitPairToPhones: vi.fn(),
     loadPairMessages: vi.fn(async () => savedPair.map((m, i) => ({ ...m, id: i + 1 }))),
@@ -16,8 +17,11 @@ vi.mock('./pairChatRun', () => ({
 const savedPair: any[] = [];
 vi.mock('./db', () => ({ DB: { saveMessage: vi.fn(async (m: any) => { savedPair.push(m); return 1; }) } }));
 vi.mock('./analytics', () => ({ trackEvent: vi.fn() }));
+// 好感度結算（plans/affinity.md 13.3）另外測；這裡只看它被叫到
+vi.mock('../components/affinity/pairSettleRun', () => ({ settlePairRound: vi.fn(async () => []) }));
 
 import { commitPairToPhones } from './pairChatRun';
+import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { deliverSideDm, landCloudSideDm, lastSideDmAt, PAIR_UNREAD_EVENT, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
 import { readSideThinkLines, sideLogFor } from './sideThink';
 import { pairLineId } from './pairLine';
@@ -48,6 +52,13 @@ describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）',
         script = [replied(), replied(1, true)];
         await deliverSideDm({ ...base, now: 1 });
         expect(calls.map(c => c.a)).toEqual(['Julian', 'Camille']);
+    });
+    it('整段來回結束後結算一次好感度，帶每一回合存下的訊息', async () => {
+        vi.mocked(settlePairRound).mockClear();
+        script = [{ ...replied(), savedIds: [11, 12] }, { ...replied(1, true), savedIds: [13] }];
+        await deliverSideDm({ ...base, now: 1 });
+        expect(vi.mocked(settlePairRound)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(settlePairRound).mock.calls[0][0]).toMatchObject({ a: from, b: to, messageIds: [11, 12, 13] });
     });
     it('對方不回就停，回傳 false', async () => {
         script = [{ aReplied: false, added: 1, result: {} }];
