@@ -3,7 +3,8 @@
  *
  * 記憶之間的五種連接：temporal, emotional, causal, person, metaphor。
  * - temporal / emotional: 自動規則建立
- * - causal / person / metaphor: LLM 判斷（每次封盒時對新記憶 vs Top-5 相似舊記憶做一次批量判斷）
+ * - causal / person / metaphor: LLM 判斷。存前檢查（nearDuplicate.ts）給了 linkCandidates 時跟重複判斷同一次問，
+ *   結果用 saveDeepLinks 存；沒問到才由 buildLinks 帶 llmConfig 另問一次
  */
 
 import type { MemoryNode, MemoryLink, LinkType } from './types';
@@ -124,6 +125,14 @@ strength 範圍 0.3-0.8。沒有關聯返回 []。只輸出 JSON。`;
 
 // ─── 主函數 ──────────────────────────────────────────
 
+/** 深層關聯拿來比的舊記憶：最近的幾條（不含已經壓進事件盒的） */
+export function pickLinkCandidates(existingNodes: MemoryNode[], limit = 8): MemoryNode[] {
+    return existingNodes
+        .filter(node => !node.archived)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit);
+}
+
 /**
  * 為新記憶節點建立關聯
  *
@@ -195,9 +204,7 @@ export async function buildLinks(
     // ─── LLM 深層關聯（causal / person / metaphor）── 一次調用處理所有新節點
 
     if (llmConfig && existingNodes.length > 0 && newNodes.length > 0) {
-        const candidates = existingNodes
-            .sort((a, b) => b.createdAt - a.createdAt)
-            .slice(0, 8); // 最近 8 條舊記憶作為候選
+        const candidates = pickLinkCandidates(existingNodes); // 最近 8 條舊記憶作為候選
 
         if (candidates.length > 0) {
             const deepLinks = await batchClassifyDeepLinks(newNodes, candidates, llmConfig);
@@ -218,6 +225,28 @@ export async function buildLinks(
         console.log(`🔗 [Links] Created ${links.length} links (temporal/emotional: auto, causal/person/metaphor: ${llmConfig ? 'LLM' : 'skipped'})`);
     }
 
+    return links;
+}
+
+/**
+ * 存下存前檢查順便判斷的深層關聯（plans/memory-palace-detail.md 2.7：跟重複判斷同一次請求，不另打）。
+ * 只存兩端都還在的；同一對同一種只留一條。
+ */
+export async function saveDeepLinks(deepLinks: { sourceId: string; targetId: string; type: LinkType; strength: number }[]): Promise<MemoryLink[]> {
+    if (deepLinks.length === 0) return [];
+    const seen = new Set<string>();
+    const links: MemoryLink[] = [];
+    for (const dl of deepLinks) {
+        if (dl.sourceId === dl.targetId) continue;
+        const key = makeKey(dl.sourceId, dl.targetId, dl.type);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push(createLink(dl.sourceId, dl.targetId, dl.type, dl.strength));
+    }
+    if (links.length > 0) {
+        await MemoryLinkDB.saveMany(links);
+        console.log(`🔗 [Links] 存前檢查順便判斷的深層關聯：${links.length} 條`);
+    }
     return links;
 }
 

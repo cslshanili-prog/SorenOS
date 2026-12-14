@@ -4,7 +4,8 @@
  * 跟 utils/characterLaunch.ts 同一個模式：不走 context，只有對方 App 打開那一刻要讀。
  *
  * - calendarLaunch：行事曆直接停在「TA 的」，看的人用 activeCharacterId（呼叫的人先設好）
- * - memoryPalaceLaunch：記憶宮殿直接進這個角色的宮殿，不停在選人頁
+ * - memoryPalaceLaunch：記憶宮殿直接進這個角色的宮殿，不停在選人頁（section 'waterline' 直接開記憶設置的整理節奏）
+ * - chatSettingsLaunch：私聊打開時直接開聊天設定
  * - bondLaunch：羈絆直接進某段關係的空間（可直接開路線設定頁）
  * - appReturn：那個 App 按返回（OSContext.closeApp）時回到原本的聊天，而不是桌面；只認登記時的那個 App，
  *   中途跑去別的 App 就作廢
@@ -28,7 +29,10 @@ const oneShot = <T>() => {
  */
 export const calendarLaunch = oneShot<{ tab: 'theirs'; charId?: string; dateKey?: string; incidentId?: string }>();
 export const CALENDAR_LAUNCH_EVENT = 'soren-calendar-launch';
-export const memoryPalaceLaunch = oneShot<{ charId: string }>();
+/** section 'waterline'：直接開那個角色的記憶設置、捲到「整理節奏」那張卡（plans/memory-palace-detail.md 2.9） */
+export const memoryPalaceLaunch = oneShot<{ charId: string; section?: 'waterline' }>();
+/** 私聊：打開時直接開聊天設定（從聊天設定跳去別的 App、按返回回來時用） */
+export const chatSettingsLaunch = oneShot<{ charId: string }>();
 /**
  * 購物中心（桌面那個）：從羈絆的「打算送」按「去買」（plans/bond-batch5.md 2.3）——
  * 那件放進購物車、給誰預設 TA、留言預設是你寫的那句；這張單記在那條線上（lineKey），卡片也寫進那條線的私聊。

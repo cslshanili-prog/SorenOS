@@ -11,9 +11,13 @@
  *
  * 判斷失敗（沒設副 API、請求出錯、回覆讀不懂）一律當 new：寧可多存一條，不能丟記憶。
  * 只拿新記憶跟「這批之前就在的」記憶比；同一批裡彼此重複由提取規則的 sameAs 與 0.90 的硬閘處理。
+ *
+ * 存前檢查併成一次（plans/memory-palace-detail.md 2.7）：給了 linkCandidates 時，同一次請求順便回深層關聯
+ * （causal／person／metaphor），不用再為了關聯另打一次。linkAll 開著時每條新記憶都送（沒有很像的也送、只問關聯），
+ * 匯入那幾條路用它取代 buildLinks 的那一次；沒開時只有本來就要問重複的那幾條順便帶關聯，不為關聯多打。
  */
 
-import type { MemoryNode } from './types';
+import type { LinkType, MemoryNode } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
@@ -24,8 +28,8 @@ import { memoryContentForRecall } from './relativeTime';
 export const NEAR_DUP_LOW = 0.8;
 /** 每條新記憶最多帶幾條最像的舊記憶去比 */
 export const NEAR_DUP_MAX_MATCHES = 3;
-/** 一次請求最多問幾條（再多分批） */
-export const NEAR_DUP_BATCH = 12;
+/** 一次請求最多問幾條（再多分批）；按次收費，一次多問一點 */
+export const NEAR_DUP_BATCH = 40;
 
 export type NearDupVerdict = 'new' | 'dup' | 'same_event';
 
@@ -36,32 +40,65 @@ export interface NearDupMatch {
 
 export interface NearDupCandidate {
     node: MemoryNode;
+    /** 很像的舊記憶；沒有＝只問關聯（linkAll） */
     matches: NearDupMatch[];
+}
+
+export interface DeepLink {
+    sourceId: string;
+    targetId: string;
+    type: Extract<LinkType, 'causal' | 'person' | 'metaphor'>;
+    strength: number;
 }
 
 export interface NearDupDecision {
     verdict: NearDupVerdict;
     /** dup／same_event 指向的那條舊記憶 */
     targetId?: string;
+    /** 順便判斷的深層關聯（給了 linkCandidates 才有） */
+    links?: DeepLink[];
 }
 
 export interface NearDupJudge {
     llm: LightLLMConfig;
     charId?: string;
     charName?: string;
+    /** 順便判斷深層關聯時拿來比的舊記憶（通常是最近 8 條） */
+    linkCandidates?: MemoryNode[];
+    /** 每條新記憶都送（沒有很像的也送、只問關聯）；匯入那幾條路用，取代 buildLinks 的那一次 */
+    linkAll?: boolean;
 }
+
+const DEEP_LINK_TYPES = new Set(['causal', 'person', 'metaphor']);
 
 /** 給模型看的一條記憶：日期＋內文（舊記憶裡的「昨天」補上日期，免得拿錯的日子去比） */
 function memoryLine(node: MemoryNode, now: number): string {
     return `[${formatMemoryDateWithDistance(node.createdAt, now)}] ${memoryContentForRecall(node).replace(/\s+/g, ' ').trim().slice(0, 400)}`;
 }
 
-export function buildNearDupPrompt(candidates: NearDupCandidate[], charName?: string, now: number = Date.now()): string {
+export function buildNearDupPrompt(
+    candidates: NearDupCandidate[], charName?: string, now: number = Date.now(), linkCandidates: MemoryNode[] = [],
+): string {
     const who = charName ? `${charName}的` : '';
+    const withLinks = linkCandidates.length > 0;
     const blocks = candidates.map((c, i) => [
         `N${i}（新）${memoryLine(c.node, now)}`,
         ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${memoryLine(m.node, now)}`),
+        ...(c.matches.length === 0 ? ['  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
     ].join('\n')).join('\n\n');
+    const linkBlock = withLinks ? `
+
+另外，順便找出新記憶和舊記憶之間的深層關聯（舊記憶包括每組裡的 O，和下面「最近的記憶」L）：
+- "causal"：因果（一件事導致了另一件事）
+- "person"：提到了同一個人
+- "metaphor"：隱喻／類比（不同的事，但情感模式相似）
+只列真的有關聯的，寫在那條新記憶的 links 裡，strength 0.3–0.8；沒有就不寫 links。被判成 "dup" 的不用寫。
+
+最近的記憶：
+${linkCandidates.map((n, i) => `L${i} ${memoryLine(n, now)}`).join('\n')}` : '';
+    const example = withLinks
+        ? `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new", "links": [{"to": "L2", "type": "person", "strength": 0.6}]}]`
+        : `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
     return `你在幫忙整理${who}記憶。下面每一組是一條剛寫好的新記憶（N），和幾條很像的舊記憶（O）。
 請判斷每條新記憶要不要存：
 
@@ -73,14 +110,33 @@ export function buildNearDupPrompt(candidates: NearDupCandidate[], charName?: st
 - 日期不同、內容像，多半是不同的事（例如每天都會發生的日常），除非明顯是同一件事的後續。
 - 拿不準就選 "new"——多存一條比漏掉一件事好。
 
-${blocks}
+${blocks}${linkBlock}
 
 只輸出嚴格 JSON 數組，每條新記憶一項，不要 markdown 包裹：
-[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
+${example}`;
 }
 
 /** 讀模型的回覆；讀不懂的那一條就當沒判斷（＝new） */
-export function parseNearDupReply(parsed: unknown[], candidates: NearDupCandidate[]): Map<string, NearDupDecision> {
+/** 讀一條新記憶的 links：指向那組的 O 或最近的 L；類型不對、指不到的丟掉 */
+function parseLinks(raw: unknown, candidate: NearDupCandidate, linkCandidates: MemoryNode[]): DeepLink[] {
+    if (!Array.isArray(raw)) return [];
+    const out: DeepLink[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        if (typeof row.type !== 'string' || !DEEP_LINK_TYPES.has(row.type)) continue;
+        const to = typeof row.to === 'string' ? row.to.trim() : '';
+        const l = /^L(\d+)$/.exec(to);
+        const o = /(?:^|-)O(\d+)$/.exec(to);
+        const target = l ? linkCandidates[Number(l[1])] : o ? candidate.matches[Number(o[1])]?.node : undefined;
+        if (!target || target.id === candidate.node.id || out.some(x => x.targetId === target.id && x.type === row.type)) continue;
+        const strength = typeof row.strength === 'number' && Number.isFinite(row.strength) ? row.strength : 0.5;
+        out.push({ sourceId: candidate.node.id, targetId: target.id, type: row.type as DeepLink['type'], strength: Math.max(0.3, Math.min(0.8, strength)) });
+    }
+    return out;
+}
+
+export function parseNearDupReply(parsed: unknown[], candidates: NearDupCandidate[], linkCandidates: MemoryNode[] = []): Map<string, NearDupDecision> {
     const out = new Map<string, NearDupDecision>();
     for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
@@ -89,29 +145,43 @@ export function parseNearDupReply(parsed: unknown[], candidates: NearDupCandidat
         if (!n) continue;
         const candidate = candidates[Number(n[1])];
         if (!candidate) continue;
-        const verdict = row.verdict;
+        const verdict = candidate.matches.length === 0 ? 'new' : row.verdict;
         if (verdict !== 'dup' && verdict !== 'same_event' && verdict !== 'new') continue;
-        if (verdict === 'new') { out.set(candidate.node.id, { verdict }); continue; }
+        const links = linkCandidates.length > 0 ? parseLinks(row.links, candidate, linkCandidates) : [];
+        const withLinks = links.length > 0 ? { links } : {};
+        if (verdict === 'new') { out.set(candidate.node.id, { verdict, ...withLinks }); continue; }
         // target 可以寫 "N0-O1" 或只寫 "O1"
         const t = typeof row.target === 'string' ? /(?:^|-)O(\d+)$/.exec(row.target.trim()) : null;
         const match = t ? candidate.matches[Number(t[1])] : candidate.matches.length === 1 ? candidate.matches[0] : undefined;
-        if (!match) continue; // 說是重複卻沒說跟誰 → 不採信，照常存
-        out.set(candidate.node.id, { verdict, targetId: match.node.id });
+        if (!match) {
+            // 說是重複卻沒說跟誰 → 不採信，照常存（關聯照收）
+            if (links.length > 0) out.set(candidate.node.id, { verdict: 'new', links });
+            continue;
+        }
+        out.set(candidate.node.id, verdict === 'dup' ? { verdict, targetId: match.node.id } : { verdict, targetId: match.node.id, ...withLinks });
     }
     return out;
 }
 
+export interface NearDupJudgeResult {
+    decisions: Map<string, NearDupDecision>;
+    /** 真的問到了的新記憶 id（請求成功的那幾批）；關聯只對它們算數 */
+    judgedIds: Set<string>;
+}
+
 /**
- * 問模型。回傳每條新記憶（id）的判斷；問不到的不在 Map 裡（呼叫端當 new）。
- * 永遠不丟例外。
+ * 問模型：重複判斷＋（給了 linkCandidates 時）深層關聯，一次請求最多 NEAR_DUP_BATCH 條。
+ * 問不到的不在 decisions 裡（呼叫端當 new）。永遠不丟例外。
  */
-export async function judgeNearDuplicates(
+export async function judgeNearDupAndLinks(
     candidates: NearDupCandidate[],
     judge: NearDupJudge,
-): Promise<Map<string, NearDupDecision>> {
-    const result = new Map<string, NearDupDecision>();
-    if (candidates.length === 0) return result;
-    if (!judge.llm?.baseUrl || !judge.llm.apiKey || !judge.llm.model) return result;
+): Promise<NearDupJudgeResult> {
+    const decisions = new Map<string, NearDupDecision>();
+    const judgedIds = new Set<string>();
+    if (candidates.length === 0) return { decisions, judgedIds };
+    if (!judge.llm?.baseUrl || !judge.llm.apiKey || !judge.llm.model) return { decisions, judgedIds };
+    const linkCandidates = judge.linkCandidates || [];
     for (let start = 0; start < candidates.length; start += NEAR_DUP_BATCH) {
         const batch = candidates.slice(start, start + NEAR_DUP_BATCH);
         try {
@@ -122,19 +192,31 @@ export async function judgeNearDuplicates(
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${judge.llm.apiKey}` },
                     body: JSON.stringify({
                         model: judge.llm.model,
-                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName) }],
+                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName, Date.now(), linkCandidates) }],
                         temperature: 0.1,
-                        max_tokens: 2000,
+                        max_tokens: 6000,
                         stream: false,
                     }),
                 },
-                2, 60_000, { appName: '記憶宮殿', charId: judge.charId, charName: judge.charName, purpose: '記憶查重' },
+                2, 90_000, {
+                    appName: '記憶宮殿', charId: judge.charId, charName: judge.charName,
+                    purpose: linkCandidates.length > 0 ? '記憶查重與關聯' : '記憶查重',
+                },
             );
             const reply = data.choices?.[0]?.message?.content || '';
-            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch)) result.set(id, decision);
+            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates)) decisions.set(id, decision);
+            for (const c of batch) judgedIds.add(c.node.id);
         } catch (e: any) {
             console.warn(`♻️ [NearDup] 判斷失敗，這批照常存入: ${e?.message || e}`);
         }
     }
-    return result;
+    return { decisions, judgedIds };
+}
+
+/** 只要重複判斷（舊的呼叫法） */
+export async function judgeNearDuplicates(
+    candidates: NearDupCandidate[],
+    judge: NearDupJudge,
+): Promise<Map<string, NearDupDecision>> {
+    return (await judgeNearDupAndLinks(candidates, judge)).decisions;
 }

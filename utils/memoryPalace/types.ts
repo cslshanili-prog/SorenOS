@@ -55,6 +55,21 @@ export function getRoomLabel(room: MemoryRoom, userName?: string): string {
 
 // ─── 記憶節點 ─────────────────────────────────────────
 
+/** 記憶的來源（plans/memory-palace-detail.md 2.6） */
+export interface MemorySource {
+    kind: 'chat' | 'date' | 'call' | 'story' | 'group' | 'pair' | 'diary' | 'import' | 'sim' | 'other';
+    /** 「雨夜的書店」、群名、對方名字 */
+    label?: string;
+    /** dateStoryId、通話 id、groupId、pair~A~B、劇情 id */
+    refId?: string;
+    /** 場景起訖時間 */
+    start?: number;
+    end?: number;
+    /** 原文範圍（跳回原文用） */
+    firstMsgId?: number;
+    lastMsgId?: number;
+}
+
 export interface MemoryEntity {
     /** 記憶中明確出現的專名；不收錄“他 / 朋友 / 那個項目”這類泛稱。 */
     name: string;
@@ -74,8 +89,17 @@ export interface MemoryNode {
     personaKey?: string;
     /** 那次同場、角色也認識的其他身份卡（劇情裡好幾個你同場，plans/story-multi-persona.md 4.2）。召回時標「一起的事」 */
     withPersonaKeys?: string[];
+    /**
+     * 這條記憶是從哪一場來的（plans/memory-palace-detail.md 2.6）。時間、範圍都是本機照原文算的，不是模型寫的。
+     * 舊記憶沒有，沒有就是不知道；畫面與召回在第 3 批。
+     */
+    source?: MemorySource;
+    /** 這條提到的角色 id（模型寫的名字照 personMatch 認出來的） */
+    aboutIds?: string[];
+    /** 提到了、但認不出是誰的名字 */
+    aboutNames?: string[];
     charId: string;
-    content: string;            // 記憶內容（提取記憶為第三人稱敘事，消化衍生記憶為第一人稱內心獨白）
+    content: string;            // 記憶內容（提取記憶是角色第一人稱敘事，消化衍生記憶為第一人稱內心獨白）
     room: MemoryRoom;
     tags: string[];
     /** 用於顯式實體精確召回；舊數據沒有此字段時會回退到 tags/content 精確匹配。 */

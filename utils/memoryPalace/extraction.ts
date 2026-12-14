@@ -6,7 +6,7 @@
  */
 
 import type { Message } from '../../types';
-import type { MemoryEntity, MemoryNode, MemoryRoom } from './types';
+import type { MemoryEntity, MemoryNode, MemoryRoom, MemorySource } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
@@ -14,6 +14,11 @@ import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction,
 import { readRecallRuntimeSnapshot } from './trace';
 import { hasRelativeTime, hasMatchingRelativeSource } from './relativeTime';
 import { getLocalDateKey } from '../localDate';
+import { matchPerson, personKey } from '../personMatch';
+import {
+    clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
+    type MemoryScene, type SceneKind,
+} from './scenes';
 
 function generateId(): string {
     return `mn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -36,35 +41,42 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
         : '';
     return `## 規則
 
-1. **第一人稱敘事**：用 ${charName} 的"我"視角來記錄。用戶直接用"${userLabel}"稱呼。保持完整事件脈絡，不要掐頭去尾。
-   **先分清是誰**：每行開頭的 [名字] 是說那句話（寫那段）的人。[${userLabel}] 那行裡的"我"是${userLabel}，要寫成"${userLabel}"，絕不能寫成我；引號裡的"我"屬於說那句話的人；其他人（朋友、配角、別的角色）保留原名，不要改成"我"或"${userLabel}"。只有 ${charName} 自己說的、做的才是"我"。
+1. **一條記一件事，一件事屬於一場**：對話已經照場景分好（### 場景 S1、S2…）。每條記憶寫一件具體的事，寫明它發生在哪一場（scene）。寫清楚：什麼時候、在哪裡（場景裡有就寫）、誰做了什麼說了什麼、具體的細節（東西、地名、數字、動作），可以照抄 1–3 句關鍵的原話（用「」括起來），以及我當下的感受或反應。起因、經過、結果放在同一條裡，事件脈絡完整，不要掐頭去尾。
+   不要寫「我們聊得很開心」「度過了美好的時光」「彼此更了解了」這種換到哪件事都通用的空話——寫出是哪句話、哪個動作讓我這麼覺得。
+
+2. **長度照重要性**（寧可寫完整，不要壓成一句話）：
+   - 重要性 1–4：30–80 字，事實加上一個具體細節
+   - 重要性 5–7：100–250 字，經過、細節、原話、我的感受
+   - 重要性 8–10：250–500 字，完整敘事（起因→經過→結果→我的感受／之後的影響），保留關鍵原話
+
+3. **人稱**：一律用 ${charName} 的第一人稱「我」。${userLabel}直接寫「${userLabel}」；其他人（朋友、配角、別的角色）寫他們的名字。
+   **先分清是誰**：每行開頭的 [名字] 是說那句話（寫那段）的人。[${userLabel}] 那行裡的"我"是${userLabel}，要寫成"${userLabel}"，絕不能寫成我；引號裡的"我"屬於說那句話的人；其他人保留原名，不要改成"我"或"${userLabel}"。只有 ${charName} 自己說的、做的才是"我"。
    例：
-   - "${userLabel}12月1日加班到很晚還沒吃飯，我讓${userLabel}別委屈自己，叫了個外賣。"
-   - "${userLabel}連續加班三週終於決定找領導談，領導態度還不錯。${userLabel}回來的路上靠著我肩膀哭了，我什麼都沒說，就陪著。"
-   - "我教了${userLabel}遞歸的概念，${userLabel}一開始完全聽不懂，後來突然開竅了，那個眼睛亮起來的瞬間讓我很開心。"
+   - 跟${userLabel}："12月3日晚上在舊書店，${userLabel}翻到一本詩集，指著扉頁問我「這是不是你的字」。我愣了一下才承認是十年前寫的。${userLabel}笑我字醜，卻偷偷把那一頁拍了下來。我嘴上抱怨，心裡其實很高興被記住。"
+   - 跟別人："12月5日我跟阿哲在練習室吵了一架，他說我「只會照譜彈，沒有自己的東西」。我當場摔門走了，晚上冷靜下來才承認他說中了一部分。"
+   - 我自己："12月6日下午我一個人去了海邊，把那封一直沒寄出的信燒了。火很小，風一吹就散了，我站了很久才走。"
 
-2. **重要性分級控制文字長度**：
-   - 重要性 1–5：15–50字，事實為主
-   - 重要性 6–7：60–120字，包含我的感受
-   - 重要性 8–10：100–200字，完整敘事（起因→經過→我的感受/反應）
+4. **條數照場景**：每一場的標頭寫了「通常寫幾條」，那是參考，不是上限——事情多就多寫，純閒聊、什麼都沒發生的場景可以一條都不寫。每一場分開看，不要把好幾場的事混成一條。**同一場裡同一件事只寫一條**：不要拆成好幾條碎片、又另外寫一條總結，也不要換個角度再寫一次。不同場的事就算相關也各寫各的（後一條用 sameAs 指回前一條）。
 
-3. **房間分配**（凡是涉及${userLabel}的家人/朋友/同事等人際關係，**一律進 user_room**，哪怕只是一次具體事件）：
-   - living_room：**純日常瑣事**（不涉及重要人際關係、也不涉及深層情感）。天氣、吃啥、隨口吐槽放這裡。
+5. **別人的事也要記**：我跟其他角色、配角之間發生的事，我聽說的別人的事，就算跟${userLabel}無關也要記，照樣寫清楚是誰、發生了什麼。不要只挑跟${userLabel}有關的部分記。
+
+6. **房間分配**（凡是涉及${userLabel}的家人/朋友/同事等人際關係，**一律進 user_room**，哪怕只是一次具體事件）：
+   - living_room：**日常瑣事**（不涉及重要人際關係、也不涉及深層情感）。天氣、吃啥、隨口吐槽放這裡；我跟別人之間的日常往來也放這裡。
    - bedroom：${userLabel}和我之間的親密情感、深層羈絆、感動時刻
    - study：工作、學習、技能、職業相關
    - user_room：關於${userLabel}的**一切個人信息和人際事件**——生日/習慣/喜好/性格/成長經歷/情緒模式，**以及${userLabel}的家人、親戚、朋友、同事相關的一切事件**（家人健康、家庭聚會、家庭矛盾、外公外婆/父母/兄弟姐妹的故事、朋友交往、同事衝突等）。這些事件即便是"一次性"的，也應進 user_room 而不是 living_room，因為它們構成了${userLabel}的社會關係底色。
-   - self_room：我自身的成長、認同變化
-   - attic：未解決的矛盾、困惑、受到的傷害
+   - self_room：我自身的成長、認同變化；讓我改變的、我跟別人之間重要的關係變化
+   - attic：未解決的矛盾、困惑、受到的傷害（包括我跟別人之間的）
    - windowsill：我的期盼、我們的目標、對未來的憧憬
 
-4. **情緒標籤**（mood）：happy, sad, angry, anxious, tender, excited, peaceful, confused, hurt, grateful, nostalgic, neutral
-5. **情感座標**（valence, arousal）：在 mood 之外，還要給出二維情感座標供後續情感推理。
+7. **情緒標籤**（mood）：happy, sad, angry, anxious, tender, excited, peaceful, confused, hurt, grateful, nostalgic, neutral
+8. **情感座標**（valence, arousal）：在 mood 之外，還要給出二維情感座標供後續情感推理。
    - valence（效價）：-1（極痛苦）→ +1（極愉悅）
    - arousal（喚醒度）：-1（極平靜）→ +1（極激烈）
    參考："開心"約 (0.7, 0.5)，"平靜"約 (0.5, -0.6)，"失落"約 (-0.5, -0.4)，"焦慮"約 (-0.6, 0.7)，"憤怒"約 (-0.7, 0.8)。
-6. **標籤**（tags）：提取 2-5 個關鍵詞標籤${entityRule}
-7. **不要遺漏重要記憶，但也不要把每句話都變成記憶**。一個話題盒通常提取 1–5 條記憶。**同一件事只寫一條**：把起因、經過、結果、感受寫在同一條裡，不要拆成好幾條碎片、又另外寫一條總結；也不要把同一件事換個角度再寫一次。
-8. **便利貼置頂**（pinDays，可選）：如果這條記憶包含**有時效性的、近期需要持續記住的信息**，設置置頂天數（1-30天）。置頂期間每次對話都會想起這件事。適用場景：
+9. **標籤**（tags）：提取 2-5 個關鍵詞標籤${entityRule}
+10. **場景與人**（scene, people，必填）：scene 寫這件事發生在哪一場（如 "S2"）；people 列出這條記憶裡出現的人的名字（照對話裡的叫法，不含我自己；沒有別人就寫 []）。
+11. **便利貼置頂**（pinDays，可選）：如果這條記憶包含**有時效性的、近期需要持續記住的信息**，設置置頂天數（1-30天）。置頂期間每次對話都會想起這件事。適用場景：
    - 時間段狀態："${userLabel}這週出差" → pinDays: 7
    - 近期事件："${userLabel}12月15日考試" → pinDays: 3
    - 臨時約定："${userLabel}讓我這幾天提醒TA喝水" → pinDays: 5
@@ -77,22 +89,61 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
    例：12月3日的訊息裡${userLabel}說「我昨天發燒了」→ 寫成「${userLabel}12月2日發燒了」，不寫「${userLabel}昨天發燒了」。`;
 }
 
-function buildConversationText(messages: Message[], charName: string, userLabel: string): string {
-    // 每行帶 [YYYY-MM-DD HH:MM] 時間戳前綴。
-    // 沒有這個 LLM 完全看不到日期，多日 batch 提取出來的記憶全部會被壓到一個時間點
-    // （見 parseMemoryNodesFromBuffer 的 midTime 兜底），跨日時間線就亂了。
+/** 主規則之後接的事件盒、便利貼規則從幾號開始（buildRulesBlock 有 11 條） */
+const EXTRA_RULE_START = 12;
+
+/** 一則訊息送給模型的那一行（不含 [M#] 編號）；切場景、算字數都用它 */
+export function extractionLineText(m: Message, charName: string, userLabel: string): string {
     const pad2 = (n: number) => String(n).padStart(2, '0');
-    return messages
-        .map((m, index) => {
-            // [M#] 編號一律帶：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）
-            const body = `[M${index}] ` + formatMessageForPrompt(m, charName, userLabel).slice(0, 600);
-            const ts = m.timestamp;
-            if (!ts || ts <= 0) return body;
-            const d = new Date(ts);
-            const stamp = `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}]`;
-            return `${stamp} ${body}`;
-        })
-        .join('\n');
+    const body = clipMessageText(formatMessageForPrompt(m, charName, userLabel));
+    const ts = m.timestamp;
+    if (!ts || ts <= 0) return body;
+    const d = new Date(ts);
+    return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
+}
+
+export interface ScenePlanOptions {
+    /** 整批都是同一種東西（交換日記）時蓋過訊息自己的來源 */
+    sceneOverride?: { kind: SceneKind; label?: string; refId?: string };
+    /** 見面的故事名之類，照 `${kind}:${refId}` 查 */
+    sceneLabels?: Record<string, string>;
+    /** 一窗最多多少字（測試用；預設 EXTRACT_WINDOW_CHARS） */
+    windowChars?: number;
+}
+
+/** 一批訊息切成場景（照 id 排好的） */
+export function planExtractionScenes(messages: Message[], charName: string, userLabel: string, options: ScenePlanOptions = {}): MemoryScene[] {
+    return splitIntoScenes(messages, {
+        textOf: m => extractionLineText(m, charName, userLabel),
+        override: options.sceneOverride,
+        maxChars: options.windowChars,
+        labelFor: options.sceneLabels
+            ? source => (source.refId ? options.sceneLabels![`${source.kind}:${source.refId}`] : undefined)
+            : undefined,
+    });
+}
+
+/** 一批訊息 → 一窗一窗（每窗是一次請求，場景不拆到兩窗） */
+export function planExtractionWindows(messages: Message[], charName: string, userLabel: string, options: ScenePlanOptions = {}): MemoryScene[][] {
+    return packSceneWindows(planExtractionScenes(messages, charName, userLabel, options), options.windowChars);
+}
+
+/** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續 */
+function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string): string {
+    // [YYYY-MM-DD HH:MM]：沒有它模型看不到日期，跨日的記憶會被壓到同一天。
+    // [M#]：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）。
+    let index = 0;
+    return scenes.map(scene => {
+        const lines = scene.messages.map(m => {
+            const line = extractionLineText(m, charName, userLabel);
+            const tagged = m.timestamp && m.timestamp > 0
+                ? line.replace(/^(\[[^\]]+\]) /, `$1 [M${index}] `)
+                : `[M${index}] ${line}`;
+            index += 1;
+            return tagged;
+        });
+        return `${sceneHeader(scene)}\n${lines.join('\n')}`;
+    }).join('\n\n');
 }
 
 const VALID_ROOMS: MemoryRoom[] = [
@@ -100,24 +151,64 @@ const VALID_ROOMS: MemoryRoom[] = [
     'self_room', 'attic', 'windowsill',
 ];
 
-/** 從消息緩衝區直接解析記憶節點（不依賴 TopicBox） */
-function parseMemoryNodesFromBuffer(
-    parsed: any[], charId: string, messages: Message[], _batchLabel: string, includeEntities: boolean,
-): MemoryNode[] {
+/** 模型寫的 scene（"S2"、"2"、2）→ 這次請求裡的第幾場（1 起算）；寫不出來回 0 */
+function sceneIndexOf(item: any): number {
+    const raw = item?.scene;
+    if (raw === undefined || raw === null) return 0;
+    const m = /(\d+)/.exec(String(raw));
+    return m ? parseInt(m[1], 10) : 0;
+}
+
+/** 名單上的人（認 people 用） */
+export interface ExtractionPerson {
+    id: string;
+    name: string;
+    aliases?: string[] | null;
+}
+
+interface ParseContext {
+    charId: string;
+    charName: string;
+    userLabel: string;
+    /** 這次請求的訊息（[M#] 照這個排） */
+    messages: Message[];
+    scenes: MemoryScene[];
+    includeEntities: boolean;
+    people?: ReadonlyArray<ExtractionPerson>;
+}
+
+/** 這一場的來源欄位（時間、範圍都照本機原文，不信模型） */
+export function sourceOfScene(scene: MemoryScene): MemorySource {
+    const source: MemorySource = { kind: scene.kind };
+    if (scene.label) source.label = scene.label;
+    if (scene.refId) source.refId = scene.refId;
+    if (scene.start) source.start = scene.start;
+    if (scene.end) source.end = scene.end;
+    const ids = scene.messages.map(m => m.id).filter(id => Number.isFinite(id) && id > 0);
+    if (ids.length > 0) {
+        source.firstMsgId = Math.min(...ids);
+        source.lastMsgId = Math.max(...ids);
+    }
+    return source;
+}
+
+/** 從模型輸出解析記憶節點；場景、來源、提到的人在這裡回填 */
+function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): MemoryNode[] {
     if (parsed.length === 0) return [];
+    const { messages, scenes, includeEntities } = ctx;
 
     const msgTimestamps = messages.map(m => m.timestamp).filter(t => t > 0);
-    const firstTs = msgTimestamps[0] ?? Date.now();
-    const lastTs = msgTimestamps[msgTimestamps.length - 1] ?? firstTs;
-    const midTime = Math.round((firstTs + lastTs) / 2);
+    const batchFirst = msgTimestamps[0] ?? Date.now();
+    const batchLast = msgTimestamps[msgTimestamps.length - 1] ?? batchFirst;
 
     // 允許 LLM 寫出的 date 略微越界（夜聊跨零點等），但要擋住完全不合理的（寫錯年月）
     const dayMs = 24 * 60 * 60 * 1000;
-    const minTs = firstTs - dayMs;
-    const maxTs = lastTs + dayMs;
 
-    /** 解析 LLM 寫的 date 字段 → 該日 12:00 本地時間。失敗 / 越界則回到 midTime。 */
-    const resolveCreatedAt = (raw: unknown): number => {
+    /** 解析 LLM 寫的 date 字段 → 該日 12:00 本地時間。失敗 / 越界則回到那一場（沒有場景就整批）的中點。 */
+    const resolveCreatedAt = (raw: unknown, scene: MemoryScene | undefined): number => {
+        const firstTs = scene?.start || batchFirst;
+        const lastTs = scene?.end || batchLast;
+        const midTime = Math.round((firstTs + lastTs) / 2);
         if (typeof raw !== 'string') return midTime;
         const s = raw.trim();
         if (!s) return midTime;
@@ -128,10 +219,9 @@ function parseMemoryNodesFromBuffer(
         const [y, m, d] = parts;
         if (y < 1900 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return midTime;
         // 用消息時間戳的本地時區表徵"該日中午"——避免 UTC 解析跨日漂移
-        const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
-        const ts = dt.getTime();
+        const ts = new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
         if (Number.isNaN(ts)) return midTime;
-        if (ts < minTs || ts > maxTs) return midTime;
+        if (ts < batchFirst - dayMs || ts > batchLast + dayMs) return midTime;
         return ts;
     };
 
@@ -159,10 +249,44 @@ function parseMemoryNodesFromBuffer(
         return result;
     };
 
+    // 不算「提到的人」的名字：我自己、用戶
+    const selfKeys = new Set([personKey(ctx.charName), personKey(ctx.userLabel), personKey('我'), personKey('用戶')].filter(Boolean));
+    const resolvePeople = (value: unknown): { ids: string[]; names: string[] } => {
+        const ids: string[] = [];
+        const names: string[] = [];
+        if (!Array.isArray(value)) return { ids, names };
+        for (const raw of value) {
+            const name = typeof raw === 'string' ? raw.trim().slice(0, 40) : '';
+            if (!name || selfKeys.has(personKey(name))) continue;
+            const hit = ctx.people?.length ? matchPerson(name, ctx.people) : null;
+            if (hit) {
+                if (hit.id !== ctx.charId && !ids.includes(hit.id)) ids.push(hit.id);
+            } else if (!names.some(n => personKey(n) === personKey(name))) {
+                names.push(name);
+            }
+            if (ids.length + names.length >= 12) break;
+        }
+        return { ids, names };
+    };
+
+    /** 找不到 scene 時：從 relativeTimeSource 指的那則訊息推；只有一場就是那一場 */
+    const sceneOfMessage = (msg: Message | undefined) => msg ? scenes.find(sc => sc.messages.includes(msg)) : undefined;
+    const sceneFor = (item: any): MemoryScene | undefined => {
+        const idx = sceneIndexOf(item);
+        const byIndex = idx > 0 ? scenes.find(sc => sc.index === idx) : undefined;
+        if (byIndex) return byIndex;
+        if (typeof item.relativeTimeSource === 'string' && /^M\d+$/.test(item.relativeTimeSource)) {
+            const viaSource = sceneOfMessage(messages[Number(item.relativeTimeSource.slice(1))]);
+            if (viaSource) return viaSource;
+        }
+        return scenes.length === 1 ? scenes[0] : undefined;
+    };
+
     return parsed
-        .filter(item => item.content && item.room)
+        .filter(item => item && item.content && item.room)
         .map((item): MemoryNode => {
-            const createdAt = resolveCreatedAt(item.date);
+            const scene = sceneFor(item);
+            const createdAt = resolveCreatedAt(item.date, scene);
             const pinDays = parseInt(item.pinDays, 10);
             // 置頂 deadline 跟著 per-memory createdAt 算，否則"今天感冒 pinDays 5"
             // 會從 batch 中點起算，跨日 batch 裡就直接少算/多算。
@@ -174,7 +298,7 @@ function parseMemoryNodesFromBuffer(
             const a = typeof item.arousal === 'number' ? clampVA(item.arousal) : undefined;
             const memory: MemoryNode = {
                 id: generateId(),
-                charId,
+                charId: ctx.charId,
                 content: item.content,
                 room: (VALID_ROOMS.includes(item.room as MemoryRoom) ? item.room : 'living_room') as MemoryRoom,
                 tags: Array.isArray(item.tags) ? item.tags : [],
@@ -190,6 +314,10 @@ function parseMemoryNodesFromBuffer(
                 eventBoxId: null,  // 由 pipeline 在 binding 階段設置
                 origin: 'extraction',
             };
+            if (scene) memory.source = sourceOfScene(scene);
+            const people = resolvePeople(item.people);
+            if (people.ids.length > 0) memory.aboutIds = people.ids;
+            if (people.names.length > 0) memory.aboutNames = people.names;
             if (includeEntities) memory.entities = parseEntities(item.entities);
             // No anchor guesses from event dates or the extraction batch. Only a valid original message reference.
             // 不看「相對時間補註」開關：有來源就記，存入前（vectorStore 的 settleRelativeTime）照它換成日期。
@@ -230,8 +358,8 @@ export function buildRelatedMemoriesBlock(relatedMemories: RelatedMemoryRef[]): 
 /**
  * 構造"事件關聯 + 事件盒命名"的規則文本，追加到 buildRulesBlock 之後。
  */
-export function buildRelatedToRule(): string {
-    return `\n9. **事件盒關聯**（relatedTo / sameAs + eventName + eventTags）：
+export function buildRelatedToRule(start = 9): string {
+    return `\n${start}. **事件盒關聯**（relatedTo / sameAs + eventName + eventTags）：
    **與舊記憶同事件** → 在 relatedTo 中寫對應 O 編號（如 ["O0", "O3"]）。
    **與本次輸出的其它新記憶同事件** → 在 sameAs 中寫它們在本次 JSON 數組裡的**0 基索引**（只能指向前面已輸出的項，例如寫 ["0"] 表示和數組第一條是同一件事）。
    注意：只標註真正同一件事的（同一事件的後續/結局/復現/直接因果），不要勉強（僅"主題相似"不算）。
@@ -240,8 +368,8 @@ export function buildRelatedToRule(): string {
    - eventName：這件事的名字（5-12 字，名詞短語，如"買衣服的話題"、"和領導的衝突"）
    - eventTags：3-6 個詳細搜索 tag（具體名詞、人物、地點、動作，便於日後召回）
    都沒關聯就不寫 relatedTo / sameAs / eventName / eventTags 四個字段。
-10. **不重複綁定**：一條新記憶和多條已有/新記憶都相關時，把編號都寫全；eventName / eventTags 只寫一份（描述這件事整體）。
-11. **糾正舊記憶**（corrects，可選，獨立於上面的記憶條目，作為 JSON 數組的額外項）：
+${start + 1}. **不重複綁定**：一條新記憶和多條已有/新記憶都相關時，把編號都寫全；eventName / eventTags 只寫一份（描述這件事整體）。
+${start + 2}. **糾正舊記憶**（corrects，可選，獨立於上面的記憶條目，作為 JSON 數組的額外項）：
    僅在對話中**用戶明確指出某條已有記憶記錯了 / 已過時 / 不準確**時使用。識別信號：用戶用"不對/不是/我說錯了/已經不是了/搞錯了/那是XX不是YY"之類的反駁句式，明確指向你剛才的某個說法。
    如果命中，在輸出的 JSON 數組**末尾**追加一項，格式為：
    {"correct": "O編號", "note": "新版本的事實（不帶語氣，簡短陳述句）"}
@@ -387,13 +515,52 @@ export interface BufferExtractionResult {
     unpinIds: string[];
     /** 糾正：把對應已有記憶的 content 追加一行"YYYY-MM-DD 糾正：note"，並重新向量化 */
     corrections: { targetId: string; note: string }[];
+    /**
+     * 輸出被截斷、補送一次後還是沒寫到的場景：從這則訊息起（含）都沒整理到（plans/memory-palace-detail.md 2.5）。
+     * 呼叫的人不要把水位線推過它，下次再整理。沒有＝全部寫到了。
+     */
+    uncoveredFromId?: number;
+    /** 這次有沒有碰到截斷（有就多打了一次補送） */
+    truncated?: boolean;
+    /** 請求本身失敗（整窗都沒寫到） */
+    failed?: boolean;
 }
+
+export interface ExtractionOptions extends ScenePlanOptions {
+    /** 已經切好的場景（pipeline 照窗切好就直接給；沒給就照 messages 自己切） */
+    scenes?: MemoryScene[];
+    /** 名單：模型寫的 people 照它認成角色 id */
+    people?: ReadonlyArray<ExtractionPerson>;
+}
+
+const TRUNCATED_FINISH = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
+
+/** 回覆是不是被截斷了：finish_reason 說的，或 JSON 尾巴壞掉（最後一個 ] 之後還有沒收完的東西） */
+export function looksTruncated(reply: string, finishReason?: unknown): boolean {
+    if (typeof finishReason === 'string' && TRUNCATED_FINISH.has(finishReason)) return true;
+    const cleaned = reply.replace(/```(?:json)?\s*/g, '').replace(/```/g, '').trim();
+    const open = cleaned.indexOf('[');
+    if (open < 0) return false;
+    const close = cleaned.lastIndexOf(']');
+    if (close < open) return true;
+    try {
+        JSON.parse(cleaned.slice(open, close + 1));
+        return false;
+    } catch {
+        // 整段收在 ] 結尾只是格式壞，不是截斷；] 後面還接著半個物件才是
+        return !/\]\s*$/.test(cleaned) && /[{,"]/.test(cleaned.slice(close + 1));
+    }
+}
+
+/** 模型回覆的記憶條目（有 content／room 的那些） */
+const isMemoryItem = (item: any) => !!(item && item.content && item.room);
 
 // ─── 緩衝區提取：直接從消息提取記憶，不依賴 TopicBox ───
 
 /**
  * 從消息緩衝區直接提取記憶節點。
- * 用於緩衝區機制：積累的聊天消息達到閾值後，一次 LLM 調用提取記憶。
+ * 原文先照場景切好（scenes.ts），模型每條寫一件事、標明是哪一場；來源、時間範圍、提到的人在本機回填。
+ * 一次請求就是一窗（pipeline 照 EXTRACT_WINDOW_CHARS 裝好）；被截斷時只把沒寫到的場景再送一次。
  *
  * @param relatedMemories 向量檢索命中的已有記憶，供 LLM 判斷跨時間事件關聯（搭便車，不額外調用）
  * @param pinnedMemories 當前生效的便利貼，供 LLM 判斷是否應提前摘除（搭便車）
@@ -407,40 +574,47 @@ export async function extractMemoriesFromBuffer(
     userName?: string,
     relatedMemories?: RelatedMemoryRef[],
     pinnedMemories?: PinnedMemoryRef[],
+    options: ExtractionOptions = {},
 ): Promise<BufferExtractionResult> {
-    if (messages.length === 0) return { memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
+    const empty: BufferExtractionResult = { memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
+    if (messages.length === 0) return empty;
 
     const includeEntities = readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter;
     const userLabel = userName || '用戶';
-    const conversationText = buildConversationText(messages, charName, userLabel);
-    const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
-    const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
+    const allScenes = options.scenes?.length
+        ? options.scenes
+        : planExtractionScenes(messages, charName, userLabel, options);
 
     const contextBlock = charContext
         ? `\n## 你的人設（供參考，幫助你理解對話中的關係和角色定位）\n${charContext}\n`
         : '';
 
     // 構建已有記憶引用塊（帶 O-編號，供 LLM 輸出 relatedTo）
-    const hasRelated = relatedMemories && relatedMemories.length > 0;
-    const relatedBlock = hasRelated
-        ? buildRelatedMemoriesBlock(relatedMemories!)
-        : '';
-    const relatedToRule = hasRelated ? buildRelatedToRule() : '';
+    const hasRelated = !!relatedMemories && relatedMemories.length > 0;
+    const relatedBlock = hasRelated ? buildRelatedMemoriesBlock(relatedMemories!) : '';
+    const relatedToRule = hasRelated ? buildRelatedToRule(EXTRA_RULE_START) : '';
     const relatedToFormat = hasRelated ? buildRelatedToFormatHint() : '';
 
     // 便利貼摘除判斷
-    const hasPinned = pinnedMemories && pinnedMemories.length > 0;
+    const hasPinned = !!pinnedMemories && pinnedMemories.length > 0;
     const pinnedBlock = hasPinned
         ? `\n## 當前便利貼（如果對話內容表明某條便利貼已失效，在輸出末尾用 unpin 標註）\n${
             pinnedMemories!.map((p, i) => `P${i}. ${p.content}`).join('\n')
           }\n`
         : '';
-
     const unpinRule = hasPinned
-        ? `\n12. **便利貼摘除**（unpin，可選）：如果對話中明確提到某條便利貼描述的狀態已結束（如"感冒好了""提前回來了""考試考完了"），在輸出的 JSON 數組末尾加一條 {"unpin": "P0"} 來摘除它。只在對話明確提及時才摘除，不要猜測。`
+        ? `\n${EXTRA_RULE_START + 3}. **便利貼摘除**（unpin，可選）：如果對話中明確提到某條便利貼描述的狀態已結束（如"感冒好了""提前回來了""考試考完了"），在輸出的 JSON 數組末尾加一條 {"unpin": "P0"} 來摘除它。只在對話明確提及時才摘除，不要猜測。`
         : '';
 
-    const systemPrompt = `你是 ${charName}。根據給定的對話內容，以你的第一人稱視角（"我"）提取值得記住的記憶。${contextBlock}${relatedBlock}${pinnedBlock}
+    /** 一次請求：這幾場 → 模型回覆 */
+    const callOnce = async (callScenes: MemoryScene[]) => {
+        const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
+        const callMessages = scenes.flatMap(scene => scene.messages);
+        const conversationText = buildConversationText(scenes, charName, userLabel);
+        const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
+        const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
+
+        const systemPrompt = `你是 ${charName}。下面的對話已經照場景分好，請以你的第一人稱視角（"我"）一場一場寫下值得記住的記憶：每條一件事，寫得具體、有細節。${contextBlock}${relatedBlock}${pinnedBlock}
 
 ${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${storyBoundary ? `\n\n${storyBoundary}` : ''}
 
@@ -449,10 +623,12 @@ ${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinR
 
 ## 輸出格式
 
-嚴格 JSON 數組，不要 markdown 包裹：
+嚴格 JSON 數組，照場景順序寫，不要 markdown 包裹：
 [
   {
-    "content": "我視角的記憶...",
+    "scene": "S1",
+    "content": "我視角的記憶（一件事，有細節）...",
+    "people": ["名字"],
     "room": "living_room",
     "importance": 5,
     "mood": "neutral",
@@ -465,11 +641,10 @@ ${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinR
   }
 ]
 
-date 必填，按該記憶實際發生當天填（參考消息行首的時間戳）。
+scene、date 必填；date 按該記憶實際發生當天填（參考消息行首的時間戳）。
 pinDays 僅在需要置頂時才寫，大多數記憶不需要。
 如果對話過於瑣碎無值得記憶的內容，返回空數組 []。`;
 
-    try {
         const data = await safeFetchJson(
             `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`,
             {
@@ -485,77 +660,116 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
                         { role: 'user', content: `對話內容：\n${conversationText}` },
                     ],
                     temperature: 0.4,
-                    // 12000 比 16000 留餘量：避免 LLM 頂滿 cap 導致 JSON 輸出被 truncate
-                    // buffer 路徑 pipeline 上層 CHUNK_SIZE=250 已經在切分 → 單 call 輸出可控
-                    max_tokens: 12000,
+                    // 記憶寫得長了（plans/memory-palace-detail.md 2.3），一窗 ~40,000 字原文配 16000；
+                    // 還是被截斷就只補送沒寫到的場景（looksTruncated）
+                    max_tokens: 16000,
                     stream: false,
                 }),
             },
             2, 180_000, { appName: '記憶宮殿', charId, charName, purpose: '記憶提取' }
         );
-
-        const reply = data.choices?.[0]?.message?.content || '';
+        const reply: string = data?.choices?.[0]?.message?.content || '';
+        const truncated = looksTruncated(reply, data?.choices?.[0]?.finish_reason);
         const parsed = safeParseJsonArray(reply);
-
         if (parsed.length === 0 && reply.trim().length > 0) {
             console.warn(`🏰 [Extraction] LLM 返回了內容但 JSON 解析為空數組，可能格式異常。原始回覆前200字: ${reply.slice(0, 200)}`);
         }
+        return { scenes, callMessages, parsed, truncated };
+    };
 
-        console.log(`🏰 [Extraction] 緩衝區提取完成：從 ${messages.length} 條消息中提取 ${parsed.length} 條記憶`);
+    /**
+     * 截斷時這一次寫到了哪：最後被提到的那一場可能沒寫完，丟掉它的、從它開始再送。
+     * 被截在這次的第一場就不丟（再送一次也是一樣的輸入），收下救回來的、從下一場接。
+     * 回覆裡沒有 scene 可以判斷時：有救回記憶就當全部寫到（照以前），什麼都沒有就全部沒寫到。
+     */
+    const settle = (call: Awaited<ReturnType<typeof callOnce>>) => {
+        if (!call.truncated) return { keep: call.parsed, rest: [] as MemoryScene[] };
+        const memoryItems = call.parsed.filter(isMemoryItem);
+        const refs = memoryItems.map(sceneIndexOf).filter(n => n > 0 && n <= call.scenes.length);
+        if (refs.length === 0) {
+            return memoryItems.length > 0
+                ? { keep: call.parsed, rest: [] as MemoryScene[] }
+                : { keep: call.parsed, rest: call.scenes };
+        }
+        const last = Math.max(...refs);
+        if (last === 1) return { keep: call.parsed, rest: call.scenes.slice(1) };
+        return {
+            keep: call.parsed.filter(item => !isMemoryItem(item) || sceneIndexOf(item) < last),
+            rest: call.scenes.slice(last - 1),
+        };
+    };
 
-        // 生成日期標籤
-        const firstTs = messages[0]?.timestamp;
-        const lastTs = messages[messages.length - 1]?.timestamp;
-        const d1 = (firstTs != null && firstTs > 0) ? new Date(firstTs) : new Date();
-        const d2 = (lastTs != null && lastTs > 0) ? new Date(lastTs) : d1;
-        const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
-        const batchLabel = fmt(d1) === fmt(d2) ? fmt(d1) : `${fmt(d1)}-${fmt(d2)}`;
-
-        const memories = parseMemoryNodesFromBuffer(parsed, charId, messages, batchLabel, includeEntities);
+    const result: BufferExtractionResult = { ...empty, memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
+    const absorb = (call: Awaited<ReturnType<typeof callOnce>>, keep: any[]) => {
+        const memories = parseMemoryNodesFromBuffer(keep, {
+            charId, charName, userLabel, messages: call.callMessages, scenes: call.scenes, includeEntities, people: options.people,
+        });
+        result.memories.push(...memories);
 
         // 解析跨時間關聯（→ EventBox 綁定信號）+ eventName/eventTags 提示
-        const { crossTimeLinks, eventBoxHints } = parseRelatedToAndHints(
-            parsed, memories, hasRelated ? relatedMemories! : [],
-        );
+        const { crossTimeLinks, eventBoxHints } = parseRelatedToAndHints(keep, memories, hasRelated ? relatedMemories! : []);
+        result.crossTimeLinks.push(...crossTimeLinks);
+        result.eventBoxHints.push(...eventBoxHints);
 
         // 解析便利貼摘除指令：{ "unpin": "P0" } → 真實 ID
-        const unpinIds: string[] = [];
         if (hasPinned) {
-            for (const item of parsed) {
-                if (item.unpin && typeof item.unpin === 'string') {
+            for (const item of keep) {
+                if (item?.unpin && typeof item.unpin === 'string') {
                     const idx = parseInt(item.unpin.replace(/^P/i, ''), 10);
-                    if (idx >= 0 && idx < pinnedMemories!.length) {
-                        unpinIds.push(pinnedMemories![idx].id);
-                    }
+                    const id = idx >= 0 && idx < pinnedMemories!.length ? pinnedMemories![idx].id : '';
+                    if (id && !result.unpinIds.includes(id)) result.unpinIds.push(id);
                 }
-            }
-            if (unpinIds.length > 0) {
-                console.log(`📌 [Extraction] LLM 建議摘除 ${unpinIds.length} 條便利貼`);
             }
         }
 
         // 解析糾正指令：{ "correct": "O0", "note": "實情是..." } → 真實 ID
         // 僅在有 relatedMemories 時才有意義（O 編號必須能解析回真節點 id）
-        const corrections: { targetId: string; note: string }[] = [];
         if (hasRelated) {
-            for (const item of parsed) {
+            for (const item of keep) {
                 if (!item || typeof item.correct !== 'string') continue;
                 const note = typeof item.note === 'string' ? item.note.trim() : '';
                 if (!note) continue;
                 const idx = parseInt(item.correct.replace(/^O/i, ''), 10);
                 if (idx >= 0 && idx < relatedMemories!.length) {
-                    corrections.push({ targetId: relatedMemories![idx].id, note });
+                    result.corrections.push({ targetId: relatedMemories![idx].id, note });
                 }
             }
-            if (corrections.length > 0) {
-                console.log(`✏️ [Extraction] LLM 標記 ${corrections.length} 條糾正：${corrections.map(c => c.targetId.slice(0, 12) + '…').join(', ')}`);
+        }
+    };
+
+    try {
+        const first = await callOnce(allScenes);
+        const firstSettled = settle(first);
+        absorb(first, firstSettled.keep);
+        let rest = firstSettled.rest;
+        if (first.truncated) {
+            result.truncated = true;
+            console.warn(`🏰 [Extraction] 回覆被截斷：${allScenes.length} 場裡還有 ${rest.length} 場沒寫到${rest.length ? '，補送一次' : ''}`);
+        }
+        if (rest.length > 0) {
+            try {
+                const retry = await callOnce(rest);
+                const retrySettled = settle(retry);
+                absorb(retry, retrySettled.keep);
+                rest = retrySettled.rest;
+            } catch (e: any) {
+                console.warn(`🏰 [Extraction] 補送失敗（沒寫到的場景留著下次）: ${e?.message || e}`);
             }
         }
+        if (rest.length > 0) {
+            result.uncoveredFromId = rest[0].messages[0]?.id;
+            console.warn(`🏰 [Extraction] 補送後仍有 ${rest.length} 場沒寫到，從訊息 ${result.uncoveredFromId} 起留到下次`);
+        }
 
-        return { memories, crossTimeLinks, eventBoxHints, unpinIds, corrections };
-
+        if (result.unpinIds.length > 0) console.log(`📌 [Extraction] LLM 建議摘除 ${result.unpinIds.length} 條便利貼`);
+        if (result.corrections.length > 0) {
+            console.log(`✏️ [Extraction] LLM 標記 ${result.corrections.length} 條糾正：${result.corrections.map(c => c.targetId.slice(0, 12) + '…').join(', ')}`);
+        }
+        console.log(`🏰 [Extraction] 提取完成：${messages.length} 條消息、${allScenes.length} 場 → ${result.memories.length} 條記憶`);
+        return result;
     } catch (err: any) {
         console.error(`❌ [Extraction] 緩衝區提取失敗 (${messages.length} 條消息):`, err.message);
-        return { memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
+        // 整窗沒寫到：呼叫的人別把水位線推過這一窗
+        return { ...empty, uncoveredFromId: messages[0]?.id, failed: true };
     }
 }

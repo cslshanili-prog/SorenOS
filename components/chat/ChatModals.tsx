@@ -27,6 +27,21 @@ import type { ContextRangeMode, ContextRangeSnapshot } from '../../utils/chatCon
 import { trackEvent } from '../../utils/analytics';
 import { CANTONESE_VOICE_SUPPORT_NOTE, VOICE_LANGUAGE_OPTIONS } from '../../utils/voiceLanguage';
 import { chatMessageFuzzyMatchesKeyword } from '../../utils/chatMessageSearch';
+import { resolveMemoryPalaceWaterline } from '../../utils/memoryPalace/waterline';
+import type { MemoryPalaceWaterlineConfig } from '../../types';
+
+const WATERLINE_LABEL: Record<string, string> = {
+    online: '線上為主',
+    balanced: '綜合',
+    offline: '見面／劇情為主',
+    custom: '自定義',
+};
+
+/** 「綜合 · 讀最近 100 則 · 每 50 則整理」 */
+const describeWaterline = (config?: MemoryPalaceWaterlineConfig): string => {
+    const w = resolveMemoryPalaceWaterline(config);
+    return `${WATERLINE_LABEL[w.preset] || w.preset} · 讀最近 ${w.hotZoneSize} 則 · 每 ${w.bufferThreshold} 則整理`;
+};
 
 interface ChatModalsProps {
     modalType: string;
@@ -49,6 +64,8 @@ interface ChatModalsProps {
     contextSuiteAnyEnabled: boolean;
     contextSuiteAllEnabled: boolean;
     onToggleContextSuite: () => void;
+    /** 跳去記憶宮殿的「整理節奏」那張卡（返回回到聊天設定） */
+    onOpenWaterline?: () => void;
     editContent: string;
     setEditContent: (v: string) => void;
     
@@ -200,7 +217,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     settingsContextRangeMode, setSettingsContextRangeMode,
     settingsHideSysLogs, setSettingsHideSysLogs,
     settingsInputPreferences, setSettingsInputPreferences,
-    contextSuiteAnyEnabled, contextSuiteAllEnabled, onToggleContextSuite,
+    contextSuiteAnyEnabled, contextSuiteAllEnabled, onToggleContextSuite, onOpenWaterline,
     editContent, setEditContent,
     newCategoryName, setNewCategoryName, onAddCategory,
     newEmojiName, setNewEmojiName, onRenameEmoji,
@@ -422,6 +439,9 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                                                     當前另有用戶斷點，實際原文範圍會在自適應上限內進一步縮小。
                                                 </p>
                                             )}
+                                            <p className="text-[10px] font-bold text-violet-700 mt-1.5 leading-relaxed">
+                                                整理節奏：{describeWaterline(activeCharacter.memoryPalaceWaterline)}
+                                            </p>
                                         </div>
                                         <div className="shrink-0 flex flex-col gap-1.5">
                                             <button
@@ -431,6 +451,15 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                                             >
                                                 自定義範圍
                                             </button>
+                                            {onOpenWaterline && (
+                                                <button
+                                                    type="button"
+                                                    onClick={onOpenWaterline}
+                                                    className="px-3 py-1.5 rounded-xl bg-white border border-violet-200 text-[11px] font-bold text-violet-700"
+                                                >
+                                                    調整節奏
+                                                </button>
+                                            )}
                                             {activeCharacter.contextUserStartMessageId && (
                                                 <button
                                                     type="button"

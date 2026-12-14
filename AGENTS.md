@@ -2,6 +2,8 @@
 
 > **★★★★★ 一律照「故事劇情能呈現最完整的狀態」規劃，不要替用戶省 token。**（Liora，2026-11-12 定、2026-11-19 重申）用戶在意的是故事完整、互動像真的，遠超過花費。評估或設計功能時：不提「輕量版／精簡版」當建議，不拿 token、請求次數、費用當理由砍能力或選比較弱的做法；工大就分批做，目標還是完整版。
 
+> **按次收費：省的是呼叫次數，不是字數。**（Liora，2026-12-14）大部分人的中轉站照次數收費，常用 Claude Haiku 5.5、GPT-6 Luna、Gemini 3.8 Flash，貴一點用 Gemini 4 Hydrogen、Claude Sonnet 5.5，上下文和輸出都夠長。設計背景工作時能併成一次請求的就併（多個場景、多個成員、兩個方向一次寫完），輸入、輸出可以放長；不要為了省字數少寫內容，也不要拆成一堆小請求。
+
 給 AI 編程助手（Claude Code 等）的項目導航。SullyOS 是裝在瀏覽器裡的虛擬手機系統（React + TS + Vite，local-first，IndexedDB 存儲）。詳細介紹見 [`README.md`](./README.md)。
 
 這份文件只做一件事：**告訴你遇到某類問題該去翻哪份文檔**，別在代碼裡瞎逛。
@@ -41,7 +43,7 @@
 | **開發調試面板 / 開關** | [`docs/dev-debug.md`](./docs/dev-debug.md) | 加 dev-only 開關、加調試日誌、排查"角色怎麼又不說話了"。含逐步指南 |
 | **彼方 · 書庫分類與閱讀偏好** | [`docs/kanata-library.md`](./docs/kanata-library.md) | 改書籍歸類、批量整理、角色選書輪換或書庫備份前必讀；按分類模式不得回退全書庫 |
 | **彼方 · 活動選擇與自動範圍** | [`docs/kanata-activities.md`](./docs/kanata-activities.md) | 改房間/SAR 隨機選取、手動子玩法路由或高級排除設置前必讀；自動全禁用不得回退，手動可繞過 |
-| **記憶系統** | [`docs/memory-system-overview.md`](./docs/memory-system-overview.md)、[`plans/memory-palace-cleanup.md`](./plans/memory-palace-cleanup.md)（2026-12-13 整理計劃：時間、重複、舊記憶） | 涉及長期記憶、月度總結、向量化記憶宮殿、情感空間。改記憶相關邏輯前必讀；改記憶的寫法、去重、事件盒日期或做舊記憶整理前先看整理計劃 |
+| **記憶系統** | [`docs/memory-system-overview.md`](./docs/memory-system-overview.md)、[`plans/memory-palace-cleanup.md`](./plans/memory-palace-cleanup.md)（2026-12-13 整理計劃：時間、重複、舊記憶）、[`plans/memory-palace-detail.md`](./plans/memory-palace-detail.md)（2026-12-14 規劃：照場景寫、細節、來源、人稱統一、角色跟別人的事） | 涉及長期記憶、月度總結、向量化記憶宮殿、情感空間。改記憶相關邏輯前必讀；改記憶的寫法、去重、事件盒日期或做舊記憶整理前先看整理計劃；改提取提示詞、場景、來源欄位、群聊／角色私聊／見面怎麼進宮殿前先看細節規劃；**細節規劃第 1 批做完**：送去整理的訊息先在本機切場景（`utils/memoryPalace/scenes.ts`，照來源與 3 小時空檔切、照字數打包成窗、一場不拆），提取照場景寫並回 `scene`／`people`，來源 `source`／`aboutIds`／`aboutNames` 一律本機回填（認人走 `matchPerson`）；截斷補送一次、還沒寫到的回 `uncoveredFromId`，水位線不推過去；深層關聯跟查重同一次問（`judgeNearDupAndLinks`，存好用 `saveDeepLinks`）、事件盒整合一次送好幾盒 |
 | **查手機 · 人際關係系統** | [`docs/relationship-system.md`](./docs/relationship-system.md) | 改「查手機」聊天/通訊錄、角色聯繫人/好感、真假甄別、真角色雙向對話、虛構 NPC 約束前必讀 |
 | **查手機 · 自訂 App** | [`docs/phone-custom-apps.md`](./docs/phone-custom-apps.md) | 改查手機的「Add App」、自訂 App 存在哪、或「一次裝給好幾個角色」前必讀：App 是每個角色自己的 `phoneState.customApps`，沒有全域清單；裝到別的角色的規矩只在 `utils/phoneCustomAppInstall.ts`（先比 id 再比名字；對方已經有就換設定但**留對方的 id**，不然它的記錄找不到），選人頁 `components/phone/PhoneAppTargetsPage.tsx` |
 | **見面改版 · 線下故事＋自訂預設** | [`plans/offline-date-redesign.md`](./plans/offline-date-redesign.md) | 改見面一般模式（線下故事、ST 預設匯入／巨集／正則、裝飾 iframe、劇情大綱、開場白、總結、完結、情緒褪色、關閉線上、畫面美化、語音標籤）前必讀；GAL／立繪在這次改版拿掉，匯入的預設不轉繁體 |

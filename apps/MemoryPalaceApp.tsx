@@ -667,6 +667,51 @@ const MemoryWaterlineEditor: React.FC<{
     );
 };
 
+/** 記憶設置頁最上面那張「整理節奏」卡：跟選人頁卡片上的是同一個編輯器、同一份設定 */
+const MemoryWaterlineSettingsCard: React.FC<{
+    character: CharacterProfile;
+    autoOn: boolean;
+    syncing: boolean;
+    onEnableAuto: () => void;
+    onPresetChange: (preset: MemoryPalaceWaterlinePreset) => void;
+    onSaveCustom: (hotZoneSize: number, bufferThreshold: number) => void;
+}> = ({ character, autoOn, syncing, onEnableAuto, onPresetChange, onSaveCustom }) => {
+    const [expanded, setExpanded] = useState(true);
+    return (
+        <div id="mp-waterline-card" style={{ marginBottom: 16, background: '#fff', borderRadius: 16, padding: 14, border: '1px solid #f5d0e3', scrollMarginTop: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#9d174d', marginBottom: 6 }}>整理節奏</div>
+            <div style={{ fontSize: 11, color: '#6b7280', lineHeight: 1.65, marginBottom: 10 }}>
+                AI 每次直接讀最近的原文；更早的累積到一定則數，就照場景整理進記憶宮殿。
+                私聊、見面、電話、劇情……<b>全部一起算</b>，照<b>則數</b>不照字數。
+                見面完結時會另外整理那一場（之後的更新）。
+            </div>
+            {!autoOn && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, padding: '9px 11px', borderRadius: 12, background: '#fff7ed', border: '1px solid #fed7aa' }}>
+                    <div style={{ flex: 1, fontSize: 11, color: '#9a3412', lineHeight: 1.55 }}>
+                        全自動記憶還沒開：開了才會照這個節奏自動整理。
+                    </div>
+                    <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={onEnableAuto}
+                        style={{ flexShrink: 0, border: 0, borderRadius: 999, padding: '7px 12px', background: '#db2777', color: '#fff', fontSize: 11, fontWeight: 800, cursor: syncing ? 'wait' : 'pointer' }}
+                    >
+                        開啟全自動記憶
+                    </button>
+                </div>
+            )}
+            <MemoryWaterlineEditor
+                character={character}
+                expanded={expanded}
+                disabled={syncing}
+                onToggle={() => setExpanded(open => !open)}
+                onPresetChange={onPresetChange}
+                onSaveCustom={onSaveCustom}
+            />
+        </div>
+    );
+};
+
 // ─── 主組件 ───────────────────────────────────────────
 
 export default function MemoryPalaceApp() {
@@ -684,8 +729,19 @@ export default function MemoryPalaceApp() {
 
     // 從角色名片「記憶宮殿」進來：直接進這個角色的宮殿（utils/appLaunch.ts），返回就回聊天
     const launchedFor = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId);
-    const [view, setView] = useState<'picker' | 'palace' | 'room' | 'memory' | 'settings' | 'globalSettings' | 'all' | 'boxes'>(() => guideStep === 1 ? 'globalSettings' : launchedFor.current ? 'palace' : 'picker');
+    // 從聊天設定按「調整」進來：直接開記憶設置、捲到整理節奏那張卡，返回就回聊天設定（plans/memory-palace-detail.md 2.9）
+    const launchedSettings = React.useRef(launchedFor.current && memoryPalaceLaunch.peek()?.section === 'waterline');
+    const [view, setView] = useState<'picker' | 'palace' | 'room' | 'memory' | 'settings' | 'globalSettings' | 'all' | 'boxes'>(() => (
+        guideStep === 1 ? 'globalSettings' : launchedSettings.current ? 'settings' : launchedFor.current ? 'palace' : 'picker'
+    ));
     useEffect(() => { memoryPalaceLaunch.consume(); }, []);
+    useEffect(() => {
+        if (!launchedSettings.current || view !== 'settings') return;
+        const timer = window.setTimeout(() => document.getElementById('mp-waterline-card')?.scrollIntoView({ block: 'start' }), 60);
+        return () => window.clearTimeout(timer);
+    // 只在剛進來那一次捲
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     useEffect(() => {
         const reveal = () => {
             if (guideStep === 1) setView('globalSettings');
@@ -2367,6 +2423,160 @@ export default function MemoryPalaceApp() {
     // ─── 入口頁：選角色（picker）─ view='picker' 或未選擇 activeCharacterId 時渲染 ─────
     //     退出按鈕在這裡才真正關閉 App；其它 view 的"← 返回"只回到這一層
 
+    // 全自動記憶追平確認彈窗（替代原生 confirm）：選人頁和記憶設置頁的開關捷徑共用
+    const autoArchiveConfirmModal = autoArchiveConfirm ? (
+                    <div
+                        style={{
+                            position: 'fixed', inset: 0, zIndex: 200,
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            padding: 24,
+                            background: 'rgba(31,17,71,0.45)',
+                            backdropFilter: 'blur(8px)',
+                            WebkitBackdropFilter: 'blur(8px)',
+                            animation: 'fade-in 0.2s ease-out',
+                        }}
+                        onClick={() => {
+                            setAutoArchiveConfirm(null);
+                            addToast('已開啟全自動記憶，歷史消息將按常規進度處理', 'info');
+                        }}
+                    >
+                        <div
+                            onClick={e => e.stopPropagation()}
+                            style={{
+                                width: '100%', maxWidth: 360,
+                                borderRadius: 28, overflow: 'hidden',
+                                background: 'linear-gradient(180deg, #ffffff 0%, #faf5ff 100%)',
+                                boxShadow: '0 25px 60px -15px rgba(124,58,237,0.4), 0 10px 30px rgba(0,0,0,0.15)',
+                                border: '1px solid rgba(167,139,250,0.25)',
+                            }}
+                        >
+                            {/* Hero 頭部 */}
+                            <div
+                                style={{
+                                    padding: '26px 24px 20px',
+                                    background: 'linear-gradient(135deg, rgba(167,139,250,0.12) 0%, rgba(236,72,153,0.08) 100%)',
+                                    textAlign: 'center',
+                                    position: 'relative',
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        width: 54, height: 54, borderRadius: 18,
+                                        margin: '0 auto 12px',
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                        background: 'linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%)',
+                                        color: '#fff',
+                                        boxShadow: '0 8px 20px rgba(124,58,237,0.35)',
+                                    }}
+                                >
+                                    <Icon name="sync" size={26} />
+                                </div>
+                                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.32em', color: '#a78bfa', textTransform: 'uppercase', marginBottom: 6 }}>
+                                    Auto Memory
+                                </div>
+                                <div style={{ fontSize: 17, fontWeight: 800, color: '#1f1147', letterSpacing: '-0.01em' }}>
+                                    全自動記憶已開啟
+                                </div>
+                                <div style={{ fontSize: 12, color: '#7c3aed', marginTop: 4, opacity: 0.85 }}>
+                                    {autoArchiveConfirm.charName} · 歷史消息追平
+                                </div>
+                            </div>
+
+                            {/* 數據卡片 */}
+                            <div style={{ padding: '18px 24px 4px' }}>
+                                <div
+                                    style={{
+                                        display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10,
+                                        marginBottom: 14,
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            padding: '12px 14px', borderRadius: 16,
+                                            background: 'rgba(167,139,250,0.08)',
+                                            border: '1px solid rgba(167,139,250,0.2)',
+                                        }}
+                                    >
+                                        <div style={{ fontSize: 9, fontWeight: 700, color: '#a78bfa', letterSpacing: '0.16em', textTransform: 'uppercase' }}>未同步</div>
+                                        <div style={{ fontSize: 22, fontWeight: 800, color: '#4c1d95', marginTop: 4, fontFamily: `'Space Grotesk', sans-serif`, lineHeight: 1 }}>
+                                            {autoArchiveConfirm.unprocessedCount}
+                                        </div>
+                                        <div style={{ fontSize: 10, color: '#8b5cf6', marginTop: 2 }}>條歷史消息</div>
+                                    </div>
+                                    <div
+                                        style={{
+                                            padding: '12px 14px', borderRadius: 16,
+                                            background: 'rgba(236,72,153,0.08)',
+                                            border: '1px solid rgba(236,72,153,0.2)',
+                                        }}
+                                    >
+                                        <div style={{ fontSize: 9, fontWeight: 700, color: '#ec4899', letterSpacing: '0.16em', textTransform: 'uppercase' }}>預計</div>
+                                        <div style={{ fontSize: 22, fontWeight: 800, color: '#9d174d', marginTop: 4, fontFamily: `'Space Grotesk', sans-serif`, lineHeight: 1 }}>
+                                            ~{autoArchiveConfirm.minutes}
+                                            <span style={{ fontSize: 13, fontWeight: 700, marginLeft: 2 }}>分鐘</span>
+                                        </div>
+                                        <div style={{ fontSize: 10, color: '#db2777', marginTop: 2 }}>保持應用打開</div>
+                                    </div>
+                                </div>
+
+                                {/* 說明 */}
+                                <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.7, padding: '4px 2px' }}>
+                                    追平會把過往未同步的消息分批交給副 API 處理、自動歸檔並推進水位線。
+                                </div>
+                            </div>
+
+                            {/* 操作按鈕 */}
+                            <div
+                                style={{
+                                    padding: '14px 24px 22px',
+                                    display: 'flex', flexDirection: 'column', gap: 8,
+                                }}
+                            >
+                                <button
+                                    onClick={() => {
+                                        const conf = autoArchiveConfirm;
+                                        setAutoArchiveConfirm(null);
+                                        runAutoArchiveCatchUp({
+                                            charId: conf.charId,
+                                            charName: conf.charName,
+                                            unprocessedCount: conf.unprocessedCount,
+                                            mpEmb: conf.mpEmb,
+                                            mpLLM: conf.mpLLM,
+                                        });
+                                    }}
+                                    style={{
+                                        padding: '13px 0', borderRadius: 16,
+                                        border: 'none', cursor: 'pointer',
+                                        background: 'linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%)',
+                                        color: '#fff', fontSize: 14, fontWeight: 700,
+                                        letterSpacing: '0.02em',
+                                        boxShadow: '0 6px 16px rgba(124,58,237,0.35)',
+                                        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                                    }}
+                                >
+                                    <Icon name="bolt" size={14} />
+                                    立即追平歷史
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        setAutoArchiveConfirm(null);
+                                        addToast('已開啟全自動記憶，歷史消息將按常規進度處理', 'info');
+                                    }}
+                                    style={{
+                                        padding: '11px 0', borderRadius: 16,
+                                        border: '1px solid rgba(124,58,237,0.2)',
+                                        cursor: 'pointer',
+                                        background: 'transparent',
+                                        color: '#7c3aed', fontSize: 13, fontWeight: 600,
+                                    }}
+                                >
+                                    稍後按所選檔位慢慢處理
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+    ) : null;
+
     if (view === 'picker' || (!char && view !== 'globalSettings')) {
         return (
             <div
@@ -2807,158 +3017,7 @@ export default function MemoryPalaceApp() {
                 )}
 
                 {/* 全自動記憶追平確認彈窗（替代原生 confirm） */}
-                {autoArchiveConfirm && (
-                    <div
-                        style={{
-                            position: 'fixed', inset: 0, zIndex: 200,
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            padding: 24,
-                            background: 'rgba(31,17,71,0.45)',
-                            backdropFilter: 'blur(8px)',
-                            WebkitBackdropFilter: 'blur(8px)',
-                            animation: 'fade-in 0.2s ease-out',
-                        }}
-                        onClick={() => {
-                            setAutoArchiveConfirm(null);
-                            addToast('已開啟全自動記憶，歷史消息將按常規進度處理', 'info');
-                        }}
-                    >
-                        <div
-                            onClick={e => e.stopPropagation()}
-                            style={{
-                                width: '100%', maxWidth: 360,
-                                borderRadius: 28, overflow: 'hidden',
-                                background: 'linear-gradient(180deg, #ffffff 0%, #faf5ff 100%)',
-                                boxShadow: '0 25px 60px -15px rgba(124,58,237,0.4), 0 10px 30px rgba(0,0,0,0.15)',
-                                border: '1px solid rgba(167,139,250,0.25)',
-                            }}
-                        >
-                            {/* Hero 頭部 */}
-                            <div
-                                style={{
-                                    padding: '26px 24px 20px',
-                                    background: 'linear-gradient(135deg, rgba(167,139,250,0.12) 0%, rgba(236,72,153,0.08) 100%)',
-                                    textAlign: 'center',
-                                    position: 'relative',
-                                }}
-                            >
-                                <div
-                                    style={{
-                                        width: 54, height: 54, borderRadius: 18,
-                                        margin: '0 auto 12px',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        background: 'linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%)',
-                                        color: '#fff',
-                                        boxShadow: '0 8px 20px rgba(124,58,237,0.35)',
-                                    }}
-                                >
-                                    <Icon name="sync" size={26} />
-                                </div>
-                                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.32em', color: '#a78bfa', textTransform: 'uppercase', marginBottom: 6 }}>
-                                    Auto Memory
-                                </div>
-                                <div style={{ fontSize: 17, fontWeight: 800, color: '#1f1147', letterSpacing: '-0.01em' }}>
-                                    全自動記憶已開啟
-                                </div>
-                                <div style={{ fontSize: 12, color: '#7c3aed', marginTop: 4, opacity: 0.85 }}>
-                                    {autoArchiveConfirm.charName} · 歷史消息追平
-                                </div>
-                            </div>
-
-                            {/* 數據卡片 */}
-                            <div style={{ padding: '18px 24px 4px' }}>
-                                <div
-                                    style={{
-                                        display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10,
-                                        marginBottom: 14,
-                                    }}
-                                >
-                                    <div
-                                        style={{
-                                            padding: '12px 14px', borderRadius: 16,
-                                            background: 'rgba(167,139,250,0.08)',
-                                            border: '1px solid rgba(167,139,250,0.2)',
-                                        }}
-                                    >
-                                        <div style={{ fontSize: 9, fontWeight: 700, color: '#a78bfa', letterSpacing: '0.16em', textTransform: 'uppercase' }}>未同步</div>
-                                        <div style={{ fontSize: 22, fontWeight: 800, color: '#4c1d95', marginTop: 4, fontFamily: `'Space Grotesk', sans-serif`, lineHeight: 1 }}>
-                                            {autoArchiveConfirm.unprocessedCount}
-                                        </div>
-                                        <div style={{ fontSize: 10, color: '#8b5cf6', marginTop: 2 }}>條歷史消息</div>
-                                    </div>
-                                    <div
-                                        style={{
-                                            padding: '12px 14px', borderRadius: 16,
-                                            background: 'rgba(236,72,153,0.08)',
-                                            border: '1px solid rgba(236,72,153,0.2)',
-                                        }}
-                                    >
-                                        <div style={{ fontSize: 9, fontWeight: 700, color: '#ec4899', letterSpacing: '0.16em', textTransform: 'uppercase' }}>預計</div>
-                                        <div style={{ fontSize: 22, fontWeight: 800, color: '#9d174d', marginTop: 4, fontFamily: `'Space Grotesk', sans-serif`, lineHeight: 1 }}>
-                                            ~{autoArchiveConfirm.minutes}
-                                            <span style={{ fontSize: 13, fontWeight: 700, marginLeft: 2 }}>分鐘</span>
-                                        </div>
-                                        <div style={{ fontSize: 10, color: '#db2777', marginTop: 2 }}>保持應用打開</div>
-                                    </div>
-                                </div>
-
-                                {/* 說明 */}
-                                <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.7, padding: '4px 2px' }}>
-                                    追平會把過往未同步的消息分批交給副 API 處理、自動歸檔並推進水位線。
-                                </div>
-                            </div>
-
-                            {/* 操作按鈕 */}
-                            <div
-                                style={{
-                                    padding: '14px 24px 22px',
-                                    display: 'flex', flexDirection: 'column', gap: 8,
-                                }}
-                            >
-                                <button
-                                    onClick={() => {
-                                        const conf = autoArchiveConfirm;
-                                        setAutoArchiveConfirm(null);
-                                        runAutoArchiveCatchUp({
-                                            charId: conf.charId,
-                                            charName: conf.charName,
-                                            unprocessedCount: conf.unprocessedCount,
-                                            mpEmb: conf.mpEmb,
-                                            mpLLM: conf.mpLLM,
-                                        });
-                                    }}
-                                    style={{
-                                        padding: '13px 0', borderRadius: 16,
-                                        border: 'none', cursor: 'pointer',
-                                        background: 'linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%)',
-                                        color: '#fff', fontSize: 14, fontWeight: 700,
-                                        letterSpacing: '0.02em',
-                                        boxShadow: '0 6px 16px rgba(124,58,237,0.35)',
-                                        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-                                    }}
-                                >
-                                    <Icon name="bolt" size={14} />
-                                    立即追平歷史
-                                </button>
-                                <button
-                                    onClick={() => {
-                                        setAutoArchiveConfirm(null);
-                                        addToast('已開啟全自動記憶，歷史消息將按常規進度處理', 'info');
-                                    }}
-                                    style={{
-                                        padding: '11px 0', borderRadius: 16,
-                                        border: '1px solid rgba(124,58,237,0.2)',
-                                        cursor: 'pointer',
-                                        background: 'transparent',
-                                        color: '#7c3aed', fontSize: 13, fontWeight: 600,
-                                    }}
-                                >
-                                    稍後按所選檔位慢慢處理
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                )}
+                {autoArchiveConfirmModal}
             </div>
         );
     }
@@ -3162,10 +3221,13 @@ export default function MemoryPalaceApp() {
             <div data-guide={guideSetup ? 'memory-apis' : undefined} style={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: guideSetup ? 16 : SAFE_PAD_TOP, maxHeight: '100%', overflowY: 'auto', overflowX: 'hidden', ...PAGE_BG }}>
                 {!guideSetup && <>
                 <div
-                    onClick={() => setView(backTarget)}
+                    onClick={() => {
+                        if (!isGlobal && launchedSettings.current) { launchedSettings.current = false; launchedFor.current = false; closeApp(); return; }
+                        setView(backTarget);
+                    }}
                     style={{ fontSize: 13, color: '#6b7280', cursor: 'pointer', marginBottom: 16 }}
                 >
-                    {backLabel}
+                    {!isGlobal && launchedSettings.current ? '← 返回' : backLabel}
                 </div>
 
                 <div style={{ textAlign: 'center', marginBottom: 20 }}>
@@ -3953,6 +4015,19 @@ create table if not exists memory_vectors (
                 </details>
                 </>}
                 </>)}
+
+                {/* 整理節奏（水位線）：每個角色自己的，放在記憶設置最上面（plans/memory-palace-detail.md 2.9） */}
+                {!isGlobal && char && (
+                    <MemoryWaterlineSettingsCard
+                        character={char}
+                        autoOn={!!char.autoArchiveEnabled}
+                        syncing={autoArchiveSyncingId === char.id}
+                        onEnableAuto={() => void handleToggleAutoArchiveFromPicker(char.id, true)}
+                        onPresetChange={preset => handleWaterlinePresetChange(char, preset)}
+                        onSaveCustom={(hotZoneSize, bufferThreshold) => handleSaveCustomWaterline(char, hotZoneSize, bufferThreshold)}
+                    />
+                )}
+                {!isGlobal && autoArchiveConfirmModal}
 
                 {/* 人格風格 & 反芻傾向：由 LLM 自動推斷，默認摺疊 */}
                 {!isGlobal && (<>

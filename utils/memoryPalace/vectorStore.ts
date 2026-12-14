@@ -7,7 +7,7 @@
  */
 
 import { settleRelativeTime } from './relativeTime';
-import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDuplicates, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
+import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
@@ -49,7 +49,7 @@ export async function vectorizeAndStore(
         nearDup?: NearDupJudge;
     } = {},
 ): Promise<VectorizeResult> {
-    if (nodes.length === 0) return { stored: 0, skipped: 0, nearDupLinks: [] };
+    if (nodes.length === 0) return { stored: 0, skipped: 0, nearDupLinks: [], deepLinks: [], linksJudged: false };
 
     if (options.normalizeTime) {
         for (const node of nodes) {
@@ -123,23 +123,30 @@ export async function vectorizeAndStore(
         stored++;
     }
 
-    // 0.80～0.90：問模型（判斷不了就照常存）
+    // 0.80～0.90：問模型（判斷不了就照常存）。給了 linkCandidates 就同一次順便問深層關聯（plans/memory-palace-detail.md 2.7）；
+    // linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次
     const nearDupLinks: { newMemoryId: string; existingMemoryId: string }[] = [];
-    if (options.nearDup && nearDupCandidates.length > 0) {
+    let deepLinks: DeepLink[] = [];
+    let linksJudged = false;
+    const linkAll = !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
+    if (options.nearDup && (nearDupCandidates.length > 0 || (linkAll && entries.length > 0))) {
+        const bandByIndex = new Map(nearDupCandidates.map(c => [c.index, c]));
         const candidates: NearDupCandidate[] = [];
-        for (const c of nearDupCandidates) {
+        for (let index = 0; index < entries.length; index++) {
+            const band = bandByIndex.get(index);
             const matches: NearDupCandidate['matches'] = [];
-            for (const m of c.matches) {
+            for (const m of band?.matches || []) {
                 const existing = await MemoryNodeDB.getById(m.memoryId);
                 if (existing) matches.push({ node: existing, similarity: m.similarity });
             }
-            if (matches.length > 0) candidates.push({ node: entries[c.index].node, matches });
+            if (matches.length > 0 || linkAll) candidates.push({ node: entries[index].node, matches });
         }
-        const decisions = await judgeNearDuplicates(candidates, options.nearDup);
+        const { decisions, judgedIds } = await judgeNearDupAndLinks(candidates, options.nearDup);
         const drop = new Set<string>();
         for (const [id, decision] of decisions) {
             if (decision.verdict === 'dup') drop.add(id);
             else if (decision.verdict === 'same_event' && decision.targetId) nearDupLinks.push({ newMemoryId: id, existingMemoryId: decision.targetId });
+            if (decision.verdict !== 'dup' && decision.links?.length) deepLinks.push(...decision.links);
         }
         if (drop.size > 0) {
             for (let k = entries.length - 1; k >= 0; k--) {
@@ -150,7 +157,9 @@ export async function vectorizeAndStore(
                 skipped++;
             }
         }
-        if (decisions.size > 0) console.log(`♻️ [VectorStore] 很像的 ${candidates.length} 條：${drop.size} 條重複、${nearDupLinks.length} 條歸進同一件事`);
+        deepLinks = deepLinks.filter(link => !drop.has(link.sourceId));
+        linksJudged = linkAll && entries.every(entry => judgedIds.has(entry.node.id));
+        if (decisions.size > 0) console.log(`♻️ [VectorStore] 送去看的 ${candidates.length} 條：${drop.size} 條重複、${nearDupLinks.length} 條歸進同一件事、${deepLinks.length} 條深層關聯`);
     }
 
     await MemoryNodeDB.saveVectorizedMany(entries);
@@ -164,7 +173,7 @@ export async function vectorizeAndStore(
     }
 
     console.log(`✅ [VectorStore] Stored ${stored}, skipped ${skipped} duplicates`);
-    return { stored, skipped, nearDupLinks };
+    return { stored, skipped, nearDupLinks, deepLinks, linksJudged };
 }
 
 export interface VectorizeResult {
@@ -172,6 +181,10 @@ export interface VectorizeResult {
     skipped: number;
     /** 模型判斷「同一件事、有新進展」的：呼叫端拿去綁事件盒（bindMemoriesIntoEventBox） */
     nearDupLinks: { newMemoryId: string; existingMemoryId: string }[];
+    /** 存前檢查順便判斷的深層關聯（只含真的存了的新記憶）；呼叫端用 saveDeepLinks 存 */
+    deepLinks: DeepLink[];
+    /** linkAll：每條存了的新記憶都問過關聯了 → buildLinks 不用再叫模型 */
+    linksJudged: boolean;
 }
 
 export interface UpdateStoredMemoryNodeResult {

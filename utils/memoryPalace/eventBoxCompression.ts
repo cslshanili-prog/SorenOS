@@ -28,6 +28,7 @@ import type { LightLLMConfig } from './pipeline';
 import { vectorizeAndStore } from './vectorStore';
 import { bulkSetArchived } from './supabaseVector';
 import { safeFetchJson, extractContent, extractJson } from '../safeApi';
+import { safeParseJsonArray } from './jsonUtils';
 import { enforceSummaryLengthBudget } from './summaryLengthBudget';
 import { memorySpan } from './memoryDate';
 import { buildSARMemoryBoundaryInstruction } from '../messageFormat';
@@ -146,34 +147,25 @@ function recoverCompressionFields(raw: string): Partial<CompressionLLMResult> | 
 
 // ─── 壓縮 LLM 調用 ─────────────────────────────────────
 
-async function callCompressionLLM(
-    box: EventBox,
-    oldSummaryContent: string | null,
-    liveNodes: MemoryNode[],
-    llmConfig: LightLLMConfig,
-    charName: string,
-    userName: string | undefined,
-): Promise<CompressionLLMResult | null> {
-    const userLabel = userName || '用戶';
+const formatDate = (ts: number): string => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
-    const formatDate = (ts: number): string => {
-        const d = new Date(ts);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    };
-
+/** 一件事的原料：舊摘要（有的話）＋活節點 */
+function compressionMaterial(oldSummaryContent: string | null, liveNodes: MemoryNode[]): { block: string; livesText: string } {
     const livesText = liveNodes
         .map(n => `[${formatDate(n.createdAt)}｜重要性${n.importance}｜${n.mood}] ${memoryContentForRecall(n)}`)
         .join('\n\n');
+    const head = oldSummaryContent
+        ? `你之前已經回憶過這件事一次，那時記下的是：\n${oldSummaryContent}\n\n後來又新增了下面這些：\n`
+        : `關於這件事的零散記憶碎片：\n`;
+    return { block: `${head}\n${livesText}`, livesText };
+}
 
-    const oldSummaryBlock = oldSummaryContent
-        ? `\n## 你之前已經回憶過這件事一次，那時記下的是：\n${oldSummaryContent}\n\n後來又新增了下面這些：\n`
-        : `\n## 關於這件事的零散記憶碎片：\n`;
-    const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(`${oldSummaryContent || ''}\n${livesText}`);
-
-    const systemPrompt = `你是 ${charName}。下面這些記憶都屬於一件事：「${box.name}」。
-請把它們整合成一段連貫的、第一人稱（「我」）的回憶。
-
-**要求（嚴格遵守）**：
+/** 整合的寫法要求（單件、多件共用） */
+function compressionRules(charName: string, userLabel: string, sarMemoryBoundary: string): string {
+    return `**要求（嚴格遵守）**：
 1. **第一人稱**（用「我」），從 ${charName} 的視角寫。${userLabel} 用名字直接稱呼。
 2. **字數目標 ${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS} 字，絕對上限 ${EVENT_BOX_SUMMARY_HARD_MAX_CHARS} 字**。緊湊、務實、不口水。
 3. **只保留關鍵信息**：具體人物、動作、對象、場景、轉折、情緒。**去掉所有語氣填充、修辭鋪陳、重複感慨**（如「真是的」、「怎麼說呢」、「不過話說回來」等）。事實先行。
@@ -188,7 +180,79 @@ ${sarMemoryBoundary ? `\n${sarMemoryBoundary}` : ''}
 - tags：5-10 個具體的搜索 tag（具體名詞）
 - room：${VALID_ROOMS.join(' / ')}
 - importance：1-10
-- mood：happy / sad / angry / anxious / tender / excited / peaceful / confused / hurt / grateful / nostalgic / neutral
+- mood：happy / sad / angry / anxious / tender / excited / peaceful / confused / hurt / grateful / nostalgic / neutral`;
+}
+
+const compressionFetchBody = (llmConfig: LightLLMConfig, systemPrompt: string, userMsg: string, maxTokens: number) => ({
+    method: 'POST',
+    headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${llmConfig.apiKey}`,
+    },
+    body: JSON.stringify({
+        model: llmConfig.model,
+        messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMsg },
+        ],
+        temperature: 0.5,
+        max_tokens: maxTokens,
+        stream: false,
+    }),
+});
+
+/** 模型回的一件事 → 整理好的結果（超長二次壓縮、推理洩漏拒收） */
+async function finishCompression(
+    parsed: any,
+    box: EventBox,
+    llmConfig: LightLLMConfig,
+    charName: string,
+): Promise<CompressionLLMResult | null> {
+    if (!parsed || typeof parsed.content !== 'string' || !parsed.content.trim()) return null;
+    // 長度兜底：超過硬上限時，先讓模型把這段二次壓縮回目標區間（不丟信息），
+    // 壓不動或二次壓縮失敗才退回硬截斷保證有界。詳見 enforceSummaryLengthBudget。
+    let content = String(parsed.content);
+    if (content.length > EVENT_BOX_SUMMARY_HARD_MAX_CHARS) {
+        console.warn(`🗜️ [Compression] LLM summary ${content.length} 字超過硬上限 ${EVENT_BOX_SUMMARY_HARD_MAX_CHARS}，嘗試二次壓縮`);
+        content = await enforceSummaryLengthBudget(
+            content,
+            (t) => recompressSummary(t, EVENT_BOX_SUMMARY_TARGET_MAX_CHARS, llmConfig, charName),
+            EVENT_BOX_SUMMARY_HARD_MAX_CHARS,
+        );
+    }
+    // 這種輸出即使 JSON 合法、長度也沒過硬上限，語義上仍不是回憶正文。
+    // 自動壓縮同樣拒絕，避免以後繼續產出截圖裡的汙染 summary；活節點會保留，
+    // 下次觸發仍可重試。手動重新整合的外層還會立即再試一次。
+    if (hasSummaryReasoningLeak(content)) {
+        console.error(`🧹 [Compression] 檢測到整合回憶混入字數計算/推理過程，已拒絕保存`);
+        return null;
+    }
+    return {
+        content,
+        name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : box.name,
+        tags: Array.isArray(parsed.tags) ? parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 15) : box.tags,
+        room: VALID_ROOMS.includes(parsed.room) ? parsed.room : 'living_room',
+        importance: Math.max(1, Math.min(10, Math.round(Number(parsed.importance) || 5))),
+        mood: typeof parsed.mood === 'string' && parsed.mood.trim() ? parsed.mood.trim() : 'neutral',
+    };
+}
+
+async function callCompressionLLM(
+    box: EventBox,
+    oldSummaryContent: string | null,
+    liveNodes: MemoryNode[],
+    llmConfig: LightLLMConfig,
+    charName: string,
+    userName: string | undefined,
+): Promise<CompressionLLMResult | null> {
+    const userLabel = userName || '用戶';
+    const material = compressionMaterial(oldSummaryContent, liveNodes);
+    const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(`${oldSummaryContent || ''}\n${material.livesText}`);
+
+    const systemPrompt = `你是 ${charName}。下面這些記憶都屬於一件事：「${box.name}」。
+請把它們整合成一段連貫的、第一人稱（「我」）的回憶。
+
+${compressionRules(charName, userLabel, sarMemoryBoundary)}
 
 嚴格 JSON，不要 markdown 包裹（content 裡的引用一律用「」/《》/'，不要用 "）：
 {
@@ -200,28 +264,12 @@ ${sarMemoryBoundary ? `\n${sarMemoryBoundary}` : ''}
   "mood": "..."
 }`;
 
-    const userMsg = `${oldSummaryBlock}\n${livesText}`;
+    const userMsg = `\n## ${material.block}`;
 
     try {
         const data = await safeFetchJson(
             `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${llmConfig.apiKey}`,
-                },
-                body: JSON.stringify({
-                    model: llmConfig.model,
-                    messages: [
-                        { role: 'system', content: systemPrompt },
-                        { role: 'user', content: userMsg },
-                    ],
-                    temperature: 0.5,
-                    max_tokens: 8000,
-                    stream: false,
-                }),
-            },
+            compressionFetchBody(llmConfig, systemPrompt, userMsg, 8000),
             2, 120_000, { appName: '記憶宮殿', charId: box.charId, charName, purpose: '事件壓縮' }
         );
 
@@ -247,36 +295,81 @@ ${sarMemoryBoundary ? `\n${sarMemoryBoundary}` : ''}
                 return null;
             }
         }
-        // 長度兜底：超過硬上限時，先讓模型把這段二次壓縮回目標區間（不丟信息），
-        // 壓不動或二次壓縮失敗才退回硬截斷保證有界。詳見 enforceSummaryLengthBudget。
-        let content = String(parsed.content);
-        if (content.length > EVENT_BOX_SUMMARY_HARD_MAX_CHARS) {
-            console.warn(`🗜️ [Compression] LLM summary ${content.length} 字超過硬上限 ${EVENT_BOX_SUMMARY_HARD_MAX_CHARS}，嘗試二次壓縮`);
-            content = await enforceSummaryLengthBudget(
-                content,
-                (t) => recompressSummary(t, EVENT_BOX_SUMMARY_TARGET_MAX_CHARS, llmConfig, charName),
-                EVENT_BOX_SUMMARY_HARD_MAX_CHARS,
-            );
-        }
-        // 這種輸出即使 JSON 合法、長度也沒過硬上限，語義上仍不是回憶正文。
-        // 自動壓縮同樣拒絕，避免以後繼續產出截圖裡的汙染 summary；活節點會保留，
-        // 下次觸發仍可重試。手動重新整合的外層還會立即再試一次。
-        if (hasSummaryReasoningLeak(content)) {
-            console.error(`🧹 [Compression] 檢測到整合回憶混入字數計算/推理過程，已拒絕保存`);
-            return null;
-        }
-        return {
-            content,
-            name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : box.name,
-            tags: Array.isArray(parsed.tags) ? parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 15) : box.tags,
-            room: VALID_ROOMS.includes(parsed.room) ? parsed.room : 'living_room',
-            importance: Math.max(1, Math.min(10, Math.round(Number(parsed.importance) || 5))),
-            mood: typeof parsed.mood === 'string' && parsed.mood.trim() ? parsed.mood.trim() : 'neutral',
-        };
+        return await finishCompression(parsed, box, llmConfig, charName);
     } catch (err: any) {
         console.error(`🗜️ [Compression] LLM 調用失敗: ${err?.message || err}`);
         return null;
     }
+}
+
+/** 一次請求最多整合幾件事（每件 400–700 字，再多就分兩次） */
+export const COMPRESSION_BATCH = 8;
+
+export interface CompressionInput {
+    box: EventBox;
+    oldSummaryContent: string | null;
+    liveNodes: MemoryNode[];
+}
+
+/** 好幾件事一次整合的提示詞（plans/memory-palace-detail.md 2.8） */
+export function buildBatchCompressionPrompt(items: CompressionInput[], charName: string, userName?: string): { system: string; user: string } {
+    const userLabel = userName || '用戶';
+    const materials = items.map(item => compressionMaterial(item.oldSummaryContent, item.liveNodes));
+    const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(
+        items.map((item, i) => `${item.oldSummaryContent || ''}\n${materials[i].livesText}`).join('\n'),
+    );
+    const system = `你是 ${charName}。下面有 ${items.length} 件事（B0、B1…），每件事各有幾條記憶碎片。
+請把**每一件事各自**整合成一段連貫的、第一人稱（「我」）的回憶；不同的事不要混在一起，也不要漏掉任何一件。
+
+${compressionRules(charName, userLabel, sarMemoryBoundary)}
+
+嚴格 JSON 數組，每件事一項、照 B 編號，不要 markdown 包裹（content 裡的引用一律用「」/《》/'，不要用 "）：
+[
+  {
+    "box": "B0",
+    "content": "（緊湊的第一人稱回憶，${EVENT_BOX_SUMMARY_TARGET_MIN_CHARS}-${EVENT_BOX_SUMMARY_TARGET_MAX_CHARS}字）",
+    "name": "...",
+    "tags": ["...", "..."],
+    "room": "...",
+    "importance": 7,
+    "mood": "..."
+  }
+]`;
+    const user = items.map((item, i) => `## B${i}「${item.box.name}」\n${materials[i].block}`).join('\n\n');
+    return { system, user };
+}
+
+/**
+ * 好幾件事一次整合：回傳每個盒子（id）的結果；這一次沒拿到的（請求失敗、漏寫、壞掉）不在 Map 裡，
+ * 呼叫端再一件一件補。
+ */
+async function callBatchCompressionLLM(
+    items: CompressionInput[],
+    llmConfig: LightLLMConfig,
+    charName: string,
+    userName: string | undefined,
+): Promise<Map<string, CompressionLLMResult>> {
+    const out = new Map<string, CompressionLLMResult>();
+    if (items.length === 0) return out;
+    const { system, user } = buildBatchCompressionPrompt(items, charName, userName);
+    try {
+        const data = await safeFetchJson(
+            `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+            compressionFetchBody(llmConfig, system, user, Math.min(32000, Math.max(8000, items.length * 3000))),
+            2, 180_000, { appName: '記憶宮殿', charId: items[0].box.charId, charName, purpose: '事件壓縮' }
+        );
+        const parsed = safeParseJsonArray(extractContent(data));
+        for (const row of parsed) {
+            const m = /(\d+)/.exec(String(row?.box ?? ''));
+            const item = m ? items[Number(m[1])] : undefined;
+            if (!item || out.has(item.box.id)) continue;
+            const result = await finishCompression(row, item.box, llmConfig, charName);
+            if (result) out.set(item.box.id, result);
+        }
+    } catch (err: any) {
+        console.error(`🗜️ [Compression] 一次整合好幾件事失敗（改成一件一件）: ${err?.message || err}`);
+    }
+    return out;
 }
 
 // ─── 整合回憶長度兜底：超限二次壓縮，壓不動才硬截斷 ──────────
@@ -328,33 +421,41 @@ async function recompressSummary(
 
 // ─── 單 box 壓縮主流程 ──────────────────────────────────
 
+/** 一個盒子要整合的原料：活節點（按時間升序）＋舊摘要；沒有活節點回 null */
+async function loadCompressionInput(box: EventBox): Promise<CompressionInput | null> {
+    const liveNodes: MemoryNode[] = [];
+    for (const id of box.liveMemoryIds) {
+        const n = await MemoryNodeDB.getById(id);
+        if (n && !n.archived) liveNodes.push(n);
+    }
+    if (liveNodes.length === 0) return null;
+    liveNodes.sort((a, b) => a.createdAt - b.createdAt);
+    let oldSummaryContent: string | null = null;
+    if (box.summaryNodeId) {
+        const old = await MemoryNodeDB.getById(box.summaryNodeId);
+        if (old) oldSummaryContent = old.content;
+    }
+    return { box, oldSummaryContent, liveNodes };
+}
+
 async function compressEventBox(
     box: EventBox,
     llmConfig: LightLLMConfig,
     embeddingConfig: EmbeddingConfig,
     charName: string,
     userName: string | undefined,
+    /** 已經跟別的盒子一起整合好的結果（maybeCompressEventBoxes 一次問好幾件）；沒有就自己問 */
+    precomputed?: { input: CompressionInput; result: CompressionLLMResult },
 ): Promise<boolean> {
-    // 1. 加載活節點（按時間升序）
-    const liveNodes: MemoryNode[] = [];
-    for (const id of box.liveMemoryIds) {
-        const n = await MemoryNodeDB.getById(id);
-        if (n && !n.archived) liveNodes.push(n);
-    }
-    if (liveNodes.length === 0) return false;
-    liveNodes.sort((a, b) => a.createdAt - b.createdAt);
-
-    // 2. 加載舊 summary 內容（如有）
-    let oldSummaryContent: string | null = null;
-    if (box.summaryNodeId) {
-        const old = await MemoryNodeDB.getById(box.summaryNodeId);
-        if (old) oldSummaryContent = old.content;
-    }
+    // 1–2. 加載活節點與舊 summary
+    const input = precomputed?.input ?? await loadCompressionInput(box);
+    if (!input) return false;
+    const { liveNodes, oldSummaryContent } = input;
 
     console.log(`🗜️ [Compression] 開始壓縮 ${box.id} "${box.name}"（${liveNodes.length} 條活節點，第 ${box.compressionCount + 1} 次壓縮）`);
 
     // 3. LLM 整合
-    const result = await callCompressionLLM(box, oldSummaryContent, liveNodes, llmConfig, charName, userName);
+    const result = precomputed?.result ?? await callCompressionLLM(box, oldSummaryContent, liveNodes, llmConfig, charName, userName);
     if (!result) {
         console.error(`🗜️ [Compression] ${box.id} "${box.name}" LLM 失敗，跳過本次壓縮 — 活節點 ${liveNodes.length} 條仍未歸檔，summary 未生成/未向量化`);
         return false;
@@ -634,7 +735,9 @@ export async function regenerateEventBoxSummary(
 // ─── 公共 API：掃描 + 觸發壓縮 ──────────────────────────
 
 /**
- * 檢查一組 box 是否達到壓縮閾值，達到的逐個壓縮。
+ * 檢查一組 box 是否達到壓縮閾值，達到的壓縮。
+ * 好幾個盒子同時到門檻時一次請求整合完（plans/memory-palace-detail.md 2.8，最多 COMPRESSION_BATCH 件一次），
+ * 那一次沒拿到的才一件一件補。
  * 調用方：pipeline 處理新消息後 / migration 跑完後。
  */
 export async function maybeCompressEventBoxes(
@@ -647,15 +750,36 @@ export async function maybeCompressEventBoxes(
     let compressed = 0;
     let skipped = 0;
 
-    for (const id of boxIds) {
+    const eligible: EventBox[] = [];
+    for (const id of new Set(boxIds)) {
         const box = await EventBoxDB.getById(id);
-        if (!box) { skipped++; continue; }
-        if (box.liveMemoryIds.length < EVENT_BOX_COMPRESSION_THRESHOLD) {
-            skipped++;
-            continue;
+        if (!box || box.liveMemoryIds.length < EVENT_BOX_COMPRESSION_THRESHOLD) { skipped++; continue; }
+        eligible.push(box);
+    }
+
+    // 兩件以上：先一次整合（一次最多 COMPRESSION_BATCH 件）
+    const precomputed = new Map<string, { input: CompressionInput; result: CompressionLLMResult }>();
+    if (eligible.length >= 2) {
+        const inputs: CompressionInput[] = [];
+        for (const box of eligible) {
+            const input = await loadCompressionInput(box);
+            if (input) inputs.push(input);
         }
+        for (let i = 0; i < inputs.length; i += COMPRESSION_BATCH) {
+            const chunk = inputs.slice(i, i + COMPRESSION_BATCH);
+            if (chunk.length < 2) break; // 剩一件就照單件走
+            const results = await callBatchCompressionLLM(chunk, llmConfig, charName, userName);
+            for (const input of chunk) {
+                const result = results.get(input.box.id);
+                if (result) precomputed.set(input.box.id, { input, result });
+            }
+        }
+    }
+
+    for (const box of eligible) {
+        const id = box.id;
         try {
-            const ok = await compressEventBox(box, llmConfig, embeddingConfig, charName, userName);
+            const ok = await compressEventBox(box, llmConfig, embeddingConfig, charName, userName, precomputed.get(id));
             if (ok) compressed++;
             else skipped++;
         } catch (e: any) {

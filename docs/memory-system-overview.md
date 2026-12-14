@@ -124,6 +124,7 @@
 
 #### Step 1 — 緩衝觸發
 
+- 「整理節奏」在記憶宮殿 → 角色的記憶設置頁（齒輪）那張卡調，聊天設定的「自適應全自動記憶中」那張卡也顯示檔位、有「調整節奏」跳過去（返回回到聊天設定）；清單卡片上那行照舊是捷徑
 - 水位節奏按角色獨立保存於 `CharacterProfile.memoryPalaceWaterline`，隨 IndexedDB
   與完整備份持久化；舊角色缺少該字段時保持默認 `200 / 100`
 - 三檔預設：線上為主 `200 / 100`、綜合 `100 / 50`、見面/劇情為主 `50 / 20`
@@ -137,15 +138,30 @@
 - 調快檔位後，已有緩衝會在下一次達到新閾值時處理，處理成功前不會先隱藏原文；
   調慢檔位不會讓高水位倒退或重複提取，原文窗口會隨新對話逐漸增長到新檔位
 
-#### Step 2 — LLM 提取記憶（extraction.ts）
+#### Step 2 — 照場景提取記憶（scenes.ts → extraction.ts）
 
-- 以角色第一人稱視角敘事，用戶稱"TA"
-- LLM 輸出 JSON 數組，每條含：
-  - `content`：第三人稱敘事
-  - `room`：分配到哪個房間
-  - `importance`：1-10（越高敘事越完整，含因→事→反應）
-  - `mood`：happy/sad/angry/anxious/tender 等12種
-  - `tags`：2-5個關鍵詞
+2026-12-14 記憶宮殿第 1 批改寫，設計見 [`plans/memory-palace-detail.md`](../plans/memory-palace-detail.md) 第 2 節。
+
+- **先在本機切場景**（`utils/memoryPalace/scenes.ts`，不叫模型切）：來源換了就切
+  （`metadata.source`：`date` 照 `dateStoryId` 一場、`call` 照 `callSessionId` 一通、`story_theater`
+  照 `theaterId`、`sar_simulation` 算模擬，其他算私聊）；兩則隔 3 小時（`SCENE_GAP_MS`）切開；
+  一場超過一窗就在最大的時間空檔再切。每場有本機算的標頭：
+  `### 場景 S1｜見面〈雨夜的書店〉｜2026-12-03 20:10～22:40｜約 18,000 字｜通常寫 5–10 條`
+  （條數參考照字數，`sceneCountHint`）。日記寫進宮殿是一場 `diary`。
+- **一次請求寫好幾場**：`planExtractionWindows` 照字數切窗（約 40,000 字，`EXTRACT_WINDOW_CHARS`），
+  一場不拆到兩窗；單則超過 4,000 字才截、標「（後略）」；`max_tokens` 16,000。
+- **寫法**（`buildRulesBlock`）：一條＝一場裡的一件事，寫成角色記得的一段經歷（時間地點、發生什麼、
+  最多兩三句原話、當時的感受）；字數照份量（小事 30–80、一般 100–250、重要轉折 250–500 字），
+  禁止「聊了很多」這類空話；**人稱統一**：寫進誰的宮殿就用誰的「我」，用戶用身份卡名字（不寫「用戶」「TA」），
+  其他人用名字，範例分跟用戶、跟別人、自己一個人三種；**別人的事也要記**，跟其他角色、配角之間的事照份量寫。
+- **每條輸出**：`content`（角色第一人稱的經歷）、`room`、`importance`、`mood`、`va`、`tags`、
+  `scene`（"S1"）、`people`（這條裡出現的人，不含自己），加上 `relatedTo`／`sameAs` 等事件盒提示。
+- **本機回填**：`source`（kind／label／refId／場景起訖時間／原文首尾 id，`MemorySource`）一律照 `scene` 用本機的，
+  不信模型；`people` 走 `matchPerson` 認成 `aboutIds`，認不出的留在 `aboutNames`。舊記憶沒有這些欄位。
+- **截斷**（`looksTruncated`：`finish_reason` 是 `length`／`max_tokens`，或 JSON 尾巴壞掉）：最後一場已寫到的
+  不收、從那一場再送一次（最多補一次）；那一場是這次第一場就收下已寫到的、從下一場接著送。
+  補完還沒寫到的回 `uncoveredFromId`：水位線只推到它前一則，後面已經寫到的場景記成整理過的範圍
+  （`coveredRuns`＋`recordManualRange`），下次不重寫，也不丟原文。
 
 #### Step 3 — 向量化（vectorStore.ts）
 
@@ -160,6 +176,10 @@
 
 #### Step 4 — 鏈接構建（links.ts）
 
+- **深層關聯跟重複判斷同一次問**（2026-12-14，`judgeNearDupAndLinks`）：存前檢查給了 `linkCandidates`
+  （最近 8 條舊記憶，`pickLinkCandidates`）就順便回 `causal`／`person`／`metaphor`，用 `saveDeepLinks` 存。
+  私聊自動整理只在本來就要問重複時順便問（不多打一次）；見面總結匯入、外部搬家帶 `linkAll`，
+  每條新記憶都送、同一次問完，`buildLinks` 就不再叫模型（`linksJudged`）。一次最多 40 條（`NEAR_DUP_BATCH`）。
 - 自動規則（無需LLM）：
   - **時間鏈**：24h內創建 → strength 0.3-0.5
   - **情緒鏈**：相同mood → strength 0.4
@@ -177,6 +197,7 @@
 
 #### EventBox 重新整合
 
+- 同一輪整理裡要整合的盒子一次送（2026-12-14，一次最多 8 盒，`COMPRESSION_BATCH`；模型漏回的那盒退回單獨整合）。
 - 自動壓縮仍是增量語義：同一未封盒事件的活節點達到 4 條時，用“舊整合回憶 + 新活節點”覆蓋 summary；累計事件達到 12 條後封盒。
 - 事件盒展開頁提供手動“重新整合”：無論是否封盒，都重新讀取盒內全部 archived + live 原始節點，**不使用舊 summary**，用於修復總結遺漏或模型推理文本汙染。
 - 手動重新整合不改變成員的 live/archived 狀態、封盒狀態和自動壓縮次數；會更新 summary 正文與 metadata、盒名/標籤，並強制為同一 summary memoryId 重新生成 Embedding。
