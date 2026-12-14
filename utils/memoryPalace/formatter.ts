@@ -19,6 +19,17 @@ import { MemoryNodeDB, EventBoxDB } from './db';
 import { recordRecallReceipt } from './recallReceipts';
 import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
 import { memoryContentForRecall } from './relativeTime';
+import { memorySourceText, stripSourcePrefix } from './sourceLabel';
+import { getCharNameById } from '../charNameRegistry';
+
+/**
+ * 召回時日期前面標來源（plans/memory-palace-detail.md 4.1）：「見面〈雨夜的書店〉 · 2026年12月3日（約11天前）」。
+ * 推不出來就只有日期；標了來源的，內容開頭那句一樣意思的〔…〕拿掉。
+ */
+function sourcedDateAndContent(node: MemoryNode, date: string, content: string): { head: string; content: string } {
+    const src = memorySourceText(node, { ownerId: node.charId, nameOf: id => getCharNameById(id) || undefined });
+    return src ? { head: `${src} · ${date}`, content: stripSourcePrefix(content) } : { head: date, content };
+}
 
 const DEFAULT_MAX_OUTPUT_ITEMS = 15;
 const MAX_LIVE_NODES_PER_BOX = 8; // 單盒最多展開多少條活節點（防止超大盒汙染）
@@ -262,9 +273,9 @@ export async function expandAndFormat(
 
 function buildStandaloneItem(r: ScoredMemory, now: number, lineLabels?: MemoryLineLabels): RenderItem {
     const node = r.node;
-    const date = formatMemoryDateWithDistance(node.createdAt, now);
     const label = memoryLineLabel(node, lineLabels);
-    const body = `(${date}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${memoryContentForRecall(node)}`;
+    const { head, content } = sourcedDateAndContent(node, formatMemoryDateWithDistance(node.createdAt, now), memoryContentForRecall(node));
+    const body = `(${head}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${content}`;
     return {
         guaranteed: r.recallGuarantee === 'explicit_entity',
         score: r.finalScore,
@@ -343,9 +354,9 @@ async function buildBoxItem(
     if (liveToShow.length > 0) {
         body += summary ? `_新增片段_：\n` : '';
         for (const n of liveToShow) {
-            const d = formatMemoryDateWithDistance(n.createdAt, now);
             const nLabel = memoryLineLabel(n, lineLabels);
-            body += `- [${d}]${nLabel ? ` ${nLabel}` : ''} ${memoryContentForRecall(n)}\n`;
+            const { head, content } = sourcedDateAndContent(n, formatMemoryDateWithDistance(n.createdAt, now), memoryContentForRecall(n));
+            body += `- [${head}]${nLabel ? ` ${nLabel}` : ''} ${content}\n`;
         }
         if (omitted > 0) body += `（另有 ${omitted} 條同盒活節點未展示）\n`;
     }

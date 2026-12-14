@@ -244,6 +244,16 @@
 - 沒完結、最後一則超過一天的那場由 OSContext 每 5 分鐘的 tick 補（`runDueDateStoryPalace`：一輪一場、只看 14 天內、失敗隔一小時再試），寫到哪記在 `DateStory.palaceExtractedThroughId`。
 - **見面總結**留在故事頁當前情提要，預設不送進宮殿（`importDateStorySummary`，呼叫端 `utils/dateSummaryPalace.ts`）。「送進宮殿」只剩兩檔：不送（預設）／完結時另外送一份故事總覽（`resolveDatePalaceMode`；舊的「每份」「只送完結」讀成完結時送）。送進去的那份標 `source.overview`、內容開頭寫〔見面〈X〉的故事總覽〕，手動送的一段寫〔見面〈X〉的劇情摘要〕，不會被當成角色自己的第一人稱經歷。總結一段＝一條記憶，不再叫模型提取，照外部搬家那條路存。
 
+
+#### 來源看得到、跳得回去（2026-12-14 第 3 批）
+
+[`plans/memory-palace-detail.md`](../plans/memory-palace-detail.md) 4.4。
+
+- **來源**：`utils/memoryPalace/sourceLabel.ts`。有 `source` 照存的寫，舊記憶照 `groupId`、內容開頭那句、「見面」「角色私聊」「角色故事」標籤推，推不出來不標。
+- **召回標出來**：`formatter.ts` 在日期前面加來源（獨立記憶、事件盒活節點；摘要不標），內容開頭第 2 批寫的〔…〕只在召回時拿掉，存的不動。
+- **宮殿畫面**：小標、來源篩選、詳情頁的完整來源／看原文／這條提到的人在 `components/memoryPalace/MemorySourceBits.tsx`；跳哪裡照 `memoryJumpTarget`，回來靠 `memoryPalaceLaunch` 的 `memoryId`。角色私聊的記憶照 `metadata.pairMessageId` 記真正的訊息 id（`pairNodeSource`）。
+- **照人找**：`utils/memoryPalace/personRecall.ts`，你或角色提到記憶裡出現過的人（`aboutIds`，名字或別名），保底帶那個人的記憶（每人 3、最多 4，`about_person`）。
+
 ### 三、檢索邏輯（Retrieval Pipeline）
 
 **查詢源清洗（querySanitizer.ts）**：query 構建前先過 `sanitizeQuerySourceMessages`——圖片/表情包/語音消息整條剔除（圖片 content 是幾萬字符的 base64 data URI，進 embedding 批量請求會把 token 總量頂爆，硅基流動直接 400 code 20015），卡片類消息經 `normalizeMessageContent` 翻成可讀文本，文本里的 data URI 也一律剝離。入庫管線的 `isMessageSemanticallyRelevant` 是同一口徑。

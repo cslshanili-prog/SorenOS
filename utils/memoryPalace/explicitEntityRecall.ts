@@ -36,7 +36,9 @@ export type ExplicitEntityMatchSource =
     | 'memory_tag'
     | 'memory_content'
     | 'event_box_name'
-    | 'event_box_tag';
+    | 'event_box_tag'
+    /** 這一輪提到的人，記憶的 aboutIds 有他（personRecall.ts，plans/memory-palace-detail.md 4.3） */
+    | 'about_person';
 
 export interface ExplicitEntityCandidate {
     node: MemoryNode;
