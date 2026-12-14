@@ -199,7 +199,7 @@ export const AffinityRecordsPage: React.FC<{
                             <div className="mt-1">{stageLabel(record!.start.snapshot.stage)}，好感 {signed(record!.start.snapshot.actual)}</div>
                             {record!.start.stageFact && <div className="mt-0.5">「{record!.start.stageFact}」</div>}
                             {record!.start.why && <div className="mt-0.5 text-slate-500">{record!.start.why}</div>}
-                            {record!.start.flagged && <div className="mt-1 text-amber-600">估出來的數字不太合理，先照①的上限收了。可以到「調整」改或重估。</div>}
+                            {record!.start.flagged && <div className="mt-1 text-amber-600">估出來的數字跟你們相處的量對不上，先往下收了。可以到「調整」改或重估；本來就有前史的，到角色頁「關係」指定起始階段再重估。</div>}
                         </div>
                     )}
                 </>}
@@ -270,7 +270,7 @@ export const AffinityRecordsPage: React.FC<{
 
                     <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
                         <h2 className="text-[13px] font-bold text-slate-700">重新估起點</h2>
-                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">照現在的人設、記憶和最近的聊天重新估一次。以前記的事留著當紀錄，不再算進新的起點。</p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">照現在的人設、記憶和最近的聊天重新估一次，估出來的會照你們實際相處的量檢查。以前記的事留著當紀錄，不再算進新的起點。</p>
                         <button type="button" onClick={rebuild} disabled={!!busy}
                             className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 py-2 text-[13px] font-bold text-rose-500 disabled:opacity-40">
                             <ArrowsClockwise size={14} weight="bold" className={busy === 'rebuild' ? 'animate-spin motion-reduce:animate-none' : ''} />{busy === 'rebuild' ? '正在估…' : '重估'}

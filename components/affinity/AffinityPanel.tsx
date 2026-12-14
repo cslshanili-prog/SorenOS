@@ -87,7 +87,7 @@ export const AffinityPanel: React.FC<{
                 {stageFact && <p className="mt-2 text-[12px] leading-relaxed text-slate-600">「{stageFact}」</p>}
                 {record!.start?.flagged && (
                     <button type="button" onClick={onOpenRecords} className="mt-2 flex w-full items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-2 text-left text-[11.5px] leading-relaxed text-amber-700">
-                        <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />估出來的數字不太合理，先照①的上限收了。點這裡看一下、調整或重估。
+                        <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />估出來的數字跟你們相處的量對不上，先往下收了。點這裡看一下、調整或重估。
                     </button>
                 )}
             </section>

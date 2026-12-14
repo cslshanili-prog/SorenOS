@@ -9,6 +9,7 @@
 import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights, BondRoute } from '../../types';
 import {
     AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
+    type EstimateEvidence,
 } from './engine';
 
 // ─── 程度描述（給模型看的都是字，不是數字） ───
@@ -244,6 +245,23 @@ export interface EstimateInput {
     historyTitle?: string;
     /** 對象是另一個角色（第 4 批）：提醒不是用戶 */
     otherIsChar?: boolean;
+    /** 實際相處了多少（2026-12-14）：寫給模型看，估的時候要撐得起這個量 */
+    evidence?: EstimateEvidence;
+}
+
+/** 「你們實際相處了多少」那段：有寫明的前史（角色之間的關係描述）就不照量限制 */
+export function estimateEvidenceLines(ev: EstimateEvidence, me: string, other: string, fixed: boolean): string {
+    const amount = ev.occasions <= 0
+        ? `幾乎沒有共同經歷（${ev.messages} 則訊息）`
+        : `${ev.messages} 則訊息、大約 ${ev.occasions} 段不同時間的相處${ev.memories ? `、${ev.memories} 條記憶／摘要` : ''}`;
+    const lines = [`${me}和${other}實際的相處：${amount}。`];
+    if (!ev.backstory) {
+        lines.push(fixed
+            ? '階段是用戶給的，那段前史當成真的；六維仍照這些依據估，不要因為階段就往高寫。'
+            : '階段和六維都要撐得起這個量：只相處過一段的最多②、六維多半落在 -10～30；不要從人設想像出沒發生過的經歷。');
+    }
+    lines.push(`人設寫了慢熱、感情迴避、戒心重、不輕易動心的，六個面向和四項指標都從更低的地方起算；好感要靠之後的相處慢慢長出來。`);
+    return lines.join('\n');
 }
 
 export function buildAffinityEstimatePrompt(input: EstimateInput): string {
@@ -259,7 +277,7 @@ ${input.history || '（沒有）'}
 
 ## 任務：替「${me}對${other}的看法」建檔
 這是一份有方向的關係紀錄：只寫${me}怎麼看${other}，不替${other}決定任何心意。
-${input.otherIsChar ? `${other}是另一個角色、不是用戶；${me}跟用戶之間的事不算在${other}頭上。\n` : ''}${input.setupStart ? `用戶已經指定起始關係：${STAGE_MARK[input.setupStart.stage]}${STAGE_NAMES[input.setupStart.stage]}，理由：「${input.setupStart.reason}」。階段照這個，其他照依據估。\n` : ''}${input.oldHints.length ? `舊的數字只當參考（以前是模型直接打分，容易偏高，不要照抄）：${input.oldHints.join('；')}\n` : ''}${input.retryReason ? `上一次估得不合理：${input.retryReason}。這次每一項都要有事實依據。\n` : ''}
+${input.otherIsChar ? `${other}是另一個角色、不是用戶；${me}跟用戶之間的事不算在${other}頭上。\n` : ''}${input.evidence ? `${estimateEvidenceLines(input.evidence, me, other, !!input.setupStart)}\n` : ''}${input.setupStart ? `用戶已經指定起始關係：${STAGE_MARK[input.setupStart.stage]}${STAGE_NAMES[input.setupStart.stage]}，理由：「${input.setupStart.reason}」。階段照這個，其他照依據估。\n` : ''}${input.oldHints.length ? `舊的數字只當參考（以前是模型直接打分，容易偏高，不要照抄）：${input.oldHints.join('；')}\n` : ''}${input.retryReason ? `上一次估得不合理：${input.retryReason}。這次每一項都要有事實依據。\n` : ''}
 共同經歷階段（只選有充分依據的那一階；沒有共同前史就是①）：
 ${stages}
 

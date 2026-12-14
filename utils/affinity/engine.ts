@@ -202,15 +202,149 @@ export function buildSnapshot(input: BuildInput, cfg: EngineConfig = {}): Affini
 }
 
 /**
- * 異常值檢查（規劃書案例 E）：沒有前史卻填到⑤以上、或六維全部高得不合理。
- * 回 null＝沒問題；回字串＝原因（呼叫端退回重估一次，還是一樣就照①收並標待確認）。
+ * 建檔時「你們實際相處了多少」（2026-12-14，Liora：才聊一次就被估成④、六維五六十）。
+ * occasions＝幾段不同時間的相處（訊息照 3 小時空檔切、加上記憶／摘要的日子），
+ * backstory＝有寫明的前史（角色之間的關係描述）：有的話不照量設上限，只擋極端的。
  */
-export function anomalyReason(input: Pick<BuildInput, 'stage' | 'dims'>, hasHistory: boolean): string | null {
-    const vals = DIM_KEYS.map(k => input.dims[k]).filter((v): v is number => typeof v === 'number');
-    if (!hasHistory && input.stage >= 3) return `沒有共同前史卻填了${STAGE_MARK[Math.min(8, Math.round(input.stage))] || input.stage}`;
-    if (!hasHistory && vals.some(v => v > 40)) return '沒有共同前史，維度卻填得很高';
-    if (vals.length >= 5 && vals.every(v => v >= 85) && input.stage <= 4) return '六維幾乎全滿，跟階段對不上';
+export interface EstimateEvidence {
+    messages: number;
+    occasions: number;
+    memories: number;
+    backstory?: boolean;
+}
+
+const OCCASION_GAP_MS = 3 * 3600_000;
+
+/** 照時間把訊息切成幾段相處（中間空 3 小時以上算另一段） */
+export function countOccasions(times: number[], gapMs = OCCASION_GAP_MS): number {
+    const ts = times.filter(t => Number.isFinite(t) && t > 0).sort((a, b) => a - b);
+    if (!ts.length) return 0;
+    let n = 1;
+    for (let i = 1; i < ts.length; i++) if (ts[i] - ts[i - 1] >= gapMs) n++;
+    return n;
+}
+
+/**
+ * 湊出建檔的相處量：訊息太少（不到 4 則）不算一段；載入的只是最近一截、更早還有的話多算一段；
+ * 記憶照日子算，跟訊息取大的（同一天兩邊都有不重複算）。
+ */
+export function estimateEvidence(input: { times: number[]; totalMessages?: number; memoryDates?: string[]; backstory?: boolean }): EstimateEvidence {
+    const messages = Math.max(input.totalMessages ?? 0, input.times.length);
+    const fromMsgs = messages >= 4 ? countOccasions(input.times) + (messages > input.times.length ? 1 : 0) : 0;
+    const days = new Set((input.memoryDates || []).filter(Boolean)).size;
+    return {
+        messages, memories: (input.memoryDates || []).length,
+        occasions: Math.max(fromMsgs, days),
+        ...(input.backstory ? { backstory: true } : {}),
+    };
+}
+
+export interface EvidenceLimits {
+    /** 撐得起的最高階段 */
+    maxStage: number;
+    /** 有判定的六維，平均不超過 */
+    avgCap: number | null;
+    /** 單一面向不超過（只看正的） */
+    anyCap: number | null;
+    /** 四項指標（吸引力、性慾、戀愛意願）偏高要擋 */
+    thin: boolean;
+}
+
+/** 用戶指定的階段當成前史：③＝至少兩段相處，以此類推；⑤以上不照量限制 */
+export function occasionsImpliedByStage(stage: number): number {
+    return stage >= 5 ? Infinity : Math.max(0, Math.round(stage) - 1);
+}
+
+/** 相處的量撐得起多少 */
+export function evidenceLimits(ev: EstimateEvidence, fixedStage?: number): EvidenceLimits {
+    const occ = ev.backstory ? Infinity : Math.max(ev.occasions, fixedStage ? occasionsImpliedByStage(fixedStage) : 0);
+    if (occ <= 0) return { maxStage: 1, avgCap: 15, anyCap: 40, thin: true };
+    if (occ <= 1) return { maxStage: 2, avgCap: 30, anyCap: 50, thin: true };
+    if (occ <= 2) return { maxStage: 3, avgCap: 45, anyCap: 65, thin: false };
+    if (occ <= 4) return { maxStage: 4, avgCap: 60, anyCap: 80, thin: false };
+    return { maxStage: 8, avgCap: null, anyCap: null, thin: false };
+}
+
+const judgedDims = (dims: Partial<Record<AffinityDimKey, number | null>>) =>
+    DIM_KEYS.map(k => dims[k]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+
+function occasionText(ev: EstimateEvidence): string {
+    if (ev.occasions <= 0) return `你們幾乎沒有共同前史（${ev.messages} 則訊息）`;
+    return `你們只相處過 ${ev.occasions} 段（${ev.messages} 則訊息${ev.memories ? `、${ev.memories} 條記憶` : ''}）`;
+}
+
+/**
+ * 異常值檢查（規劃書案例 E，2026-12-14 改成照相處的量）。回 null＝沒問題；回字串＝原因
+ * （呼叫端退回重估一次，還是一樣就用 fitEstimateToEvidence 往下收並標待確認）。
+ * evidence 給 boolean 是舊的說法：false＝沒前史、true＝有前史不照量限制。
+ * fixedStage＝用戶指定的階段：階段不檢查，六維照「那段前史＋實際相處」檢查。
+ */
+export function anomalyReason(
+    input: Pick<BuildInput, 'stage' | 'dims'> & { indicators?: AffinityIndicators },
+    evidence: EstimateEvidence | boolean,
+    fixedStage?: number,
+): string | null {
+    const ev: EstimateEvidence = typeof evidence === 'boolean'
+        ? { messages: evidence ? 4 : 0, occasions: evidence ? 99 : 0, memories: 0 }
+        : evidence;
+    const lim = evidenceLimits(ev, fixedStage);
+    const vals = judgedDims(input.dims);
+    if (!fixedStage && input.stage > lim.maxStage) {
+        return `${occasionText(ev)}，卻填了${STAGE_MARK[Math.min(8, Math.round(input.stage))] || input.stage}（最多${STAGE_MARK[lim.maxStage]}）`;
+    }
+    if (lim.anyCap != null && vals.some(v => v > lim.anyCap!)) return `${occasionText(ev)}，有面向卻超過 ${lim.anyCap}`;
+    if (lim.avgCap != null && vals.length) {
+        const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+        if (avg > lim.avgCap) return `${occasionText(ev)}，六維平均卻有 ${Math.round(avg)}（這個量大約撐得起 ${lim.avgCap} 以內）`;
+    }
+    if (lim.thin && input.indicators) {
+        const ind = input.indicators;
+        const high = [ind.attraction, ind.desire, ind.romance].filter(v => typeof v === 'number' && v >= 80).length;
+        if (high >= 2 || (typeof ind.romance === 'number' && ind.romance >= 70)) return `${occasionText(ev)}，吸引力／性慾／戀愛意願卻填得很高`;
+    }
+    if (vals.length >= 5 && vals.every(v => v >= 85) && (fixedStage ?? input.stage) <= 4) return '六維幾乎全滿，跟階段對不上';
     return null;
+}
+
+/**
+ * 重估還是不合理時往下收（標待確認）：階段收到撐得起的最高（用戶指定的不動），
+ * 單一面向收到上限、平均超過就把正的等比例往下壓；相處太少時四項指標也收。
+ */
+export function fitEstimateToEvidence<T extends { stage: number; dims: Partial<Record<AffinityDimKey, number | null>>; indicators?: AffinityIndicators }>(
+    est: T, evidence: EstimateEvidence, fixedStage?: number,
+): T {
+    const lim = evidenceLimits(evidence, fixedStage);
+    const anyCap = lim.anyCap ?? 84;
+    const dims: Partial<Record<AffinityDimKey, number | null>> = {};
+    for (const k of DIM_KEYS) {
+        const v = est.dims[k];
+        dims[k] = typeof v === 'number' && Number.isFinite(v) ? Math.min(v, anyCap) : (v ?? null);
+    }
+    if (lim.avgCap != null) {
+        const vals = judgedDims(dims);
+        const sum = vals.reduce((a, b) => a + b, 0);
+        const pos = vals.filter(v => v > 0).reduce((a, b) => a + b, 0);
+        const over = sum - lim.avgCap * vals.length;
+        if (vals.length && over > 0 && pos > 0) {
+            const f = Math.max(0, (pos - over) / pos);
+            for (const k of DIM_KEYS) {
+                const v = dims[k];
+                if (typeof v === 'number' && v > 0) dims[k] = Math.floor(v * f * 10) / 10;
+            }
+        }
+    }
+    let indicators = est.indicators;
+    if (lim.thin && indicators) {
+        const cap = (v: number | undefined, c: number) => (typeof v === 'number' ? Math.min(v, c) : v);
+        indicators = { ...indicators, attraction: cap(indicators.attraction, 70), desire: cap(indicators.desire, 60), romance: cap(indicators.romance, 50) };
+        for (const k of Object.keys(indicators) as Array<keyof AffinityIndicators>) if (indicators[k] === undefined) delete indicators[k];
+    }
+    return {
+        ...est,
+        stage: fixedStage ?? Math.min(est.stage, lim.maxStage),
+        dims,
+        ...(indicators ? { indicators } : {}),
+    };
 }
 
 // ─── 一筆事實的結算（規劃書 5.3） ───
