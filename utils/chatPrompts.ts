@@ -1460,6 +1460,8 @@ ${voiceActingGuide()}`);
             timestampDetail?: 'full' | 'date';
             /** 時間戳先換算再標（私聊的時鐘：utils/dateStoryTime.ts 的 chatHistoryTimeOptions）；「距離上次多久」也照換算後的算 */
             mapTimestamp?: (ts: number) => number;
+            /** 一則一則換算（這條線的故事時間線：見面照那場的時間、其餘照私聊的時鐘，utils/lineStoryTime.ts）；有它就不看 mapTimestamp */
+            mapMessageTime?: (m: Message) => number;
             /** 不算「距離上一條消息多久」（見面的故事時鐘：兩把尺混著算是亂的） */
             skipTimeGapHint?: boolean;
         },
@@ -1479,7 +1481,9 @@ ${voiceActingGuide()}`);
 
         // 私聊的時鐘：整條線一把尺，先把時間戳換掉，下面的時間差和 [時間戳] 都用換過的
         const mapTs = options?.mapTimestamp;
-        if (mapTs) historySlice = historySlice.map(m => (typeof m.timestamp === 'number' ? { ...m, timestamp: mapTs(m.timestamp) } : m));
+        const mapMsg = options?.mapMessageTime;
+        if (mapMsg) historySlice = historySlice.map(m => (typeof m.timestamp === 'number' ? { ...m, timestamp: mapMsg(m) } : m));
+        else if (mapTs) historySlice = historySlice.map(m => (typeof m.timestamp === 'number' ? { ...m, timestamp: mapTs(m.timestamp) } : m));
 
         let timeGapHint = "";
         if (historySlice.length >= 2) {

@@ -103,13 +103,17 @@ export const makeChatClock = (char: Pick<CharacterProfile, 'chatTime' | 'customT
 };
 
 /**
- * 私聊歷史照時鐘換算：整條線的訊息（不分來源）都用同一把尺，所以「距離上次多久」照算；
- * 靜止的話每則都會變成同一個時刻，標了只是噪音，改成不標、也不算距離。
+ * 私聊歷史照時鐘換算，「距離上次多久」照換算後的算；靜止的話每則都會變成同一個時刻，標了只是噪音，改成不標、也不算距離。
+ * 帶了這條線的故事時間線（utils/lineStoryTime.ts）就照它一則一則放：見面裡說的話照那場見面的時間，其餘照私聊的時鐘；
+ * 沒帶就整條線一把尺。
  */
-export const chatHistoryTimeOptions = (clock: DateClock | null): { mapTimestamp?: (ts: number) => number; showTimestamps?: boolean; skipTimeGapHint?: boolean } => {
+export const chatHistoryTimeOptions = (
+    clock: DateClock | null,
+    line?: { at: (m: Message) => number } | null,
+): { mapTimestamp?: (ts: number) => number; mapMessageTime?: (m: Message) => number; showTimestamps?: boolean; skipTimeGapHint?: boolean } => {
     if (!clock || clock.off) return {};
     if (clock.frozen) return { showTimestamps: false, skipTimeGapHint: true };
-    return { mapTimestamp: clock.map };
+    return line ? { mapMessageTime: line.at } : { mapTimestamp: clock.map };
 };
 
 /**

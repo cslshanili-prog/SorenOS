@@ -473,6 +473,12 @@ export interface AmsgFirePack {
    * 一律照它；排程、連發、間隔這些照現實。可選：舊客戶端沒帶就照現實。
    */
   clock?: AmsgChatClock;
+  /**
+   * 你在這條線的故事時間線上最後一次開口的時刻（epoch ms；utils/lineStoryTime.ts：見面裡的話照那場見面的時間、
+   * 其餘照聊天的時鐘）。有 `clock` 才帶；null＝沒有你說的話。worker 拿故事裡的現在減它算「距離上次多久」，
+   * 時鐘靜止就不提隔多久（跟本機私聊一樣）。沒帶照舊用現實的 lastUserMessageAt。
+   */
+  lastUserStoryAt?: number | null;
   /** 角色所在世界的架空曆法（世界的時間線）：日期照它寫、不報現實的節日。沒有就是現實曆法。 */
   timeline?: WorldTimeline;
   /**
@@ -620,6 +626,25 @@ export const formatTimeSinceUser = (diffMinutes: number | null): string => {
   const days = Math.floor(minutesTotal / 1440);
   const hours = Math.floor((minutesTotal % 1440) / 60);
   return `距離用戶上次主動發消息大約 ${days} 天${hours ? ` ${hours} 小時` : ''}。`;
+};
+
+/**
+ * 「距離你上次開口多久」那兩句。聊天設了時鐘、包裡帶了故事時間線上的那一刻（`lastUserStoryAt`）就照故事算：
+ * 故事裡的現在減它；時鐘靜止的話故事裡時間不走，兩句都不寫（跟本機私聊的「靜止不算距離」一樣）。
+ * 沒帶（真實時間、或舊客戶端）照現實的 lastUserMessageAt。
+ */
+export const fireTimeSinceUser = (
+  pack: Pick<AmsgFirePack, 'clock' | 'lastUserStoryAt' | 'lastUserMessageAt' | 'targetName'>,
+  nowMs: number,
+  storyNow: number,
+): { timeSinceUser: string; awayHint: string } => {
+  const story = !!pack.clock && pack.lastUserStoryAt !== undefined;
+  if (story && pack.clock!.frozen) return { timeSinceUser: '', awayHint: '' };
+  const last = story ? pack.lastUserStoryAt! : pack.lastUserMessageAt;
+  const from = story ? storyNow : nowMs;
+  const diffMinutes = last == null ? null : Math.max(0, Math.floor((from - last) / 60_000));
+  const timeSinceUser = formatTimeSinceUser(diffMinutes);
+  return { timeSinceUser, awayHint: buildAwayHint(pack.targetName, timeSinceUser) };
 };
 
 /** legacyHint 裡的「對方已經多久沒來」變體，從 timeSinceUser 文案變換而來。 */
@@ -914,11 +939,7 @@ export const renderFirePack = (
   // 給角色看的鐘照聊天的時鐘（自定義、靜止）；距離上次、連發這些時長照現實
   const storyNow = fireStoryNow(pack.clock, nowMs);
   const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
-  const diffMinutes = pack.lastUserMessageAt == null
-    ? null
-    : Math.max(0, Math.floor((nowMs - pack.lastUserMessageAt) / 60_000));
-  const timeSinceUser = formatTimeSinceUser(diffMinutes);
-  const awayHint = buildAwayHint(pack.targetName, timeSinceUser);
+  const { timeSinceUser, awayHint } = fireTimeSinceUser(pack, nowMs, storyNow);
 
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
@@ -1035,6 +1056,7 @@ export const parseFirePack = (value: string): AmsgFirePack | null => {
       (parsed.scene === null || typeof parsed.scene === 'object') &&
       typeof parsed.selfScheduleEnabled === 'boolean' &&
       clockOk(parsed.clock) &&
+      (parsed.lastUserStoryAt === undefined || parsed.lastUserStoryAt === null || Number.isFinite(parsed.lastUserStoryAt)) &&
       (parsed.timeline === undefined || (!!parsed.timeline && typeof parsed.timeline === 'object')) &&
       weatherPlacesOk(parsed.weatherPlaces)
     ) {

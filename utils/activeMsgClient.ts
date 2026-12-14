@@ -4,6 +4,8 @@ import { hasTimeAwareness } from './timeAwareness';
 import { isOnlinePaused } from './dateOffline';
 import { loadCharacterContextMessages } from './chatContextRange';
 import { lineArgOf } from './chatLine';
+import { lastUserStoryAt } from './lineStoryTime';
+import { loadLineStoryTime } from './lineStoryTimeLoad';
 import { cloudCharId, expandCharIdsWithLines, expandCloudLineViews } from './amsgCloudLine';
 import { ReiClient } from '@rei-standard/amsg-client';
 import {
@@ -750,7 +752,7 @@ export const buildFirePack = async (
   },
 ): Promise<AmsgFirePack> => {
   const templateStub = opts?.templateStub === true;
-  const [{ lastUserMessageAt }, recentMessages, library, schedule] = await Promise.all([
+  const [{ lastUserMessageAt, recentMessages: gapMessages }, recentMessages, library, schedule] = await Promise.all([
     buildTimeGapHint(lineArgOf(char)),
     templateStub ? Promise.resolve([]) : loadCharacterContextMessages(char),
     // 表情庫只喂系統提示詞/近史渲染：佔位模板路徑整庫都不用讀（表情記錄帶圖片數據，
@@ -789,6 +791,10 @@ export const buildFirePack = async (
   const cloudClock: AmsgChatClock | undefined = chatClock && !chatClock.off
     ? { base: chatClock.now, anchor: packedAt, frozen: chatClock.frozen, custom: chatClock.custom, note: describeClockNote(chatClock) }
     : undefined;
+  // 這條線的故事時間線（utils/lineStoryTime.ts）：見面裡的話照那場見面的時間、其餘照聊天的時鐘。
+  // 「距離你上次開口多久」照它算（以前拿現實時間減見面裡最後一句，設了 12/4 晚上卻說兩天半沒聯絡）
+  const lineTime = cloudClock ? await loadLineStoryTime(char, packedAt) : null;
+  const userStoryAt = lineTime ? lastUserStoryAt(gapMessages, lineTime) : null;
   // 世界的架空曆法：worker 照它寫日期、不報現實的節日
   const timeline = resolveCharCalendar(char);
   // 只摘渲染會讀到的字段：整份日程裡還掛著每個時段緩存的小劇場台詞和看板圖，
@@ -875,7 +881,7 @@ export const buildFirePack = async (
     emojis,
     undefined,
     // 聊天設了自定義／靜止的時間：記錄上的時間戳也換成故事裡的（跟本機私聊同一把尺）
-    chatHistoryTimeOptions(chatClock),
+    chatHistoryTimeOptions(chatClock, lineTime),
   ).apiMessages
     .map((message) => formatHistoryLine(message.role, message.content, char, userProfile))
     .join('\n\n');
@@ -989,6 +995,8 @@ export const buildFirePack = async (
     scene,
     // 聊天的時鐘、世界的曆法：沒設就不帶（worker 照現實）
     ...(cloudClock ? { clock: cloudClock } : {}),
+    // 你在故事時間線上最後一次開口的時刻：worker 拿故事裡的現在減它（靜止的不提隔多久）
+    ...(cloudClock && lineTime ? { lastUserStoryAt: userStoryAt } : {}),
     ...(timeline ? { timeline } : {}),
   };
 };

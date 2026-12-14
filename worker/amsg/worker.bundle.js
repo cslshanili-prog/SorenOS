@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-14";
+var AMSG_BUNDLE_VERSION = "2026-12-14.1";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8599,6 +8599,15 @@ var formatTimeSinceUser = (diffMinutes) => {
   const hours = Math.floor(minutesTotal % 1440 / 60);
   return `\u8DDD\u96E2\u7528\u6236\u4E0A\u6B21\u4E3B\u52D5\u767C\u6D88\u606F\u5927\u7D04 ${days} \u5929${hours ? ` ${hours} \u5C0F\u6642` : ""}\u3002`;
 };
+var fireTimeSinceUser = (pack, nowMs, storyNow) => {
+  const story = !!pack.clock && pack.lastUserStoryAt !== void 0;
+  if (story && pack.clock.frozen) return { timeSinceUser: "", awayHint: "" };
+  const last = story ? pack.lastUserStoryAt : pack.lastUserMessageAt;
+  const from = story ? storyNow : nowMs;
+  const diffMinutes = last == null ? null : Math.max(0, Math.floor((from - last) / 6e4));
+  const timeSinceUser = formatTimeSinceUser(diffMinutes);
+  return { timeSinceUser, awayHint: buildAwayHint(pack.targetName, timeSinceUser) };
+};
 var buildAwayHint = (targetName, timeSinceUser) => {
   const target = targetName || "\u5C0D\u65B9";
   if (timeSinceUser.includes("\u6C92\u6709\u65B0\u7684\u804A\u5929\u8A18\u9304")) return `${target}\u6700\u8FD1\u6C92\u6709\u4E3B\u52D5\u4F86\u627E\u4F60\u8AAA\u8A71\u3002`;
@@ -8695,9 +8704,7 @@ var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   const tz = { tzId: pack.tzId };
   const storyNow = fireStoryNow(pack.clock, nowMs);
   const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
-  const diffMinutes = pack.lastUserMessageAt == null ? null : Math.max(0, Math.floor((nowMs - pack.lastUserMessageAt) / 6e4));
-  const timeSinceUser = formatTimeSinceUser(diffMinutes);
-  const awayHint = buildAwayHint(pack.targetName, timeSinceUser);
+  const { timeSinceUser, awayHint } = fireTimeSinceUser(pack, nowMs, storyNow);
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
   out = fillSlot(out, AMSG_SLOT_USER_CLOCK, buildUserClockHint(storyNow, tz, { tzId: fireUserClockTzId(pack) }, pack.targetName));
@@ -8755,7 +8762,7 @@ var weatherPlacesOk = (v) => v === void 0 || !!v && typeof v === "object" && wea
 var parseFirePack = (value) => {
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && (parsed.userClockTzId === void 0 || typeof parsed.userClockTzId === "string" && parsed.userClockTzId.length > 0) && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
+    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && (parsed.userClockTzId === void 0 || typeof parsed.userClockTzId === "string" && parsed.userClockTzId.length > 0) && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.lastUserStoryAt === void 0 || parsed.lastUserStoryAt === null || Number.isFinite(parsed.lastUserStoryAt)) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
       return parsed;
     }
   } catch {
