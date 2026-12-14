@@ -46,6 +46,7 @@ const PHASE_LABEL: Record<string, string> = {
     dup: '判斷是不是重複',
     apply: '收下中',
     undo: '撤回中',
+    redo: '照新寫法重整一段',
 };
 
 const dateOf = (ts: number) => formatMemoryDateWithDistance(ts);
@@ -265,8 +266,9 @@ export default function MemoryTidyPage({ char, userName, userProfileBase, light,
                     {running ? (
                         <div style={{ padding: '12px 14px', borderRadius: 14, border: '1px solid #ede9fe' }}>
                             <div style={{ fontSize: 13, fontWeight: 700, color: '#1f1147' }}>
-                                {PHASE_LABEL[job?.phase || ''] || '整理中'}{job?.total ? `（${job.done}/${job.total}）` : '…'}
+                                {PHASE_LABEL[job?.phase || ''] || '整理中'}{job?.phase !== 'redo' && job?.total ? `（${job.done}/${job.total}）` : '…'}
                             </div>
+                            {job?.phase === 'redo' && job.note && <div style={{ marginTop: 4, fontSize: 12, color: '#64748b' }}>{job.note}</div>}
                             <div style={{ marginTop: 8, height: 6, borderRadius: 999, background: '#ede9fe', overflow: 'hidden' }}>
                                 <div style={{ width: `${progress}%`, height: '100%', background: ACCENT, transition: 'width .3s' }} />
                             </div>
@@ -279,7 +281,7 @@ export default function MemoryTidyPage({ char, userName, userProfileBase, light,
                         </div>
                     ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {job?.error && <div style={{ fontSize: 12, color: '#dc2626', lineHeight: 1.6 }}>上次停在一半：{job.error}（已經掃過的留著，可以接著掃）</div>}
+                            {job?.error && job.phase !== 'redo' && <div style={{ fontSize: 12, color: '#dc2626', lineHeight: 1.6 }}>上次停在一半：{job.error}（已經掃過的留著，可以接著掃）</div>}
                             {job?.stopped && <div style={{ fontSize: 12, color: '#64748b' }}>停在一半了，進度留著。</div>}
                             {!lightReady && <div style={{ fontSize: 12, color: '#dc2626' }}>要先在記憶宮殿設置裡配好副 API 才能掃。</div>}
                             {unfinished && (
@@ -407,7 +409,11 @@ export default function MemoryTidyPage({ char, userName, userProfileBase, light,
                         <div style={{ fontSize: 14, fontWeight: 800, color: '#1f1147', marginBottom: 8 }}>整理紀錄</div>
                         {runs.map(run => {
                             const c = run.counts;
-                            const parts = [c.merge && `合併 ${c.merge}`, c.bind && `綁成一件事 ${c.bind}`, c.rewrite && `改寫 ${c.rewrite}`, c.span && `事件盒日期 ${c.span}`].filter(Boolean);
+                            const redo = run.items.filter(i => i.kind === 'redo');
+                            const parts = [
+                                c.redo && `照新寫法重整一段（新寫 ${redo.reduce((n, i) => n + i.createdNodeIds.length, 0)}、封存 ${redo.reduce((n, i) => n + i.nodesBefore.length, 0)}）`,
+                                c.merge && `合併 ${c.merge}`, c.bind && `綁成一件事 ${c.bind}`, c.rewrite && `改寫 ${c.rewrite}`, c.span && `事件盒日期 ${c.span}`,
+                            ].filter(Boolean);
                             return (
                                 <div key={run.id} style={{ ...card, display: 'flex', alignItems: 'center', gap: 10 }}>
                                     <div style={{ flex: 1, minWidth: 0 }}>
@@ -424,7 +430,7 @@ export default function MemoryTidyPage({ char, userName, userProfileBase, light,
                             );
                         })}
                         <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.6 }}>
-                            撤回：改寫的內文改回去、合併掉的記憶放回來、合併出來的那條封存。只能從最近那次往回撤。
+                            撤回：改寫的內文改回去、合併掉的記憶放回來、合併出來的那條封存；照新寫法重整的，新寫的那批封存、舊的放回來。只能從最近那次往回撤。
                         </div>
                     </div>
                 )}

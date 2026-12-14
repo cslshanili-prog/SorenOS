@@ -88,3 +88,41 @@ export async function loadRangeMessageContents(charId: string, fromId: number, t
         request.onerror = () => reject(request.error);
     });
 }
+
+/**
+ * 選區頭尾那天，選區外面同一個角色的私聊還有哪幾條線有訊息（照新寫法重整一段用來判斷「那天沒選完」）。
+ * 往前從 fromId 前一則、往後從 toId 後一則一路看，時間跨出那天就停；最多看 `cap` 則（訊息 id 大致照時間）。
+ */
+export async function loadDayEdgeLines(
+    charId: string,
+    fromId: number,
+    toId: number,
+    days: { startDay: { start: number; end: number }; endDay: { start: number; end: number } },
+    cap = 3000,
+): Promise<{ before: Set<string>; after: Set<string> }> {
+    const db = await openDB();
+    const scan = (range: IDBKeyRange, direction: IDBCursorDirection, inDay: (ts: number) => boolean, outOfDay: (ts: number) => boolean) =>
+        new Promise<Set<string>>((resolve, reject) => {
+            const lines = new Set<string>();
+            let seen = 0;
+            const request = db.transaction('messages', 'readonly').objectStore('messages').openCursor(range, direction);
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor || seen++ >= cap) { resolve(lines); return; }
+                const message = cursor.value as Message;
+                const ts = message.timestamp || 0;
+                if (ts && outOfDay(ts)) { resolve(lines); return; }
+                if (message.charId === charId && !message.groupId && ts && inDay(ts)) lines.add(message.personaKey || '');
+                cursor.continue();
+            };
+            request.onerror = () => reject(request.error);
+        });
+    const lo = Math.min(fromId, toId);
+    const hi = Math.max(fromId, toId);
+    const { startDay, endDay } = days;
+    const [before, after] = await Promise.all([
+        scan(IDBKeyRange.upperBound(lo, true), 'prev', ts => ts >= startDay.start && ts < startDay.end, ts => ts < startDay.start),
+        scan(IDBKeyRange.lowerBound(hi, true), 'next', ts => ts >= endDay.start && ts < endDay.end, ts => ts >= endDay.end),
+    ]);
+    return { before, after };
+}

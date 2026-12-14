@@ -3,7 +3,8 @@
  *
  * 四種檢查：
  * - 時間：內文還寫「今天、昨天、最近」的，照那條的日期改寫成日期
- * - 人稱：把你寫成「我」、把角色做的事寫成你做的這類明顯寫錯人的
+ * - 人稱：一律是角色自己的第一人稱「我」（plans/memory-palace-detail.md 第 4、5.2 節）：把你寫成「我」、用名字叫自己、
+ *   「你」看不出是誰、群聊記憶寫成旁觀的第三人稱的，都改成角色自己的視角；見面總覽和匯入的人稱不動
  * - 重複：很像的幾條分成一群，請 AI 提議合併成一條、綁成同一件事、或不是重複
  * - 事件盒日期：照盒裡成員重算摘要的日期（不用 AI）
  *
@@ -143,7 +144,12 @@ function textLine(node: MemoryNode, i: number, people: TidyPeople, now: number):
     const refText = ref
         ? (ref.approximate ? `記憶日期 ${chineseKey(ref.key)}` : `說這件事的那天 ${chineseKey(ref.key)}`)
         : '日期不詳';
-    const kind = node.isBoxSummary ? '一件事的整合回憶' : node.origin === 'digestion' ? `${people.charName}的內心獨白（「我」＝${people.charName}）` : '一般記憶';
+    const kind = node.isBoxSummary ? '一件事的整合回憶'
+        : node.origin === 'digestion' ? `${people.charName}的內心獨白`
+        : node.source?.overview ? '見面總覽（人稱照原樣不改）'
+        : node.source?.kind === 'import' ? '匯入的記憶（人稱照原樣不改）'
+        : node.groupId || node.source?.kind === 'group' ? '群聊記憶'
+        : '一般記憶';
     const flags = hasAnyRelativeTime(node.content) ? '［有相對時間］' : '';
     return `T${i}（${kind}；跟「${people.userNameFor(node)}」的事；${refText}；${formatMemoryDateWithDistance(node.createdAt, now).replace(/^.*?（/, '（')}）${flags}\n${node.content.replace(/\s+/g, ' ').trim()}`;
 }
@@ -156,13 +162,16 @@ export function buildTidyTextPrompt(nodes: MemoryNode[], people: TidyPeople, che
 - 寫成「12月1日」「12月1日晚上」；跟記憶日期不同年要寫年份（「2025年12月1日」）。
 - 「最近、前幾天、前陣子」這種說不出哪一天的，寫成「X月X日前後」，或乾脆拿掉時間。
 - 只改時間的字，其他每個字照原文。`);
-    if (checks.person) sections.push(`【人稱】這些記憶是寫給${people.charName}自己看的。一般記憶要用第三人稱、用名字寫（「${people.charName}」「${others.join('」「') || '對方'}」）；標「內心獨白」的那種是${people.charName}的第一人稱，「我」就是${people.charName}，不算錯。
-要找的是**明顯寫錯人**的：
-- 一般記憶裡出現「我」「你」，看不出是誰（照上下文換成名字）。
-- 把「${others[0] || '對方'}」寫成「我」，或內心獨白裡把對方寫成「我」。
+    if (checks.person) sections.push(`【人稱】這些是${people.charName}自己的記憶，一律用${people.charName}的第一人稱寫：「我」就是${people.charName}；對方寫名字（「${others.join('」「') || '對方'}」，每條標了是跟誰的事），其他人也寫名字。
+要改的是：
+- 「我」指的不是${people.charName}（把「${others[0] || '對方'}」寫成「我」）→ 對方換成名字、${people.charName}自己的部分寫成「我」。
+- 用「${people.charName}」這個名字叫自己、整段是第三人稱的（「${people.charName}覺得…」「${people.charName}和${others[0] || '對方'}…」）→ 照${people.charName}的口吻改成第一人稱，意思和細節不變。
+- 「你」「他」「她」看不出是誰 → 照上下文換成名字。
 - 把${people.charName}做的事、說的話寫成對方的（或反過來），而且從內文本身就看得出來。
-- 名字寫錯人（每條標了是跟誰的事）。
-只改寫錯的地方，其他照原文；拿不準就不要動。`);
+- 名字寫錯人。
+- 標「群聊記憶」的：原本多半是旁觀的口吻、第三人稱寫大家，改成${people.charName}自己在群裡的視角——${people.charName}說的、做的寫「我」；${people.charName}只是看到、聽到的照實寫成「我看到／我聽到」；不要編${people.charName}沒說過、沒做過的事。
+標「人稱照原樣不改」的那幾條只看時間，人稱不動。已經是${people.charName}的第一人稱、人也沒寫錯的不要列。
+只改人稱與指稱，其他每個字照原文；拿不準是誰就不要動。`);
     const list = nodes.map((n, i) => textLine(n, i, people, now)).join('\n\n');
     return `你在幫${people.charName}整理舊記憶，找出要修正的地方。
 
@@ -373,7 +382,7 @@ export function buildTidyDupPrompt(
     return `你在幫${people.charName}整理舊記憶。下面每一群（G）是向量上很像的幾條記憶，請判斷它們是不是在記同一件事：
 
 - "merge"：記的是**同一件事**，彼此大半重複（同一次經歷被記了好幾遍、換句話說又寫一次）→ 合併成一條。
-  content 寫合併後的那一條：把每條裡的事實、細節、感受都留下來，不要漏；用日期不用「昨天、今天」；照原本的人稱與名字寫法（第三人稱、寫名字）。
+  content 寫合併後的那一條：把每條裡的事實、細節、感受都留下來，不要漏；用日期不用「昨天、今天」；用${people.charName}的第一人稱「我」寫，其他人寫名字。
 - "bind"：**同一件事**但各自是不同階段、不同進展（例如先約好、後來去了、事後的感想）→ 不合併，綁成同一件事。
 - "distinct"：只是主題、人物、心情像，其實是**不同的事**（不同天的另一次、另一個情境）→ 不動。
 

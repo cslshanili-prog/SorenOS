@@ -1825,6 +1825,8 @@ async function extractAndStoreMemories(
     personaKey?: string,
     /** 這批訊息是好幾個你同場的劇情段落：同場、角色也認識的其他卡，標在記憶上（MemoryNode.withPersonaKeys） */
     withPersonaKeys?: string[],
+    /** 不拿來當上下文、也不跟它們查重的記憶（照新寫法重整一段時要封存的舊記憶，plans/memory-palace-detail.md 5.1） */
+    excludeIds?: ReadonlySet<string>,
 ): Promise<ExtractCoreResult> {
         // 5. 構建精簡上下文：角色檔案 + 用戶檔案 + 相關已有記憶
         let charContext = '';
@@ -1873,6 +1875,7 @@ async function extractAndStoreMemories(
                 strategy = 'fallback-3seg';
             }
             relatedMemoryRefs = await fetchRelatedMemoriesForExtraction(snippets, charId, embeddingConfig);
+            if (excludeIds?.size) relatedMemoryRefs = relatedMemoryRefs.filter(ref => !excludeIds.has(ref.id));
             if (relatedMemoryRefs.length > 0) {
                 console.log(`🏰 [Pipeline] 檢索到 ${relatedMemoryRefs.length} 條相關記憶作為提取上下文（${strategy}，${snippets.length} 段 query）`);
             }
@@ -1894,7 +1897,7 @@ async function extractAndStoreMemories(
                         const existingIds = new Set(relatedMemoryRefs.map(r => r.id));
                         const receiptRefs: RelatedMemoryRef[] = [];
                         for (const id of receiptIds) {
-                            if (existingIds.has(id)) continue;
+                            if (existingIds.has(id) || excludeIds?.has(id)) continue;
                             const node = await MemoryNodeDB.getById(id);
                             // 不喂 archived 節點（早被壓縮歸檔了，糾正它沒意義；該糾正
                             // 的是 box 的 summary，summary 是非 archived，能正常進來）
@@ -2046,7 +2049,8 @@ async function extractAndStoreMemories(
         // 存前檢查：要問重複的那幾條順便問深層關聯（plans/memory-palace-detail.md 2.7），不為了關聯多打一次
         const vectorResult = await vectorizeAndStore(memories, embeddingConfig, getRemoteVectorConfig(), {
             skipDedup, normalizeTime: 'replace',
-            nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(allCharNodes) },
+            nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(excludeIds?.size ? allCharNodes.filter(n => !excludeIds.has(n.id)) : allCharNodes) },
+            ...(excludeIds?.size ? { excludeIds } : {}),
         });
         // 模型判斷「同一件事、有新進展」的，跟 relatedTo 一起綁事件盒
         allCrossTimeLinks.push(...(vectorResult.nearDupLinks || []));
@@ -2567,6 +2571,10 @@ export interface RangeProcessResult {
      * - 其它字符串    異常信息
      */
     error?: 'lock' | 'empty' | 'no_memories' | string;
+    /** 真的存進去的記憶 id（查重跳過的不算） */
+    storedIds?: string[];
+    /** 有場景沒寫到：從這則訊息起（含）沒整理到（plans/memory-palace-detail.md 2.5） */
+    uncoveredFromId?: number;
 }
 
 /** 外部文本搬家到記憶宮殿的結果。 */
@@ -2853,6 +2861,8 @@ export async function processMessageRange(
          * 給了它時整理過的範圍照「區間裡所有訊息」切段記：中間夾著的私聊不會被當成整理過。
          */
         filter?: (message: Message) => boolean;
+        /** 不當上下文、不查重的記憶（照新寫法重整一段時要封存的舊記憶，plans/memory-palace-detail.md 5.1） */
+        excludeMemoryIds?: string[];
     } = {},
 ): Promise<RangeProcessResult> {
     // 複用同一把併發鎖：避免和自動總結 / 另一次手動總結同時寫同角色記憶產生競態
@@ -2905,6 +2915,7 @@ export async function processMessageRange(
                 personaKey: group.personaKey,
                 core: await extractAndStoreMemories(
                     group.messages, charId, charName, embeddingConfig, llmConfig, userName, onProgress, false, false, group.personaKey, group.withPersonaKeys,
+                    options.excludeMemoryIds?.length ? new Set(options.excludeMemoryIds) : undefined,
                 ),
             });
         }
@@ -2926,9 +2937,14 @@ export async function processMessageRange(
             }
         }
 
+        const coverage = { ...(core.uncoveredFromId !== undefined ? { uncoveredFromId: core.uncoveredFromId } : {}) };
         if (core.memories.length === 0) {
-            return { stored: 0, skipped: 0, processedMessages: toProcess.length, memories: [], batches: core.batches, error: 'no_memories' };
+            return { stored: 0, skipped: 0, processedMessages: toProcess.length, memories: [], batches: core.batches, error: 'no_memories', storedIds: [], ...coverage };
         }
+        // 真的存進去的那幾條（查重跳過的不算）：照新寫法重整一段要記下來，撤回時封存
+        const storedIds = (await Promise.all(core.memories.map(m => MemoryNodeDB.getById(m.id).catch(() => undefined))))
+            .filter((n): n is MemoryNode => !!n)
+            .map(n => n.id);
 
         // 關鍵：不更新水位線、不做自動歸檔。只跑入庫後的副作用（按線各跑一次）。
         for (const { personaKey, core: lineCore } of rangeCores) {
@@ -2948,6 +2964,8 @@ export async function processMessageRange(
             processedMessages: toProcess.length,
             memories: core.memories.map(m => ({ content: m.content, room: m.room, importance: m.importance, mood: m.mood, tags: m.tags })),
             batches: core.batches,
+            storedIds,
+            ...coverage,
         };
     } catch (err: any) {
         console.error(`❌ [Pipeline] processMessageRange 失敗 (charId=${charId}):`, err.message, err.stack?.split('\n')[1] || '');

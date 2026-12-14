@@ -17,6 +17,7 @@ import { useFirstUseGuideStep, GUIDE_SULLY_ID } from '../utils/firstUseGuide';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
 import MemoryTidyPage from '../components/memoryPalace/MemoryTidyPage';
+import MemoryRedoPage from '../components/memoryPalace/MemoryRedoPage';
 import { onTidyChange, tidyJobState } from '../utils/memoryPalace/tidyRun';
 import { useOS } from '../context/OSContext';
 import {
@@ -863,7 +864,9 @@ export default function MemoryPalaceApp() {
     const [tidyOpen, setTidyOpen] = useState(false);
     const [tidyTick, setTidyTick] = useState(0);
     useEffect(() => onTidyChange(() => setTidyTick(t => t + 1)), []);
-    useEffect(() => { setTidyOpen(false); }, [char?.id]);
+    // 照新寫法重整一段（plans/memory-palace-detail.md 5.1）：從區間總結選好一段打開
+    const [redoRange, setRedoRange] = useState<{ from: number; to: number } | null>(null);
+    useEffect(() => { setTidyOpen(false); setRedoRange(null); }, [char?.id]);
     const tidyJob = char ? tidyJobState(char.id) : undefined;
     void tidyTick;
     // 門牌歷史回填（老用戶把積壓立牌）
@@ -4473,6 +4476,21 @@ create table if not exists memory_vectors (
                                     >
                                         {rangeRunning ? '總結中…請保持應用打開' : rangeChecking ? '檢查中…' : '開始總結 + 向量化'}
                                     </button>
+                                    <button
+                                        onClick={() => { if (rangeStartId != null && rangeEndId != null) setRedoRange({ from: rangeStartId, to: rangeEndId }); }}
+                                        disabled={rangeRunning || rangeChecking || !bothSet}
+                                        style={{
+                                            width: '100%', marginTop: 8, padding: '10px 0', borderRadius: 12,
+                                            border: '1px solid #ddd6fe', fontWeight: 700, fontSize: 13,
+                                            color: (rangeRunning || rangeChecking || !bothSet) ? '#cbd5e1' : '#7c3aed', background: '#fff',
+                                            cursor: (rangeRunning || rangeChecking || !bothSet) ? 'not-allowed' : 'pointer',
+                                        }}
+                                    >
+                                        照新寫法重整這段…
+                                    </button>
+                                    <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 4, lineHeight: 1.5, textAlign: 'center' }}>
+                                        重寫這段、把原本那批舊記憶封存（先讓你勾），之後能撤回
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -4508,7 +4526,7 @@ create table if not exists memory_vectors (
                                 </div>
                                 <div style={{ fontSize: 13, lineHeight: 1.8, color: '#64748b' }}>
                                     整理過的再整理一次，同一件事就會多記一份。建議只整理還沒整理過的。
-                                    如果你是覺得之前那次記得不好、想重記，可以選「照樣整理」——很像的記憶會先交給副 API 判斷是不是重複，但還是可能多出幾條。
+                                    如果你是覺得之前那次記得不好、想重記，用「照新寫法重整這段」：重寫之後原本那批舊記憶會封存（先讓你勾），不會多一份。
                                 </div>
                             </div>
                             <div style={{ padding: '12px 16px 16px', borderTop: '1px solid #f1f5f9', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -4518,9 +4536,13 @@ create table if not exists memory_vectors (
                                         只整理沒整理過的（{overlap.fresh} 則）
                                     </button>
                                 )}
+                                <button onClick={() => { setRangeOverlapAsk(null); if (rangeStartId != null && rangeEndId != null) setRedoRange({ from: rangeStartId, to: rangeEndId }); }}
+                                    style={{ width: '100%', padding: '12px 0', borderRadius: 12, border: '1px solid #ddd6fe', fontWeight: 700, fontSize: 14, color: '#7c3aed', background: '#fff', cursor: 'pointer' }}>
+                                    照新寫法重整這段（舊的封存）
+                                </button>
                                 <button onClick={() => doRangeSummary(false)}
                                     style={{ width: '100%', padding: '12px 0', borderRadius: 12, border: '1px solid #e2e8f0', fontWeight: 700, fontSize: 14, color: '#475569', background: '#fff', cursor: 'pointer' }}>
-                                    照樣整理全部（{overlap.total} 則）
+                                    照樣整理全部（{overlap.total} 則，可能多出重複的）
                                 </button>
                                 <button onClick={() => setRangeOverlapAsk(null)}
                                     style={{ width: '100%', padding: '10px 0', borderRadius: 12, border: 'none', fontWeight: 600, fontSize: 13, color: '#94a3b8', background: 'transparent', cursor: 'pointer' }}>
@@ -4791,6 +4813,21 @@ create table if not exists memory_vectors (
                         {tidyJob?.running ? `整理中（${tidyJob.done}/${tidyJob.total || '…'}）— 點開看` : '打開整理記憶'}
                     </button>
                 </div>
+                {redoRange && char && (
+                    <MemoryRedoPage
+                        char={char}
+                        userName={memoryPalaceUserProfile?.name || ''}
+                        userProfileBase={userProfileBase}
+                        fromId={redoRange.from}
+                        toId={redoRange.to}
+                        light={memoryPalaceConfig.lightLLM}
+                        embedding={memoryPalaceConfig.embedding}
+                        onClose={() => setRedoRange(null)}
+                        onChanged={() => { void loadStats(); setRangeStartId(null); setRangeEndId(null); setRangePendingId(null); }}
+                        onOpenTidy={() => { setRedoRange(null); setRangeModalOpen(false); setTidyOpen(true); }}
+                        toast={(msg, type) => addToast(msg, type)}
+                    />
+                )}
                 {tidyOpen && char && (
                     <MemoryTidyPage
                         char={char}
@@ -5732,6 +5769,7 @@ create table if not exists memory_vectors (
                                 <span>{new Date(node.createdAt).toLocaleDateString('zh-CN')}</span>
                                 <span>訪問 {node.accessCount} 次</span>
                                 {node.mergedInto && <span style={{ color: '#7c3aed' }}>已合併進別條（封存，不會被想起）</span>}
+                                {node.redoneIn && <span style={{ color: '#7c3aed' }}>已照新寫法重整（封存，不會被想起）</span>}
                             </div>
                             {node.tags.length > 0 && (
                                 <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -6140,6 +6178,7 @@ create table if not exists memory_vectors (
                                 <span>{new Date(node.createdAt).toLocaleDateString('zh-CN')}</span>
                                 <span>訪問 {node.accessCount} 次</span>
                                 {node.mergedInto && <span style={{ color: '#7c3aed' }}>已合併進別條（封存，不會被想起）</span>}
+                                {node.redoneIn && <span style={{ color: '#7c3aed' }}>已照新寫法重整（封存，不會被想起）</span>}
                             </div>
                             {node.tags.length > 0 && (
                                 <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
