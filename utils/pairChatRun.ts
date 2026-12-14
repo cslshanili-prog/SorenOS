@@ -179,16 +179,16 @@ export const PAIR_ARCHIVE_EVERY = 100;
  */
 export function pairLinesAsMessages(
     lines: Array<{ isMe: boolean; text: string }>,
-    stored: Array<Pick<Message, 'content' | 'timestamp' | 'metadata' | 'charId'>>,
+    stored: Array<Pick<Message, 'content' | 'timestamp' | 'metadata' | 'charId'> & { id?: number }>,
     a: Pick<CharacterProfile, 'id'>, b: Pick<CharacterProfile, 'id'>,
 ): Message[] {
-    const expanded: Array<{ ts: number; speaker: string; text: string }> = [];
+    const expanded: Array<{ ts: number; speaker: string; text: string; msgId?: number }> = [];
     for (const m of stored) {
         const content = typeof m.content === 'string' ? m.content.trim() : '';
         if (!content) continue;
         const speaker = pairSpeakerOf(m as any) || a.id;
         for (const part of parseTranscript(serializeTurns([{ isMe: speaker === a.id, text: content }]))) {
-            expanded.push({ ts: m.timestamp || 0, speaker, text: part.text });
+            expanded.push({ ts: m.timestamp || 0, speaker, text: part.text, ...(typeof m.id === 'number' ? { msgId: m.id } : {}) });
         }
     }
     // 行數、每一行的人和字都對得上才用線上存的時間
@@ -202,7 +202,11 @@ export function pairLinesAsMessages(
         type: 'text',
         content: line.text,
         timestamp: aligned ? expanded[i].ts : 0,
-        metadata: { pairSpeakerId: aligned ? expanded[i].speaker : (line.isMe ? a.id : b.id) },
+        metadata: {
+            pairSpeakerId: aligned ? expanded[i].speaker : (line.isMe ? a.id : b.id),
+            // 對得上才記那行在角色私聊裡真正的訊息 id（記憶的「看原文」照它捲過去，plans/memory-palace-detail.md 4.2）
+            ...(aligned && expanded[i].msgId !== undefined ? { pairMessageId: expanded[i].msgId } : {}),
+        },
     } as Message));
 }
 
@@ -267,7 +271,7 @@ export async function archivePairIfNeeded(args: {
         for (const [self, partner] of [[a, b], [b, a]] as const) {
             for (const node of result.byOwner[self.id] || []) {
                 node.content = `〔這是你跟「${partner.name}」私下聊的，用戶不在場〕${node.content}`;
-                node.source = { ...(node.source || { kind: 'pair' }), kind: 'pair', label: partner.name, refId: pairId };
+                node.source = pairNodeSource(node.source, partner.name, pairId, asMessages);
                 if (!node.aboutIds?.includes(partner.id)) node.aboutIds = [...(node.aboutIds || []), partner.id];
                 memories[self.id].push(node);
             }
@@ -295,6 +299,23 @@ export async function archivePairIfNeeded(args: {
     // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
     void storePairMemories(a, b, memories, llm);
     return mark;
+}
+
+/**
+ * 角色私聊記憶的來源：原文範圍從「第幾行」換成角色私聊裡真正的訊息 id（行跟訊息對得上時），
+ * 對不上就不留範圍（不然「看原文」會捲到不相干的地方）。
+ */
+export function pairNodeSource(source: MemorySource | undefined, partnerName: string, pairId: string, asMessages: Message[]): MemorySource {
+    const out: MemorySource = { ...(source || { kind: 'pair' }), kind: 'pair', label: partnerName, refId: pairId };
+    const realId = (line: number | undefined) => {
+        const id = line ? asMessages[line - 1]?.metadata?.pairMessageId : undefined;
+        return typeof id === 'number' ? id : undefined;
+    };
+    const first = realId(out.firstMsgId);
+    const last = realId(out.lastMsgId);
+    if (first !== undefined && last !== undefined) { out.firstMsgId = first; out.lastMsgId = last; }
+    else { delete out.firstMsgId; delete out.lastMsgId; }
+    return out;
 }
 
 /** 全局記憶宮殿設定（跟 OSContext 的 memoryPalaceConfig 同一份 localStorage） */

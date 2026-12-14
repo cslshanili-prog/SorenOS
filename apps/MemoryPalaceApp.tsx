@@ -1,4 +1,8 @@
-import { memoryPalaceLaunch } from '../utils/appLaunch';
+import { appReturn, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { characterLaunch } from '../utils/characterLaunch';
+import { MemorySourceChip, MemorySourceFilter, MemorySourcePanel, filterBySource, type MemorySourceFilterValue } from '../components/memoryPalace/MemorySourceBits';
+import { memoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
+import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import { MemoryTimeText } from '../components/MemoryTimeText';
 import { relativeTimeEdit } from '../utils/memoryPalace/relativeTime';
@@ -34,6 +38,7 @@ import {
 import type { Anticipation, MigrationProgress, DigestResult, MemoryLink, EventBox, DigestReport } from '../utils/memoryPalace';
 import { confirmExportSafety } from '../utils/exportGuard';
 import type { CharacterAccommodationPolicy, CharacterProfile, MemoryPalaceWaterlinePreset, Message } from '../types';
+import { AppID } from '../types';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 import TokenImg from '../components/os/TokenImg';
 import {
@@ -716,7 +721,7 @@ const MemoryWaterlineSettingsCard: React.FC<{
 
 export default function MemoryPalaceApp() {
     const guideStep = useFirstUseGuideStep();
-    const { activeCharacterId, characters, updateCharacter, setActiveCharacterId, closeApp, apiPresets, userProfile, userProfileBase, memoryPalaceConfig, updateMemoryPalaceConfig, remoteVectorConfig, updateRemoteVectorConfig, addToast, apiConfig, characterGroups, groups, realtimeConfig } = useOS();
+    const { activeCharacterId, characters, updateCharacter, setActiveCharacterId, closeApp, openApp, openGroupChat, setActivePersonaId, apiPresets, userProfile, userProfileBase, memoryPalaceConfig, updateMemoryPalaceConfig, remoteVectorConfig, updateRemoteVectorConfig, addToast, apiConfig, characterGroups, groups, realtimeConfig } = useOS();
     const char = characters.find(c => c.id === activeCharacterId);
     // 分角色身份指定：記憶宮殿這一頁始終只圍著 activeCharacterId 轉，按它單獨解析——
     // 「picker 選人頁」觸發的追平（handleToggleAutoArchiveFromPicker/runAutoArchiveCatchUp）
@@ -728,11 +733,13 @@ export default function MemoryPalaceApp() {
     const [selectGroupId, setSelectGroupId] = useState(GROUP_FILTER_ALL); // 選角色頁的分組篩選
 
     // 從角色名片「記憶宮殿」進來：直接進這個角色的宮殿（utils/appLaunch.ts），返回就回聊天
-    const launchedFor = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId);
+    // 從記憶「看原文」跳出去、按返回回來：直接開那條記憶（plans/memory-palace-detail.md 4.2），不算從名片進來
+    const launchedMemoryId = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId ? memoryPalaceLaunch.peek()?.memoryId : undefined);
+    const launchedFor = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId && !launchedMemoryId.current);
     // 從聊天設定按「調整」進來：直接開記憶設置、捲到整理節奏那張卡，返回就回聊天設定（plans/memory-palace-detail.md 2.9）
     const launchedSettings = React.useRef(launchedFor.current && memoryPalaceLaunch.peek()?.section === 'waterline');
     const [view, setView] = useState<'picker' | 'palace' | 'room' | 'memory' | 'settings' | 'globalSettings' | 'all' | 'boxes'>(() => (
-        guideStep === 1 ? 'globalSettings' : launchedSettings.current ? 'settings' : launchedFor.current ? 'palace' : 'picker'
+        guideStep === 1 ? 'globalSettings' : launchedSettings.current ? 'settings' : (launchedFor.current || launchedMemoryId.current) ? 'palace' : 'picker'
     ));
     useEffect(() => { memoryPalaceLaunch.consume(); }, []);
     useEffect(() => {
@@ -753,6 +760,8 @@ export default function MemoryPalaceApp() {
     }, [guideStep]);
     const [selectedRoom, setSelectedRoom] = useState<MemoryRoom | null>(null);
     const [selectedNode, setSelectedNode] = useState<MemoryNode | null>(null);
+    // 照來源篩（房間、全部記憶共用；換房間不清，回宮殿首頁才清）
+    const [sourceFilter, setSourceFilter] = useState<MemorySourceFilterValue>('all');
     const [roomCounts, setRoomCounts] = useState<Record<MemoryRoom, number>>({} as any);
     const [showCharPicker, setShowCharPicker] = useState(false);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -1502,6 +1511,83 @@ export default function MemoryPalaceApp() {
             setLoadingLinks(false);
         }
     };
+
+    /** 跳出去之後按返回：回到記憶宮殿的這條記憶 */
+    const backToMemory = (node: MemoryNode) => () => {
+        setActiveCharacterId(node.charId);
+        memoryPalaceLaunch.request({ charId: node.charId, memoryId: node.id });
+        openApp(AppID.MemoryPalace);
+    };
+
+    /** 看原文（plans/memory-palace-detail.md 4.2）：私聊、見面先切到那條線的身份卡；角色私聊、群聊開那一頁 */
+    const jumpToSource = async (node: MemoryNode) => {
+        const target = memoryJumpTarget(node);
+        if (!target) return;
+        const back = backToMemory(node);
+        if (target.kind === 'group') {
+            if (!groups.some(g => g.id === target.groupId)) { addToast('這個群已經不在了', 'info'); return; }
+            trackEvent('记忆看原文', { 来源: '群聊' });
+            appReturn.set(AppID.GroupChat, back);
+            openGroupChat(target.groupId);
+            return;
+        }
+        if (target.kind === 'pair') {
+            if (target.messageId && !(await DB.getMessageById(target.messageId).catch(() => null))) {
+                addToast('原訊息已經刪掉了，打開他們的私聊', 'info');
+                pairChatLaunch.request({ pairId: target.pairId });
+            } else {
+                pairChatLaunch.request(target.messageId ? { pairId: target.pairId, messageId: target.messageId } : { pairId: target.pairId });
+            }
+            trackEvent('记忆看原文', { 来源: '角色私聊' });
+            appReturn.set(AppID.ChatHub, back);
+            openApp(AppID.ChatHub);
+            return;
+        }
+        if (!(await DB.getMessageById(target.messageId).catch(() => null))) { addToast('原訊息已經刪掉了', 'info'); return; }
+        const raw = characters.find(c => c.id === target.charId);
+        if (!raw) { addToast('這個角色已經不在了', 'info'); return; }
+        const linePersona = target.personaKey || raw.primaryPersonaKey;
+        if (linePersona && linePersona !== globalPersonaKey(userProfileBase)) {
+            await setActivePersonaId(linePersona === REAL_IDENTITY_PERSONA_ID ? undefined : linePersona);
+            addToast(`切到「${personaNameForKey(userProfileBase, linePersona)}」這張身份卡`, 'info');
+        }
+        setActiveCharacterId(target.charId);
+        if (target.kind === 'date') {
+            trackEvent('记忆看原文', { 来源: '见面' });
+            dateJumpLaunch.request({ charId: target.charId, storyId: target.storyId, messageId: target.messageId });
+            appReturn.set(AppID.Date, back);
+            openApp(AppID.Date);
+            return;
+        }
+        trackEvent('记忆看原文', { 来源: '私聊' });
+        chatJumpLaunch.request({ charId: target.charId, messageId: target.messageId });
+        appReturn.set(AppID.Chat, back);
+        openApp(AppID.Chat);
+    };
+
+    /** 「這條提到的人」：開那個角色的角色頁，返回回到這條記憶 */
+    const openPersonFromMemory = (node: MemoryNode, personId: string) => {
+        if (!characters.some(c => c.id === personId)) { addToast('這個角色已經不在了', 'info'); return; }
+        characterLaunch.request({ charId: personId, backToCaller: true });
+        appReturn.set(AppID.Character, backToMemory(node));
+        openApp(AppID.Character);
+    };
+
+    const charNameOf = (id: string) => characters.find(c => c.id === id)?.name;
+
+    // 從「看原文」回來：開那條記憶（返回鍵照舊回到它的房間）
+    useEffect(() => {
+        const memoryId = launchedMemoryId.current;
+        if (!memoryId || !char) return;
+        launchedMemoryId.current = undefined;
+        void MemoryNodeDB.getById(memoryId).then(async node => {
+            if (!node || node.charId !== char.id) return;
+            await openRoom(node.room);
+            openMemory(node, 'room');
+        }).catch(() => {});
+    // 只在進來那一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [char?.id]);
 
     const openMemory = (node: MemoryNode, from?: 'room' | 'all' | 'boxes') => {
         setSelectedNode(node);
@@ -5564,7 +5650,7 @@ create table if not exists memory_vectors (
     // ─── 全部記憶視圖 ────────────────────────────────
 
     if (view === 'all') {
-        const sorted = [...allNodes].sort((a, b) => {
+        const sorted = filterBySource(allNodes, sourceFilter).sort((a, b) => {
             const dir = allSortDir === 'desc' ? -1 : 1;
             if (allSortBy === 'time') return dir * (a.createdAt - b.createdAt);
             return dir * (a.importance - b.importance);
@@ -5574,7 +5660,7 @@ create table if not exists memory_vectors (
             <div style={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: SAFE_PAD_TOP, maxHeight: '100%', overflowY: 'auto', overflowX: 'hidden', ...PAGE_BG }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <div
-                        onClick={() => { setView('palace'); }}
+                        onClick={() => { setView('palace'); setSourceFilter('all'); }}
                         style={{ fontSize: 13, color: '#6b7280', cursor: 'pointer' }}
                     >
                         ← 返回宮殿
@@ -5617,6 +5703,8 @@ create table if not exists memory_vectors (
                     </button>
                 </div>
 
+                <MemorySourceFilter nodes={allNodes} value={sourceFilter} onChange={setSourceFilter} />
+
                 {sorted.length === 0 ? (
                     <div style={{ textAlign: 'center', color: '#9ca3af', padding: 40, fontSize: 13 }}>
                         這裡還沒有整理好的記憶
@@ -5634,6 +5722,7 @@ create table if not exists memory_vectors (
                         >
                             <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
                             <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                                <MemorySourceChip node={node} />
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                                     <RoomIcon room={node.room} size={12} style={{ color: ROOM_COLORS[node.room] }} />
                                     {getRoomLabel(node.room, memoryPalaceUserProfile?.name)}
@@ -5964,12 +6053,13 @@ create table if not exists memory_vectors (
     if (view === 'room' && selectedRoom) {
         const roomLabel = getRoomLabel(selectedRoom, memoryPalaceUserProfile?.name);
         const roomColor = ROOM_COLORS[selectedRoom];
+        const shownRoomNodes = filterBySource(roomNodes, sourceFilter);
 
         return (
             <div style={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 16, paddingTop: SAFE_PAD_TOP, maxHeight: '100%', overflowY: 'auto', overflowX: 'hidden', ...PAGE_BG }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <div
-                        onClick={() => { setView('palace'); setSelectedRoom(null); setSelectMode(false); setSelectedIds(new Set()); }}
+                        onClick={() => { setView('palace'); setSelectedRoom(null); setSelectMode(false); setSelectedIds(new Set()); setSourceFilter('all'); }}
                         style={{ fontSize: 13, color: '#6b7280', cursor: 'pointer' }}
                     >
                         ← 返回宮殿
@@ -6000,7 +6090,7 @@ create table if not exists memory_vectors (
                         <div style={{ fontSize: 12, color: '#991b1b' }}>
                             已選 {selectedIds.size} 條
                             <span
-                                onClick={() => setSelectedIds(new Set(roomNodes.map(n => n.id)))}
+                                onClick={() => setSelectedIds(new Set(shownRoomNodes.map(n => n.id)))}
                                 style={{ marginLeft: 8, color: '#6b7280', cursor: 'pointer', textDecoration: 'underline' }}
                             >全選</span>
                         </div>
@@ -6019,12 +6109,14 @@ create table if not exists memory_vectors (
                     </div>
                 )}
 
-                {roomNodes.length === 0 ? (
+                <MemorySourceFilter nodes={roomNodes} value={sourceFilter} onChange={setSourceFilter} />
+
+                {shownRoomNodes.length === 0 ? (
                     <div style={{ textAlign: 'center', color: '#9ca3af', padding: 40, fontSize: 13 }}>
-                        這個房間還是空的
+                        {roomNodes.length === 0 ? '這個房間還是空的' : '這個來源在這個房間沒有記憶'}
                     </div>
                 ) : (
-                    roomNodes.map((node: MemoryNode) => (
+                    shownRoomNodes.map((node: MemoryNode) => (
                         <div
                             key={node.id}
                             onClick={() => selectMode ? toggleSelect(node.id) : openMemory(node)}
@@ -6041,7 +6133,8 @@ create table if not exists memory_vectors (
                                 </div>
                             )}
                             <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
-                            <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 6, display: 'flex', gap: 8 }}>
+                            <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                                <MemorySourceChip node={node} />
                                 <span>重要性: {node.importance}</span>
                                 <span>{node.mood}</span>
                                 <span>{new Date(node.createdAt).toLocaleDateString('zh-CN')}</span>
@@ -6188,6 +6281,12 @@ create table if not exists memory_vectors (
                         /* ─── 查看模式 ─── */
                         <>
                             <div style={{ fontSize: 15, lineHeight: 1.6, marginBottom: 12 }}><MemoryTimeText node={selectedNode} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
+                            <MemorySourcePanel
+                                node={selectedNode}
+                                nameOf={charNameOf}
+                                onJump={() => { void jumpToSource(selectedNode); }}
+                                onOpenPerson={id => openPersonFromMemory(selectedNode, id)}
+                            />
 
                             <div style={{ fontSize: 12, color: '#6b7280', lineHeight: 1.8 }}>
                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>

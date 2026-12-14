@@ -79,6 +79,8 @@ import { isRemoteSearchBroken } from './vectorSearch';
 import { spreadActivation } from './activation';
 import { applyPriming, checkRumination } from './priming';
 import { expandAndFormat } from './formatter';
+import { lookupPersonCandidates, mentionedPeople, peopleInMemories } from './personRecall';
+import { getRegisteredCharacter } from '../charNameRegistry';
 import { runConsolidation } from './consolidation';
 import { rerankDocuments } from './rerank';
 // 認知消化由用戶在記憶宮殿 App 手動觸發，不在聊天管線中自動運行
@@ -947,6 +949,33 @@ export async function retrieveMemories(
                 };
                 console.warn(`🔎 [EntityRecall] 精確查找失敗（普通召回不受影響）: ${e?.message || e}`);
             }
+        }
+
+        // 2.55 照人找（plans/memory-palace-detail.md 4.3）：你剛說的話、角色剛回的那段裡提到某個角色，
+        //      記憶的 aboutIds 有他的幾條保底帶上（只看第 1 批起記下來的 aboutIds，舊記憶照舊靠內容與向量）。
+        try {
+            if (!explicitNodesSnapshot || !explicitEventBoxesSnapshot) {
+                [explicitNodesSnapshot, explicitEventBoxesSnapshot] = await Promise.all([
+                    MemoryNodeDB.getByCharId(charId),
+                    EventBoxDB.getByCharId(charId),
+                ]);
+            }
+            const known = peopleInMemories(explicitNodesSnapshot);
+            if (known.size > 0) {
+                const people = [...known].flatMap(id => {
+                    const c = getRegisteredCharacter<{ id: string; name: string; aliases?: string[] }>(id);
+                    return c?.name ? [{ id, name: c.name, aliases: c.aliases }] : [];
+                });
+                const lastReply = contextTurns.filter(m => m.role === 'assistant').map(m => m.content).join('\n');
+                const mentioned = mentionedPeople([userQueryJoined, lastReply].filter(Boolean).join('\n'), people, charId);
+                const personHits = lookupPersonCandidates(mentioned, explicitNodesSnapshot, explicitEventBoxesSnapshot);
+                if (personHits.length > 0) {
+                    results = mergeExplicitEntityCandidates(results, personHits);
+                    console.log(`🧑‍🤝‍🧑 [PersonRecall] 提到 ${mentioned.length} 人 → ${personHits.length} 條保底`);
+                }
+            }
+        } catch (e: any) {
+            console.warn(`🧑‍🤝‍🧑 [PersonRecall] 照人找失敗（普通召回不受影響）: ${e?.message || e}`);
         }
 
         // 2.6 日期引用路徑：從 user 意圖裡抽"去年12月""3月4號""上週"這類
