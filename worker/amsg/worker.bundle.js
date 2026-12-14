@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-13.2";
+var AMSG_BUNDLE_VERSION = "2026-12-14";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -7871,6 +7871,7 @@ var isTime = (x) => x === null || isObj(x) && (x.level === "precise" || x.level 
 var isTurns = (x) => Array.isArray(x) && x.every((t) => isObj(t) && typeof t.isMe === "boolean" && isStr(t.text));
 function parseEdge(x) {
   if (!isObj(x) || !isStr(x.pairId) || !isStr(x.otherName) || !isTime(x.time) || !isStr(x.palace) || !isStr(x.plates) || !isStr(x.bond) || !isStr(x.crossNote) || typeof x.affinity !== "number" || !isTurns(x.tail) || !isTurns(x.history)) return null;
+  if (x.affinityLines !== void 0 && !(Array.isArray(x.affinityLines) && x.affinityLines.every(isStr))) return null;
   return x;
 }
 function parseSideCard(raw) {
@@ -10349,6 +10350,9 @@ ${text}
 - \u8B93\u5C0D\u8A71\u81EA\u7136\u5730\u5F80\u9019\u88E1\u8D70\uFF0C\u53EF\u4EE5\u53EA\u662F\u958B\u500B\u982D\u3001\u57CB\u500B\u4F0F\u7B46\uFF0C\u4E0D\u5FC5\u4E00\u6B21\u8D70\u5B8C\u3002
 - \u9019\u662F\u5E55\u5F8C\u7684\u65B9\u5411\uFF0C\u4F60\u548C\u300C${otherName}\u300D\u90FD\u4E0D\u77E5\u9053\u6709\u4EBA\u5728\u6307\u63EE\uFF1A\u4E0D\u8981\u7167\u6284\u9019\u6BB5\u8A71\uFF0C\u4E5F\u4E0D\u8981\u63D0\u5230\u300C\u5287\u60C5\u300D\u300C\u65B9\u5411\u300D\u300C\u5C0E\u6F14\u300D\u3002`;
 };
+var pairAffinityText = (affinity, lines) => lines?.length ? lines.join("\n") : `\u4F60\u5C0D TA \u7684\u7576\u524D\u597D\u611F\u5EA6\uFF1A${affinity}\uFF08-100~100\uFF1B>0 \u89AA\u8FD1\u3001=0 \u666E\u901A\u3001<0 \u624D\u6709\u53CD\u611F\uFF09\u3002`;
+var pairDeltaAsk = (lines, when) => lines?.length ? "" : `\u7136\u5F8C\u53E6\u8D77\u4E00\u884C\uFF0C\u7528 [[\u0394:+N]] \u6A19\u8A3B${when}\u4F60\u5C0D TA \u7684\u597D\u611F\u8B8A\u5316\uFF08N \u70BA -20~20 \u7684\u6574\u6578\uFF0C\u6C92\u8B8A\u5316\u5BEB [[\u0394:0]]\uFF09\u3002
+`;
 var labeledTurns = (turns, aName, bName) => turns.length ? turns.map((t) => `${t.speaker === "A" ? aName : bName}: ${t.text}`).join("\n") : "";
 function buildPairSpeakerPrompt(p) {
   const { selfName: a, otherName: b, userName } = p;
@@ -10369,7 +10373,7 @@ ${p.otherLearned}` : ""}${p.selfSummary ? `
 
 \u3010\u4F60\u548C\u300C${b}\u300D\u66F4\u65E9\u804A\u904E\u7684\uFF08\u4F60\u81EA\u5DF1\u7684\u8A18\u61B6/\u5370\u8C61\uFF0C\u7B2C\u4E00\u4EBA\u7A31\u2014\u2014\u539F\u6587\u8F03\u4E45\u9060\u5DF2\u6B78\u6A94\uFF0C\u9019\u662F\u4F60\u8A18\u5F97\u7684\u90E8\u5206\uFF09\uFF1A
 ${p.selfSummary}\u3011` : ""}
-\u4F60\u5C0D TA \u7684\u7576\u524D\u597D\u611F\u5EA6\uFF1A${p.affinity}\uFF08-100~100\uFF1B>0 \u89AA\u8FD1\u3001=0 \u666E\u901A\u3001<0 \u624D\u6709\u53CD\u611F\uFF09\u3002
+${pairAffinityText(p.affinity, p.affinityLines)}
 
 ${p.selfSummary ? "\u6700\u8FD1\u7684\u5C0D\u8A71" : "\u5DF2\u7D93\u767C\u751F\u7684\u5C0D\u8A71"}\uFF08"${a}:" \u662F\u4F60\uFF0C"${b}:" \u662F\u5C0D\u65B9\uFF09\uFF1A
 """
@@ -10394,8 +10398,7 @@ ${p.replyMode ? `- \u4F60\u662F\u4E00\u500B**\u5B8C\u6574\u3001\u7368\u7ACB\u768
 \u4EFB\u52D9\uFF1A\u4EE5\u300C${a}\u300D\u7684\u8EAB\u4EFD\uFF0C${p.replyMode ? `\u56DE\u8986\u300C${b}\u300D\u525B\u8AAA\u7684\u8A71` : `\u767C\u7D66\u300C${b}\u300D\u63A5\u4E0B\u4F86\u7684\u6D88\u606F`}\uFF083-6 \u53E5\u3001\u53EF\u9023\u767C\u5E7E\u689D\uFF0CIM \u98A8\u683C\uFF0C\u4FE1\u606F\u91CF\u5920\uFF09\u3002
 \u53EA\u8F38\u51FA\u6D88\u606F\u6B63\u6587\uFF0C\u4E0D\u8981\u52A0\u300C${a}:\u300D\u4E4B\u985E\u524D\u7DB4\uFF0C\u4E0D\u8981\u89E3\u91CB\u3001\u4E0D\u8981\u65C1\u767D\u3002${p.actionsNote ? `
 ${p.actionsNote}` : ""}
-\u7136\u5F8C\u53E6\u8D77\u4E00\u884C\uFF0C\u7528 [[\u0394:+N]] \u6A19\u8A3B\u8AAA\u5B8C\u9019\u6BB5\u5F8C\u4F60\u5C0D TA \u7684\u597D\u611F\u8B8A\u5316\uFF08N \u70BA -20~20 \u7684\u6574\u6578\uFF0C\u6C92\u8B8A\u5316\u5BEB [[\u0394:0]]\uFF09\u3002
-\u5982\u679C\u9019\u6B21\u4EA4\u6D41\u8B93\u4F60\u5C0D\u300C${b}\u300D**\u6709\u4E86\u65B0\u7684\u8A8D\u8B58**\uFF08TA \u662F\u8AB0\u3001\u4EC0\u9EBC\u8EAB\u4EFD\u3001\u5728\u610F\u4EC0\u9EBC\u3001\u900F\u9732\u4E86\u4EC0\u9EBC\u95DC\u9375\u4FE1\u606F\u2014\u2014\u8A18\u4F4F\u9019\u4E9B\u53EA\u662F TA \u81EA\u5DF1\u8AAA\u7684\u3001**\u672A\u5FC5\u662F\u771F\u7684**\uFF0C\u5BEB\u6210\u4F60\u7684\u5224\u65B7\uFF09\uFF0C\u518D\u53E6\u8D77\u4E00\u884C\u7528 [[\u77AD\u89E3:\u4E00\u53E5\u8A71]] \u8A18\u4E0B\u4F86\uFF1B\u6C92\u6709\u65B0\u8A8D\u8B58\u5C31\u5225\u5BEB\u9019\u4E00\u884C\u3002${p.sideNote || ""}${p.altNote || ""}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ""}`;
+${pairDeltaAsk(p.affinityLines, "\u8AAA\u5B8C\u9019\u6BB5\u5F8C")}\u5982\u679C\u9019\u6B21\u4EA4\u6D41\u8B93\u4F60\u5C0D\u300C${b}\u300D**\u6709\u4E86\u65B0\u7684\u8A8D\u8B58**\uFF08TA \u662F\u8AB0\u3001\u4EC0\u9EBC\u8EAB\u4EFD\u3001\u5728\u610F\u4EC0\u9EBC\u3001\u900F\u9732\u4E86\u4EC0\u9EBC\u95DC\u9375\u4FE1\u606F\u2014\u2014\u8A18\u4F4F\u9019\u4E9B\u53EA\u662F TA \u81EA\u5DF1\u8AAA\u7684\u3001**\u672A\u5FC5\u662F\u771F\u7684**\uFF0C\u5BEB\u6210\u4F60\u7684\u5224\u65B7\uFF09\uFF0C\u518D\u53E6\u8D77\u4E00\u884C\u7528 [[\u77AD\u89E3:\u4E00\u53E5\u8A71]] \u8A18\u4E0B\u4F86\uFF1B\u6C92\u6709\u65B0\u8A8D\u8B58\u5C31\u5225\u5BEB\u9019\u4E00\u884C\u3002${p.sideNote || ""}${p.altNote || ""}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ""}`;
 }
 var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function parsePairReply(raw, selfName, altExtract) {
@@ -10498,6 +10501,7 @@ async function runSideCloudChain(args) {
       otherLearned: edge.learned,
       selfSummary: edge.summary,
       affinity: edge.affinity,
+      affinityLines: edge.affinityLines,
       labeled: labeledTurns(turns, card.name, edge.otherName),
       replyMode: !!reply || turns.length > 0,
       actionsNote: edge.actionsNote,
