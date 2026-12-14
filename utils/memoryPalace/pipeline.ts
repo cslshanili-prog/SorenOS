@@ -386,6 +386,13 @@ export interface RecallRetrievalOptions {
     formatterMaxOutputItems?: number;
     /** 關係線：別條線的記憶加標籤（只有一條線的角色不傳）。見 lineLabels.ts */
     lineLabels?: MemoryLineLabels;
+    /**
+     * queryOverride 是「這次在跟誰說話」的名字（角色之間私訊）：不放進要向量化的那段，只給關鍵詞比對和照人找用。
+     * 這樣同一位角色跟不同對象召回時，向量化問的是同一段話，記住的向量能直接用（embedding.ts 的 embedMemo）；
+     * 跟那個人有關的記憶靠照人找（aboutIds／名字別名）和關鍵詞帶上來。2026-12-14：「私下找人交給雲端」
+     * 每兩個角色各召回一次，世界裡 15 個人就是兩百多次向量化，一秒一筆。
+     */
+    hintIsPerson?: boolean;
 }
 
 export async function retrieveMemories(
@@ -514,6 +521,9 @@ export async function retrieveMemories(
             .filter(Boolean)
             .join('\n')
             .slice(0, 2000);
+        // hintIsPerson：向量化那段不帶對象的名字（關鍵詞那段照帶）；只剩名字時就照原樣
+        const contextTurnsText = contextTurns.map(m => m.content).join('\n').slice(0, 2000);
+        const contextEmbedText = recallOptions?.hintIsPerson && queryOverride && contextTurnsText.trim() ? contextTurnsText : contextQuery;
         const userQueryJoined = userIntent.map(m => m.content).join('\n'); // 僅用於日誌顯示原始 userIntent 文本
 
         // 兜底：極端情況下末尾沒有任何可用的 user spike（如冷啟動首輪，或全是語氣詞）
@@ -646,7 +656,7 @@ export async function retrieveMemories(
             // 把 rerank 的 joined query 也塞進同一次 getEmbeddings，共享 embedding RTT
             const queriesToEmbed: string[] = [
                 ...searchPaths.map(path => path.text),
-                ...(contextQueryTrimmed ? [contextQuery] : []),
+                ...(contextQueryTrimmed ? [contextEmbedText] : []),
                 ...(doRerank ? [joinedUserQuery] : []),
             ];
             const useRemoteVector = !!(
@@ -823,7 +833,14 @@ export async function retrieveMemories(
                 remoteVectorConfig?.enabled && remoteVectorConfig.initialized && !isRemoteSearchBroken()
             );
             // 先 fire fallback 主搜 + rerank pipeline，兩個獨立管線並行
-            const fallbackSearchPromise = hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig);
+            // hintIsPerson：向量化那段不帶對象的名字（見 RecallRetrievalOptions），關鍵詞那段照帶
+            const fallbackEmbedText = recallOptions?.hintIsPerson && queryOverride
+                ? fallbackAll.map(m => m.content).join('\n').slice(0, 2000)
+                : '';
+            const fallbackSearchPromise = fallbackEmbedText.trim()
+                ? getEmbeddings([fallbackEmbedText], embeddingConfig).then(([queryVector]) =>
+                    hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig, { queryVector }))
+                : hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig);
             if (doRerank) {
                 rerankApiPromise = (async (): Promise<RerankApiResult | null> => {
                     const rrT0 = performance.now();
@@ -967,7 +984,7 @@ export async function retrieveMemories(
                     return c?.name ? [{ id, name: c.name, aliases: c.aliases }] : [];
                 });
                 const lastReply = contextTurns.filter(m => m.role === 'assistant').map(m => m.content).join('\n');
-                const mentioned = mentionedPeople([userQueryJoined, lastReply].filter(Boolean).join('\n'), people, charId);
+                const mentioned = mentionedPeople([userQueryJoined, lastReply, recallOptions?.hintIsPerson ? queryOverride : ''].filter(Boolean).join('\n'), people, charId);
                 const personHits = lookupPersonCandidates(mentioned, explicitNodesSnapshot, explicitEventBoxesSnapshot);
                 if (personHits.length > 0) {
                     results = mergeExplicitEntityCandidates(results, personHits);
@@ -1213,7 +1230,7 @@ export async function injectMemoryPalace(
     recentMessages?: Message[],
     queryHint?: string,
     userName?: string,
-    traceContext?: { entryPoint?: RecallEntryPoint; formatterMaxOutputItems?: number },
+    traceContext?: { entryPoint?: RecallEntryPoint; formatterMaxOutputItems?: number; hintIsPerson?: boolean },
 ): Promise<RecallTrace> {
     // 小號（關係線第 7 批）：用本人的記憶宮殿召回（記憶只有一份），結果寫回小號身上
     const altOf = (char as { altOf?: string }).altOf;
@@ -1455,6 +1472,7 @@ export async function injectMemoryPalace(
             {
                 explicitEntityAnalysis,
                 formatterMaxOutputItems: traceContext?.formatterMaxOutputItems,
+                ...(traceContext?.hintIsPerson ? { hintIsPerson: true } : {}),
                 // 關係線：char 可能是某條線的視圖；角色認識好幾張卡時，別條線的記憶標清楚是跟誰的
                 lineLabels: await buildMemoryLineLabels(char as { knownPersonaKeys?: string[]; primaryPersonaKey?: string }),
             },

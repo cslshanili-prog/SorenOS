@@ -193,3 +193,12 @@ Liora 的定調（2026-12-12）：
 - 不改頻率：開著照樣會找，只是內斂的人一兩句、點到為止，或者憋著不說。
 - 私訊來回裡回話的那一位本來就有「保持人設、別 OOC」（`pairSpeakerCore.ts`），沒動。
 - 雲端那串用的是同一份提示詞，Worker 要更新才拿得到：`AMSG_BUNDLE_VERSION` 升到 `2026-12-13.2`。
+
+## 2026-12-14 補：名片的記憶召回不再每一對各打一次向量化
+
+Liora 回報系統日誌一秒一筆「向量化備援換家」（×223，重新整理才停）。原因：雲端名片替每位角色對每個可能私訊的對象各組一段（`buildSideEdge` → `palaceFor` → `speakerPalaceFor`），每一段各召回一次；世界裡 N 個人就是 N×(N−1) 次向量化，一個接一個送，碰上硅基流動 429 又每一條換一次家。
+
+- 角色之間私訊的召回（本機 `buildSpeakerContext` 和名片的 `speakerPalaceFor` 同一種）改帶 `hintIsPerson`：對方的名字**不進向量化那段**，只給關鍵詞比對（`hybridSearch` 的文字）和照人找（`mentionedPeople`）。跟那個人有關的記憶靠照人找與關鍵詞帶上來；同一位角色對誰都問同一段話。
+- 向量化記住剛算過的（`utils/memoryPalace/embedding.ts` 的 `embedMemo`，文字＋模型＋維度為鍵，10 分鐘、最多 400 條）；重排同樣記住同一個問題＋同一批候選（`rerank.ts` 的 `rerankMemo`）。「測試連線」不走記憶。
+- 結果：一次名片同步從 N×(N−1) 次降到大約每位角色一次。測試鎖在 `utils/memoryPalace/recallHintPerson.test.ts`。
+

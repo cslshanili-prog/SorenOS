@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getEmbeddings } from './embedding';
+import { __clearEmbeddingMemo, getEmbeddings } from './embedding';
 import type { EmbeddingConfig } from './types';
 
 // 這組測試守護「分批 / 並行不破壞結果」這條契約：
@@ -22,6 +22,7 @@ let batchSizes: number[] = [];
 let batchInputs: string[][] = [];
 
 beforeEach(() => {
+    __clearEmbeddingMemo();
     batchSizes = [];
     batchInputs = [];
     // mock fetch：把每條輸入文本「原樣編碼」進它的向量第一位。
@@ -198,3 +199,26 @@ describe('getEmbeddings 批量 400 自動降級為逐條', () => {
         expect(calls).toBe(2);
     });
 });
+
+// 2026-12-14：「私下找人交給雲端」每兩個角色各召回一次，同一段話問了兩百多次——剛算過的直接用
+describe('剛算過的向量直接用', () => {
+    it('同一段文字第二次不再打 API；新文字照打，只送沒算過的那幾條', async () => {
+        await getEmbeddings(['1', '2'], config);
+        expect(batchSizes).toEqual([2]);
+        const again = await getEmbeddings(['2', '1'], config);
+        expect(again.map(v => v[0])).toEqual([2, 1]);
+        expect(batchSizes).toEqual([2]);
+        const mixed = await getEmbeddings(['1', '3', '3'], config);
+        expect(mixed.map(v => v[0])).toEqual([1, 3, 3]);
+        expect(batchInputs[1]).toEqual(['3']);
+    });
+
+    it('換了模型就是別的向量；測試連線一律重新打', async () => {
+        await getEmbeddings(['5'], config);
+        await getEmbeddings(['5'], { ...config, model: 'Qwen/Qwen3-Embedding-4B' });
+        expect(batchSizes).toHaveLength(2);
+        await getEmbeddings(['5'], { ...config, noFailover: true } as any);
+        expect(batchSizes).toHaveLength(3);
+    });
+});
+

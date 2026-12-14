@@ -291,7 +291,8 @@ async function buildSpeakerContext(
     try {
         if (speaker.memoryPalaceEnabled) {
             const recent = await loadCharacterContextMessages(speaker);
-            await injectMemoryPalace(speaker, recent, otherName, user.name);
+            // 對方的名字只拿來照人找、關鍵詞比對，不進向量化那段（同一位角色對誰都問同一段話，向量能共用）
+            await injectMemoryPalace(speaker, recent, otherName, user.name, { hintIsPerson: true });
         }
     } catch {
         /* 記憶宮殿失敗不阻塞對話 */
@@ -357,7 +358,8 @@ export async function speakerCloudBase(speaker: CharacterProfile, user: UserProf
 export async function speakerPalaceFor(speaker: CharacterProfile, recentMsgs: Message[], otherName: string, userName: string): Promise<{ palace: string; plates: string }> {
     const copy = { ...speaker };
     try {
-        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName);
+        // 跟上面 buildSpeakerContext 同一種召回（hintIsPerson），雲端名片和本機私訊才一致
+        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName, { hintIsPerson: true });
     } catch {
         /* 記憶宮殿失敗不阻塞 */
     }
