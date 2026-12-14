@@ -18,6 +18,7 @@ import { safeParseJsonArray } from './jsonUtils';
 import { hasRelativeTime } from './relativeTime';
 import { updateStoredMemoryNode, vectorizeAndStore } from './vectorStore';
 import type { LightLLMConfig } from './pipeline';
+import type { RedoRunResult } from './redo';
 import {
     EVENT_BOX_LIVE_HARD_CAP,
     type EmbeddingConfig, type EventBox, type MemoryNode, type MemoryTidyNodeBefore,
@@ -122,7 +123,7 @@ export async function clearAllTidyKeys(): Promise<number> {
 
 // ─── 背景工作的狀態 ─────────────────────────────────────────
 
-export type TidyPhase = 'span' | 'text' | 'group' | 'dup' | 'apply' | 'undo';
+export type TidyPhase = 'span' | 'text' | 'group' | 'dup' | 'apply' | 'undo' | 'redo';
 
 export interface TidyJobState {
     charId: string;
@@ -134,7 +135,9 @@ export interface TidyJobState {
     stopped?: boolean;
     finishedAt?: number;
     /** 收下／撤回的結果 */
-    result?: TidyApplyResult | TidyUndoResult;
+    result?: TidyApplyResult | TidyUndoResult | RedoRunResult;
+    /** 照新寫法重整一段時的進度說明 */
+    note?: string;
 }
 
 const jobs = new Map<string, TidyJobState>();
@@ -150,6 +153,31 @@ export function onTidyChange(fn: () => void): () => void {
 
 export function stopTidyScan(charId: string): void {
     controllers.get(charId)?.abort();
+}
+
+/**
+ * 別的跑法（照新寫法重整一段，redoRun.ts）借用同一個工作位：跑的時候整理頁的掃描、收下、撤回都會等它。
+ * 已經有在跑的就丟錯。
+ */
+export function claimTidyJob(charId: string, phase: TidyPhase, total: number): TidyJobState {
+    if (jobs.get(charId)?.running) throw new Error('還在整理中，等一下再來');
+    const state: TidyJobState = { charId, running: true, done: 0, total, phase };
+    jobs.set(charId, state);
+    emit();
+    return state;
+}
+
+export function touchTidyJob(state: TidyJobState, patch: Partial<Pick<TidyJobState, 'done' | 'total' | 'note'>>): void {
+    Object.assign(state, patch);
+    emit();
+}
+
+export function finishTidyJob(state: TidyJobState, result?: TidyJobState['result'], error?: string): void {
+    state.running = false;
+    state.finishedAt = Date.now();
+    if (result) state.result = result;
+    if (error) state.error = error;
+    emit();
 }
 
 function setPhase(state: TidyJobState, phase: TidyPhase, total: number) {
@@ -331,7 +359,7 @@ export interface TidyUndoResult {
     failed: string[];
 }
 
-function snapshotNode(n: MemoryNode): MemoryTidyNodeBefore {
+export function snapshotNode(n: MemoryNode): MemoryTidyNodeBefore {
     return {
         id: n.id,
         content: n.content,
@@ -342,10 +370,11 @@ function snapshotNode(n: MemoryNode): MemoryTidyNodeBefore {
         eventBoxId: n.eventBoxId,
         spanStart: n.spanStart,
         spanEnd: n.spanEnd,
+        ...(n.redoneIn ? { redoneIn: n.redoneIn } : {}),
     };
 }
 
-const cloneBox = (b: EventBox): EventBox => ({ ...b, tags: [...(b.tags || [])], liveMemoryIds: [...(b.liveMemoryIds || [])], archivedMemoryIds: [...(b.archivedMemoryIds || [])] });
+export const cloneBox = (b: EventBox): EventBox => ({ ...b, tags: [...(b.tags || [])], liveMemoryIds: [...(b.liveMemoryIds || [])], archivedMemoryIds: [...(b.archivedMemoryIds || [])] });
 
 function needEmbedding(deps: TidyApplyDeps): EmbeddingConfig {
     const e = deps.embedding;
@@ -537,8 +566,9 @@ function restoredNode(current: MemoryNode, before: MemoryTidyNodeBefore): Memory
         eventBoxId: before.eventBoxId,
         spanStart: before.spanStart,
         spanEnd: before.spanEnd,
+        redoneIn: before.redoneIn,
     };
-    for (const key of ['relativeTimeAnchor', 'archived', 'mergedInto', 'spanStart', 'spanEnd'] as const) {
+    for (const key of ['relativeTimeAnchor', 'archived', 'mergedInto', 'spanStart', 'spanEnd', 'redoneIn'] as const) {
         if (next[key] === undefined) delete next[key];
     }
     return next;
@@ -561,7 +591,19 @@ export async function undoTidyRun(runId: string, deps: TidyApplyDeps): Promise<T
             try {
                 for (const id of item.createdNodeIds) {
                     const n = await MemoryNodeDB.getById(id);
-                    if (n) await MemoryNodeDB.save({ ...n, archived: true, eventBoxId: null });
+                    if (!n) continue;
+                    // 重整一段新寫的記憶可能已經進了事件盒：從盒裡拿掉（盒空了就刪），不然盒裡掛著封存的記憶
+                    if (n.eventBoxId && !item.boxesBefore.some(b => b.id === n.eventBoxId)) {
+                        const box = await EventBoxDB.getById(n.eventBoxId);
+                        if (box) {
+                            box.liveMemoryIds = (box.liveMemoryIds || []).filter(x => x !== id);
+                            box.updatedAt = Date.now();
+                            const empty = box.liveMemoryIds.length === 0 && (box.archivedMemoryIds || []).length === 0 && !box.summaryNodeId;
+                            if (empty) await EventBoxDB.delete(box.id);
+                            else await EventBoxDB.save(box);
+                        }
+                    }
+                    await MemoryNodeDB.save({ ...n, archived: true, eventBoxId: null });
                 }
                 for (const id of item.createdBoxIds) await EventBoxDB.delete(id);
                 for (const box of item.boxesBefore) await EventBoxDB.save(cloneBox(box));
@@ -578,6 +620,7 @@ export async function undoTidyRun(runId: string, deps: TidyApplyDeps): Promise<T
                             mergedInto: before.mergedInto,
                             spanStart: before.spanStart,
                             spanEnd: before.spanEnd,
+                            redoneIn: before.redoneIn,
                         }, needEmbedding(deps), deps.remote);
                     } else {
                         await MemoryNodeDB.save(next);

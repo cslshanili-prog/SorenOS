@@ -30,6 +30,11 @@ export interface VectorizeOptions {
      * 不做硬跳，0.80 以上全部交給模型看日期分辨。
      */
     nearDup?: NearDupJudge;
+    /**
+     * 存前檢查不跟這幾條比（照新寫法重整一段時，要封存的舊記憶，plans/memory-palace-detail.md 5.1）：
+     * 不然新寫的會被當成重複跳掉、或被問成「已經記過」。
+     */
+    excludeIds?: ReadonlySet<string>;
 }
 
 /**
@@ -133,7 +138,9 @@ async function storeBatches(
         const batch = batches[b];
         const vectors = vectorsOf[b];
         if (!vectors || batch.nodes.length === 0) continue;
-        const existingVectors = compare ? await MemoryVectorDB.getAllByCharId(batch.nodes[0].charId) : [];
+        const existingVectors = compare
+            ? (await MemoryVectorDB.getAllByCharId(batch.nodes[0].charId)).filter(ev => !options.excludeIds?.has(ev.memoryId))
+            : [];
         // 這批之前就在的向量數；0.80～0.90 只跟它們比（同批彼此重複由提取的 sameAs 與 0.90 硬閘管）
         const preexistingCount = existingVectors.length;
         const entries = entriesOf[b];

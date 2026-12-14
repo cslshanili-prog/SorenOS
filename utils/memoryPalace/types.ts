@@ -161,6 +161,11 @@ export interface MemoryNode {
      * 有這個欄位的一定 archived，不再被想起；撤回那次整理會拿掉。
      */
     mergedInto?: string;
+    /**
+     * 照新寫法重整一段時封存的舊記憶（plans/memory-palace-detail.md 5.1）：那次重整的紀錄 id（memory_tidy_runs）。
+     * 有這個欄位的一定 archived，不再被想起；撤回那次重整會拿掉。
+     */
+    redoneIn?: string;
 
     // ─── 群聊記憶來源（獨立管線，私聊代碼不感知這兩個字段） ─────────────
     /** 這條記憶來自哪個群（groupPipeline 提取時打上）；undefined = 來自私聊 */
@@ -392,11 +397,15 @@ export interface MemoryTidyNodeBefore {
     createdAt: number;
     spanStart?: number;
     spanEnd?: number;
+    redoneIn?: string;
 }
 
 export interface MemoryTidyRunItem {
-    /** 收下的是哪一種提議（plans/memory-palace-cleanup.md 3.2） */
-    kind: 'rewrite' | 'merge' | 'bind' | 'span';
+    /**
+     * 收下的是哪一種提議（plans/memory-palace-cleanup.md 3.2）；
+     * redo＝照新寫法重整一段（plans/memory-palace-detail.md 5.1）：新寫的記 createdNodeIds、封存的舊記憶記 nodesBefore
+     */
+    kind: 'rewrite' | 'merge' | 'bind' | 'span' | 'redo';
     proposalId: string;
     nodesBefore: MemoryTidyNodeBefore[];
     /** 動到的事件盒原本整個長什麼樣（撤回時整個放回去） */
@@ -414,7 +423,7 @@ export interface MemoryTidyRun {
     createdAt: number;
     items: MemoryTidyRunItem[];
     /** 各種各收了幾項（列表上顯示用） */
-    counts: { rewrite: number; merge: number; bind: number; span: number };
+    counts: { rewrite: number; merge: number; bind: number; span: number; redo?: number };
     /** 撤回過就記時間，不再能撤回 */
     undoneAt?: number;
 }
