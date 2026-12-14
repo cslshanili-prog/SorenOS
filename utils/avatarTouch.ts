@@ -1,4 +1,5 @@
 import { loadCharacterContextMessages } from './chatContextRange';
+import { prepareMeetingHistory } from './meetingHistoryView';
 import type {
   APIConfig,
   AvatarTouchRegion,
@@ -471,9 +472,11 @@ export const requestAvatarTouchReply = async (options: {
       ],
     },
   );
+  // 見面訊息跟私聊同一份樣子（utils/meetingHistoryView.ts）
+  const historyMessages = await prepareMeetingHistory(recentMessages, character, user?.name);
   const { apiMessages } = ChatPrompts.buildMessageHistory(
-    recentMessages,
-    recentMessages.length,
+    historyMessages,
+    historyMessages.length,
     character,
     user,
     emojis,
@@ -871,9 +874,11 @@ export const requestAvatarTouchReactionPack = async (options: {
       ],
     },
   );
+  // 見面訊息跟私聊同一份樣子（utils/meetingHistoryView.ts）
+  const historyMessages = await prepareMeetingHistory(recentMessages, character, user?.name);
   const { apiMessages } = ChatPrompts.buildMessageHistory(
-    recentMessages,
-    recentMessages.length,
+    historyMessages,
+    historyMessages.length,
     character,
     user,
     emojis,

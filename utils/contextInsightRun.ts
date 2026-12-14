@@ -4,6 +4,7 @@
  * 電話走 utils/callRequest.ts，群聊走 utils/groupChat/requestBuild.ts（都 inspect）；都不叫模型、
  * 不做記憶宮殿召回、不連網抓天氣新聞。分類與計算在 utils/contextInsight.ts。
  */
+import { prepareMeetingHistory } from './meetingHistoryView';
 import type { APIConfig as ApiConfig, CharacterProfile, GroupProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { buildChatRequestPayload } from './chatRequestPayload';
@@ -121,8 +122,10 @@ async function loadDatePreset(char: CharacterProfile, userProfile: UserProfile) 
 /** 見面：跟 DateApp 送出去那份同一條路（這場進行中的故事、它的劇情大綱、前情提要、故事時鐘；你這句當成空的） */
 export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig }): Promise<ContextInsight> {
     const c = copyOf(char);
-    const range = await loadCharacterContextRange(c);
+    const loaded = await loadCharacterContextRange(c);
     const story = await loadActiveDateStory(c).catch(() => null);
+    // 見面送出去前會把以前完結、整理過的那幾場收起來（utils/meetingHistoryView.ts），統計也看收過的
+    const range = { ...loaded, messages: await prepareMeetingHistory(loaded.messages, c, userProfile.name, { regex: false, skipStoryId: story?.id }) };
     const storyChar = copyOf(withStoryEmotion(withStoryScenario(c, story), story));
     const recap = buildDateRecap(story);
     const clock = makeDateClock(c, story);

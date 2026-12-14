@@ -49,6 +49,7 @@ import { assembleChatPreset, buildChatPresetSlots, loadChatPresetDoc } from './c
 
 import { bondForChar } from './bond/registry';
 import { bondFinalLock } from './bond/prompt';
+import { prepareMeetingHistory } from './meetingHistoryView';
 export { cleanApiMessages, flattenImageContentParts } from './promptMessageCleanup';
 
 export interface UserListeningContext {
@@ -296,6 +297,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         historyMsgsForPrompt = selectedHistory.map(message => preparedById.get(message.id) || message);
         recentMsgsHint = rawRecentMsgsHint.map(message => preparedById.get(message.id) || message);
     }
+    // 見面訊息：套那場預設「只改送出」的正則、完結又整理進宮殿的那場收成總覽＋最後幾輪（utils/meetingHistoryView.ts）
+    historyMsgsForPrompt = await prepareMeetingHistory(historyMsgsForPrompt, char, userProfile?.name);
 
     if (isPromptBuildSkipped()) {
         const { apiMessages } = ChatPrompts.buildMessageHistory(

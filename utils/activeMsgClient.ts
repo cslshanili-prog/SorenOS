@@ -1,4 +1,5 @@
 import { SIDE_CLOUD_NAMESPACE } from './sideCloudJob';
+import { prepareMeetingHistory } from './meetingHistoryView';
 import { createAmsgGlobalDisabledError, isAmsg2GloballyEnabled } from './amsgGlobalGate';
 import { hasTimeAwareness } from './timeAwareness';
 import { isOnlinePaused } from './dateOffline';
@@ -873,9 +874,11 @@ export const buildFirePack = async (
   // 羈絆的關係底線（友情、親情）貼在角色系統設定最後，預設蓋不掉（plans/bond-batch1.md 2.2）
   const bondLock = templateStub ? '' : bondFinalLock(bondForChar(char), userProfile.name || '用戶');
   const systemPrompt = bondLock ? `${systemPromptBody}\n\n${bondLock}` : systemPromptBody;
+  // 見面訊息跟本機私聊同一份樣子（utils/meetingHistoryView.ts）
+  const transcriptMessages = templateStub ? recentMessages : await prepareMeetingHistory(recentMessages, char, userProfile.name);
   const recentTranscript = templateStub ? '' : ChatPrompts.buildMessageHistory(
-    recentMessages,
-    Math.max(1, recentMessages.length),
+    transcriptMessages,
+    Math.max(1, transcriptMessages.length),
     char,
     userProfile,
     emojis,

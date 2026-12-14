@@ -42,6 +42,7 @@ import { applyRegexScripts, REGEX_PLACEMENT } from '../utils/meetingPreset/regex
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
 import type { MeetingPresetGeneration, MeetingPresetRecord } from '../utils/meetingPreset/types';
 import { processNewMessagesWithAutoArchive } from '../utils/memoryPalace/autoArchive';
+import { prepareMeetingHistory } from '../utils/meetingHistoryView';
 import type { PipelineResult } from '../utils/memoryPalace/pipeline';
 import { incrementDigestRound, runCognitiveDigestion } from '../utils/memoryPalace';
 import { getRoomLabel } from '../utils/memoryPalace/types';
@@ -858,7 +859,8 @@ const DateApp: React.FC = () => {
 
         try {
             const msgs = await loadCharacterContextMessages(c);
-            const preparedMsgs = await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' });
+            // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
+            const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false });
             const preset = await loadPresetFor(c);
             if (preset) {
                 const opening = await generatePresetOpening({
@@ -1017,7 +1019,7 @@ const DateApp: React.FC = () => {
         // Re-fetch messages. Since we saved the opening in handleEnterSession,
         // 'allMsgs' will now correctly contain: [History..., Opening, UserMsg]
         const allMsgs = await loadCharacterContextMessages(char);
-        const preparedAllMsgs = await materializeVisionDescriptions(allMsgs, apiConfig.visionApi, { appName: '見面', charId: char.id, charName: char.name, purpose: '識圖' });
+        const preparedAllMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(allMsgs, apiConfig.visionApi, { appName: '見面', charId: char.id, charName: char.name, purpose: '識圖' }), char, undefined, { regex: false, skipStoryId: activeStoryRef.current?.id });
 
         // Update local state for display
         setDateMessages(await loadRecentDateMessages(char.id));
@@ -1087,7 +1089,7 @@ const DateApp: React.FC = () => {
         // Keep the old reply until the replacement request succeeds.
         const allMsgs = await loadCharacterContextMessages(char);
         const validMsgs = allMsgs.filter(m => m.id !== lastMsg.id);
-        const preparedValidMsgs = await materializeVisionDescriptions(validMsgs, apiConfig.visionApi);
+        const preparedValidMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(validMsgs, apiConfig.visionApi), char, undefined, { regex: false, skipStoryId: activeStoryRef.current?.id });
         const emojis = await DB.getEmojis();
 
         // 重擲的是開場白（isOpening 錨點消息）：走感知同款 payload 重新生成開場。

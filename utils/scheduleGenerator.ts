@@ -1,4 +1,5 @@
 
+import { prepareMeetingHistory } from './meetingHistoryView';
 import { charAliases } from './charIdentity';
 import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, Message, Emoji, CalendarEvent, Participant, Trip, ScheduleIncident, ScheduleIncidentSettings } from '../types';
 import { ContextBuilder, type CoreContextSections } from './context';
@@ -205,7 +206,7 @@ export async function buildCharContext(char: CharacterProfile, userProfile: User
         console.warn('[Schedule] memory palace inject failed (non-fatal):', e);
     }
     const core = ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, { worldbookMessages: historyMessages });
-    const chatHistoryBlock = formatChatHistoryForSchedule(historyMessages, char, userProfile, emojis);
+    const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, userProfile?.name), char, userProfile, emojis);
     return { baseContext: core.text, chatHistoryBlock, sections: core.sections, historyMessages };
 }
 
