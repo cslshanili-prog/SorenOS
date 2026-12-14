@@ -8,7 +8,7 @@ import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import {
     DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, deleteDateSummary, isDateSummaryRunning,
-    resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary,
+    resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
 } from '../../utils/dateSummary';
 import { resolveDatePalaceConfig, sendDateSummaryToPalace } from '../../utils/dateSummaryPalace';
 import { DATE_STORY_UPDATED_EVENT } from '../../utils/dateStory';
@@ -23,10 +23,9 @@ interface Props {
 }
 
 const KIND_LABEL = { auto: '自動', all: '立即總結', range: '選範圍' } as const;
-const PALACE_OPTIONS: { value: NonNullable<DateSummaryConfig['palaceMode']>; label: string; hint: string }[] = [
-    { value: 'final', label: '只有完結時送', hint: '分段總結只當前情提要；完結時那份大總結才送' },
-    { value: 'each', label: '每次總結都送', hint: '見面原文本來就會進宮殿，這樣同一段會記兩次' },
-    { value: 'manual', label: '手動', hint: '在下面的紀錄裡自己按' },
+const PALACE_OPTIONS: { value: DatePalaceMode; label: string; hint: string }[] = [
+    { value: 'off', label: '不送（預設）', hint: '見面完結時，這一場的原文會照場景整理進記憶宮殿；總結只當故事頁的前情提要' },
+    { value: 'final', label: '完結時另外送一份故事總覽', hint: '除了照場景整理的記憶，再多存一條整場的回顧，標成「見面〈故事名〉的故事總覽」' },
 ];
 
 const makePresetId = () => `dsp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -115,7 +114,6 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
             const done = await runDateSummary({ char, story, userName, api: resolveCharacterChatApi(char, apiConfig), messages, kind, range });
             if (!done) { addToast(kind === 'all' ? '沒有還沒總結的劇情' : '這個範圍沒有內容', 'info'); return; }
             addToast('總結好了', 'success');
-            if (config.palaceMode === 'each') await sendToPalace(done.story, done.summary.id, true);
         } catch (e: any) {
             addToast(e?.message || '總結失敗', 'error');
         } finally {
@@ -206,7 +204,12 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
                             </button>
                         ))}
                     </div>
-                    {!palace && <p className="text-[10px] text-amber-500 mt-2">這個角色沒開記憶宮殿或還沒設 Embedding，總結只會當前情提要。</p>}
+                    {char.dateSummaryConfig?.palaceMode === 'each' && (
+                        <p className="text-[10px] text-slate-500 mt-2 leading-relaxed bg-slate-50 rounded-xl px-3 py-2">
+                            以前選的「每次總結都送」已經改成「完結時另外送一份故事總覽」：見面的原文會在完結時照場景整理進記憶宮殿，細節比總結完整，分段總結就不再一份一份送了，免得同一段記兩次。想改就點上面的選項。
+                        </p>
+                    )}
+                    {!palace && <p className="text-[10px] text-amber-500 mt-2">這個角色沒開記憶宮殿或還沒設 Embedding，見面不會進宮殿，總結只會當前情提要。</p>}
                 </div>
 
                 <div className="py-3">

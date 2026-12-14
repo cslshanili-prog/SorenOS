@@ -343,7 +343,11 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
     if (negatives.some(d => d.level === 'shift' || d.level === 'major')) {
         hurt = negatives.some(d => d.level === 'major') || (input.tag && MAJOR_HURT_TAGS.has(input.tag)) ? 'major' : 'mid';
         const lost = round1(negatives.reduce((s, d) => s + d.amount, 0));
-        next.hurts = [...(next.hurts || []), { id: input.id || `hurt_${input.at}`, at: input.at, fact: (input.fact || '').slice(0, 120), severity: hurt, lost }];
+        const hurtId = input.id || `hurt_${input.at}`;
+        // 起點已經帶著這道傷（重估時留下來的）又重放到同一筆事件：不記第二次
+        if (!next.hurts?.some(h => h.id === hurtId)) {
+            next.hurts = [...(next.hurts || []), { id: hurtId, at: input.at, fact: (input.fact || '').slice(0, 120), severity: hurt, lost }];
+        }
     }
     return {
         after: next, applied, change: round1(next.actual - prev.actual),

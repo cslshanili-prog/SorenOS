@@ -71,7 +71,7 @@ import { extractMemoriesFromBuffer, planExtractionWindows, type ExtractionPerson
 import type { RelatedMemoryRef, PinnedMemoryRef } from './extraction';
 import { fetchRelatedMemoriesForExtraction, sampleSnippetsFromMessages, splitMessagesToSpikes } from './relatedMemories';
 import { getReceiptIdsInRange } from './recallReceipts';
-import { vectorizeAndStore, checkModelConsistency, rebuildAllVectors } from './vectorStore';
+import { vectorizeAndStore, vectorizeAndStoreMany, checkModelConsistency, rebuildAllVectors } from './vectorStore';
 import { buildLinks, pickLinkCandidates, saveDeepLinks, strengthenCoActivated } from './links';
 import { hybridSearch } from './hybridSearch';
 import { getEmbeddings } from './embedding';
@@ -1909,7 +1909,9 @@ async function extractAndStoreMemories(
                 if (story?.title?.trim()) sceneLabels[`date:${storyId}`] = story.title.trim();
             } catch { /* 沒有故事名就只寫「見面」 */ }
         }
-        const windows = planExtractionWindows(toProcess, charName, lineUserName, { sceneLabels });
+        // 群聊那條已經替他寫好群記憶的話題盒卡片（plans/memory-palace-detail.md 3.1）不再拿來寫一次；水位線照樣走過它
+        const extractable = toProcess.filter(m => !handledByGroupPalace(m));
+        const windows = planExtractionWindows(extractable, charName, lineUserName, { sceneLabels });
         const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
         console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，${sceneCount} 場，分 ${windows.length} 次請求`);
@@ -2037,6 +2039,85 @@ async function extractAndStoreMemories(
             uncoveredFromId,
             coveredIds,
         };
+}
+
+/** 群聊話題盒卡片，而且群聊那條已經替這位成員寫好群記憶（GroupChat 成盒時標 palaceByGroup） */
+export function handledByGroupPalace(m: Message): boolean {
+    return m.type === 'group_topic_card' && m.metadata?.groupTopicBox?.palaceByGroup === true;
+}
+
+/** 一個人這次要存的記憶（群聊、角色私聊一次寫好幾個人時，一人一份） */
+export interface OwnerMemoryBatch {
+    charId: string;
+    charName: string;
+    memories: MemoryNode[];
+    embeddingConfig: EmbeddingConfig;
+}
+
+export interface OwnerStoreOutcome {
+    stored: number;
+    skipped: number;
+    /** 真的存進去的那幾條 */
+    memories: MemoryNode[];
+    error?: string;
+}
+
+/**
+ * 好幾個人的記憶一起存（plans/memory-palace-detail.md 3.1、3.2）：
+ * 每個人照自己的 Embedding 設定、跟自己的宮殿去重；0.80～0.90 的存前檢查所有人併成一次請求；
+ * 存好後每個人各自建規則關聯、（bindEventBoxes）同一件事綁事件盒、鞏固。
+ * 一個人失敗不影響其他人；永遠不丟例外。
+ */
+export async function storeMemoriesForOwners(
+    batches: OwnerMemoryBatch[],
+    llmConfig: LightLLMConfig,
+    options: { bindEventBoxes?: boolean; userName?: string } = {},
+): Promise<Record<string, OwnerStoreOutcome>> {
+    const out: Record<string, OwnerStoreOutcome> = {};
+    const live = batches.filter(b => b.memories.length > 0);
+    for (const b of batches) out[b.charId] = { stored: 0, skipped: 0, memories: [] };
+    if (live.length === 0) return out;
+
+    // 換了 Embedding 模型的先重建舊向量（跟私聊那條一樣）
+    for (const b of live) {
+        try {
+            if (await checkModelConsistency(b.charId, b.embeddingConfig.model) === 'mismatch') {
+                await rebuildAllVectors(b.charId, b.embeddingConfig, getRemoteVectorConfig());
+            }
+        } catch (e: any) {
+            console.warn(`🔄 [Pipeline] ${b.charName} 模型一致性檢查失敗（不影響新記憶存儲）: ${e?.message || e}`);
+        }
+    }
+
+    const remote = getRemoteVectorConfig();
+    const results = await vectorizeAndStoreMany(
+        live.map(b => ({ nodes: b.memories, embeddingConfig: b.embeddingConfig, remoteVectorConfig: remote, ownerName: b.charName })),
+        { normalizeTime: 'replace', nearDup: { llm: llmConfig } },
+    );
+
+    for (let i = 0; i < live.length; i++) {
+        const b = live[i];
+        const r = results[i];
+        if (r.error) {
+            console.warn(`🏰 [Pipeline] ${b.charName} 的記憶存入失敗: ${r.error.message}（其他人照存）`);
+            out[b.charId] = { stored: 0, skipped: 0, memories: [], error: r.error.message };
+            continue;
+        }
+        const stored = b.memories.filter(m => m.embedded);
+        out[b.charId] = { stored: r.stored, skipped: r.skipped, memories: stored };
+        if (stored.length === 0) continue;
+        try {
+            await saveDeepLinks(r.deepLinks || []);
+        } catch (e: any) {
+            console.warn(`🔗 [Pipeline] 深層關聯寫入失敗（不影響記憶）: ${e?.message || e}`);
+        }
+        await applyMemorySideEffects(
+            b.charId, b.charName, stored,
+            options.bindEventBoxes ? (r.nearDupLinks || []) : [], [], [],
+            b.embeddingConfig, llmConfig, options.userName || '用戶',
+        );
+    }
+    return out;
 }
 
 /** 模型判斷「同一件事、有新進展」的新記憶綁進舊記憶的事件盒；失敗不影響已存的記憶 */
@@ -2498,6 +2579,10 @@ export async function importDateStorySummary(
         tags?: string[];
         /** 固定帶的標籤；不給就是見面那組（角色私聊送的是「角色私聊」那組，關係線第 6 批） */
         baseTags?: string[];
+        /** 這條是從哪來的（plans/memory-palace-detail.md 3.4）；不給就不記 */
+        source?: import('./types').MemorySource;
+        /** 這條提到的角色 */
+        aboutIds?: string[];
     },
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
@@ -2530,6 +2615,8 @@ export async function importDateStorySummary(
             pinnedUntil: null,
             eventBoxId: null,
             origin: 'extraction',
+            ...(input.source ? { source: input.source } : {}),
+            ...(input.aboutIds?.length ? { aboutIds: input.aboutIds } : {}),
         };
         // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
         const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
@@ -2628,6 +2715,8 @@ export async function importExternalMemoryText(
             console.warn(`🏰 [ExternalImport] 模型一致性檢查失敗（繼續導入）: ${error?.message || error}`);
         }
 
+        // 來源（plans/memory-palace-detail.md 3.4）：外部搬家匯入的
+        for (const memory of extraction.memories) if (!memory.source) memory.source = { kind: 'import' };
         onProgress?.(`正在生成 ${extraction.memories.length} 條向量記憶…`);
         const vectorResult = await vectorizeAndStore(
             extraction.memories,
@@ -2730,6 +2819,11 @@ export async function processMessageRange(
     options: {
         /** 跳過整理過的訊息（自動整理過＝≤ 水位線、手動區間總結過的），plans/memory-palace-cleanup.md 2.2 */
         onlyUnprocessed?: boolean;
+        /**
+         * 只整理區間裡符合的訊息（見面完結時只整理那一場，plans/memory-palace-detail.md 3.3）。
+         * 給了它時整理過的範圍照「區間裡所有訊息」切段記：中間夾著的私聊不會被當成整理過。
+         */
+        filter?: (message: Message) => boolean;
     } = {},
 ): Promise<RangeProcessResult> {
     // 複用同一把併發鎖：避免和自動總結 / 另一次手動總結同時寫同角色記憶產生競態
@@ -2745,10 +2839,12 @@ export async function processMessageRange(
 
         // 只加載用戶選區內的正文，含已處理消息，不推進水位線。
         const allMessages = await loadRangeMessageContents(charId, lo, hi);
-        const inRange = allMessages
+        let inRange = allMessages
             .filter(m => isMessageSemanticallyRelevant(m))
             .filter(m => m.id >= lo && m.id <= hi)
             .sort((a, b) => a.id - b.id);
+        const allInRangeIds = inRange.map(m => m.id);
+        if (options.filter) inRange = inRange.filter(options.filter);
 
         if (inRange.length === 0) {
             console.log(`🏰 [Pipeline] 手動區間總結：區間 [${lo}, ${hi}] 內沒有可處理的消息`);
@@ -2786,7 +2882,13 @@ export async function processMessageRange(
         const core = mergeExtractCores(rangeCores.map(item => item.core));
 
         // 讀完了就記下這段整理過（之後再選、或自動整理走到這裡，都知道做過了）
-        if (core.batches.length > 0 && core.batches.every(batch => batch.ok)) {
+        if (options.filter) {
+            // 只整理了其中一部分：照區間裡所有訊息切段，只記寫到的那幾段
+            const covered = new Set(core.batches.length > 0 && core.batches.every(batch => batch.ok) ? toProcess.map(m => m.id) : core.coveredIds);
+            for (const [a, b] of coveredRuns(allInRangeIds, covered)) {
+                await recordManualRange(charId, a, b, hwmNow);
+            }
+        } else if (core.batches.length > 0 && core.batches.every(batch => batch.ok)) {
             await recordManualRange(charId, lo, hi, hwmNow);
         } else if (core.coveredIds.length > 0) {
             // 有場景沒寫到（截斷、某一段失敗）：只記寫到的那幾段，沒寫到的之後還能再整理

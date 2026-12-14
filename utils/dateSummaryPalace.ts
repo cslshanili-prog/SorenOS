@@ -12,6 +12,18 @@ import { dateStoryLabel } from './dateStory';
 
 export interface DatePalaceConfig { embedding: EmbeddingConfig; llm: LightLLMConfig }
 
+/**
+ * 總結送進宮殿時開頭那一句（plans/memory-palace-detail.md 3.3）：總結是第三人稱的回顧，
+ * 召回時要看得出不是角色自己的第一人稱記憶。final＝完結時的故事總覽，否則是其中一段的劇情摘要
+ */
+export const datePalaceSummaryContent = (story: DateStory, text: string, final: boolean): string =>
+    `〔見面〈${dateStoryLabel(story)}〉的${final ? '故事總覽' : '劇情摘要'}〕${text.trim()}`;
+
+/** 總結送進宮殿那條的來源 */
+export const datePalaceSummarySource = (story: DateStory) => ({
+    kind: 'date' as const, label: dateStoryLabel(story), refId: story.id, overview: true,
+});
+
 export const resolveDatePalaceConfig = (
     char: CharacterProfile,
     memoryPalaceConfig: { embedding?: EmbeddingConfig; lightLLM?: LightLLMConfig } | undefined,
@@ -37,10 +49,11 @@ export const sendDateSummaryToPalace = async (input: {
 }): Promise<'stored' | 'duplicate' | 'busy' | 'error'> => {
     const result = await importDateStorySummary({
         charId: input.char.id,
-        content: input.summary.text,
+        content: datePalaceSummaryContent(input.story, input.summary.text, !!input.final),
         happenedAt: input.happenedAt,
         final: input.final,
         tags: [dateStoryLabel(input.story)],
+        source: datePalaceSummarySource(input.story),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';

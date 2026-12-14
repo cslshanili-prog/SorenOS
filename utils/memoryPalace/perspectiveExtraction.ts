@@ -1,0 +1,308 @@
+/**
+ * 一次請求寫好幾個人的記憶（plans/memory-palace-detail.md 第 3.1、3.2 節）。
+ *
+ * 群聊：每個開了記憶宮殿的成員各用自己的「我」寫，只寫自己看到、參與到、在意的事；
+ * 角色私聊：兩邊各寫各的，順便各寫一段話題盒（給角色私聊上下文用的第一人稱印象）。
+ *
+ * 跟私聊那條（extraction.ts）同一套：原文先在本機切場景（scenes.ts）、照字數打包成窗，
+ * 一窗一次請求；寫法規則、場景與人、截斷補送一次、來源回填都一樣。
+ * 輸出是一個平的 JSON 陣列，每條多一個 who（是誰的記憶）——被截斷時前面寫好的照樣讀得出來。
+ */
+
+import type { Message } from '../../types';
+import type { MemoryNode } from './types';
+import type { LightLLMConfig } from './pipeline';
+import { safeFetchJson } from '../safeApi';
+import { safeParseJsonArray } from './jsonUtils';
+import { matchPerson } from '../personMatch';
+import {
+    isMemoryItem, looksTruncated, parseMemoryNodesFromBuffer, settleTruncatedCall,
+    type ExtractionPerson,
+} from './extraction';
+import {
+    clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
+    type MemoryScene, type SceneKind,
+} from './scenes';
+
+/** 要替誰寫 */
+export interface PerspectiveOwner {
+    id: string;
+    name: string;
+    aliases?: string[] | null;
+    /** 一兩句介紹（給模型分清誰是誰） */
+    brief?: string;
+}
+
+export interface PerspectiveInput {
+    /** 照 id／時間排好的訊息 */
+    messages: Message[];
+    owners: PerspectiveOwner[];
+    /** 這則訊息印成「名字: 內容」（不含時間） */
+    lineOf: (message: Message) => string;
+    /** 整段是什麼場合：群聊（群名、群 id）／角色私聊（對方、pair~A~B） */
+    setting: { kind: Extract<SceneKind, 'group' | 'pair'>; label: string; refId: string };
+    /** 開頭交代的一段：這是誰跟誰的聊天、用戶在不在 */
+    intro: string;
+    /** 用戶怎麼稱呼（群聊裡的你）；沒有＝用戶不在場 */
+    userLabel?: string;
+    /** 角色私聊：每個人另外寫一段話題盒 */
+    topics?: boolean;
+    /** 認 people 用的名單 */
+    people?: ReadonlyArray<ExtractionPerson>;
+    llm: LightLLMConfig;
+    /** API 調用記錄寫什麼 */
+    meta: { appName: string; purpose: string; charId?: string; charName?: string };
+    /** 測試用 */
+    windowChars?: number;
+    gapMs?: number;
+}
+
+export interface PerspectiveResult {
+    /** 每個人寫到的記憶（charId 已經填好；groupId 這類由呼叫的人補） */
+    byOwner: Record<string, MemoryNode[]>;
+    /** 角色私聊的話題盒（topics 開著才有；沒寫到的那位不在裡面） */
+    topics: Record<string, string>;
+    /** 補送一次後還是沒寫到的場景從這則起（含）；沒有＝全部寫到了 */
+    uncoveredFromId?: number;
+    truncated?: boolean;
+    /** 請求本身失敗 */
+    failed?: boolean;
+    /** 寫到了的訊息 id（水位線、整理過的範圍照它記） */
+    coveredIds: number[];
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+function stamped(message: Message, body: string): string {
+    const ts = message.timestamp;
+    if (!ts || ts <= 0) return body;
+    const d = new Date(ts);
+    return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
+}
+
+/** 這段原文切成場景、打包成窗（純邏輯，測試看得到） */
+export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' | 'lineOf' | 'setting' | 'windowChars' | 'gapMs'>): MemoryScene[][] {
+    const textOf = (m: Message) => stamped(m, clipMessageText(input.lineOf(m)));
+    const scenes = splitIntoScenes(input.messages, {
+        textOf,
+        gapMs: input.gapMs,
+        maxChars: input.windowChars,
+        override: { kind: input.setting.kind, label: input.setting.label, refId: input.setting.refId },
+    });
+    return packSceneWindows(scenes, input.windowChars);
+}
+
+export function buildPerspectiveConversation(scenes: MemoryScene[], lineOf: (m: Message) => string): string {
+    return scenes.map(scene => [
+        sceneHeader(scene, true),
+        ...scene.messages.map(m => stamped(m, clipMessageText(lineOf(m)))),
+    ].join('\n')).join('\n\n');
+}
+
+export function buildPerspectiveRules(input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'setting' | 'topics'>): string {
+    const names = input.owners.map(o => o.name);
+    const [a, b] = [names[0] || 'A', names[1] || names[0] || 'B'];
+    const user = input.userLabel;
+    const userLine = user
+        ? `${user}（用戶）直接寫「${user}」，不要寫成「用戶」「TA」。`
+        : '這段聊天用戶不在場；提到用戶時寫用戶的名字。';
+    const example = input.setting.kind === 'group'
+        ? `   - ${a}寫的："12月3日晚上在【${input.setting.label}】裡，${user || b}說自己面試沒過，我想安慰又怕說錯話，只發了一句「下次一定行」。${b}直接打電話過去，我才發現自己太小心了。"
+   - ${b}寫的："12月3日晚上${user || a}在群裡說面試沒過，我看不下去，直接打了電話過去。${a}只發了一句「下次一定行」，我有點氣他不夠上心。"`
+        : `   - ${a}寫的："12月5日跟${b}聊到搬家的事，他說「你走了我就真的沒人可以吵架了」，我嘴上笑他，心裡其實有點捨不得。"
+   - ${b}寫的："12月5日${a}說要搬去南部，我半開玩笑說「你走了我就真的沒人可以吵架了」，他笑了，可我是認真的。"`;
+    const topicRule = input.topics ? `
+
+12. **話題盒**（topic，每人一段，寫在陣列最前面）：每個人另外用自己的第一人稱、帶自己的主觀色彩，把這整段聊天濃縮成一段印象（3–5 句）：聊了什麼、當時的感受和判斷、對對方的看法有沒有變。格式 {"who": "名字", "topic": "…"}，不寫相對時間。` : '';
+    return `## 規則
+
+1. **每條記憶屬於一個人，寫一件事**：who 寫這條是誰的記憶（${names.join('、')} 其中一位），scene 寫發生在哪一場（如 "S1"）。用 who 那一位的第一人稱「我」寫清楚：什麼時候、在哪裡、誰做了什麼說了什麼、具體的細節，可以照抄 1–3 句關鍵的原話（用「」），以及我當下的感受或反應。起因、經過、結果放在同一條。
+   不要寫「我們聊得很開心」「度過了愉快的時光」這種換到哪件事都通用的空話。
+
+2. **長度照重要性**（寧可寫完整）：
+   - 重要性 1–4：30–80 字，事實加上一個具體細節
+   - 重要性 5–7：100–250 字，經過、細節、原話、我的感受
+   - 重要性 8–10：250–500 字，完整敘事（起因→經過→結果→我的感受／之後的影響）
+
+3. **人稱**：寫進誰的記憶就用誰的「我」；其他人寫名字。${userLine}
+   每行開頭的 [時間] 後面是說話的人；引號裡的「我」屬於說那句話的人。只有 who 那一位自己說的、做的才是「我」。
+   例（同一件事，兩個人各寫各的）：
+${example}
+
+4. **每個人分開寫**：同一件事每個人寫自己的版本——他自己看到什麼、怎麼想、怎麼做。只寫這個人在場看到、參與到、聽說、在意的事；沒注意到、跟他無關的不用替他寫。每一場標頭的條數是「每個人」的參考，事情多就多寫，純閒聊可以一條都不寫。同一場裡同一件事，一個人只寫一條。
+
+5. **別人的事也要記**：成員之間、跟別的角色之間發生的事，就算跟用戶無關也照份量寫。
+
+6. **房間**：
+   - living_room：日常瑣事、閒聊、玩梗、我跟別人之間的日常往來
+   - bedroom：我和用戶之間的親密情感、感動時刻
+   - study：工作、學習、興趣、技能
+   - user_room：關於用戶的事（用戶的狀態、情緒、喜好、用戶的家人朋友）
+   - self_room：我自己的成長，我跟別人之間重要的關係變化
+   - attic：沒解決的矛盾、尷尬、受到的傷害
+   - windowsill：約定、期盼、一起的計畫
+
+7. **情緒標籤**（mood）：happy, sad, angry, anxious, tender, excited, peaceful, confused, hurt, grateful, nostalgic, neutral
+8. **情感座標**（valence, arousal）：valence -1（極痛苦）→ +1（極愉悅）；arousal -1（極平靜）→ +1（極激烈）
+9. **標籤**（tags）：2–5 個關鍵詞，最好包含涉及的人名
+10. **在場的人**（people，必填）：這條記憶裡出現的人的名字（不含 who 自己；沒有別人就寫 []）
+11. **日期**（date，必填）：照那件事實際發生的那天填 "YYYY-MM-DD"（看訊息行首的時間戳）。content 裡不寫「今天、昨天、這週、最近、剛剛」這類相對時間；要提時間就寫日期，原話裡的「昨天」換算成說那句話那天的前一天。${topicRule}`;
+}
+
+function buildSystemPrompt(input: PerspectiveInput): string {
+    const ownerLines = input.owners.map(o => `- ${o.name}${o.brief ? `：${o.brief}` : ''}`).join('\n');
+    const topicFormat = input.topics ? `
+  {"who": "${input.owners[0]?.name || '名字'}", "topic": "我第一人稱的一段印象…"},` : '';
+    return `${input.intro}
+對話已經照場景分好。請替下面每一位，用他們各自的第一人稱，一場一場寫下他們自己記得的事：
+${ownerLines}
+
+${buildPerspectiveRules(input)}
+
+## 輸出格式
+
+嚴格 JSON 數組，照場景順序寫，不要 markdown 包裹：
+[${topicFormat}
+  {
+    "who": "${input.owners[0]?.name || '名字'}",
+    "scene": "S1",
+    "content": "who 那一位第一人稱的記憶（一件事，有細節）...",
+    "people": ["名字"],
+    "room": "living_room",
+    "importance": 5,
+    "mood": "neutral",
+    "valence": 0,
+    "arousal": 0,
+    "tags": ["標籤1", "標籤2"],
+    "date": "YYYY-MM-DD"
+  }
+]
+
+who、scene、date 必填。如果整段都很瑣碎、沒有值得記的事，返回空數組 []${input.topics ? '（話題盒照樣寫）' : ''}。`;
+}
+
+/** 照 who 認出是哪一位（名字、別名）；只有一位就是他 */
+function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | undefined {
+    const who = typeof item?.who === 'string' ? item.who.trim() : '';
+    if (who) {
+        const hit = matchPerson(who, owners);
+        if (hit) return owners.find(o => o.id === hit.id);
+    }
+    return owners.length === 1 ? owners[0] : undefined;
+}
+
+/** 讀一次請求的回覆：照 who 分好每個人的記憶與話題盒（純邏輯） */
+export function parsePerspectiveReply(
+    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people'>,
+): { byOwner: Record<string, MemoryNode[]>; topics: Record<string, string> } {
+    const byOwner: Record<string, MemoryNode[]> = {};
+    const topics: Record<string, string> = {};
+    const callMessages = scenes.flatMap(scene => scene.messages);
+    const grouped = new Map<string, any[]>();
+    for (const item of keep) {
+        if (!item || typeof item !== 'object') continue;
+        const owner = ownerOf(item, input.owners);
+        if (!owner) continue;
+        if (typeof item.topic === 'string' && item.topic.trim() && !isMemoryItem(item)) {
+            const text = item.topic.trim().replace(/^[「"']|[」"']$/g, '').trim();
+            topics[owner.id] = topics[owner.id] ? `${topics[owner.id]}\n${text}` : text;
+            continue;
+        }
+        if (!isMemoryItem(item)) continue;
+        const list = grouped.get(owner.id) || [];
+        list.push(item);
+        grouped.set(owner.id, list);
+    }
+    for (const owner of input.owners) {
+        const items = grouped.get(owner.id);
+        if (!items?.length) continue;
+        byOwner[owner.id] = parseMemoryNodesFromBuffer(items, {
+            charId: owner.id,
+            charName: owner.name,
+            userLabel: input.userLabel || '用戶',
+            messages: callMessages,
+            scenes,
+            includeEntities: false,
+            people: input.people,
+        });
+    }
+    return { byOwner, topics };
+}
+
+/**
+ * 一窗一次請求；被截斷時沒寫到的場景補送一次。某一窗還有沒寫到的就停在那裡（後面的窗不送），
+ * 呼叫的人照 uncoveredFromId 別把水位線推過去。永遠不丟例外。
+ */
+export async function extractPerspectives(input: PerspectiveInput): Promise<PerspectiveResult> {
+    const result: PerspectiveResult = { byOwner: {}, topics: {}, coveredIds: [] };
+    if (input.messages.length === 0 || input.owners.length === 0) return result;
+    const windows = planPerspectiveWindows(input);
+    const system = buildSystemPrompt(input);
+
+    const callOnce = async (callScenes: MemoryScene[]) => {
+        const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
+        const data = await safeFetchJson(
+            `${input.llm.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${input.llm.apiKey}` },
+                body: JSON.stringify({
+                    model: input.llm.model,
+                    messages: [
+                        { role: 'system', content: system },
+                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf)}` },
+                    ],
+                    temperature: 0.4,
+                    max_tokens: 16000,
+                    stream: false,
+                }),
+            },
+            2, 180_000, input.meta,
+        );
+        const reply: string = data?.choices?.[0]?.message?.content || '';
+        const truncated = looksTruncated(reply, data?.choices?.[0]?.finish_reason);
+        const parsed = safeParseJsonArray(reply);
+        if (parsed.length === 0 && reply.trim().length > 0) {
+            console.warn(`🏰 [Perspective] 回了內容但讀不出 JSON，前 200 字：${reply.slice(0, 200)}`);
+        }
+        return { scenes, parsed, truncated };
+    };
+
+    const absorb = (keep: any[], scenes: MemoryScene[]) => {
+        const { byOwner, topics } = parsePerspectiveReply(keep, scenes, input);
+        for (const [id, nodes] of Object.entries(byOwner)) (result.byOwner[id] ||= []).push(...nodes);
+        for (const [id, text] of Object.entries(topics)) result.topics[id] = result.topics[id] ? `${result.topics[id]}\n${text}` : text;
+    };
+
+    for (const win of windows) {
+        let rest: MemoryScene[] = [];
+        try {
+            const first = await callOnce(win);
+            const settled = settleTruncatedCall(first);
+            absorb(settled.keep, first.scenes);
+            rest = settled.rest;
+            if (first.truncated) result.truncated = true;
+            if (rest.length > 0) {
+                try {
+                    const retry = await callOnce(rest);
+                    const settledRetry = settleTruncatedCall(retry);
+                    absorb(settledRetry.keep, retry.scenes);
+                    rest = settledRetry.rest;
+                } catch (e: any) {
+                    console.warn(`🏰 [Perspective] 補送失敗（沒寫到的場景留著下次）: ${e?.message || e}`);
+                }
+            }
+        } catch (e: any) {
+            console.warn(`🏰 [Perspective] ${input.meta.purpose} 失敗: ${e?.message || e}`);
+            result.failed = true;
+            result.uncoveredFromId = win[0]?.messages[0]?.id;
+            return result;
+        }
+        const restIds = new Set(rest.flatMap(scene => scene.messages.map(m => m.id)));
+        for (const scene of win) for (const m of scene.messages) if (!restIds.has(m.id)) result.coveredIds.push(m.id);
+        if (rest.length > 0) {
+            result.uncoveredFromId = rest[0].messages[0]?.id;
+            return result;
+        }
+    }
+    return result;
+}

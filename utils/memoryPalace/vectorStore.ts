@@ -15,6 +15,23 @@ import { upsertVector as remoteUpsert } from './supabaseVector';
 
 const DEDUP_THRESHOLD = 0.9;
 
+export interface VectorizeOptions {
+    skipDedup?: boolean;
+    /**
+     * 存入前把內文裡的「昨天、上週」定下來（plans/memory-palace-cleanup.md 2.1）：
+     * replace＝換成日期（模型寫的新記憶）；annotate＝保留原字補日期（搬家匯入，不動原文）。
+     * 直接改傳進來的節點，呼叫端後面拿到的就是定好日期的內文。
+     */
+    normalizeTime?: 'replace' | 'annotate';
+    /**
+     * 相似度 0.80～0.90 的交給副 API 判斷是不是重複（plans/memory-palace-cleanup.md 2.2）。
+     * 沒給就照舊（只有 > 0.90 跳過）。
+     * 跟 skipDedup 一起給（自動整理那條路：不同天的同類日常常 > 0.90，不能硬跳）時，
+     * 不做硬跳，0.80 以上全部交給模型看日期分辨。
+     */
+    nearDup?: NearDupJudge;
+}
+
 /**
  * 向量化並存儲記憶節點
  *
@@ -32,27 +49,49 @@ export async function vectorizeAndStore(
     nodes: MemoryNode[],
     embeddingConfig: EmbeddingConfig,
     remoteVectorConfig?: RemoteVectorConfig,
-    options: {
-        skipDedup?: boolean;
-        /**
-         * 存入前把內文裡的「昨天、上週」定下來（plans/memory-palace-cleanup.md 2.1）：
-         * replace＝換成日期（模型寫的新記憶）；annotate＝保留原字補日期（搬家匯入，不動原文）。
-         * 直接改傳進來的節點，呼叫端後面拿到的就是定好日期的內文。
-         */
-        normalizeTime?: 'replace' | 'annotate';
-        /**
-         * 相似度 0.80～0.90 的交給副 API 判斷是不是重複（plans/memory-palace-cleanup.md 2.2）。
-         * 沒給就照舊（只有 > 0.90 跳過）。
-         * 跟 skipDedup 一起給（自動整理那條路：不同天的同類日常常 > 0.90，不能硬跳）時，
-         * 不做硬跳，0.80 以上全部交給模型看日期分辨。
-         */
-        nearDup?: NearDupJudge;
-    } = {},
+    options: VectorizeOptions = {},
 ): Promise<VectorizeResult> {
-    if (nodes.length === 0) return { stored: 0, skipped: 0, nearDupLinks: [], deepLinks: [], linksJudged: false };
+    if (nodes.length === 0) return emptyResult();
+    const [result] = await storeBatches([{ nodes, embeddingConfig, remoteVectorConfig }], options);
+    if (result.error) throw result.error;
+    return result;
+}
+
+/** 一個人的一批（群聊、角色私聊一次寫好幾個人時，一人一批） */
+export interface OwnerStoreBatch {
+    nodes: MemoryNode[];
+    embeddingConfig: EmbeddingConfig;
+    remoteVectorConfig?: RemoteVectorConfig;
+    /** 存前檢查的提示詞裡標「這是誰的記憶」 */
+    ownerName?: string;
+}
+
+/**
+ * 好幾個人的記憶一起存（plans/memory-palace-detail.md 3.1）：每個人照自己的宮殿去重，
+ * 0.80～0.90 的存前檢查所有人併成一次請求（每組標明是誰的記憶，只跟他自己的舊記憶比）。
+ * 好幾個人時不帶「最近的記憶」L 清單、也不做 linkAll——深層關聯只對很像的那幾條順便問。
+ * 一個人的向量化失敗只影響他那一批（結果帶 error），其他人照存。
+ */
+export async function vectorizeAndStoreMany(
+    batches: OwnerStoreBatch[],
+    options: Omit<VectorizeOptions, 'skipDedup'> = {},
+): Promise<(VectorizeResult & { error?: Error })[]> {
+    return storeBatches(batches, options);
+}
+
+const emptyResult = (): VectorizeResult => ({ stored: 0, skipped: 0, nearDupLinks: [], deepLinks: [], linksJudged: false });
+
+const embeddingKey = (c: EmbeddingConfig) => JSON.stringify([c.baseUrl, c.model, c.apiKey, c.dimensions]);
+
+async function storeBatches(
+    batches: OwnerStoreBatch[],
+    options: VectorizeOptions,
+): Promise<(VectorizeResult & { error?: Error })[]> {
+    const results: (VectorizeResult & { error?: Error })[] = batches.map(() => emptyResult());
+    const multi = batches.filter(b => b.nodes.length > 0).length > 1;
 
     if (options.normalizeTime) {
-        for (const node of nodes) {
+        for (const batch of batches) for (const node of batch.nodes) {
             const settled = settleRelativeTime(node, options.normalizeTime);
             if (settled === node) continue;
             node.content = settled.content;
@@ -60,78 +99,87 @@ export async function vectorizeAndStore(
         }
     }
 
-    // 1. 批量向量化
-    const texts = nodes.map(n => n.content);
-    const vectors = await getEmbeddings(texts, embeddingConfig);
-    if (vectors.length !== nodes.length || vectors.some(vector => !vector.length || !Array.from(vector).every(Number.isFinite))) {
-        throw new Error('Embedding 返回的向量不完整或無效，本次沒有寫入記憶');
-    }
-
-    // 2. 加載已有向量用於去重（EventBox summary / 遷移等場景跳過）
-    const charId = nodes[0].charId;
-    const compare = !options.skipDedup || !!options.nearDup;
-    const existingVectors = compare ? await MemoryVectorDB.getAllByCharId(charId) : [];
-
-    let stored = 0;
-    let skipped = 0;
-    const entries: { node: MemoryNode; vector: MemoryVector }[] = [];
-    // 這批之前就在的向量數；0.80～0.90 只跟它們比（同批彼此重複由提取的 sameAs 與 0.90 硬閘管）
-    const preexistingCount = existingVectors.length;
-    const nearDupCandidates: { index: number; matches: { memoryId: string; similarity: number }[] }[] = [];
-
-    for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-        const vector = vectors[i];
-
-        // 去重檢查 — ensureFloat32 兼容三種存儲形態（number[] / Float32Array
-        // / Uint8Array），同時保護 cosineSimilarity 不被 Uint8Array 誤讀字節當數。
-        const queryF32 = ensureFloat32(vector);
-        let isDuplicate = false;
-        const band: { memoryId: string; similarity: number }[] = [];
-        if (compare) {
-            for (let k = 0; k < existingVectors.length; k++) {
-                const ev = existingVectors[k];
-                const sim = cosineSimilarity(queryF32, ensureFloat32(ev.vector));
-                if (!options.skipDedup && sim > DEDUP_THRESHOLD) { isDuplicate = true; break; }
-                if (options.nearDup && k < preexistingCount && sim >= NEAR_DUP_LOW) band.push({ memoryId: ev.memoryId, similarity: sim });
+    // 1. 批量向量化：同一組 Embedding 設定的人併成一次
+    const vectorsOf: (Float32Array[] | null)[] = batches.map(() => null);
+    const groups = new Map<string, number[]>();
+    batches.forEach((batch, i) => {
+        if (batch.nodes.length === 0) return;
+        const key = embeddingKey(batch.embeddingConfig);
+        groups.set(key, [...(groups.get(key) || []), i]);
+    });
+    for (const indexes of groups.values()) {
+        const texts = indexes.flatMap(i => batches[i].nodes.map(n => n.content));
+        try {
+            const vectors = await getEmbeddings(texts, batches[indexes[0]].embeddingConfig);
+            if (vectors.length !== texts.length || vectors.some(vector => !vector.length || !Array.from(vector).every(Number.isFinite))) {
+                throw new Error('Embedding 返回的向量不完整或無效，本次沒有寫入記憶');
             }
+            let offset = 0;
+            for (const i of indexes) {
+                vectorsOf[i] = vectors.slice(offset, offset + batches[i].nodes.length);
+                offset += batches[i].nodes.length;
+            }
+        } catch (e: any) {
+            for (const i of indexes) results[i].error = e instanceof Error ? e : new Error(String(e));
         }
-
-        if (isDuplicate) {
-            console.log(`♻️ [VectorStore] Skipping duplicate memory: "${node.content.slice(0, 30)}..."`);
-            skipped++;
-            continue;
-        }
-
-        // 3. 保存
-        const memoryVector: MemoryVector = {
-            memoryId: node.id,
-            charId: node.charId,
-            vector,
-            dimensions: embeddingConfig.dimensions,
-            model: embeddingConfig.model,
-        };
-        entries.push({ node: { ...node, embedded: true }, vector: memoryVector });
-        if (band.length > 0) {
-            band.sort((a, b) => b.similarity - a.similarity);
-            nearDupCandidates.push({ index: entries.length - 1, matches: band.slice(0, NEAR_DUP_MAX_MATCHES) });
-        }
-
-        // 將新向量也加入已有列表，後續去重時可以檢測同批次內的重複
-        existingVectors.push(memoryVector);
-
-        stored++;
     }
 
-    // 0.80～0.90：問模型（判斷不了就照常存）。給了 linkCandidates 就同一次順便問深層關聯（plans/memory-palace-detail.md 2.7）；
-    // linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次
-    const nearDupLinks: { newMemoryId: string; existingMemoryId: string }[] = [];
-    let deepLinks: DeepLink[] = [];
-    let linksJudged = false;
-    const linkAll = !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
-    if (options.nearDup && (nearDupCandidates.length > 0 || (linkAll && entries.length > 0))) {
-        const bandByIndex = new Map(nearDupCandidates.map(c => [c.index, c]));
-        const candidates: NearDupCandidate[] = [];
+    // 2. 每個人跟自己的宮殿比：> 0.90 跳過、0.80～0.90 收進候選
+    const entriesOf: { node: MemoryNode; vector: MemoryVector }[][] = batches.map(() => []);
+    const candidates: NearDupCandidate[] = [];
+    const ownerOfCandidate: number[] = [];
+    const compare = !options.skipDedup || !!options.nearDup;
+    for (let b = 0; b < batches.length; b++) {
+        const batch = batches[b];
+        const vectors = vectorsOf[b];
+        if (!vectors || batch.nodes.length === 0) continue;
+        const existingVectors = compare ? await MemoryVectorDB.getAllByCharId(batch.nodes[0].charId) : [];
+        // 這批之前就在的向量數；0.80～0.90 只跟它們比（同批彼此重複由提取的 sameAs 與 0.90 硬閘管）
+        const preexistingCount = existingVectors.length;
+        const entries = entriesOf[b];
+        const bands: { index: number; matches: { memoryId: string; similarity: number }[] }[] = [];
+        for (let i = 0; i < batch.nodes.length; i++) {
+            const node = batch.nodes[i];
+            const vector = vectors[i];
+            // 去重檢查 — ensureFloat32 兼容三種存儲形態（number[] / Float32Array
+            // / Uint8Array），同時保護 cosineSimilarity 不被 Uint8Array 誤讀字節當數。
+            const queryF32 = ensureFloat32(vector);
+            let isDuplicate = false;
+            const band: { memoryId: string; similarity: number }[] = [];
+            if (compare) {
+                for (let k = 0; k < existingVectors.length; k++) {
+                    const ev = existingVectors[k];
+                    const sim = cosineSimilarity(queryF32, ensureFloat32(ev.vector));
+                    if (!options.skipDedup && sim > DEDUP_THRESHOLD) { isDuplicate = true; break; }
+                    if (options.nearDup && k < preexistingCount && sim >= NEAR_DUP_LOW) band.push({ memoryId: ev.memoryId, similarity: sim });
+                }
+            }
+            if (isDuplicate) {
+                console.log(`♻️ [VectorStore] Skipping duplicate memory: "${node.content.slice(0, 30)}..."`);
+                results[b].skipped++;
+                continue;
+            }
+            const memoryVector: MemoryVector = {
+                memoryId: node.id,
+                charId: node.charId,
+                vector,
+                dimensions: batch.embeddingConfig.dimensions,
+                model: batch.embeddingConfig.model,
+            };
+            entries.push({ node: { ...node, embedded: true }, vector: memoryVector });
+            if (band.length > 0) {
+                band.sort((x, y) => y.similarity - x.similarity);
+                bands.push({ index: entries.length - 1, matches: band.slice(0, NEAR_DUP_MAX_MATCHES) });
+            }
+            // 將新向量也加入已有列表，後續去重時可以檢測同批次內的重複
+            existingVectors.push(memoryVector);
+            results[b].stored++;
+        }
+        // 0.80～0.90：問模型（判斷不了就照常存）。只有一個人時，給了 linkCandidates 就同一次順便問深層關聯
+        // （plans/memory-palace-detail.md 2.7）；linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次
+        const linkAll = !multi && !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
+        if (!options.nearDup || (bands.length === 0 && !(linkAll && entries.length > 0))) continue;
+        const bandByIndex = new Map(bands.map(c => [c.index, c]));
         for (let index = 0; index < entries.length; index++) {
             const band = bandByIndex.get(index);
             const matches: NearDupCandidate['matches'] = [];
@@ -139,41 +187,69 @@ export async function vectorizeAndStore(
                 const existing = await MemoryNodeDB.getById(m.memoryId);
                 if (existing) matches.push({ node: existing, similarity: m.similarity });
             }
-            if (matches.length > 0 || linkAll) candidates.push({ node: entries[index].node, matches });
+            if (matches.length > 0 || linkAll) {
+                candidates.push({ node: entries[index].node, matches, ...(multi && batch.ownerName ? { ownerName: batch.ownerName } : {}) });
+                ownerOfCandidate.push(b);
+            }
         }
-        const { decisions, judgedIds } = await judgeNearDupAndLinks(candidates, options.nearDup);
+    }
+
+    if (options.nearDup && candidates.length > 0) {
+        const judge: NearDupJudge = multi
+            ? { llm: options.nearDup.llm, charId: options.nearDup.charId, charName: options.nearDup.charName }
+            : options.nearDup;
+        const { decisions, judgedIds } = await judgeNearDupAndLinks(candidates, judge);
         const drop = new Set<string>();
-        for (const [id, decision] of decisions) {
-            if (decision.verdict === 'dup') drop.add(id);
-            else if (decision.verdict === 'same_event' && decision.targetId) nearDupLinks.push({ newMemoryId: id, existingMemoryId: decision.targetId });
-            if (decision.verdict !== 'dup' && decision.links?.length) deepLinks.push(...decision.links);
-        }
-        if (drop.size > 0) {
+        candidates.forEach((candidate, k) => {
+            const b = ownerOfCandidate[k];
+            const decision = decisions.get(candidate.node.id);
+            if (!decision) return;
+            if (decision.verdict === 'dup') drop.add(candidate.node.id);
+            else if (decision.verdict === 'same_event' && decision.targetId) results[b].nearDupLinks.push({ newMemoryId: candidate.node.id, existingMemoryId: decision.targetId });
+            if (decision.verdict !== 'dup' && decision.links?.length) results[b].deepLinks.push(...decision.links);
+        });
+        for (let b = 0; b < batches.length; b++) {
+            const entries = entriesOf[b];
             for (let k = entries.length - 1; k >= 0; k--) {
                 if (!drop.has(entries[k].node.id)) continue;
                 console.log(`♻️ [VectorStore] 模型判斷已經記過，不再存一次: "${entries[k].node.content.slice(0, 30)}..."`);
                 entries.splice(k, 1);
-                stored--;
-                skipped++;
+                results[b].stored--;
+                results[b].skipped++;
+            }
+            results[b].deepLinks = results[b].deepLinks.filter(link => !drop.has(link.sourceId));
+            const linkAll = !multi && !!options.nearDup.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
+            results[b].linksJudged = linkAll && entries.every(entry => judgedIds.has(entry.node.id));
+        }
+        if (decisions.size > 0) {
+            const links = results.reduce((n, r) => n + r.nearDupLinks.length, 0);
+            const deep = results.reduce((n, r) => n + r.deepLinks.length, 0);
+            console.log(`♻️ [VectorStore] 送去看的 ${candidates.length} 條：${drop.size} 條重複、${links} 條歸進同一件事、${deep} 條深層關聯`);
+        }
+    }
+
+    // 3. 保存：每個人一個事務（一個人存失敗不連累別人）
+    for (let b = 0; b < batches.length; b++) {
+        const entries = entriesOf[b];
+        if (results[b].error || !vectorsOf[b]) continue;
+        try {
+            await MemoryNodeDB.saveVectorizedMany(entries);
+        } catch (e: any) {
+            results[b] = { ...emptyResult(), error: e instanceof Error ? e : new Error(String(e)) };
+            continue;
+        }
+        const committedIds = new Set(entries.map(entry => entry.node.id));
+        for (const node of batches[b].nodes) if (committedIds.has(node.id)) node.embedded = true;
+        // Only publish remote state after the local batch committed successfully.
+        const remote = batches[b].remoteVectorConfig;
+        if (remote?.enabled && remote.initialized) {
+            for (const { node, vector } of entries) {
+                remoteUpsert(remote, node.id, node.charId, ensureFloat32(vector.vector), node, batches[b].embeddingConfig.dimensions, batches[b].embeddingConfig.model).catch(() => {});
             }
         }
-        deepLinks = deepLinks.filter(link => !drop.has(link.sourceId));
-        linksJudged = linkAll && entries.every(entry => judgedIds.has(entry.node.id));
-        if (decisions.size > 0) console.log(`♻️ [VectorStore] 送去看的 ${candidates.length} 條：${drop.size} 條重複、${nearDupLinks.length} 條歸進同一件事、${deepLinks.length} 條深層關聯`);
+        console.log(`✅ [VectorStore] Stored ${results[b].stored}, skipped ${results[b].skipped} duplicates`);
     }
-
-    await MemoryNodeDB.saveVectorizedMany(entries);
-    const committedIds = new Set(entries.map(entry => entry.node.id));
-    for (const node of nodes) if (committedIds.has(node.id)) node.embedded = true;
-    // Only publish remote state after the local batch committed successfully.
-    if (remoteVectorConfig?.enabled && remoteVectorConfig.initialized) {
-        for (const { node, vector } of entries) {
-            remoteUpsert(remoteVectorConfig, node.id, node.charId, ensureFloat32(vector.vector), node, embeddingConfig.dimensions, embeddingConfig.model).catch(() => {});
-        }
-    }
-
-    console.log(`✅ [VectorStore] Stored ${stored}, skipped ${skipped} duplicates`);
-    return { stored, skipped, nearDupLinks, deepLinks, linksJudged };
+    return results;
 }
 
 export interface VectorizeResult {

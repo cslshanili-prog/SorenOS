@@ -10,8 +10,8 @@
 
 以前記憶內文常寫「TA今天加班」，幾個月後被想起時，模型照內文把很久以前的事說成「昨天」。現在分四層擋：
 
-1. **寫的時候**：私聊整理（`extraction.ts`）、群聊整理（`groupExtraction.ts`，時間戳帶年份、每條填 `date`）、事件盒整合（`eventBoxCompression.ts`）、角色私聊話題摘要（`relationshipChat.ts` 的 `summarizeConversation`）的提示詞都明講不寫今天／昨天／上週這類說法，要寫日期；範例也全換成日期。
-2. **存之前**：`vectorizeAndStore` 的 `normalizeTime`（`relativeTime.ts` 的 `settleRelativeTime`）把漏網的換成日期——有原訊息來源（`relativeTimeAnchor`，私聊整理每則訊息都帶 `[M#]`、不看開關都要 `relativeTimeSource`）照說那句話的那天換、換完拿掉來源；沒有來源照記憶日期換、標「約」。模型寫的新記憶用 `replace`（日記、私聊整理、見面總結、角色私聊摘要、故事回寫、消化產物、事件盒摘要）；外部搬家用 `annotate`（保留原字、後面補〔日期〕，不動搬來的原文）。群聊在 `groupExtraction.ts` 存前同一套。見面總結本身是故事頁也在用的文字，寫法不動，只靠這一層。
+1. **寫的時候**：私聊整理（`extraction.ts`）、群聊／角色私聊的多人視角整理（`perspectiveExtraction.ts`，跟私聊同一套場景標頭與寫法）、事件盒整合（`eventBoxCompression.ts`）的提示詞都明講不寫今天／昨天／上週這類說法，要寫日期；範例也全換成日期。
+2. **存之前**：`vectorizeAndStore` 的 `normalizeTime`（`relativeTime.ts` 的 `settleRelativeTime`）把漏網的換成日期——有原訊息來源（`relativeTimeAnchor`，私聊整理每則訊息都帶 `[M#]`、不看開關都要 `relativeTimeSource`）照說那句話的那天換、換完拿掉來源；沒有來源照記憶日期換、標「約」。模型寫的新記憶用 `replace`（日記、私聊整理、見面總結、角色私聊摘要、故事回寫、消化產物、事件盒摘要）；外部搬家用 `annotate`（保留原字、後面補〔日期〕，不動搬來的原文）。群聊、角色私聊走 `storeMemoriesForOwners`，存前同一套。見面總結本身是故事頁也在用的文字，寫法不動，只靠這一層。
 3. **事件盒摘要的日期**：摘要的 `createdAt`＝盒裡成員最晚那天（以前是整合當天，三月的事十一月整合就被當成最近的事），另記 `spanStart`／`spanEnd`。召回時摘要標日期範圍（`formatMemorySpanWithDistance`：「2026年11月3日～12月3日（約10天前的事）」），範圍照盒裡封存的成員現算，舊盒也對。
 4. **召回時**：舊記憶內文還有「昨天」的，`formatter.ts` 一律用 `memoryContentForRecall` 補〔日期〕（有來源照來源，沒有照記憶日期標「左右」，摘要照盒子最後一天），**不看開關**；召回開頭多一句「內文裡的今天、昨天指的是那條記憶當時，不是現在」。消化、門牌、事件盒整合、整理時給模型看的相關舊記憶也都過這一層。底層正文不動。
 
@@ -170,7 +170,7 @@
   - 餘弦相似度 > 0.9 視為重複，跳過（同一批新記憶彼此也比）。
   - **0.80～0.90 交給副 API 判斷**（`nearDuplicate.ts`，`vectorizeAndStore` 的 `nearDup`）：新記憶跟最像的 3 條舊記憶（帶日期）一起送，每條回 `dup`（已經記過、沒新東西 → 不存）／`same_event`（同一件事有新進展 → 存，回傳 `nearDupLinks` 由呼叫端綁進那條的事件盒）／`new`（照存）。只跟這批之前就在的記憶比；判斷失敗、沒設副 API、讀不懂一律照存。
   - 自動整理那條路（水位線整理）原本關掉硬去重（不同天的同類日常常 > 0.9），現在給了 `nearDup` 就不硬跳、0.80 以上全交給模型看日期分辨。
-  - 群聊記憶每個成員各存一份，也各過一次同一道判斷（群記憶不進事件盒，`same_event` 照存）。
+  - 群聊、角色私聊一次存好幾個人（`vectorizeAndStoreMany`，2026-12-14 第 2 批）：每個人跟自己的舊記憶比，0.80～0.90 的全部人併成一次問（每組標「X的記憶」，不同人記同一件事不算重複）；某個人存失敗不影響別人。群記憶不進事件盒（`same_event` 照存），角色私聊的會綁。
   - 整理規則也補了「同一件事只寫一條」「已經記過的別再寫，只寫新進展並用 relatedTo 綁」。
 - 寫入 IndexedDB：`MemoryNode`（embedded=true）+ `MemoryVector`（float[]）
 
@@ -230,14 +230,19 @@
 一次，仍失敗則整次不入庫並保留輸入，避免出現“前幾批成功、後幾批丟失”
 的半份搬家。
 
-#### 見面線下故事的總結
+#### 群聊、角色私聊：一次寫好幾個人（2026-12-14 第 2 批）
 
-見面原文照一般管線進宮殿；另外，線下故事的總結可以送進宮殿（`importDateStorySummary`，
-`utils/memoryPalace/pipeline.ts`，呼叫端在 `utils/dateSummaryPalace.ts`）。總結已經是整理過的敘事，
-不再叫模型提取：一段總結＝一條記憶（分段總結進客廳、importance 6；完結的大總結進臥室、importance 8），
-`createdAt` 取那段劇情最後一則訊息的時間，標籤帶「見面」「線下故事」和故事名。照外部搬家那條路
-向量化（照常去重）→ 建鏈 → 鞏固，不碰聊天水位線；跟一般整理共用角色鎖，撞上回 `lock` 由呼叫端之後再送。
-預設只有完結時送，免得跟原文提取出來的記憶重複。設計見 `plans/offline-date-redesign.md`。
+設計見 [`plans/memory-palace-detail.md`](../plans/memory-palace-detail.md) 第 3 節（3.5 是實況）。
+
+- **共用**：`perspectiveExtraction.ts` 一次請求寫好幾個人各自的記憶（平的 JSON，每條帶 `who`），每個人用自己的「我」、只寫自己在場看到的；場景標頭照 Step 2；截斷補送一次。存的時候走 `pipeline.ts` 的 `storeMemoriesForOwners`（存前檢查併一次，見 Step 3）。
+- **群聊**：整理出話題盒的那一刻（`GroupChat.tsx` 的 `createNextGroupTopicBox`），同一段在背景跑 `groupPipeline.ts` 的 `processGroupPalace`，一次寫完每個開了宮殿的成員（超過 6 位拆）。群有自己的水位線（`mp_lastMsgId_group_<id>`＋assets 備份）。這些成員收到的話題卡標 `groupTopicBox.palaceByGroup`，私聊整理看到就跳過（`handledByGroupPalace`），同一件事不寫兩次；沒開宮殿的成員照舊靠話題卡進私聊那條路。來源 `group`、`label` 群名。
+- **角色私聊**：`pairChatRun.ts` 的 `archivePairIfNeeded` 每 100 行一次請求寫 A、B 兩邊的記憶＋各自的話題盒（用 A 的主動消息 API）。行和訊息對得上才用訊息時間切場景（`pairLinesAsMessages`）。記憶開頭照舊帶〔這是你跟「X」私下聊的，用戶不在場〕，來源 `pair`、`refId` 是 `pair~A~B`。
+
+#### 見面：完結時照場景整理這一場（2026-12-14 第 2 批）
+
+- 完結時（`DateApp` 的 `finishStory`）背景跑 `utils/dateStoryPalace.ts` 的 `extractDateStoryToPalace`：照區間總結那套（`processMessageRange` 的 `onlyUnprocessed`＋`filter`，只整理這一場的訊息），記進整理過的範圍，水位線之後走到這段會跳過；夾在中間的私聊不算整理過。
+- 沒完結、最後一則超過一天的那場由 OSContext 每 5 分鐘的 tick 補（`runDueDateStoryPalace`：一輪一場、只看 14 天內、失敗隔一小時再試），寫到哪記在 `DateStory.palaceExtractedThroughId`。
+- **見面總結**留在故事頁當前情提要，預設不送進宮殿（`importDateStorySummary`，呼叫端 `utils/dateSummaryPalace.ts`）。「送進宮殿」只剩兩檔：不送（預設）／完結時另外送一份故事總覽（`resolveDatePalaceMode`；舊的「每份」「只送完結」讀成完結時送）。送進去的那份標 `source.overview`、內容開頭寫〔見面〈X〉的故事總覽〕，手動送的一段寫〔見面〈X〉的劇情摘要〕，不會被當成角色自己的第一人稱經歷。總結一段＝一條記憶，不再叫模型提取，照外部搬家那條路存。
 
 ### 三、檢索邏輯（Retrieval Pipeline）
 
@@ -390,6 +395,9 @@ active(新建) → anchor(7天+，心理錨點) → fulfilled / disappointed
 | `db.ts` | IndexedDB CRUD |
 | `pipeline.ts` | 主編排（存入+檢索） |
 | `extraction.ts` | LLM記憶提取 |
+| `scenes.ts` | 本機切場景、打包成窗、場景標頭 |
+| `perspectiveExtraction.ts` | 一次寫好幾個人各自的記憶（群聊、角色私聊） |
+| `groupPipeline.ts` | 群聊整理（話題盒那一刻、群自己的水位線） |
 | `vectorStore.ts` | 向量化+去重（存前定日期 `normalizeTime`、很像的問模型 `nearDup`） |
 | `nearDuplicate.ts` | 0.80～0.90 的新記憶交給副 API 判斷 dup／same_event／new |
 | `processedRanges.ts` | 手動區間總結整理過哪些、跟水位線一起算重疊 |

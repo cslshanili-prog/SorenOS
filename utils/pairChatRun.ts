@@ -3,11 +3,12 @@
  * 引擎照用查手機的雙 LLM（runRealConversation）：A 用 A 自己的檔案說，B 用 B 自己的回。
  * 訊息逐則寫進線（utils/pairLine.ts），查手機的紀錄、好感、瞭解、話題盒照舊記在兩邊的聯繫人上。
  */
-import type { CharacterProfile, ConvTopic, PhoneContact, UserProfile } from '../types';
+import type { CharacterProfile, ConvTopic, Message, PhoneContact, UserProfile } from '../types';
+import type { MemoryNode, MemorySource } from './memoryPalace/types';
 import { DB } from './db';
 import {
     applyRealConversationToPhoneState, flipTranscript, normName, parseTranscript, runRealConversation,
-    serializeTurns, summarizeConversation, topicText, type MiniApiConfig, type RealConversationResult,
+    serializeTurns, topicText, type MiniApiConfig, type RealConversationResult,
 } from './relationshipChat';
 import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript } from './pairLine';
 import { syncPairPhones } from './pairLineEdit';
@@ -171,9 +172,46 @@ export const PAIR_ARCHIVE_EVERY = 100;
  * 聊滿 100 條：A、B 各自第一人稱濃縮成一條話題盒記憶，推進兩邊聯繫人的水位線（原文照留在線上）。
  * 回傳歸檔到第幾條；沒滿 100 回 0。
  */
+/**
+ * 角色私聊這條線的腳本（「我:／對方:」一行一行，A 視角）換回一則一則帶時間、說話的人的訊息，
+ * 好照時間切場景（plans/memory-palace-detail.md 3.2）。id 是行號＋1（水位線 archivedThru 照行算）。
+ * 線上存的訊息跟腳本對不起來（行數不同）時，照腳本排、沒有時間。
+ */
+export function pairLinesAsMessages(
+    lines: Array<{ isMe: boolean; text: string }>,
+    stored: Array<Pick<Message, 'content' | 'timestamp' | 'metadata' | 'charId'>>,
+    a: Pick<CharacterProfile, 'id'>, b: Pick<CharacterProfile, 'id'>,
+): Message[] {
+    const expanded: Array<{ ts: number; speaker: string; text: string }> = [];
+    for (const m of stored) {
+        const content = typeof m.content === 'string' ? m.content.trim() : '';
+        if (!content) continue;
+        const speaker = pairSpeakerOf(m as any) || a.id;
+        for (const part of parseTranscript(serializeTurns([{ isMe: speaker === a.id, text: content }]))) {
+            expanded.push({ ts: m.timestamp || 0, speaker, text: part.text });
+        }
+    }
+    // 行數、每一行的人和字都對得上才用線上存的時間
+    const aligned = expanded.length === lines.length
+        && lines.every((line, i) => expanded[i].text === line.text && (expanded[i].speaker === a.id) === line.isMe);
+    const pairId = pairLineId(a.id, b.id);
+    return lines.map((line, i) => ({
+        id: i + 1,
+        charId: pairId,
+        role: 'assistant',
+        type: 'text',
+        content: line.text,
+        timestamp: aligned ? expanded[i].ts : 0,
+        metadata: { pairSpeakerId: aligned ? expanded[i].speaker : (line.isMe ? a.id : b.id) },
+    } as Message));
+}
+
 export async function archivePairIfNeeded(args: {
     a: CharacterProfile; b: CharacterProfile; aFull: string; api: MiniApiConfig; updateCharacter: Updater;
-    /** 兩人各自濃縮成話題盒用的 API（照 resolveCharacterAmsgApi 各算各的）；沒給＝api。拾光、自動日記照舊用 api */
+    /**
+     * 開口那位的主動消息 API（resolveCharacterAmsgApi）。整理是一次請求寫兩邊（plans/memory-palace-detail.md 3.2），
+     * 用 A 的（沒給＝api）；B 的只在 A 沒給時當備用。拾光、自動日記照舊用 api
+     */
     apiA?: MiniApiConfig; apiB?: MiniApiConfig;
 }): Promise<number> {
     const { a, b, aFull, api, updateCharacter } = args;
@@ -182,20 +220,60 @@ export async function archivePairIfNeeded(args: {
         .catch(e => console.warn('[角色之間] 拾光片段沒寫成', e));
     const lines = parseTranscript(aFull);
     const startMark = contactOf(a, b)?.archivedThru ?? 0;
+    if (lines.length - startMark < PAIR_ARCHIVE_EVERY) return 0;
+
+    const pairId = pairLineId(a.id, b.id);
+    const asMessages = pairLinesAsMessages(lines, await loadPairMessages(a.id, b.id).catch(() => []), a, b);
+    const llm = args.apiA || args.apiB || api;
+    const nameOf = (id: string | undefined) => (id === a.id ? a.name : id === b.id ? b.name : '');
+    const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
+    const { charAliases, charOneLiner } = await import('./charIdentity');
+    const owner = (c: CharacterProfile) => ({
+        id: c.id, name: c.name, aliases: charAliases(c),
+        brief: charOneLiner(c).replace(/\s+/g, ' ').trim().slice(0, 80) || undefined,
+    });
+
     let mark = startMark;
     const aTopics: ConvTopic[] = [];
     const bTopics: ConvTopic[] = [];
+    const memories: Record<string, MemoryNode[]> = { [a.id]: [], [b.id]: [] };
     while (lines.length - mark >= PAIR_ARCHIVE_EVERY) {
-        const aChunk = serializeTurns(lines.slice(mark, mark + PAIR_ARCHIVE_EVERY));
-        const [aSum, bSum] = await Promise.all([
-            summarizeConversation({ api: args.apiA || api, speakerName: a.name, speakerId: a.id, otherName: b.name, transcript: aChunk }),
-            summarizeConversation({ api: args.apiB || api, speakerName: b.name, speakerId: b.id, otherName: a.name, transcript: flipTranscript(aChunk) }),
-        ]);
+        const chunk = asMessages.slice(mark, mark + PAIR_ARCHIVE_EVERY);
+        // 一次請求寫兩邊：各自的記憶（照場景）＋各自的話題盒
+        const result = await extractPerspectives({
+            messages: chunk,
+            owners: [owner(a), owner(b)],
+            lineOf: m => `${nameOf(pairSpeakerOf(m)) || a.name}: ${m.content}`,
+            setting: { kind: 'pair', label: `${a.name}與${b.name}`, refId: pairId },
+            intro: `下面是「${a.name}」和「${b.name}」兩個人私下的聊天，用戶不在場。`,
+            topics: true,
+            people: [a, b].map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
+            llm,
+            meta: { appName: '角色私聊', purpose: `私下聊天整理 · ${a.name}／${b.name}`, charId: a.id, charName: a.name },
+        });
+        if (result.failed) break;
+        const covered = result.uncoveredFromId === undefined
+            ? chunk.length
+            : Math.max(0, result.uncoveredFromId - 1 - mark);
+        if (covered === 0) break;
         const ts = Date.now();
         const mk = () => `tp-${ts}-${Math.random().toString(36).slice(2, 7)}`;
-        if (aSum) aTopics.push({ id: mk(), text: aSum, createdAt: ts, span: PAIR_ARCHIVE_EVERY });
-        if (bSum) bTopics.push({ id: mk(), text: bSum, createdAt: ts, span: PAIR_ARCHIVE_EVERY });
-        mark += PAIR_ARCHIVE_EVERY;
+        const topicFor = (c: CharacterProfile) => result.topics[c.id]
+            || (result.byOwner[c.id] || []).slice(0, 3).map(n => n.content).join('\n');
+        const aText = topicFor(a);
+        const bText = topicFor(b);
+        if (aText) aTopics.push({ id: mk(), text: aText, createdAt: ts, span: covered });
+        if (bText) bTopics.push({ id: mk(), text: bText, createdAt: ts, span: covered });
+        for (const [self, partner] of [[a, b], [b, a]] as const) {
+            for (const node of result.byOwner[self.id] || []) {
+                node.content = `〔這是你跟「${partner.name}」私下聊的，用戶不在場〕${node.content}`;
+                node.source = { ...(node.source || { kind: 'pair' }), kind: 'pair', label: partner.name, refId: pairId };
+                if (!node.aboutIds?.includes(partner.id)) node.aboutIds = [...(node.aboutIds || []), partner.id];
+                memories[self.id].push(node);
+            }
+        }
+        mark += covered;
+        if (result.uncoveredFromId !== undefined) break;
     }
     if (mark === startMark) return 0;
     const push = (owner: CharacterProfile, partner: CharacterProfile, topics: ConvTopic[]) => updateCharacter(owner.id, cur => ({
@@ -214,9 +292,8 @@ export async function archivePairIfNeeded(args: {
             a, b, aTopicIds: aTopics.map(t => t.id), bTopicIds: bTopics.map(t => t.id), date, apiConfig: api as any,
         })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
     }
-    // 也送進兩邊各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），之後跟你聊到相關的事召回得到
-    void sendPairTopicsToPalace(a, b, aTopics, api);
-    void sendPairTopicsToPalace(b, a, bTopics, api);
+    // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
+    void storePairMemories(a, b, memories, llm);
     return mark;
 }
 
@@ -228,11 +305,26 @@ function readPalaceConfig(): { embedding?: any; lightLLM?: any } {
     } catch { return {}; }
 }
 
-/** 角色私聊的話題記憶送進記憶宮殿（關係線第 6 批 6d），標成「你跟某某私下聊的，用戶不在場」。失敗只記日誌。 */
-async function sendPairTopicsToPalace(owner: CharacterProfile, partner: CharacterProfile, topics: ConvTopic[], api: MiniApiConfig): Promise<void> {
-    await sendPairMemoriesToPalace(owner, partner, topics.map(t => ({
-        content: `〔這是你跟「${partner.name}」私下聊的，用戶不在場〕${t.text}`, happenedAt: t.createdAt,
-    })), api, '角色私聊');
+/** 角色私聊整理出來的兩邊記憶存進各自的宮殿；失敗只記日誌 */
+async function storePairMemories(a: CharacterProfile, b: CharacterProfile, memories: Record<string, MemoryNode[]>, api: MiniApiConfig): Promise<void> {
+    try {
+        const [{ resolveDatePalaceConfig }, { storeMemoriesForOwners }] = await Promise.all([
+            import('./dateSummaryPalace'), import('./memoryPalace/pipeline'),
+        ]);
+        const palace = readPalaceConfig();
+        const batches = [a, b].flatMap(c => {
+            const config = (memories[c.id]?.length && resolveDatePalaceConfig(c, palace, api)) || null;
+            return config ? [{ c, config }] : [];
+        });
+        if (batches.length === 0) return;
+        await storeMemoriesForOwners(
+            batches.map(({ c, config }) => ({ charId: c.id, charName: c.name, memories: memories[c.id], embeddingConfig: config.embedding })),
+            batches[0].config.llm,
+            { bindEventBoxes: true },
+        );
+    } catch (e) {
+        console.warn('[角色私聊] 記憶沒送進記憶宮殿', e);
+    }
 }
 
 /**
@@ -241,6 +333,8 @@ async function sendPairTopicsToPalace(owner: CharacterProfile, partner: Characte
  */
 export async function sendPairMemoriesToPalace(
     owner: CharacterProfile, partner: CharacterProfile, items: Array<{ content: string; happenedAt: number }>, api: MiniApiConfig, baseTag: string,
+    /** 這幾條從哪來（他們的故事回寫：kind 'pair'、label 章名） */
+    source?: MemorySource,
 ): Promise<string[]> {
     if (!items.length || !owner.memoryPalaceEnabled) return [];
     const ids: string[] = [];
@@ -253,6 +347,7 @@ export async function sendPairMemoriesToPalace(
         for (const it of items) {
             const r = await importDateStorySummary({
                 charId: owner.id, content: it.content, happenedAt: it.happenedAt, baseTags: [baseTag], tags: [partner.name],
+                ...(source ? { source } : {}), aboutIds: [partner.id],
             }, config.embedding, config.llm);
             if (r.nodeId) ids.push(r.nodeId);
             else if (r.error) console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿：${r.error}`);

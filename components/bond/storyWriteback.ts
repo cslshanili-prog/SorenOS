@@ -16,6 +16,8 @@ import { saveBondEntries, saveBondEntry } from '../../utils/bond/entries';
 import { bondEntryById } from '../../utils/bond/entryRegistry';
 import { addProposal } from './eventCardRun';
 import { contactOf, sendPairMemoriesToPalace } from '../../utils/pairChatRun';
+import { pairLineId } from '../../utils/pairLine';
+import { chapterLabel } from '../../utils/bond/story';
 import { normName, upsertContact } from '../../utils/relationshipChat';
 import { trackEvent } from '../../utils/analytics';
 import { askAffinityOnly } from '../../utils/affinity/evalRun';
@@ -235,7 +237,8 @@ export async function applyStoryWriteback(args: {
         void (async () => {
             const palace: Array<{ charId: string; nodeId: string }> = [];
             for (const x of byChar) {
-                const ids = await sendPairMemoriesToPalace(x.owner, x.partner, [{ content: storyPalaceContent(x.partner.name, x.topic.text), happenedAt: x.topic.createdAt }], meter as any, '角色故事');
+                const ids = await sendPairMemoriesToPalace(x.owner, x.partner, [{ content: storyPalaceContent(x.partner.name, x.topic.text), happenedAt: x.topic.createdAt }], meter as any, '角色故事',
+                    { kind: 'pair', label: chapterLabel(story) || story.title || '他們的故事', refId: pairLineId(x.owner.id, x.partner.id) });
                 ids.forEach(nodeId => palace.push({ charId: x.owner.id, nodeId }));
             }
             if (!palace.length) return;

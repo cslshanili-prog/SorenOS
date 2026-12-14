@@ -76,7 +76,7 @@ A 發起 / NPC 推進的 prompt 裡給了一份**具體動機清單**（好奇�
 
 真人 A↔B 私聊會越聊越長，原文整段重喂會撐爆上下文。機制：
 
-- **觸發**：每聊滿 `ARCHIVE_EVERY = 100` 條（氣泡/行，非輪），`maybeArchiveConversation` 把待歸檔的那 100 條原文，**A、B 各自第一人稱**濃縮成一條 `ConvTopic`（`summarizeConversation`，各一次 LLM），分別進各自 `topicBox`，`archivedThru += 100`。
+- **觸發**：每聊滿 `PAIR_ARCHIVE_EVERY = 100` 條（氣泡/行，非輪），`utils/pairChatRun.ts` 的 `archivePairIfNeeded` 把待歸檔的那 100 條原文**一次請求**照場景寫成 A、B 各自的記憶宮殿記憶＋各自第一人稱的一條 `ConvTopic`（2026-12-14 記憶宮殿第 2 批，`perspectiveExtraction.ts`；用 A 的主動消息 API），分別進各自 `topicBox`，`archivedThru` 照寫到的行數推進。設計見 `plans/memory-palace-detail.md` 3.2／3.5。
 - **上下文**：之後餵給 `runRealConversation` 的不再是整段原文，而是 `existingDetail = 近段未歸檔原文`（`record.detail` 在 `archivedThru` 之後的部分）+ `aSummary/bSummary = topicText(該側 topicBox)`。即 **A 拿到「a 的話題盒 + 近段」，B 拿到「b 的話題盒 + 近段」**。
 - **原文不丟**：完整腳本仍整段存 `record.detail`（`handleRealConversation` 把歸檔段 `archivedALines` 拼回 `result.aDetail` 再落庫），聊天界面照常翻看；歸檔只影響**進上下文**的部分。
 - **鏡像一致**：A 存完整 `aFull` 後 `bFull = flipTranscript(aFull)` 給 B，兩邊原文一致；`archivedThru` 雙方同步推進。

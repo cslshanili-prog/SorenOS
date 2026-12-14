@@ -60,17 +60,21 @@ describe('整場總結', () => {
             await DB.saveDateStory(s);
             const list = [msg('fin3', 'assistant', '開場'), msg('fin3', 'user', '「再見」')];
             const palace = { embedding: { baseUrl: 'https://e.test/v1', apiKey: 'k', model: 'emb', dimensions: 4 }, llm: api };
-            const done = await finishDateStoryWithSummary({ char: char({ memoryPalaceEnabled: true }), story: s, userName: '小雨', api, messages: list, palace });
+            const done = await finishDateStoryWithSummary({ char: char({ memoryPalaceEnabled: true, dateSummaryConfig: { palaceMode: 'final' } }), story: s, userName: '小雨', api, messages: list, palace });
             expect(done.charPatch).toEqual({ activeDateStoryId: undefined, savedDateState: undefined });
             expect(done.story.status).toBe('completed');
             expect(done.palace).toBe('stored');
             expect(done.story.finalSummary?.palaceAt).toBeGreaterThan(0);
             const nodes = await MemoryNodeDB.getByCharId('cf');
             expect(nodes.map(n => [n.room, n.tags.includes('完結'), n.tags.includes('雨夜書店')])).toEqual([['bedroom', true, true]]);
+            // 標成故事總覽，召回時看得出不是角色自己的第一人稱記憶
+            expect(nodes[0].content.startsWith('〔見面〈雨夜書店〉的故事總覽〕')).toBe(true);
+            expect(nodes[0].source).toMatchObject({ kind: 'date', label: '雨夜書店', refId: 'fin3', overview: true });
 
             const m: DateStory = { id: 'fin4', charId: 'cf2', status: 'ongoing', createdAt: 1, updatedAt: 1 };
             await DB.saveDateStory(m);
-            const manual = await finishDateStoryWithSummary({ char: char({ id: 'cf2', dateSummaryConfig: { palaceMode: 'manual' } }), story: m, userName: '', api, messages: [msg('fin4', 'assistant', '開場')], palace });
+            // 沒設（預設不送）
+            const manual = await finishDateStoryWithSummary({ char: char({ id: 'cf2' }), story: m, userName: '', api, messages: [msg('fin4', 'assistant', '開場')], palace });
             expect(manual.palace).toBe('skipped');
             expect(manual.story.finalSummary?.palaceAt).toBeUndefined();
         } finally {

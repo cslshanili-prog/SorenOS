@@ -68,6 +68,8 @@ export interface MemorySource {
     /** 原文範圍（跳回原文用） */
     firstMsgId?: number;
     lastMsgId?: number;
+    /** 整場的總覽（見面完結時另外送的故事總覽），不是照場景寫的一件事 */
+    overview?: boolean;
 }
 
 export interface MemoryEntity {

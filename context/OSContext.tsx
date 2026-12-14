@@ -16,6 +16,7 @@ import type { VRSARActivity } from '../types';
 import { APIConfig, AppID, OSTheme, VirtualTime, CharacterProfile, CharacterGroup, WorldSection, NPCProfile, MomentPost, ChatTheme, Toast, FullBackupData, UserProfile, UserPersona, ApiPreset, GroupProfile, SystemLog, Worldbook, NovelBook, SongSheet, Message, RealtimeConfig, AppearancePreset, CloudBackupConfig, CloudBackupFile, MemoryPalaceFeatureFlags, ChatLine, RetrievalFailoverConfig } from '../types';
 import { normalizeRetrievalFailover, retrievalChain } from '../utils/retrievalFailover';
 import { applyActivePersona, globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
+import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { browserHolidayCache, deviceTimeZone, getUserHolidayReminder } from '../utils/userHolidays';
 import { DB } from '../utils/db';
 import type { AvatarTouchRecord } from '../utils/avatarTouch';
@@ -2989,6 +2990,22 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   }, []);
   const memoryPalaceConfigRef = useRef(memoryPalaceConfig);
   memoryPalaceConfigRef.current = memoryPalaceConfig;
+
+  // 見面：完結了、或沒完結但放了超過一天的那一場，原文照場景整理進記憶宮殿（plans/memory-palace-detail.md 3.3）。
+  // 完結那一刻 DateApp 已經叫過；這裡補「放著沒完結」和完結時剛好宮殿在忙的。每 5 分鐘最多整理一場
+  useEffect(() => {
+      const tick = () => {
+          if (isBackupRunning() || !isDataLoaded) return;
+          void import('../utils/dateStoryPalace').then(({ runDueDateStoryPalace }) => runDueDateStoryPalace({
+              characters: charactersRef.current,
+              configFor: char => resolveDatePalaceConfig(char, memoryPalaceConfigRef.current, apiConfigRef.current),
+              userNameFor: char => resolveUserProfileForChar(userProfileBaseRef.current, char).name,
+          })).catch(e => console.warn('🏰 [DatePalace] 背景整理失敗', e));
+      };
+      const first = window.setTimeout(tick, 120_000);
+      const timer = window.setInterval(tick, 5 * 60_000);
+      return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, [isDataLoaded]);
 
   // 預設內容改了（plans/preset-library.md 第 2b 批）：主動消息 2.0 的模板裡烤著私聊預設組出來的角色設定，
   // 用了自訂預設的角色要重打包。沒用的照舊是內建那一串，不碰。

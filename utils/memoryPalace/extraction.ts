@@ -152,7 +152,7 @@ const VALID_ROOMS: MemoryRoom[] = [
 ];
 
 /** 模型寫的 scene（"S2"、"2"、2）→ 這次請求裡的第幾場（1 起算）；寫不出來回 0 */
-function sceneIndexOf(item: any): number {
+export function sceneIndexOf(item: any): number {
     const raw = item?.scene;
     if (raw === undefined || raw === null) return 0;
     const m = /(\d+)/.exec(String(raw));
@@ -166,7 +166,7 @@ export interface ExtractionPerson {
     aliases?: string[] | null;
 }
 
-interface ParseContext {
+export interface ParseContext {
     charId: string;
     charName: string;
     userLabel: string;
@@ -192,8 +192,8 @@ export function sourceOfScene(scene: MemoryScene): MemorySource {
     return source;
 }
 
-/** 從模型輸出解析記憶節點；場景、來源、提到的人在這裡回填 */
-function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): MemoryNode[] {
+/** 從模型輸出解析記憶節點；場景、來源、提到的人在這裡回填（群聊、角色私聊的一次寫好幾人也用它，每人各解一次） */
+export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): MemoryNode[] {
     if (parsed.length === 0) return [];
     const { messages, scenes, includeEntities } = ctx;
 
@@ -553,7 +553,32 @@ export function looksTruncated(reply: string, finishReason?: unknown): boolean {
 }
 
 /** 模型回覆的記憶條目（有 content／room 的那些） */
-const isMemoryItem = (item: any) => !!(item && item.content && item.room);
+export const isMemoryItem = (item: any) => !!(item && item.content && item.room);
+
+/**
+ * 截斷時這一次寫到了哪：最後被提到的那一場可能沒寫完，丟掉它的、從它開始再送。
+ * 被截在這次的第一場就不丟（再送一次也是一樣的輸入），收下救回來的、從下一場接。
+ * 回覆裡沒有 scene 可以判斷時：有救回記憶就當全部寫到（照以前），什麼都沒有就全部沒寫到。
+ * keepItem：不是記憶的條目（unpin、topic…）要不要留——預設都留。
+ */
+export function settleTruncatedCall<S>(
+    call: { parsed: any[]; truncated: boolean; scenes: S[] },
+): { keep: any[]; rest: S[] } {
+    if (!call.truncated) return { keep: call.parsed, rest: [] };
+    const memoryItems = call.parsed.filter(isMemoryItem);
+    const refs = memoryItems.map(sceneIndexOf).filter(n => n > 0 && n <= call.scenes.length);
+    if (refs.length === 0) {
+        return memoryItems.length > 0
+            ? { keep: call.parsed, rest: [] }
+            : { keep: call.parsed, rest: call.scenes };
+    }
+    const last = Math.max(...refs);
+    if (last === 1) return { keep: call.parsed, rest: call.scenes.slice(1) };
+    return {
+        keep: call.parsed.filter(item => !isMemoryItem(item) || sceneIndexOf(item) < last),
+        rest: call.scenes.slice(last - 1),
+    };
+}
 
 // ─── 緩衝區提取：直接從消息提取記憶，不依賴 TopicBox ───
 
@@ -677,27 +702,7 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
         return { scenes, callMessages, parsed, truncated };
     };
 
-    /**
-     * 截斷時這一次寫到了哪：最後被提到的那一場可能沒寫完，丟掉它的、從它開始再送。
-     * 被截在這次的第一場就不丟（再送一次也是一樣的輸入），收下救回來的、從下一場接。
-     * 回覆裡沒有 scene 可以判斷時：有救回記憶就當全部寫到（照以前），什麼都沒有就全部沒寫到。
-     */
-    const settle = (call: Awaited<ReturnType<typeof callOnce>>) => {
-        if (!call.truncated) return { keep: call.parsed, rest: [] as MemoryScene[] };
-        const memoryItems = call.parsed.filter(isMemoryItem);
-        const refs = memoryItems.map(sceneIndexOf).filter(n => n > 0 && n <= call.scenes.length);
-        if (refs.length === 0) {
-            return memoryItems.length > 0
-                ? { keep: call.parsed, rest: [] as MemoryScene[] }
-                : { keep: call.parsed, rest: call.scenes };
-        }
-        const last = Math.max(...refs);
-        if (last === 1) return { keep: call.parsed, rest: call.scenes.slice(1) };
-        return {
-            keep: call.parsed.filter(item => !isMemoryItem(item) || sceneIndexOf(item) < last),
-            rest: call.scenes.slice(last - 1),
-        };
-    };
+    const settle = (call: Awaited<ReturnType<typeof callOnce>>) => settleTruncatedCall(call);
 
     const result: BufferExtractionResult = { ...empty, memories: [], crossTimeLinks: [], eventBoxHints: [], unpinIds: [], corrections: [] };
     const absorb = (call: Awaited<ReturnType<typeof callOnce>>, keep: any[]) => {

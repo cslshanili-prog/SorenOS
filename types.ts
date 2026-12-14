@@ -3214,6 +3214,11 @@ export interface DateStory {
   time?: DateStoryTime;
   /** 「線下情緒獨立」時這場故事自己的情緒（utils/dateEmotion.ts）；沒有就從私聊那份接 */
   emotion?: { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number };
+  /** 原文照場景整理進記憶宮殿到哪一則（含）、什麼時候（utils/dateStoryPalace.ts，plans/memory-palace-detail.md 3.3） */
+  palaceExtractedThroughId?: number;
+  palaceExtractedAt?: number;
+  /** 上次自動整理失敗的時間（隔一小時再試） */
+  palaceTriedAt?: number;
 }
 
 /** 見面線下故事的時間設定：真實／自定義 × 流動／靜止 */
@@ -3254,8 +3259,12 @@ export interface DateSummaryConfig {
   dailyTime?: string;
   /** 總結要求；沒填用內建的 */
   prompt?: string;
-  /** 什麼時候送進記憶宮殿：每次總結都送／只有完結時送（預設）／手動 */
-  palaceMode?: 'each' | 'final' | 'manual';
+  /**
+   * 送不送進記憶宮殿（plans/memory-palace-detail.md 3.3）：off 不送（預設）／final 完結時另外送一份故事總覽。
+   * 見面原文本來就會照場景整理進宮殿，總結只是故事頁的前情提要。
+   * 舊值：each（每次都送）讀成 final、設定頁說明一次；manual 讀成 off。解析走 utils/dateSummary.ts 的 resolveDateSummaryConfig
+   */
+  palaceMode?: 'off' | 'final' | 'each' | 'manual';
 }
 
 /** 另存的總結要求（date_summary_presets 表），所有角色共用 */

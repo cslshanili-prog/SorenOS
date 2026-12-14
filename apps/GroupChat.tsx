@@ -20,6 +20,7 @@ import { safeResponseJson } from '../utils/safeApi';
 import { generateGroupGuestLine, groupGuestCandidates } from '../utils/groupGuestLine';
 import Modal from '../components/os/Modal';
 import { cleanupBeforeGroupDissolve } from '../utils/groupDissolve';
+import { groupPalaceCovers, processGroupPalace } from '../utils/memoryPalace/groupPipeline';
 import { processImage } from '../utils/file';
 import { stickerNameFromUrl } from '../utils/messageFormat';
 import { PRESET_THEMES } from '../components/chat/ChatConstants';
@@ -1658,15 +1659,32 @@ const GroupChat: React.FC = () => {
                 const keys = c ? spokeKeys.filter(k => knowsPersona(c, k)) : [];
                 const lines = c && keys.length ? keys.map(k => lineFor(c, k)) : [{ charId: memberId } as { charId: string; personaKey?: string }];
                 const unique = [...new Map(lines.map(l => [l.personaKey || '', l])).values()];
+                // 開了記憶宮殿的成員由群聊那條寫自己視角的群記憶，卡片標 palaceByGroup，私聊的記憶整理就不拿它再寫一次
+                const palaceByGroup = groupPalaceCovers(c);
                 return unique.map(line => DB.saveMessage({
                     charId: line.charId,
                     ...(line.personaKey ? { personaKey: line.personaKey } : {}),
                     role: 'system',
                     type: 'group_topic_card',
                     content: `[群聊公共話題盒：${groupForArchive.name}｜${box.title}]\n${box.summary}`,
-                    metadata: { groupTopicBox: { ...box, groupName: groupForArchive.name } },
+                    metadata: { groupTopicBox: { ...box, groupName: groupForArchive.name, ...(palaceByGroup ? { palaceByGroup: true } : {}) } },
                 }));
             }));
+            // 同一段寫進成員的記憶宮殿（plans/memory-palace-detail.md 3.1）：背景跑，不擋成盒
+            const palaceMembers = charactersRef.current.filter(ch => groupForArchive.members.includes(ch.id));
+            const nameById = new Map(charactersRef.current.map(ch => [ch.id, ch.name]));
+            void processGroupPalace({
+                group: groupForArchive,
+                members: palaceMembers,
+                messages: allMsgs.filter(m => !(m.role === 'user' && m.metadata?.offstage) && !m.metadata?.userOnly),
+                throughId: box.sourceEndMessageId,
+                startAfterId: groupForArchive.archivedThroughMessageId || 0,
+                userLabel: groupUserProfile.name,
+                speakerOf: m => m.role === 'user'
+                    ? personaNameForKey(userProfileBase, groupMessagePersonaKey(m, groupPersonaKey))
+                    : (m.charId && nameById.get(m.charId)) || '群友',
+                people: charactersRef.current.map(ch => ({ id: ch.id, name: ch.name, aliases: ch.aliases })),
+            });
             // 話題盒卡片是直接寫進成員私聊歷史的，也就是 fire_pack 轉寫的直接來源
             markGroupMembersDirty(groupForArchive.members);
             const remaining = groupTopicPendingCount(allMsgs, box.sourceEndMessageId, topicSettings.hotZone);

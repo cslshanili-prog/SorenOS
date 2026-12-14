@@ -5,8 +5,8 @@
  *   故事長到超出上下文窗口，角色也記得前面發生過什麼
  * - 自動總結：按角色回覆輪數（預設 10 輪）或每天固定時間；只總結 summarizedThroughId 之後的新訊息
  * - 立即總結：把還沒總結的部分總結掉（跟自動同一套，只是不等條件）；選範圍：任選第幾到第幾則，不動進度
- * - 進記憶宮殿：每次總結都送／只有完結時送（預設）／手動。見面原文照舊走記憶宮殿的一般整理，
- *   分段總結預設不送，免得同一段劇情記兩次
+ * - 進記憶宮殿：見面原文完結時照場景整理進宮殿（utils/dateStoryPalace.ts），總結只是故事頁的前情提要，
+ *   預設不送；選了「完結時送」才另外送一份標成故事總覽的（plans/memory-palace-detail.md 3.3）
  *
  * 只在見面 App 開著時會跑（自動總結掛在每輪回覆之後、打開見面時檢查每天的時間）。
  */
@@ -18,13 +18,20 @@ import { cleanDisplayText } from './meetingPreset/display';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { safeResponseJson, extractContent } from './safeApi';
 
-export const DATE_SUMMARY_DEFAULTS: Required<Omit<DateSummaryConfig, 'prompt'>> = {
+/** 解析好的送宮殿設定：不送／完結時送一份故事總覽 */
+export type DatePalaceMode = 'off' | 'final';
+
+export const DATE_SUMMARY_DEFAULTS: Required<Omit<DateSummaryConfig, 'prompt' | 'palaceMode'>> & { palaceMode: DatePalaceMode } = {
     auto: true,
     trigger: 'rounds',
     rounds: 10,
     dailyTime: '23:30',
-    palaceMode: 'final',
+    palaceMode: 'off',
 };
+
+/** 舊的三檔換成新的兩檔：每次都送 → 完結時送；手動、沒設 → 不送 */
+export const resolveDatePalaceMode = (mode: DateSummaryConfig['palaceMode']): DatePalaceMode =>
+    mode === 'final' || mode === 'each' ? 'final' : 'off';
 export const DATE_SUMMARY_ROUNDS = { min: 1, max: 100 } as const;
 /** 前情提要最多帶多少字；超過就留最近的幾段，說一聲前面省略了 */
 export const DATE_RECAP_MAX_CHARS = 6000;
@@ -33,7 +40,7 @@ export const DEFAULT_DATE_SUMMARY_PROMPT = `用第三人稱、照時間順序，
 要留下：發生了什麼事、在哪裡、關鍵的對話或承諾、兩人關係和情緒的轉折、還沒解決的事。
 不要評論、不要加沒發生的事、不要寫成條列。`;
 
-export const resolveDateSummaryConfig = (char: CharacterProfile): Required<Omit<DateSummaryConfig, 'prompt'>> & { prompt?: string } => {
+export const resolveDateSummaryConfig = (char: CharacterProfile): Required<Omit<DateSummaryConfig, 'prompt' | 'palaceMode'>> & { palaceMode: DatePalaceMode; prompt?: string } => {
     const config = char.dateSummaryConfig || {};
     const rounds = Math.round(Number(config.rounds));
     return {
@@ -41,7 +48,7 @@ export const resolveDateSummaryConfig = (char: CharacterProfile): Required<Omit<
         trigger: config.trigger === 'daily' ? 'daily' : 'rounds',
         rounds: Number.isFinite(rounds) ? Math.min(DATE_SUMMARY_ROUNDS.max, Math.max(DATE_SUMMARY_ROUNDS.min, rounds)) : DATE_SUMMARY_DEFAULTS.rounds,
         dailyTime: /^\d{2}:\d{2}$/.test(config.dailyTime || '') ? config.dailyTime! : DATE_SUMMARY_DEFAULTS.dailyTime,
-        palaceMode: config.palaceMode === 'each' || config.palaceMode === 'manual' ? config.palaceMode : 'final',
+        palaceMode: resolveDatePalaceMode(config.palaceMode),
         ...(config.prompt?.trim() ? { prompt: config.prompt.trim() } : {}),
     };
 };
