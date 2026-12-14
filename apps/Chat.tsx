@@ -179,7 +179,7 @@ import { DECORATION_TEMPLATES_CHANGED_EVENT, loadDecorationTemplates } from '../
 import { withApiCallMeta } from '../utils/apiCallLog';
 import { resolveBondInvite } from '../utils/bond/inviteActions';
 import { resolveBondProposal } from '../utils/bond/pactActions';
-import { appReturn, bondLaunch, chatBondRefLaunch, chatJumpLaunch } from '../utils/appLaunch';
+import { appReturn, bondLaunch, chatBondRefLaunch, chatJumpLaunch, chatSettingsLaunch, memoryPalaceLaunch } from '../utils/appLaunch';
 import { characterLaunch } from '../utils/characterLaunch';
 import { BOND_REF_KIND_LABEL, BOND_REF_OPEN_EVENT, type BondRefMeta } from '../utils/bond/bondRef';
 import { bondIdForChar } from '../utils/bond/model';
@@ -3296,6 +3296,29 @@ const Chat: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeCharacterId]);
 
+    // 從記憶宮殿的「整理節奏」按返回回來：重新打開聊天設定（plans/memory-palace-detail.md 2.9）
+    useEffect(() => {
+        const back = chatSettingsLaunch.peek();
+        if (!back || back.charId !== activeCharIdRef.current) return;
+        chatSettingsLaunch.consume();
+        setModalType('chat-settings');
+    // 只在打開聊天那一刻讀一次字條
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // 聊天設定 →「調整節奏」：跳到記憶宮殿設置頁的整理節奏卡，返回回到這裡的聊天設定
+    const handleOpenWaterline = useCallback(() => {
+        if (!char) return;
+        const charId = char.id;
+        memoryPalaceLaunch.request({ charId, section: 'waterline' });
+        appReturn.set(AppID.MemoryPalace, () => {
+            chatSettingsLaunch.request({ charId });
+            setActiveCharacterId(charId);
+            openApp(AppID.Chat);
+        });
+        openApp(AppID.MemoryPalace);
+    }, [char, openApp, setActiveCharacterId]);
+
     // 從羈絆的拾光跳回當時那則訊息（plans/bond-batch2.md 6.1）：線已經由羈絆那頭切好（身份），這裡只負責載入附近、捲過去閃一下
     useEffect(() => {
         const jump = chatJumpLaunch.peek();
@@ -4522,6 +4545,7 @@ const Chat: React.FC = () => {
                 contextSuiteAnyEnabled={contextSuiteAnyEnabled}
                 contextSuiteAllEnabled={contextSuiteAllEnabled}
                 onToggleContextSuite={handleToggleContextSuite}
+                onOpenWaterline={handleOpenWaterline}
                 editContent={editContent} setEditContent={setEditContent}
                 archivePrompts={archivePrompts} selectedPromptId={selectedPromptId} setSelectedPromptId={(id: string) => {
                     setSelectedPromptId(id);
