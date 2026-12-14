@@ -102,6 +102,31 @@ export const rejectedKind = (kind: FailoverRequestKind | null, status: number | 
     return null;
 };
 
+/**
+ * 429 是「太頻繁、慢一點」，不是那家掛了（2026-12-14 Liora：硅基流動測試一切正常，429 是請求太密）。
+ * `Retry-After` 可能是秒數或 HTTP 日期；讀不懂回 null。
+ */
+export const retryAfterMs = (header: string | null | undefined, now = Date.now()): number | null => {
+    const v = (header || '').trim();
+    if (!v) return null;
+    if (/^\d+(\.\d+)?$/.test(v)) return Math.round(parseFloat(v) * 1000);
+    const at = Date.parse(v);
+    return Number.isFinite(at) ? Math.max(0, at - now) : null;
+};
+/** 向量化、重排碰到 429 先等多久再打同一家一次：照 Retry-After，最多 5 秒；沒說就 1.5 秒；要等更久就不等了（直接換） */
+export const RATE_LIMIT_WAIT_DEFAULT_MS = 1500;
+export const RATE_LIMIT_WAIT_MAX_MS = 5000;
+export const rateLimitWaitMs = (retryAfter: number | null): number | null => {
+    if (retryAfter == null) return RATE_LIMIT_WAIT_DEFAULT_MS;
+    return retryAfter <= RATE_LIMIT_WAIT_MAX_MS ? Math.max(retryAfter, 200) : null;
+};
+/** 429 換了家之後原來那家冷卻多久：照 Retry-After（10 秒～5 分鐘），沒說就 1 分鐘——不是掛了，不用躲 5 分鐘 */
+export const RATE_LIMIT_COOLDOWN_DEFAULT_MS = 60_000;
+export const rateLimitCooldownMs = (retryAfter: number | null): number =>
+    retryAfter == null ? RATE_LIMIT_COOLDOWN_DEFAULT_MS : Math.min(FAILOVER_COOLDOWN_MS, Math.max(10_000, retryAfter));
+/** 冷卻多久講成一句（日誌用） */
+export const describeCooldown = (ms: number): string => ms >= 60_000 ? `${Math.round(ms / 60_000)} 分鐘` : `${Math.round(ms / 1000)} 秒`;
+
 /** 回應的狀態碼可能是額度用完、要讀內容才分得出來（401／402／403） */
 export const mayBeQuotaStatus = (status: number | undefined): boolean => status === 401 || status === 402 || status === 403;
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mayBeRejectedStatus, rejectedKind } from './apiFailover';
+import { mayBeRejectedStatus, rateLimitCooldownMs, rateLimitWaitMs, rejectedKind, retryAfterMs } from './apiFailover';
 
 // 2026-12-14 Liora：情緒／日程 API 回 400「Context window is full」，備援鏈排好了卻沒換
 describe('對話的 400 類：裝不下、沒這個模型才換家', () => {
@@ -32,5 +32,31 @@ describe('對話的 400 類：裝不下、沒這個模型才換家', () => {
         expect(rejectedKind('rerank', 413, '')).toBeNull();
         expect(mayBeRejectedStatus('chat', 401)).toBe(false);
         expect(mayBeRejectedStatus(null, 400)).toBe(false);
+    });
+});
+
+
+// 2026-12-14 Liora：429 是請求太頻繁，那家沒掛——先等一下再打同一家，換了也只冷卻對方說的時間
+describe('429：慢一點，不是掛了', () => {
+    it('Retry-After 讀秒數或日期', () => {
+        expect(retryAfterMs('3')).toBe(3000);
+        expect(retryAfterMs('0.5')).toBe(500);
+        expect(retryAfterMs(new Date(1_000_000 + 20_000).toUTCString(), 1_000_000)).toBe(20_000);
+        expect(retryAfterMs('')).toBeNull();
+        expect(retryAfterMs('soon')).toBeNull();
+    });
+
+    it('先等多久再打同一家：沒說 1.5 秒、最多 5 秒，要等更久就直接換', () => {
+        expect(rateLimitWaitMs(null)).toBe(1500);
+        expect(rateLimitWaitMs(2000)).toBe(2000);
+        expect(rateLimitWaitMs(0)).toBe(200);
+        expect(rateLimitWaitMs(30_000)).toBeNull();
+    });
+
+    it('換了家只冷卻對方說的時間：沒說 1 分鐘，10 秒～5 分鐘之間', () => {
+        expect(rateLimitCooldownMs(null)).toBe(60_000);
+        expect(rateLimitCooldownMs(2000)).toBe(10_000);
+        expect(rateLimitCooldownMs(120_000)).toBe(120_000);
+        expect(rateLimitCooldownMs(3_600_000)).toBe(5 * 60_000);
     });
 });

@@ -156,7 +156,7 @@ import { extractBondInvite } from '../utils/bond/invite';
 import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
-  CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity, isApiDown, mayBeRejectedStatus, rejectedKind, type RejectedKind,
+  CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity, isApiDown, mayBeRejectedStatus, rejectedKind, type RejectedKind, retryAfterMs, rateLimitWaitMs, rateLimitCooldownMs, describeCooldown, FAILOVER_COOLDOWN_MS,
   rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
@@ -1430,7 +1430,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return { slots, chains, presets };
       };
-      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean; rejected: RejectedKind | null; preRouted: boolean };
+      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean; rejected: RejectedKind | null; preRouted: boolean; cooldownMs: number };
       /**
        * opts.rejected＝'context'：這一條太長、原來那家裝不下——只換這一次，原來那家不記冷卻、不記換家（下一條短的照用它）。
        * opts.preRouted：原來那家還在冷卻，這條沒先打它、直接換（2026-12-14：以前冷卻中每條照樣先打原來那家，
@@ -1442,9 +1442,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           reason: string,
           appName?: string,
           keyRejected = false,
-          opts: { rejected?: RejectedKind | null; preRouted?: boolean } = {},
+          opts: { rejected?: RejectedKind | null; preRouted?: boolean; cooldownMs?: number } = {},
       ): Promise<FailoverResult | null> => {
           const rejected = opts.rejected || null;
+          // 429 只冷卻對方說的時間（沒說 1 分鐘），其他掛法照舊 5 分鐘
+          const cooldownMs = opts.cooldownMs ?? FAILOVER_COOLDOWN_MS;
           const preRouted = !!opts.preRouted;
           const originDown = rejected !== 'context' && !preRouted;
           const kind = failoverRequestKind(urlStr);
@@ -1457,7 +1459,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (!slot) return null;
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
-          if (originDown) markApiDown(identity);
+          if (originDown) markApiDown(identity, Date.now(), cooldownMs);
           // 名字要 URL、Key、model 都對上：同一家同一把 Key 的別的預設不能冒名（2026-12-06）
           const fromModel = requestModelOf((sendArgs[1] as RequestInit | undefined)?.body);
           const fromName = presetNameForRequest(presets, identity, fromModel);
@@ -1478,10 +1480,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   if (!isFailoverWorthy(res.status)) {
                       markApiUp(cand);
                       const from: SlotApi = { baseUrl: identity.baseUrl, apiKey: identity.apiKey, model: slots[slot]?.model || '' };
-                      if (originDown) setFailoverOverride(slot, from, cand);
+                      if (originDown) setFailoverOverride(slot, from, cand, Date.now(), cooldownMs);
                       return {
                           response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, cand), slot, to: cand,
-                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected, rejected, preRouted,
+                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs,
                       };
                   }
                   markApiDown(cand);
@@ -1507,7 +1509,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           const after = fo.rejected === 'context'
               ? '只有這一條改送，原來那家照用（不記冷卻）'
-              : '原來那家冷卻 5 分鐘（這段時間的請求直接送去換到的那家）';
+              : `原來那家冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間的請求直接送去換到的那家）`;
           setSystemLogs(prev => appendSystemLog(prev, {
               id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
               message: `備援換家：${fo.note}`,
@@ -1520,6 +1522,31 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
       void failoverApiKeyOf;
+      /**
+       * 只給向量化、重排：回 429（太頻繁）時照 Retry-After 等一下、再打同一家一次（2026-12-14）。
+       * 對話（/chat/completions）絕不走這裡：可能已經計費的請求不靜默重發（見 storyTheaterBillingSafety.wiring.test.ts）。
+       * 回來的不是 429 就交回去用；還是 429、要等太久、或被按停就回 null（照舊換家）。
+       */
+      const retryRetrievalAfterRateLimit = async (
+          sendArgs: [RequestInfo | URL, RequestInit?],
+          retryAfter: number | null,
+          signal: AbortSignal | null | undefined,
+      ): Promise<Response | null> => {
+          const urlStr = typeof sendArgs[0] === 'string' ? sendArgs[0] : sendArgs[0] instanceof URL ? sendArgs[0].href : (sendArgs[0] as Request).url;
+          const kind = failoverRequestKind(urlStr);
+          if (kind !== 'embedding' && kind !== 'rerank') return null;
+          const waitMs = rateLimitWaitMs(retryAfter);
+          if (waitMs == null) return null;
+          await new Promise(r => setTimeout(r, waitMs));
+          if (isUserAbort(null, signal)) return null;
+          try {
+              const again = await originalFetch(sendArgs[0], sendArgs[1]);
+              return again.status === 429 ? null : again;
+          } catch (err) {
+              if (isUserAbort(err, signal)) throw err;
+              return null;
+          }
+      };
 
       const patchedFetch = async (...args: [RequestInfo | URL, RequestInit?]) => {
           const [resource, config] = args;
@@ -1647,9 +1674,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   const errText = await response.clone().text().catch(() => '');
                   rejected = rejectedKind(requestKind, response.status, errText);
               }
+              // 429 是「太頻繁、慢一點」，不是掛了（2026-12-14 Liora）：向量化、重排先照對方說的等一下、再打同一家一次，
+              // 過了就不換家、不記日誌；要等太久或還是 429 才換，而且只冷卻對方說的時間
+              const retryAfter = response.status === 429 ? retryAfterMs(response.headers.get('retry-after')) : null;
+              if (!failoverNote && !noFailover && response.status === 429 && (requestKind === 'embedding' || requestKind === 'rerank') && !isUserAbort(null, requestSignal)) {
+                  const again = await retryRetrievalAfterRateLimit(sendArgs, retryAfter, requestSignal);
+                  if (again) response = again;
+              }
               if (!failoverNote && !noFailover && requestKind && (keyRejected || quotaOut || rejected || isFailoverWorthy(response.status)) && !isUserAbort(null, requestSignal)) {
                   const why = `${failureReason(response.status)}${quotaOut ? '（額度不足）' : keyRejected ? '（Key 被拒）' : rejected === 'context' ? '（這一條太長，這家的上下文裝不下）' : rejected === 'model' ? '（這家沒有這個模型或沒有可用渠道）' : ''}`;
-                  const fo = await tryFailover(sendArgs, urlStr, why, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName, keyRejected, { rejected });
+                  const fo = await tryFailover(sendArgs, urlStr, why, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName, keyRejected, { rejected, ...(response.status === 429 ? { cooldownMs: rateLimitCooldownMs(retryAfter) } : {}) });
                   if (fo) {
                       response = fo.response;
                       failoverNote = fo.note;
