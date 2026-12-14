@@ -112,6 +112,8 @@ export interface ManualNudgeInput {
     lastCharMessageAt?: number;
     /** 用戶最後一次說話的時間 */
     lastUserMessageAt?: number;
+    /** 不提「多久沒找你」（聊天的時間靜止：故事裡時間不走） */
+    omitSinceUser?: boolean;
 }
 
 /**
@@ -119,7 +121,7 @@ export interface ManualNudgeInput {
  * 不寫的話模型只看到對話停在自己身上，常常把用戶上一句再回一遍、或換個說法重複自己。
  */
 export function buildManualNudgeHint(input: ManualNudgeInput): string {
-    const { userName, timeStr, now, lastCharMessageAt, lastUserMessageAt } = input;
+    const { userName, timeStr, now, lastCharMessageAt, lastUserMessageAt, omitSinceUser } = input;
     const head = `[系統提示（非${userName}發言）: 現在是 ${timeStr}。`;
     const noRepeat = '不要重複、也不要換個說法重講你剛才已經說過的話。一兩句話就好。]';
     if (!lastCharMessageAt) {
@@ -129,7 +131,7 @@ export function buildManualNudgeHint(input: ManualNudgeInput): string {
     if (sinceChar < NUDGE_FOLLOW_UP_WINDOW_MS) {
         return `${head}你上一則訊息是 ${formatGapZh(sinceChar)}前傳的，${userName}還沒回。你想再傳一句：可以追問、補上剛才沒說完的、分享突然想到的事，或者換個話題；要不要在意對方沒回、語氣怎麼拿捏，看你的性格和你們當下的狀況。${noRepeat}`;
     }
-    const sinceUser = lastUserMessageAt && lastUserMessageAt <= now ? now - lastUserMessageAt : undefined;
+    const sinceUser = !omitSinceUser && lastUserMessageAt && lastUserMessageAt <= now ? now - lastUserMessageAt : undefined;
     return `${head}${sinceUser !== undefined ? `${userName}已經 ${formatGapZh(sinceUser)}沒有找你說話了，` : ''}你上一則訊息之後${userName}也沒回。你想主動找${userName}：可以分享剛發生的事、隨手拍到的東西、突然想到的話題，或者單純好奇${userName}在幹嘛。不要刻意，不要像在彙報近況。${noRepeat}`;
 }
 
@@ -143,7 +145,7 @@ interface NudgeMessage {
  * 閃電該照常回覆，還是讓角色主動說一句：看最後一則真實的用戶／角色訊息是誰說的
  * （系統卡片、隱藏提示不算）。是用戶說的就照常回；是角色自己、或根本還沒聊過，就是 nudge。
  */
-export function resolveManualTriggerMode(messages: NudgeMessage[]): {
+export function resolveManualTriggerMode(messages: NudgeMessage[], at?: (m: NudgeMessage) => number): {
     mode: 'reply' | 'nudge';
     lastCharMessageAt?: number;
     lastUserMessageAt?: number;
@@ -156,8 +158,9 @@ export function resolveManualTriggerMode(messages: NudgeMessage[]): {
         if (m.metadata?.hidden || m.metadata?.proactiveHint) continue;
         if (m.role !== 'user' && m.role !== 'assistant') continue;
         if (!lastRole) lastRole = m.role;
-        if (m.role === 'user' && lastUserMessageAt === undefined) lastUserMessageAt = m.timestamp;
-        if (m.role === 'assistant' && lastCharMessageAt === undefined) lastCharMessageAt = m.timestamp;
+        // at：聊天設了時間時換成故事時間線上的時刻（utils/lineStoryTime.ts）
+        if (m.role === 'user' && lastUserMessageAt === undefined) lastUserMessageAt = at ? at(m) : m.timestamp;
+        if (m.role === 'assistant' && lastCharMessageAt === undefined) lastCharMessageAt = at ? at(m) : m.timestamp;
         if (lastUserMessageAt !== undefined && lastCharMessageAt !== undefined) break;
     }
     return { mode: lastRole === 'user' ? 'reply' : 'nudge', lastCharMessageAt, lastUserMessageAt };

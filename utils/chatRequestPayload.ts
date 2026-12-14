@@ -1,4 +1,4 @@
-import { chatHistoryTimeOptions, makeChatClock } from './dateStoryTime';
+import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
 import { getMemoryPalaceHighWaterMarkForContext, selectCharacterContextMessages } from './chatContextRange';
 /**
  * 聊天請求載荷統一構造器
@@ -276,6 +276,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         ? input.recentMsgsHint.filter(message => visibleIds.has(message.id))
         : selectedHistory;
     const useVisionDescriptions = input.visionApiConfig?.enabled === true;
+    // 私聊的時鐘：見面裡的話照那場見面的時間、其餘照私聊的（utils/lineStoryTime.ts）
+    const historyTimeOpts = await chatHistoryTimeOptionsFor(char);
     let historyMsgsForPrompt = selectedHistory;
     let recentMsgsHint = rawRecentMsgsHint;
 
@@ -303,7 +305,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             userProfile,
             emojis,
             undefined,
-            { useVisionDescriptions, contextHighWaterMark, ...chatHistoryTimeOptions(makeChatClock(char)) },
+            { useVisionDescriptions, contextHighWaterMark, ...historyTimeOpts },
         );
         const cleanedApiMessages = cleanApiMessages(input.stripImages ? flattenImageContentParts(apiMessages) : apiMessages);
         console.warn('[DevDebug] Prompt Build skipped: sending chat history without system prompt injection.');
@@ -427,7 +429,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         userProfile,
         emojis,
         undefined,
-        { useVisionDescriptions, contextHighWaterMark, ...chatHistoryTimeOptions(makeChatClock(char)) },
+        { useVisionDescriptions, contextHighWaterMark, ...historyTimeOpts },
     );
 
     // ── 8. 剝離歷史裡舊的雙語標籤（stripImages 時先壓平 image_url → 純文本佔位） ──

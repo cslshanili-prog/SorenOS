@@ -15,6 +15,7 @@ import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
 import { buildManualNudgeHint, formatProactiveRange, resolveManualTriggerMode } from '../utils/proactiveTiming';
 import { ProactiveChat } from '../utils/proactiveChat';
+import { loadLineStoryTime } from '../utils/lineStoryTimeLoad';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { isVisibleChatMessage } from '../utils/chatMessageVisibility';
 import { groupingNeighbor, isActionBubble } from '../utils/chatActionGroup';
@@ -2080,18 +2081,22 @@ const Chat: React.FC = () => {
     // （utils/proactiveTiming.ts）。自動回覆、延遲回覆到點這些路徑仍走 handleManualTrigger。
     const handleLightning = async () => {
         if (!char || isTyping) return;
-        const { mode, lastCharMessageAt, lastUserMessageAt } = resolveManualTriggerMode(messages);
+        const realNow = Date.now();
+        // 聊天設了時間：「現在是」照故事裡的；隔多久照故事時間線（見面照那場的時間），靜止的不提多久沒找你
+        const lineTime = await loadLineStoryTime(char, realNow);
+        const frozen = !!lineTime?.chat.frozen;
+        const { mode, lastCharMessageAt, lastUserMessageAt } = resolveManualTriggerMode(messages, lineTime && !frozen ? lineTime.at : undefined);
         if (mode === 'reply' || char.chatBlock) { handleManualTrigger(); return; }
         autoReply.cancel();
-        const now = Date.now();
+        const now = lineTime && !frozen ? lineTime.chat.now : realNow;
         await DB.saveMessage({
             ...lineMsgFields(char),
             role: 'user',
             type: 'text',
             content: buildManualNudgeHint({
                 userName: chatUserProfile.name || '對方',
-                timeStr: ChatPrompts.formatDate(now, resolveCharTimeZone(char)),
-                now, lastCharMessageAt, lastUserMessageAt,
+                timeStr: ChatPrompts.formatDate(lineTime ? lineTime.chat.now : now, resolveCharTimeZone(char)),
+                now, lastCharMessageAt, lastUserMessageAt, omitSinceUser: frozen,
             }),
             metadata: { proactiveHint: true, hidden: true },
         });

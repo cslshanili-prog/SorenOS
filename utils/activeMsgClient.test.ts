@@ -939,6 +939,8 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
   beforeEach(() => {
     // 模板本體不在被測範圍：樁掉重依賴，測打包邏輯本身。
     vi.spyOn(DB, 'getRecentMessagesByCharId').mockResolvedValue([] as any);
+    // 聊天設了時間才讀這條線的見面（utils/lineStoryTimeLoad.ts）
+    vi.spyOn(DB, 'getDateStories').mockResolvedValue([] as any);
     systemPromptSpy = vi.spyOn(ChatPrompts, 'buildSystemPrompt').mockResolvedValue('SYS_PROMPT_MARKER');
     vi.spyOn(ChatPrompts, 'buildMessageHistory').mockReturnValue({ apiMessages: [] } as any);
     vi.spyOn(ChatPrompts, 'filterVisibleEmojis').mockReturnValue({ emojis: [], categories: [] } as any);
@@ -962,6 +964,9 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
     // 故事裡的起點 ≈ 舊金山 2026-11-30 00:57（PST）
     expect(Math.abs(custom.clock!.base - Date.UTC(2026, 10, 30, 8, 57))).toBeLessThan(60_000);
     expect((await pack(baseChar())).clock).toBeUndefined();
+    // 故事時間線上你最後一次開口（沒有你的訊息＝null）；沒設時間不帶
+    expect(custom.lastUserStoryAt).toBeNull();
+    expect((await pack(baseChar())).lastUserStoryAt).toBeUndefined();
   });
 
   it('沒開自定義時區 → tzId 用設備的', async () => {
