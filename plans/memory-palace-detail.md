@@ -179,6 +179,16 @@ aboutNames?: string[];   // 認不出是誰的名字
 - 測試：切場景（來源、時間、超長再切）、窗口不拆場景、標頭與條數參考、截斷補一次、來源回填、`people` 認人、存前檢查併一次的提示詞與解析。
 - `docs/memory-system-overview.md` 的 Step 2 整段重寫；人稱寫法統一。
 
+### 2.12 實況（2026-12-14 做完）
+
+- **場景**：`utils/memoryPalace/scenes.ts`。來源照 `metadata.source` 分（`date` 照 `dateStoryId`、`call` 照 `callSessionId`、`story_theater` 照 `theaterId`、`sar_simulation` 算模擬、其他算私聊），隔 3 小時切開，超過一窗的場景在最大的時間空檔再切。日記寫進宮殿是一場 `diary`（`sceneOverride`）。見面的標頭帶故事名（管線照 `DB.getDateStory` 先查好 `sceneLabels`）。
+- **窗**：`planExtractionWindows` 照 40,000 字切，一場不拆；每窗的場景重新從 S1 編號。管線一窗一次請求，某一窗還有沒寫到的場景就停在那裡，不往後送。
+- **截斷**：`looksTruncated`（`finish_reason` 是 `length`／`max_tokens`，或 JSON 尾巴壞掉）。被截斷時，最後一場已經寫到的那幾條不收，從那一場起再送一次；那一場如果是這次請求的第一場，收下已經寫到的、從下一場接著送（不然會卡在同一場）。補完還沒寫到的回傳 `uncoveredFromId`；請求整個失敗是 `failed`。水位線推到 `uncoveredFromId` 前一則為止，後面已經寫到的場景記成「手動整理過的範圍」（`coveredRuns`＋`recordManualRange`），下次不會重寫。
+- **來源與人**：`source`／`aboutIds`／`aboutNames` 一律本機回填，`people` 走 `matchPerson`（名單是全部角色＋你這張身份卡的名字，認不出的留名字）。
+- **存前檢查（2.7 的修正）**：私聊自動整理這條路本來建關聯就不叫模型（只照規則），所以這裡**不多打一次**：只有剛好要問重複（落在 0.80～0.90）時，順便帶最近 8 條舊記憶（`pickLinkCandidates`）一起問關聯，問到的用 `saveDeepLinks` 存。見面總結匯入、外部記憶匯入原本會另外叫 `buildLinks` 問一次深層關聯，改成 `linkAll`：每條新記憶都送進存前檢查、同一次問完，`buildLinks` 就不再叫模型。`NEAR_DUP_BATCH` 是 40。
+- **事件盒**：`maybeCompressEventBoxes` 把同一輪要整合的盒子一次送（一次最多 8 盒，`COMPRESSION_BATCH`），模型漏回的那盒退回單獨整合。
+- **整理節奏**：記憶設置頁（齒輪）多一張「整理節奏」卡（在認知參數上面）；聊天設定「自適應全自動記憶中」那張卡多一行檔位和「調整節奏」，跳過去捲到那張卡，按返回回到聊天設定（`memoryPalaceLaunch` 帶 `section: 'waterline'`、`chatSettingsLaunch`）。
+
 ## 3. 第 2 批：群聊、角色私聊、見面
 
 ### 3.1 群聊：一次寫完每個成員自己的視角
