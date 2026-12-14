@@ -81,6 +81,52 @@ export const isQuotaExhausted = (status: number | undefined, bodyText = ''): boo
 export const isKeyRejected = (kind: FailoverRequestKind | null, status: number | undefined): boolean =>
     (kind === 'embedding' || kind === 'rerank') && (status === 401 || status === 403);
 
+const CONTEXT_FULL_RE = /context[\s_-]*(window|length|limit)|maximum context|context_length_exceeded|too many tokens|token[\s_-]*limit|exceeds? (the )?(max(imum)?|token)|prompt is too long|input is too long|request (is )?too large|reduce (the )?(length|conversation|prompt|input)|上下文|超出.{0,8}(長度|长度|限制|token)|輸入過長|输入过长|token.{0,6}(超|過多|过多)/i;
+const MODEL_GONE_RE = /model.{0,40}(not found|does not exist|not exist|not available|unavailable|not supported|is not allowed|no access)|no (available )?(channel|provider|endpoint)s?( available| found)?|(無|无)可用(渠道|通道|模型)|模型.{0,10}(不存在|不可用|未開放|未开放|已下架)|(分組|分组).{0,10}(無|无)/i;
+
+/**
+ * 400／404／413／422 這幾種「請求被拒」裡，有兩種換家是有救的，要讀回應內容才分得出來（只看對話，2026-12-14 Liora：
+ * 情緒／日程 API 回 400「Context window is full」，備援鏈排好了卻沒換）：
+ *   - `context`：這一條太長、這家的上下文裝不下——別家的窗口可能比較大。只換這一次，原來那家不記冷卻（下一條短的照用它）。
+ *   - `model`：這家沒有這個模型／沒有可用渠道——跟掛了一樣，換家並記冷卻。
+ * 其他 4xx（格式錯、參數錯）照舊不換：換誰都一樣錯。
+ */
+export type RejectedKind = 'context' | 'model';
+export const mayBeRejectedStatus = (kind: FailoverRequestKind | null, status: number | undefined): boolean =>
+    kind === 'chat' && (status === 400 || status === 404 || status === 413 || status === 422);
+export const rejectedKind = (kind: FailoverRequestKind | null, status: number | undefined, bodyText = ''): RejectedKind | null => {
+    if (!mayBeRejectedStatus(kind, status)) return null;
+    const text = bodyText || '';
+    if (status === 413 || CONTEXT_FULL_RE.test(text)) return 'context';
+    if (MODEL_GONE_RE.test(text)) return 'model';
+    return null;
+};
+
+/**
+ * 429 是「太頻繁、慢一點」，不是那家掛了（2026-12-14 Liora：硅基流動測試一切正常，429 是請求太密）。
+ * `Retry-After` 可能是秒數或 HTTP 日期；讀不懂回 null。
+ */
+export const retryAfterMs = (header: string | null | undefined, now = Date.now()): number | null => {
+    const v = (header || '').trim();
+    if (!v) return null;
+    if (/^\d+(\.\d+)?$/.test(v)) return Math.round(parseFloat(v) * 1000);
+    const at = Date.parse(v);
+    return Number.isFinite(at) ? Math.max(0, at - now) : null;
+};
+/** 向量化、重排碰到 429 先等多久再打同一家一次：照 Retry-After，最多 5 秒；沒說就 1.5 秒；要等更久就不等了（直接換） */
+export const RATE_LIMIT_WAIT_DEFAULT_MS = 1500;
+export const RATE_LIMIT_WAIT_MAX_MS = 5000;
+export const rateLimitWaitMs = (retryAfter: number | null): number | null => {
+    if (retryAfter == null) return RATE_LIMIT_WAIT_DEFAULT_MS;
+    return retryAfter <= RATE_LIMIT_WAIT_MAX_MS ? Math.max(retryAfter, 200) : null;
+};
+/** 429 換了家之後原來那家冷卻多久：照 Retry-After（10 秒～5 分鐘），沒說就 1 分鐘——不是掛了，不用躲 5 分鐘 */
+export const RATE_LIMIT_COOLDOWN_DEFAULT_MS = 60_000;
+export const rateLimitCooldownMs = (retryAfter: number | null): number =>
+    retryAfter == null ? RATE_LIMIT_COOLDOWN_DEFAULT_MS : Math.min(FAILOVER_COOLDOWN_MS, Math.max(10_000, retryAfter));
+/** 冷卻多久講成一句（日誌用） */
+export const describeCooldown = (ms: number): string => ms >= 60_000 ? `${Math.round(ms / 60_000)} 分鐘` : `${Math.round(ms / 1000)} 秒`;
+
 /** 回應的狀態碼可能是額度用完、要讀內容才分得出來（401／402／403） */
 export const mayBeQuotaStatus = (status: number | undefined): boolean => status === 401 || status === 402 || status === 403;
 

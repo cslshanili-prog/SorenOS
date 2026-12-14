@@ -24,6 +24,54 @@ export async function getEmbedding(text: string, config: EmbeddingConfig): Promi
  */
 export async function getEmbeddings(texts: string[], config: EmbeddingConfig): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
+    // 同一段文字剛算過就直接用（「測試連線」不走記憶，測的是那一組本身）
+    if (config.noFailover) return embedUncached(texts, config);
+    const now = Date.now();
+    const keys = texts.map(t => memoKey(config, t));
+    const out: (Float32Array | undefined)[] = keys.map(k => memoGet(k, now));
+    const missIdx: number[] = [];
+    const missTexts: string[] = [];
+    const seen = new Map<string, number>();
+    keys.forEach((k, i) => {
+        if (out[i] || seen.has(k)) return;
+        seen.set(k, missTexts.length);
+        missIdx.push(i);
+        missTexts.push(texts[i]);
+    });
+    if (missTexts.length > 0) {
+        const fresh = await embedUncached(missTexts, config);
+        fresh.forEach((vec, j) => { if (vec?.length) memoSet(keys[missIdx[j]], vec, now); });
+        keys.forEach((k, i) => { if (!out[i]) out[i] = fresh[seen.get(k)!]; });
+    }
+    // 服務商回的條數不夠：照舊回一份較短的，讓調用方的「條數對不上」檢查接住（不留空位）
+    return out.some(v => !v) ? out.filter((v): v is Float32Array => !!v) : out as Float32Array[];
+}
+
+// ─── 剛算過的向量（記憶體，短時間） ─────────────────────
+//
+// 2026-12-14 Liora：系統日誌一秒一筆向量化（×223）。「私下找人交給雲端」替每兩個角色預先組私訊名片，
+// 每一對各召回一次；同一位角色的那幾對，問的其實是同一段話。記住 10 分鐘，同一段話不再問第二次。
+// 向量只跟文字、模型、維度有關（跟用哪把 Key 無關），換了模型或維度就是別的鍵。
+const EMBED_MEMO_TTL_MS = 10 * 60_000;
+const EMBED_MEMO_MAX = 400;
+const embedMemo = new Map<string, { at: number; vec: Float32Array }>();
+const memoKey = (c: EmbeddingConfig, text: string) =>
+    `${(c.baseUrl || '').replace(/\/+$/, '').replace('ai.siliconflow.cn', 'api.siliconflow.cn').toLowerCase()}|${c.model}|${modelSupportsDimensions(c.model) ? c.dimensions || '' : ''}|${text}`;
+function memoGet(key: string, now: number): Float32Array | undefined {
+    const hit = embedMemo.get(key);
+    if (!hit) return undefined;
+    if (now - hit.at > EMBED_MEMO_TTL_MS) { embedMemo.delete(key); return undefined; }
+    return hit.vec;
+}
+function memoSet(key: string, vec: Float32Array, now: number) {
+    embedMemo.delete(key);
+    embedMemo.set(key, { at: now, vec });
+    while (embedMemo.size > EMBED_MEMO_MAX) embedMemo.delete(embedMemo.keys().next().value as string);
+}
+/** 只給測試 */
+export const __clearEmbeddingMemo = (): void => embedMemo.clear();
+
+async function embedUncached(texts: string[], config: EmbeddingConfig): Promise<Float32Array[]> {
 
     // DashScope（Qwen 官端）的 text-embedding-v3/v4、Qwen3-Embedding 單次 batch
     // 硬上限是 10 條，超過直接 400 InvalidParameter。取 10 作為通用安全值：

@@ -120,7 +120,7 @@ describe('runNpcConversation', () => {
         const r = await runNpcConversation({ host: char('h', '阿澤', { memoryPalaceEnabled: true }), user, api, npcName: '房東阿姨' });
         expect(prompts[0]).toContain('接下來 1 個來回');
         expect(prompts[0]).toContain('小星: 晚點一起吃飯嗎');
-        expect(injectMemoryPalace).toHaveBeenCalledWith(expect.objectContaining({ id: 'h' }), expect.anything(), '房東阿姨', '小星');
+        expect(injectMemoryPalace).toHaveBeenCalledWith(expect.objectContaining({ id: 'h' }), expect.anything(), '房東阿姨', '小星', { hintIsPerson: true });
         expect(r.detail).toBe('我: 你那邊下雨了嗎\n對方: 剛停');
     });
 

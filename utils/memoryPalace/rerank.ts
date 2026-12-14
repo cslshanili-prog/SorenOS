@@ -53,7 +53,35 @@ export async function rerankDocuments(
     topN: number,
 ): Promise<RerankResult[]> {
     if (documents.length === 0 || !query.trim()) return [];
+    // 同一個問題、同一批候選剛排過就直接用（見 rerankMemo）；「測試連線」不走記憶
+    const memoKey = config.noFailover ? '' : JSON.stringify([config.baseUrl.replace(/\/+$/, '').toLowerCase(), config.model, query, topN, documents]);
+    if (memoKey) {
+        const hit = rerankMemo.get(memoKey);
+        if (hit && Date.now() - hit.at <= RERANK_MEMO_TTL_MS) return hit.rows;
+        if (hit) rerankMemo.delete(memoKey);
+    }
+    const rows = await rerankUncached(config, query, documents, topN);
+    if (memoKey) {
+        rerankMemo.set(memoKey, { at: Date.now(), rows });
+        while (rerankMemo.size > RERANK_MEMO_MAX) rerankMemo.delete(rerankMemo.keys().next().value as string);
+    }
+    return rows;
+}
 
+// 2026-12-14：「私下找人交給雲端」替每兩個角色預先組名片，同一位角色的那幾對排的是同一批候選、同一個問題；
+// 記住 10 分鐘，不重複打重排 API。
+const RERANK_MEMO_TTL_MS = 10 * 60_000;
+const RERANK_MEMO_MAX = 100;
+const rerankMemo = new Map<string, { at: number; rows: RerankResult[] }>();
+/** 只給測試 */
+export const __clearRerankMemo = (): void => rerankMemo.clear();
+
+async function rerankUncached(
+    config: RerankApiConfig,
+    query: string,
+    documents: string[],
+    topN: number,
+): Promise<RerankResult[]> {
     const url = `${config.baseUrl.replace(/\/+$/, '')}/rerank`;
     const body = {
         model: config.model,

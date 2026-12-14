@@ -62,12 +62,32 @@ function relationOf(speaker: CharacterProfile, target: CharacterProfile): string
     return note ? clip(note, RELATION_MAX) : undefined;
 }
 
+type ContactSide = Pick<CharacterProfile, 'id' | 'relationships' | 'phoneState'>;
+const linkedContact = (owner: ContactSide, target: Pick<CharacterProfile, 'id'>) =>
+    owner.phoneState?.contacts?.find(c => c.linkedCharId === target.id);
+const listedIn = (owner: ContactSide, target: Pick<CharacterProfile, 'id'>): boolean =>
+    (owner.relationships || []).some(r => r.targetId === target.id);
+
+/**
+ * 角色之間「認識、是朋友」：私訊只能傳給這些人（2026-12-14，Liora：不認識的要先認識、加了好友才找得到）。
+ * 算數的是兩邊任一邊的關係清單上有對方，或任一邊手機通訊錄裡有連到對方的好友（沒寫狀態的舊聯繫人算好友）；
+ * 任一邊把對方刪了、拉黑了就不算。同一個世界、同一個群裡不等於認識。
+ */
+export function charsAreFriends(a: ContactSide, b: ContactSide): boolean {
+    const ab = linkedContact(a, b);
+    const ba = linkedContact(b, a);
+    const cut = (c: typeof ab) => c?.status === 'blocked' || c?.status === 'deleted';
+    if (cut(ab) || cut(ba)) return false;
+    const friend = (c: typeof ab) => !!c && (!c.status || c.status === 'friend');
+    return listedIn(a, b) || listedIn(b, a) || friend(ab) || friend(ba);
+}
+
 const knownKeysOf = (c: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'>): string[] =>
     c.knownPersonaKeys?.length ? c.knownPersonaKeys : (c.primaryPersonaKey ? [c.primaryPersonaKey] : []);
 
 /**
- * 它可以私下找誰。personas：它認識的卡；chars：同一個世界的、關係清單上的（不含自己、小號、下戲中的、拉黑中的那條不擋——
- * 拉黑只擋落你的私聊）。關係清單上的排前面。
+ * 它可以私下找誰。personas：它認識的卡；chars：跟它是朋友的角色（`charsAreFriends`；不含自己、小號、下戲中的；
+ * 你這邊拉黑中的那條不擋——拉黑只擋落你的私聊）。關係清單上的排前面。
  */
 export function sideTargets(speaker: CharacterProfile, args: {
     characters: CharacterProfile[];
@@ -83,7 +103,7 @@ export function sideTargets(speaker: CharacterProfile, args: {
     const ownerId = speaker.altOf || speaker.id;
     const chars = !args.multiPersona ? [] : args.characters
         .filter(c => c.id !== speaker.id && c.id !== ownerId && !c.altOf && isOnStage(c))
-        .filter(c => related.has(c.id) || (!!speaker.groupId && c.groupId === speaker.groupId) || (!speaker.groupId && !c.groupId))
+        .filter(c => charsAreFriends(speaker, c))
         .sort((a, b) => Number(related.has(b.id)) - Number(related.has(a.id)))
         // 名單上是小號那張卡就帶小號自己的別名；本人的別名不會出現在這裡
         .map(c => {

@@ -772,7 +772,18 @@ const ActiveMsgGlobalSettingsModal: React.FC<ActiveMsgGlobalSettingsModalProps> 
       if (result.ok) {
         setSelfUpdateHash(result.bundleHash || '');
         setAttachOpen(false);
-        addToast(result.message, 'success');
+        // 更新來源（dev 上提交的 bundle）可能還是舊的：換完再問一次版本，拿到的不是 App 要的就照實說，
+        // 不然會一直報「已經更新到最新版本」、版本卻不動（2026-12-14 踩過）
+        const after = await ActiveMsgClient.probeWorkerVersion();
+        setWorkerVersion(after);
+        if (after.state === 'outdated') {
+          addToast(
+            `後端重新拉了一次代碼，但更新來源上還是${after.deployed ? ` ${after.deployed} ` : '舊'}版，還不是 ${after.expected}。新版可能還沒發布上去，晚點再按一次；一直這樣請回報。`,
+            'info',
+          );
+        } else {
+          addToast(result.message, 'success');
+        }
         try {
           await ActiveMsgClient.connect();
           await refresh();
