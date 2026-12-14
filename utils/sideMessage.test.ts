@@ -4,11 +4,14 @@ import { buildGroupSideMessageNote, buildSideMessagePrompt, extractSideMessages,
 
 const profileBase = { name: '小星', avatar: '', bio: '', personas: [{ id: 'pB', name: '身份B', avatar: '', bio: '', createdAt: 1, updatedAt: 1 }] } as unknown as UserProfile;
 const ch = (id: string, patch: Partial<CharacterProfile> = {}) => ({ id, name: id, description: '', systemPrompt: '', avatar: '', memories: [], ...patch }) as CharacterProfile;
-const A = ch('阿澈', { groupId: 'w1', primaryPersonaKey: '__real__', knownPersonaKeys: ['__real__', 'pB'], relationships: [{ id: 'r', targetId: '老陳', description: '' }] });
+const A = ch('阿澈', {
+    groupId: 'w1', primaryPersonaKey: '__real__', knownPersonaKeys: ['__real__', 'pB'], relationships: [{ id: 'r', targetId: '老陳', description: '' }],
+    phoneState: { contacts: [{ id: 'k1', name: '小雨', linkedCharId: '小雨' }, { id: 'k2', name: '陸薇寧', linkedCharId: '陸薇寧', status: 'friend' }], records: [] },
+} as unknown as Partial<CharacterProfile>);
 const chars = [A, ch('小雨', { groupId: 'w1' }), ch('老陳', { groupId: 'w2' }), ch('路人', { groupId: 'w2' }), ch('夜航', { groupId: 'w1', altOf: '阿澈' }), ch('下戲', { groupId: 'w1', castRole: 'supporting', benchedAt: 1 })];
 
 describe('能找誰', () => {
-    it('認識的卡都算（不用在場）；角色是同世界＋關係清單，不含小號、下戲的', () => {
+    it('認識的卡都算（不用在場）；角色是朋友（關係清單、通訊錄），不含小號、下戲的', () => {
         const t = sideTargets(A, { characters: chars, profileBase, multiPersona: true });
         expect(t.personas.map(p => p.name)).toEqual(['小星', '身份B']);
         expect(t.chars.map(c => c.name)).toEqual(['老陳', '小雨']);
@@ -20,6 +23,33 @@ describe('能找誰', () => {
     });
     it('小號沒加你好友：不認識你', () => {
         expect(sideTargets(ch('夜航', { altOf: '阿澈', knownPersonaKeys: ['__real__'] }), { characters: chars, profileBase, multiPersona: true }).personas).toEqual([]);
+    });
+});
+
+describe('只找得到朋友（2026-12-14）', () => {
+    const me = (contacts: unknown[] = [], relationships: unknown[] = []) =>
+        ch('我', { groupId: 'w1', phoneState: { contacts, records: [] }, relationships } as unknown as Partial<CharacterProfile>);
+    const ids = (speaker: CharacterProfile, others: CharacterProfile[]) =>
+        sideTargets(speaker, { characters: [speaker, ...others], profileBase, multiPersona: true }).chars.map(c => c.id);
+    it('同一個世界但不認識：找不到', () => {
+        expect(ids(me(), [ch('鄰居', { groupId: 'w1' })])).toEqual([]);
+        expect(ids(ch('無世界'), [ch('也無世界')])).toEqual([]);
+    });
+    it('別的世界的朋友：找得到', () => {
+        expect(ids(me([{ id: 'c', name: '遠方', linkedCharId: '遠方', status: 'friend' }]), [ch('遠方', { groupId: 'w9' })])).toEqual(['遠方']);
+    });
+    it('還在等對方同意、刪了、拉黑了：找不到；對方刪了你也找不到', () => {
+        const other = ch('他', { groupId: 'w1' });
+        for (const status of ['pending', 'deleted', 'blocked']) {
+            expect(ids(me([{ id: 'c', name: '他', linkedCharId: '他', status }]), [other])).toEqual([]);
+        }
+        expect(ids(me([], [{ id: 'r', targetId: '他', description: '前任' }]), [other])).toEqual(['他']);
+        const cutMe = ch('他', { groupId: 'w1', phoneState: { contacts: [{ id: 'c', name: '我', linkedCharId: '我', status: 'deleted' }], records: [] } } as unknown as Partial<CharacterProfile>);
+        expect(ids(me([], [{ id: 'r', targetId: '他', description: '前任' }]), [cutMe])).toEqual([]);
+    });
+    it('只有對方那邊記著你：也算認識', () => {
+        const other = ch('他', { groupId: 'w1', relationships: [{ id: 'r', targetId: '我', description: '哥哥' }] });
+        expect(ids(me(), [other])).toEqual(['他']);
     });
 });
 
@@ -125,7 +155,8 @@ describe('2.0：活潑、名單帶關係（plans/side-messages-lively.md）', ()
         relationships: [{ id: 'r', targetId: '小雨', description: '  暗戀很久的\n青梅竹馬 ' }],
         phoneState: { contacts: [{ id: 'k', name: '老周', linkedCharId: '老周', note: '討債的' }], records: [] },
     } as unknown as Partial<CharacterProfile>);
-    const cast = [B, ch('小雨', { groupId: 'w1' }), ch('老周', { groupId: 'w1' }), ch('路過', { groupId: 'w1' })];
+    // 路過：他的通訊錄有阿澈（反過來也算認識），阿澈這邊沒寫關係
+    const cast = [B, ch('小雨', { groupId: 'w1' }), ch('老周', { groupId: 'w1' }), ch('路過', { groupId: 'w1', phoneState: { contacts: [{ id: 'x', name: '阿澈', linkedCharId: '阿澈' }], records: [] } } as unknown as Partial<CharacterProfile>)];
     const t = sideTargets(B, { characters: cast, profileBase, multiPersona: true });
     it('關係清單的描述＞聯繫人備註；都沒有就不寫', () => {
         expect(t.chars).toEqual([

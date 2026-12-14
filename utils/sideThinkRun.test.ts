@@ -30,7 +30,11 @@ const ch = (id: string, patch: Partial<CharacterProfile> = {}) => ({
     id, name: id, description: '', systemPrompt: '', avatar: '', memories: [], groupId: 'w1',
     primaryPersonaKey: '__real__', knownPersonaKeys: ['__real__'], ...patch,
 }) as CharacterProfile;
-const Julian = ch('Julian', { chatApi: { baseUrl: 'https://llm.test/v1', apiKey: 'k', model: 'm' } as any });
+// 私訊只找得到朋友（關係清單上的）
+const Julian = ch('Julian', {
+    chatApi: { baseUrl: 'https://llm.test/v1', apiKey: 'k', model: 'm' } as any,
+    relationships: ['Camille', '阿澈', '老周'].map(targetId => ({ id: targetId, targetId, description: '' })),
+});
 const cast = [ch('Camille'), Julian, ch('阿澈'), ch('老周')];
 const apiConfig = { baseUrl: 'https://llm.test/v1', apiKey: 'k', model: 'm' } as any;
 const pairMsg = (speaker: string, content: string, timestamp = 1): Message => ({ id: timestamp, charId: 'pair~Camille~Julian', role: 'assistant', type: 'text', content, timestamp, metadata: { pairSpeakerId: speaker } }) as Message;
