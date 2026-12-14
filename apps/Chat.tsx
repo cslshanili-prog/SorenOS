@@ -2079,25 +2079,39 @@ const Chat: React.FC = () => {
     // 右上角閃電／空輸入按送出：最後一則是角色自己說的（或還沒聊過），就不是「回覆」，
     // 而是讓 TA 主動再說一句——塞一條隱藏提示告訴 TA 對方還沒回，並把主動消息的計時重新起算
     // （utils/proactiveTiming.ts）。自動回覆、延遲回覆到點這些路徑仍走 handleManualTrigger。
-    const handleLightning = async () => {
-        if (!char || isTyping) return;
+    // 閃電那則隱藏提示的內容（「現在是」「多久沒找你」）：照這一刻、這條線的故事時間線現算。
+    // 重新生成時也用它把舊的提示換掉，不然會帶著當初按閃電那一刻的日子和間隔（2026-12-14 Liora 回報）。
+    const nudgeHintNow = async (history: Message[]): Promise<{ mode: 'reply' | 'nudge'; content: string } | null> => {
+        if (!char) return null;
         const realNow = Date.now();
         // 聊天設了時間：「現在是」照故事裡的；隔多久照故事時間線（見面照那場的時間），靜止的不提多久沒找你
         const lineTime = await loadLineStoryTime(char, realNow);
         const frozen = !!lineTime?.chat.frozen;
-        const { mode, lastCharMessageAt, lastUserMessageAt } = resolveManualTriggerMode(messages, lineTime && !frozen ? lineTime.at : undefined);
-        if (mode === 'reply' || char.chatBlock) { handleManualTrigger(); return; }
-        autoReply.cancel();
+        const { mode, lastCharMessageAt, lastUserMessageAt } = resolveManualTriggerMode(history, lineTime && !frozen ? lineTime.at : undefined);
         const now = lineTime && !frozen ? lineTime.chat.now : realNow;
-        await DB.saveMessage({
-            ...lineMsgFields(char),
-            role: 'user',
-            type: 'text',
+        return {
+            mode,
             content: buildManualNudgeHint({
                 userName: chatUserProfile.name || '對方',
                 timeStr: ChatPrompts.formatDate(lineTime ? lineTime.chat.now : now, resolveCharTimeZone(char)),
                 now, lastCharMessageAt, lastUserMessageAt, omitSinceUser: frozen,
             }),
+        };
+    };
+
+    // 右上角閃電／空輸入按送出：最後一則是角色自己說的（或還沒聊過），就不是「回覆」，
+    // 而是讓 TA 主動再說一句——塞一條隱藏提示告訴 TA 對方還沒回，並把主動消息的計時重新起算
+    // （utils/proactiveTiming.ts）。自動回覆、延遲回覆到點這些路徑仍走 handleManualTrigger。
+    const handleLightning = async () => {
+        if (!char || isTyping) return;
+        const hint = await nudgeHintNow(messages);
+        if (!hint || hint.mode === 'reply' || char.chatBlock) { handleManualTrigger(); return; }
+        autoReply.cancel();
+        await DB.saveMessage({
+            ...lineMsgFields(char),
+            role: 'user',
+            type: 'text',
+            content: hint.content,
             metadata: { proactiveHint: true, hidden: true },
         });
         ProactiveChat.markFired(lineScheduleId(lineOf(char)));
@@ -2132,12 +2146,25 @@ const Chat: React.FC = () => {
         // 「觸發失敗沒走到生成收尾」的路徑，雲端 fire_pack 不能停在刪除前。
         markAmsgStateDirty({ char, userProfile: chatUserProfile, groups, realtimeConfig });
         const newHistory = messages.slice(0, index + 1);
+        // 重來的是閃電那一句：前面那則隱藏提示（聊天頁看不到，要從庫裡看）照現在重寫——
+        // 日子、多久沒找你都照這一刻，不沿用按閃電那一刻的（2026-12-14 Liora 回報）
+        let isNudge = false;
+        if (char) {
+            const [tail] = await DB.getRecentMessagesByCharId(lineArgOf(char), 1, true).catch(() => [] as Message[]);
+            if (tail?.metadata?.proactiveHint) {
+                isNudge = true;
+                const fresh = await nudgeHintNow(newHistory).catch(() => null);
+                if (fresh && fresh.content !== tail.content) {
+                    await DB.updateMessage(tail.id, fresh.content).catch(e => console.warn('[閃電] 重寫提示失敗', e));
+                }
+            }
+        }
         setMessages(newHistory);
         addToast('回溯對話中...', 'info');
         trackEvent('重新生成回复');
 
         // 重 roll：不注入上一輪殘留的情緒 buff 與意識流（innerState），兩邊獨立重新生成。
-        triggerAI(newHistory, undefined, { skipEmotionInjection: true });
+        triggerAI(newHistory, undefined, { skipEmotionInjection: true, ...(isNudge ? { nudge: true } : {}) });
     };
 
     const handleImageSelect = async (file: File) => {
