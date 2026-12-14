@@ -21,7 +21,8 @@ import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
-import { resolveDatePalaceConfig, sendDateSummaryToPalace } from '../utils/dateSummaryPalace';
+import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
+import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock } from '../utils/dateStoryTime';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
@@ -725,6 +726,13 @@ const DateApp: React.FC = () => {
                 const done = await completeDateStory(story);
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
             }
+            // 這一場的原文照場景整理進記憶宮殿（plans/memory-palace-detail.md 3.3）：背景跑，不擋完結
+            void extractDateStoryToPalace({
+                char: c, story, config: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
+                userName: resolveUserProfileForChar(userProfileBase, c).name,
+            }).then(outcome => {
+                if (outcome === 'stored') addToast(`「${dateStoryLabel(story)}」照場景整理進記憶宮殿了`, 'success');
+            });
             trackEvent('完结线下故事', { 方式: withSummary ? '完结并总结' : '直接结束', 入口: entry });
             noteDateEnded(c);
             if (activeStoryRef.current?.id === story.id) setActiveStory(null);
@@ -959,11 +967,6 @@ const DateApp: React.FC = () => {
             });
             if (!done) return;
             if (activeStoryRef.current?.id === done.story.id) setActiveStory(done.story);
-            if (config.palaceMode === 'each') {
-                const palace = resolveDatePalaceConfig(live, memoryPalaceConfig, apiConfig);
-                const last = dateMsgs.find(m => m.id === done.summary.toMessageId);
-                if (palace) await sendDateSummaryToPalace({ char: live, story: done.story, summary: done.summary, happenedAt: last?.timestamp ?? Date.now(), config: palace });
-            }
         } catch (e: any) {
             console.error('[DateSummary] 自動總結失敗', e?.message || e);
             addToast('自動總結沒成功，下一輪會再試', 'info');
@@ -1499,8 +1502,8 @@ const DateApp: React.FC = () => {
         } finally {
             setHistoryStoryBusy(null);
         }
-        // 照總結設定：「手動」以外寫好就順手送
-        if (written?.finalSummary && resolveDateSummaryConfig(char).palaceMode !== 'manual') await sendFinalForHistory(written, true);
+        // 照總結設定：選了「完結時送一份故事總覽」才順手送
+        if (written?.finalSummary && resolveDateSummaryConfig(char).palaceMode === 'final') await sendFinalForHistory(written, true);
     };
 
     const renameHistoryStory = async (story: DateStory) => {

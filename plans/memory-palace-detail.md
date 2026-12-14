@@ -243,6 +243,16 @@ aboutNames?: string[];   // 認不出是誰的名字
 
 日記（`diary`）、外部搬家（`import`）、他們的故事回寫（`pair`，`label` 是章名）、消化（不標，它是心裡想的）。
 
+### 3.5 實況（2026-12-14 做完）
+
+- **多人視角提取（共用）**：`utils/memoryPalace/perspectiveExtraction.ts`。一次請求寫好幾個人的記憶，輸出是一串平的 JSON，每條帶 `who`（誰的記憶），不用 `{"名字": […]}`：名字裡有引號、別名、撞名時平的比較好解析，漏寫某人也不會整包壞掉。寫法照 2.3（每個人用自己的「我」、只寫自己在場看到的），標頭照 2.1（`sceneHeader` 的 `perPerson` 寫「每個人通常寫…」）。截斷照 2.5 補送一次，還沒寫到的回 `uncoveredFromId`；`topics: true` 時每個人再多一條 `{who, topic}`（角色私聊的話題盒用）。
+- **存前檢查併一次**：`vectorStore.ts` 的 `vectorizeAndStoreMany`（每個人一批：同一組向量 API 一起算、各自跟自己的舊記憶比、落在 0.80～0.90 的全部人一起問一次），管線那頭是 `pipeline.ts` 的 `storeMemoriesForOwners`。提示詞每組標「X的記憶」，並說明不同人記同一件事不算重複。某個人存失敗不影響別人。
+- **群聊（3.1）**：舊的 `processGroupNewMessages` 其實沒有人在叫，群聊進成員記憶一直是靠話題盒寫進成員私聊的 `group_topic_card`，再被私聊那條路整理。改成：**整理出話題盒的那一刻**（`apps/GroupChat.tsx` 的 `createNextGroupTopicBox`），同一段在背景跑 `groupPipeline.ts` 的 `processGroupPalace`，一次寫完每個開了宮殿的成員（超過 6 位照 `GROUP_OWNERS_PER_CALL` 拆）。群自己有水位線（localStorage `mp_lastMsgId_group_<id>`＋assets 備份，取大的；沒有就從這次整理前的 `archivedThroughMessageId` 起）。這些成員收到的話題卡標 `groupTopicBox.palaceByGroup`，私聊那條路看到就跳過（`handledByGroupPalace`，水位線照樣走過去），不會同一件事寫兩次；沒開宮殿或沒設副 API／向量化的成員照舊靠話題卡。來源 `kind: 'group'`、`label` 群名、`refId` 群 id，事件盒不綁（群的事件盒歸各人私聊那條路）。`groupExtraction.ts` 刪了。
+- **角色私聊（3.2）**：`utils/pairChatRun.ts` 的 `archivePairIfNeeded`，照舊每 100 行一段，但改成一次請求寫 A、B 兩邊的記憶＋兩人各自的話題（模型沒給話題就拿前三條記憶接起來）。行和訊息對得上（行數、每行的話和說話的人都一樣）才用資料庫裡的時間切場景（`pairLinesAsMessages`），對不上就照劇本、不切時間。記憶開頭照舊帶〔這是你跟「X」私下聊的，用戶不在場〕，來源 `kind: 'pair'`、`label` 對方名字、`refId` 是 `pair~A~B`，`aboutIds` 帶對方。**跟規劃不同的地方**：一段只有一次請求，用 A 的主動消息 API（沒設用 B 的、再沒有用全局），不是各用各的。
+- **見面（3.3）**：`utils/dateStoryPalace.ts`。完結時（`DateApp` 的 `finishStory`）背景跑 `extractDateStoryToPalace`：走 `processMessageRange` 的 `onlyUnprocessed`＋新的 `filter`（只要這一場的訊息），夾在中間的私聊不算整理過（整理過的範圍照區間裡所有訊息切段記）。沒完結、最後一則超過一天的那場由 OSContext 每 5 分鐘的 tick 補（`runDueDateStoryPalace`，一輪一場、只看 14 天內、失敗一小時後再試），寫到哪記在 `DateStory.palaceExtractedThroughId`。總結的「送進宮殿」只剩兩檔（`DatePalaceMode`：不送（預設）／完結時另外送一份故事總覽），舊的「每份」「只送完結」讀成完結時送、「手動」讀成不送，設定頁對存著「每份」的角色說明一次。總覽的來源標 `overview: true`。
+- **來源（3.4）**：日記第 1 批就有了（`sceneOverride`）；外部搬家補 `kind: 'import'`；他們的故事回寫是 `kind: 'pair'`、`label` 章名（`chapterLabel`）；消化不標；劇情的鏡像本來就照場景標 `kind: 'story'`，不用動。
+- **召回還看不到來源**（那是第 3 批），所以要讓角色分得清的先寫進內容開頭：故事總覽〔見面〈X〉的故事總覽〕、手動送的一段〔見面〈X〉的劇情摘要〕、角色私聊照舊的那句。
+
 ## 4. 第 3 批：來源看得到、跳得回去
 
 ### 4.1 召回時標出來

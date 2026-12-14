@@ -14,7 +14,7 @@
 
 import type { Message } from '../../types';
 
-export type SceneKind = 'chat' | 'date' | 'call' | 'story' | 'sim' | 'diary';
+export type SceneKind = 'chat' | 'date' | 'call' | 'story' | 'sim' | 'diary' | 'group' | 'pair';
 
 /** 同一來源裡隔多久就算另一場 */
 export const SCENE_GAP_MS = 3 * 60 * 60 * 1000;
@@ -30,6 +30,8 @@ export const SCENE_KIND_LABEL: Record<SceneKind, string> = {
     story: '劇情',
     sim: '模擬',
     diary: '交換日記',
+    group: '群聊',
+    pair: '私下聊天',
 };
 
 export interface MemoryScene {
@@ -204,13 +206,16 @@ export function sceneTitle(scene: Pick<MemoryScene, 'kind' | 'label'>): string {
     return `${SCENE_KIND_LABEL[scene.kind]}${scene.label ? `〈${scene.label}〉` : ''}`;
 }
 
-/** 送給模型的那一行標頭：`### 場景 S2｜見面〈雨夜的書店〉｜2026-12-03 20:10～22:40｜約 18,000 字｜通常寫 5–10 條` */
-export function sceneHeader(scene: MemoryScene): string {
+/**
+ * 送給模型的那一行標頭：`### 場景 S2｜見面〈雨夜的書店〉｜2026-12-03 20:10～22:40｜約 18,000 字｜通常寫 5–10 條`
+ * perPerson：一次寫好幾個人的記憶（群聊、角色私聊）時，條數是「每個人」的參考
+ */
+export function sceneHeader(scene: MemoryScene, perPerson = false): string {
     const parts = [`### 場景 S${scene.index}`, sceneTitle(scene)];
     const range = sceneTimeRange(scene);
     if (range) parts.push(range);
     parts.push(`約 ${scene.chars.toLocaleString('en-US')} 字`);
-    parts.push(`通常寫 ${sceneCountHint(scene.chars)}`);
+    parts.push(`${perPerson ? '每個人' : ''}通常寫 ${sceneCountHint(scene.chars)}`);
     return parts.join('｜');
 }
 

@@ -42,6 +42,8 @@ export interface NearDupCandidate {
     node: MemoryNode;
     /** 很像的舊記憶；沒有＝只問關聯（linkAll） */
     matches: NearDupMatch[];
+    /** 好幾個人的記憶一起問時（群聊、角色私聊）：這組是誰的；舊記憶都是他自己的 */
+    ownerName?: string;
 }
 
 export interface DeepLink {
@@ -79,10 +81,12 @@ function memoryLine(node: MemoryNode, now: number): string {
 export function buildNearDupPrompt(
     candidates: NearDupCandidate[], charName?: string, now: number = Date.now(), linkCandidates: MemoryNode[] = [],
 ): string {
-    const who = charName ? `${charName}的` : '';
+    const owners = [...new Set(candidates.map(c => c.ownerName).filter((n): n is string => !!n))];
+    const multi = owners.length > 0;
+    const who = multi ? `${owners.join('、')}各自的` : charName ? `${charName}的` : '';
     const withLinks = linkCandidates.length > 0;
     const blocks = candidates.map((c, i) => [
-        `N${i}（新）${memoryLine(c.node, now)}`,
+        `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${memoryLine(c.node, now)}`,
         ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${memoryLine(m.node, now)}`),
         ...(c.matches.length === 0 ? ['  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
     ].join('\n')).join('\n\n');
@@ -100,7 +104,7 @@ ${linkCandidates.map((n, i) => `L${i} ${memoryLine(n, now)}`).join('\n')}` : '';
         ? `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new", "links": [{"to": "L2", "type": "person", "strength": 0.6}]}]`
         : `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
     return `你在幫忙整理${who}記憶。下面每一組是一條剛寫好的新記憶（N），和幾條很像的舊記憶（O）。
-請判斷每條新記憶要不要存：
+請判斷每條新記憶要不要存：${multi ? '\n（每組標了是誰的記憶，舊記憶 O 也是同一個人自己的；不同人記同一件事不算重複。）' : ''}
 
 - "dup"：舊記憶已經記過這件事，新的這條沒有新的事實、進展或細節，只是換句話說 → 不存。target 寫是哪一條舊記憶。
 - "same_event"：跟某條舊記憶是**同一件事**，但新的這條有新進展、結果或重要的新細節 → 要存，並跟那條舊記憶歸成同一件事。target 寫是哪一條。

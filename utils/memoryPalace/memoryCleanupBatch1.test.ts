@@ -6,7 +6,6 @@ import {
 import { formatMemorySpanWithDistance, memorySpan } from './memoryDate';
 import { buildNearDupPrompt, parseNearDupReply, type NearDupCandidate } from './nearDuplicate';
 import { inRanges, loadManualRanges, mergeRanges, rangeOverlap, recordManualRange, wasProcessed } from './processedRanges';
-import { groupDraftCreatedAt } from './groupExtraction';
 import { applySummarySpan } from './eventBoxCompression';
 import { vectorizeAndStore } from './vectorStore';
 import { MemoryNodeDB, MemoryVectorDB } from './db';
@@ -77,16 +76,6 @@ describe('事件盒的時間範圍', () => {
         applySummarySpan(untouched, []);
         expect(untouched.createdAt).toBe(5);
         expect(memorySpan([])).toBeNull();
-    });
-});
-
-describe('群記憶日期', () => {
-    it('模型給的日期在這批訊息的日子裡才採用', () => {
-        const ts = [new Date(2026, 11, 1, 23).getTime(), new Date(2026, 11, 2, 1).getTime()];
-        expect(groupDraftCreatedAt('2026-12-02', ts, 99)).toBe(noon(2026, 12, 2));
-        expect(groupDraftCreatedAt('2026-12-09', ts, 99)).toBe(99);
-        expect(groupDraftCreatedAt('昨天', ts, 99)).toBe(99);
-        expect(groupDraftCreatedAt(undefined, ts, 99)).toBe(99);
     });
 });
 

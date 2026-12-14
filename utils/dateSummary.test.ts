@@ -15,11 +15,16 @@ const summary = (text: string, over: Partial<DateStorySummary> = {}): DateStoryS
     ({ id: `x${text}`, text, fromMessageId: 1, toMessageId: 2, messageCount: 2, createdAt: 1, kind: 'auto', ...over });
 
 describe('設定', () => {
-    it('預設：自動、每 10 輪、只有完結送宮殿；亂填的收回範圍', () => {
-        expect(resolveDateSummaryConfig(char())).toMatchObject({ auto: true, trigger: 'rounds', rounds: 10, palaceMode: 'final', dailyTime: '23:30' });
-        expect(resolveDateSummaryConfig(char({ dateSummaryConfig: { rounds: 0, dailyTime: '9點', palaceMode: 'x' as any } }))).toMatchObject({ rounds: 1, dailyTime: '23:30', palaceMode: 'final' });
+    it('預設：自動、每 10 輪、總結不送宮殿；亂填的收回範圍', () => {
+        expect(resolveDateSummaryConfig(char())).toMatchObject({ auto: true, trigger: 'rounds', rounds: 10, palaceMode: 'off', dailyTime: '23:30' });
+        expect(resolveDateSummaryConfig(char({ dateSummaryConfig: { rounds: 0, dailyTime: '9點', palaceMode: 'x' as any } }))).toMatchObject({ rounds: 1, dailyTime: '23:30', palaceMode: 'off' });
         expect(resolveDateSummaryConfig(char({ dateSummaryConfig: { auto: false, trigger: 'daily', prompt: '  ' } }))).toMatchObject({ auto: false, trigger: 'daily' });
         expect(resolveDateSummaryConfig(char({ dateSummaryConfig: { prompt: '  ' } })).prompt).toBeUndefined();
+    });
+
+    it('舊的三檔搬成兩檔：每次都送 → 完結時送；手動 → 不送', () => {
+        const mode = (palaceMode: any) => resolveDateSummaryConfig(char({ dateSummaryConfig: { palaceMode } })).palaceMode;
+        expect([mode('each'), mode('final'), mode('manual'), mode('off'), mode(undefined)]).toEqual(['final', 'final', 'off', 'off', 'off']);
     });
 });
 

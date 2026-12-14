@@ -3,7 +3,7 @@
  *
  * 整場總結怎麼來：先把還沒總結的尾巴總結成一段（跟「立即總結」同一套），再把這場所有分段總結
  * 收成一份回顧。只有一段就直接用那段，不多叫一次模型。這樣故事再長，餵給模型的也只是總結，不會爆上下文。
- * 送宮殿：「手動」以外都送（「只有完結時送」本來就是送這份；「每次都送」分段送過了，整場回顧是另一個層次，也送）。
+ * 送宮殿：選了「完結時送一份故事總覽」才送，標成總覽（這場的原文另外照場景整理進宮殿，utils/dateStoryPalace.ts）。
  * 任何一步失敗都不完結，原樣丟錯，讓用戶選要重試還是直接結束。
  */
 
@@ -13,7 +13,7 @@ import { DB } from './db';
 import { completeDateStory, patchDateStory, dateStoryLabel } from './dateStory';
 import { callDateSummaryLLM, resolveDateSummaryConfig, runDateSummary, storyMessages, type DateSummaryApi } from './dateSummary';
 import { importDateStorySummary } from './memoryPalace/pipeline';
-import type { DatePalaceConfig } from './dateSummaryPalace';
+import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
 要寫出：故事怎麼開始、經過了哪些重要的事、兩人關係最後走到哪裡、留下了什麼約定或懸念。
@@ -79,7 +79,8 @@ export const sendDateFinalToPalace = async (input: {
     const text = input.story.finalSummary?.text;
     if (!text?.trim()) return 'skipped';
     const result = await importDateStorySummary({
-        charId: input.char.id, content: text, happenedAt: input.happenedAt, final: true, tags: [dateStoryLabel(input.story), '完結'],
+        charId: input.char.id, content: datePalaceSummaryContent(input.story, text, true), happenedAt: input.happenedAt, final: true,
+        tags: [dateStoryLabel(input.story), '完結'], source: datePalaceSummarySource(input.story),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';
@@ -87,7 +88,7 @@ export const sendDateFinalToPalace = async (input: {
     return result.stored > 0 ? 'stored' : 'duplicate';
 };
 
-/** 完結並總結：寫整場總結 → 標成已完結 → 照設定送宮殿。回傳要寫回角色的欄位和宮殿結果 */
+/** 完結並總結：寫整場總結 → 標成已完結 → 選了「完結時送」才把故事總覽送進宮殿。回傳要寫回角色的欄位和宮殿結果 */
 export const finishDateStoryWithSummary = async (input: {
     char: CharacterProfile;
     story: DateStory;
@@ -101,7 +102,7 @@ export const finishDateStoryWithSummary = async (input: {
     const done = await completeDateStory(written);
     const config = resolveDateSummaryConfig(input.char);
     let palace: DatePalaceOutcome = 'skipped';
-    if (config.palaceMode !== 'manual' && input.palace && done.story.finalSummary) {
+    if (config.palaceMode === 'final' && input.palace && done.story.finalSummary) {
         const last = storyMessages(input.messages, done.story).pop();
         try {
             palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt: last?.timestamp ?? Date.now() });

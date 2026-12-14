@@ -61,3 +61,28 @@ describe('有場景沒寫到', () => {
         expect(await loadManualRanges(charId)).toEqual([[Number(c), Number(c)]]);
     });
 });
+
+describe('區間只整理其中一部分（見面完結，plans/memory-palace-detail.md 3.3）', () => {
+    it('夾在中間、沒被選到的私聊不算整理過', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+        const { DB } = await import('../db');
+        const { processMessageRange } = await import('./pipeline');
+        const { loadManualRanges } = await import('./processedRanges');
+        const charId = 'range-filter-c1';
+        await DB.saveCharacter({ id: charId, name: '哥哥', avatar: '', description: '', systemPrompt: '', memories: [] } as any);
+        const a = Number(await DB.saveMessage({ charId, role: 'user', type: 'text', content: '見面：我們去看海' }));
+        const b = Number(await DB.saveMessage({ charId, role: 'user', type: 'text', content: '私聊：晚點打給你' }));
+        const c = Number(await DB.saveMessage({ charId, role: 'assistant', type: 'text', content: '見面：浪好大' }));
+
+        const result = await processMessageRange(
+            charId, '哥哥', { baseUrl: 'https://x.invalid', apiKey: 'k', model: 'e', dimensions: 2 } as any,
+            { baseUrl: 'https://x.invalid', apiKey: 'k', model: 'm' } as any, a, c, '妹妹', undefined,
+            { onlyUnprocessed: true, filter: m => m.content.startsWith('見面') },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.processedMessages).toBe(2);
+        const ranges = await loadManualRanges(charId);
+        expect(ranges).toEqual([[a, a], [c, c]]);
+        expect(ranges.some(([lo, hi]) => b >= lo && b <= hi)).toBe(false);
+    });
+});
