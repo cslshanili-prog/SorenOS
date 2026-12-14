@@ -67,12 +67,12 @@ function getRerankConfig(): { baseUrl: string; apiKey: string; model: string; to
         };
     } catch { return undefined; }
 }
-import { extractMemoriesFromBuffer } from './extraction';
+import { extractMemoriesFromBuffer, planExtractionWindows, type ExtractionPerson } from './extraction';
 import type { RelatedMemoryRef, PinnedMemoryRef } from './extraction';
 import { fetchRelatedMemoriesForExtraction, sampleSnippetsFromMessages, splitMessagesToSpikes } from './relatedMemories';
 import { getReceiptIdsInRange } from './recallReceipts';
 import { vectorizeAndStore, checkModelConsistency, rebuildAllVectors } from './vectorStore';
-import { buildLinks, strengthenCoActivated } from './links';
+import { buildLinks, pickLinkCandidates, saveDeepLinks, strengthenCoActivated } from './links';
 import { hybridSearch } from './hybridSearch';
 import { getEmbeddings } from './embedding';
 import { isRemoteSearchBroken } from './vectorSearch';
@@ -124,7 +124,7 @@ import {
     getReliableMemoryPalaceHighWaterMark,
     setReliableMemoryPalaceHighWaterMark,
 } from './highWaterMark';
-import { inRanges, loadManualRanges, rangeOverlap, recordManualRange, wasProcessed, type RangeOverlap } from './processedRanges';
+import { coveredRuns, inRanges, loadManualRanges, rangeOverlap, recordManualRange, wasProcessed, type RangeOverlap } from './processedRanges';
 import { profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
 
 // ─── 輕量 LLM 配置類型 ───────────────────────────────
@@ -1590,6 +1590,8 @@ export async function ingestDiaryToPalace(
         userName || '用戶',
         [], // 不喂相關記憶，避免一次歸檔把 LLM 拉去做跨時間糾正
         [], // 不喂便利貼
+        // 整篇日記是一場：來源標「交換日記 日期」（plans/memory-palace-detail.md 2.6）
+        { sceneOverride: { kind: 'diary', label: dateStr } },
     );
 
     if (extracted.memories.length === 0) {
@@ -1605,10 +1607,12 @@ export async function ingestDiaryToPalace(
     }
 
     const remoteConfig = getRemoteVectorConfig();
+    const diaryLinkCandidates = pickLinkCandidates(await MemoryNodeDB.getByCharId(char.id).catch(() => []));
     const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig, {
-        normalizeTime: 'replace', nearDup: { llm: lightLLMConfig, charId: char.id, charName: char.name },
+        normalizeTime: 'replace', nearDup: { llm: lightLLMConfig, charId: char.id, charName: char.name, linkCandidates: diaryLinkCandidates },
     });
     await bindNearDupLinks(char.id, result.nearDupLinks);
+    await saveDeepLinks(result.deepLinks || []).catch(() => []);
     console.log(`🏰 [DiaryIngest] 日記 ${dateStr} 入宮：提取 ${extracted.memories.length} 條，存儲 ${result.stored}，去重跳過 ${result.skipped}`);
     return {
         status: 'done',
@@ -1757,6 +1761,13 @@ interface ExtractCoreResult {
     crossTimeLinks: { newMemoryId: string; existingMemoryId: string }[];
     eventBoxHints: import('./extraction').EventBoxHint[];
     corrections: { targetId: string; note: string }[];
+    /**
+     * 有場景沒寫到（截斷補送後還是沒有、或那一窗請求失敗）：從這則訊息起（含）這條線都沒整理到。
+     * 沒有＝全部寫到了。plans/memory-palace-detail.md 2.5
+     */
+    uncoveredFromId?: number;
+    /** 真的整理到了的訊息 id（uncoveredFromId 之前的那些） */
+    coveredIds: number[];
 }
 
 /**
@@ -1790,8 +1801,11 @@ async function extractAndStoreMemories(
         let charContext = '';
         let lineUserName = userName;
         let relatedMemoryRefs: RelatedMemoryRef[] = [];
+        // 名單：模型寫的 people 照它認成角色 id（MemoryNode.aboutIds）
+        let people: ExtractionPerson[] = [];
         try {
             const chars = await DB.getAllCharacters();
+            people = chars.filter(c => c?.id && c.name).map(c => ({ id: c.id, name: c.name, aliases: c.aliases }));
             const charProfile = chars.find(c => c.id === charId);
             const rawUserProfile = await DB.getUserProfile();
             // 照這個角色的身份綁定（角色自己指定 > 世界預設 > 全域默認）
@@ -1883,15 +1897,22 @@ async function extractAndStoreMemories(
             .filter(n => n.pinnedUntil && n.pinnedUntil > now)
             .map(n => ({ id: n.id, content: n.content.slice(0, 80) }));
 
-        // 7. LLM 提取記憶 — 大緩衝區分批處理（每批 ~250 條消息）
-        //    避免一次喂太多消息導致 LLM 偷懶只提取幾條
-        const CHUNK_SIZE = 250;
-        const chunks: Message[][] = [];
-        for (let i = 0; i < toProcess.length; i += CHUNK_SIZE) {
-            chunks.push(toProcess.slice(i, i + CHUNK_SIZE));
+        // 7. LLM 提取記憶：先在本機照場景切（見面一場、電話一通、私聊照時間間隔），
+        //    再把好幾場裝進一窗（~40,000 字），一窗一次請求，場景不拆到兩窗（plans/memory-palace-detail.md 2.1、2.2）
+        const sceneLabels: Record<string, string> = {};
+        const storyIds = new Set(toProcess
+            .filter(m => m.metadata?.source === 'date' && typeof m.metadata?.dateStoryId === 'string')
+            .map(m => m.metadata!.dateStoryId as string));
+        for (const storyId of storyIds) {
+            try {
+                const story = await DB.getDateStory(storyId);
+                if (story?.title?.trim()) sceneLabels[`date:${storyId}`] = story.title.trim();
+            } catch { /* 沒有故事名就只寫「見面」 */ }
         }
+        const windows = planExtractionWindows(toProcess, charName, lineUserName, { sceneLabels });
+        const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
-        console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，分 ${chunks.length} 批（每批 ~${CHUNK_SIZE} 條）`);
+        console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，${sceneCount} 場，分 ${windows.length} 次請求`);
 
         const allMemories: import('./types').MemoryNode[] = [];
         const allCrossTimeLinks: { newMemoryId: string; existingMemoryId: string }[] = [];
@@ -1899,27 +1920,44 @@ async function extractAndStoreMemories(
         const allCorrections: { targetId: string; note: string }[] = [];
         const allUnpinIds = new Set<string>();
         const batchResults: PipelineResult['batches'] = [];
+        let uncoveredFromId: number | undefined;
 
-        for (let ci = 0; ci < chunks.length; ci++) {
-            const chunk = chunks[ci];
-            onProgress?.(`正在提取記憶 (${ci + 1}/${chunks.length})...`);
-            console.log(`🏰 [Pipeline] 調用 LLM 提取 batch ${ci + 1}/${chunks.length}（${chunk.length} 條消息 → ${llmConfig.model}）`);
+        for (let ci = 0; ci < windows.length; ci++) {
+            const scenes = windows[ci];
+            const chunk = scenes.flatMap(scene => scene.messages);
+            onProgress?.(`正在提取記憶 (${ci + 1}/${windows.length})...`);
+            console.log(`🏰 [Pipeline] 調用 LLM 提取 ${ci + 1}/${windows.length}（${scenes.length} 場、${chunk.length} 條消息 → ${llmConfig.model}）`);
 
             try {
                 const extractionResult = await extractMemoriesFromBuffer(
                     chunk, charId, charName, llmConfig, charContext, lineUserName, relatedMemoryRefs, pinnedRefs,
+                    { scenes, people },
                 );
                 allMemories.push(...extractionResult.memories);
                 allCrossTimeLinks.push(...extractionResult.crossTimeLinks);
                 allEventBoxHints.push(...extractionResult.eventBoxHints);
                 allCorrections.push(...extractionResult.corrections);
                 extractionResult.unpinIds.forEach(id => allUnpinIds.add(id));
-                batchResults.push({ index: ci + 1, total: chunks.length, extracted: extractionResult.memories.length, ok: true });
+                const whole = extractionResult.uncoveredFromId === undefined;
+                batchResults.push({
+                    index: ci + 1, total: windows.length, extracted: extractionResult.memories.length, ok: whole,
+                    ...(whole ? {} : { error: extractionResult.failed ? '這一段沒整理成功，下次再整理' : '回覆被截斷，沒寫到的場景下次再整理' }),
+                });
+                if (!whole) {
+                    // 沒寫到的那幾場留著；後面的窗也先不送，下次從這裡接著整理
+                    uncoveredFromId = extractionResult.uncoveredFromId;
+                    break;
+                }
             } catch (e: any) {
-                console.warn(`🏰 [Pipeline] batch ${ci + 1} 提取失敗: ${e.message}（繼續下一批）`);
-                batchResults.push({ index: ci + 1, total: chunks.length, extracted: 0, ok: false, error: e.message });
+                console.warn(`🏰 [Pipeline] 第 ${ci + 1} 次提取失敗: ${e.message}（這一段留到下次）`);
+                batchResults.push({ index: ci + 1, total: windows.length, extracted: 0, ok: false, error: e.message });
+                uncoveredFromId = chunk[0]?.id;
+                break;
             }
         }
+        const coveredIds = toProcess
+            .filter(m => uncoveredFromId === undefined || m.id < uncoveredFromId)
+            .map(m => m.id);
 
         if (requireAllBatches && batchResults.some(batch => !batch.ok)) {
             console.warn('🏰 [Pipeline] 一鍵存入存在失敗批次：不寫向量、不推進水位線，保留原文供下次重試');
@@ -1931,6 +1969,8 @@ async function extractAndStoreMemories(
                 crossTimeLinks: [],
                 eventBoxHints: [],
                 corrections: [],
+                uncoveredFromId: toProcess[0]?.id,
+                coveredIds: [],
             };
         }
 
@@ -1952,10 +1992,10 @@ async function extractAndStoreMemories(
 
         if (memories.length === 0) {
             console.warn(`🏰 [Pipeline] 所有批次共提取 0 條記憶（${toProcess.length} 條消息），不更新高水位，下次重試`);
-            return { stored: 0, skipped: 0, memories: [], batches: batchResults, crossTimeLinks: allCrossTimeLinks, eventBoxHints: allEventBoxHints, corrections: allCorrections };
+            return { stored: 0, skipped: 0, memories: [], batches: batchResults, crossTimeLinks: allCrossTimeLinks, eventBoxHints: allEventBoxHints, corrections: allCorrections, uncoveredFromId, coveredIds };
         }
 
-        console.log(`🏰 [Pipeline] 提取完成：${chunks.length} 批共 ${memories.length} 條記憶`);
+        console.log(`🏰 [Pipeline] 提取完成：${windows.length} 次請求共 ${memories.length} 條記憶`);
 
         // 7b. 檢測 embedding 模型是否變更，如果變了則重建所有已有向量
         try {
@@ -1972,11 +2012,18 @@ async function extractAndStoreMemories(
         // 8. 向量化（Embedding API，按批次）。向量化失敗 → stored=0，caller 據此決定不更新水位。
         console.log(`🏰 [Pipeline] 開始向量化 ${memories.length} 條記憶...`);
         onProgress?.(`正在向量化 ${memories.length} 條記憶...`);
+        // 存前檢查：要問重複的那幾條順便問深層關聯（plans/memory-palace-detail.md 2.7），不為了關聯多打一次
         const vectorResult = await vectorizeAndStore(memories, embeddingConfig, getRemoteVectorConfig(), {
-            skipDedup, normalizeTime: 'replace', nearDup: { llm: llmConfig, charId, charName },
+            skipDedup, normalizeTime: 'replace',
+            nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(allCharNodes) },
         });
         // 模型判斷「同一件事、有新進展」的，跟 relatedTo 一起綁事件盒
         allCrossTimeLinks.push(...(vectorResult.nearDupLinks || []));
+        try {
+            await saveDeepLinks(vectorResult.deepLinks || []);
+        } catch (e: any) {
+            console.warn(`🔗 [Pipeline] 深層關聯寫入失敗（不影響記憶）: ${e?.message || e}`);
+        }
         console.log(`🏰 [Pipeline] 向量化完成：${vectorResult.stored} 條存儲, ${vectorResult.skipped} 條去重跳過`);
 
         return {
@@ -1987,6 +2034,8 @@ async function extractAndStoreMemories(
             crossTimeLinks: allCrossTimeLinks,
             eventBoxHints: allEventBoxHints,
             corrections: allCorrections,
+            uncoveredFromId,
+            coveredIds,
         };
 }
 
@@ -2032,6 +2081,10 @@ function mergeExtractCores(cores: ExtractCoreResult[]): ExtractCoreResult {
         crossTimeLinks: cores.flatMap(c => c.crossTimeLinks),
         eventBoxHints: cores.flatMap(c => c.eventBoxHints),
         corrections: cores.flatMap(c => c.corrections),
+        uncoveredFromId: cores.reduce<number | undefined>((min, c) => (
+            c.uncoveredFromId === undefined ? min : (min === undefined ? c.uncoveredFromId : Math.min(min, c.uncoveredFromId))
+        ), undefined),
+        coveredIds: cores.flatMap(c => c.coveredIds),
     };
 }
 
@@ -2333,14 +2386,25 @@ export async function processNewMessages(
             console.warn(`🏰 [Pipeline] 向量化後 0 條存儲成功，不更新高水位`);
             return { stored: 0, skipped: core.skipped, memories: [], batches: core.batches };
         }
-        const newHighWaterMark = drainBuffer
+        const fullHighWaterMark = drainBuffer
             ? targetHighWaterMark
             : selected[selected.length - 1].id;
+        // 有場景沒寫到（截斷補送後還是沒有）：水位線停在它前面，沒寫到的留在緩衝區下次再整理（plans/memory-palace-detail.md 2.5）
+        const newHighWaterMark = core.uncoveredFromId === undefined
+            ? fullHighWaterMark
+            : Math.min(fullHighWaterMark, Math.max(lastProcessedId, core.uncoveredFromId - 1));
         // Resolve committed nodes before advancing the waterline; read failures must not hide messages.
         const storedNodes = (await Promise.all(core.memories.map(memory => MemoryNodeDB.getById(memory.id))))
             .filter((node): node is import('./types').MemoryNode => !!node);
         const autoArchive = buildAutoArchiveFragments(storedNodes, newHighWaterMark, true, lineUserNameFor);
         await setReliableMemoryPalaceHighWaterMark(charId, newHighWaterMark);
+        if (core.uncoveredFromId !== undefined) {
+            // 別條線在水位線之後已經寫到的那幾段記下來，下次不再整理一次
+            const covered = new Set(core.coveredIds);
+            const after = toProcess.filter(m => m.id > newHighWaterMark).map(m => m.id);
+            for (const [lo, hi] of coveredRuns(after, covered)) await recordManualRange(charId, lo, hi, newHighWaterMark);
+            console.warn(`🏰 [Pipeline] 有場景沒寫到：水位線停在 ${newHighWaterMark}（本來要到 ${fullHighWaterMark}），從訊息 ${core.uncoveredFromId} 起下次再整理`);
+        }
         console.log(`✅ [Pipeline] 緩衝區處理完成：${core.stored} 條記憶, hwm ${lastProcessedId} → ${newHighWaterMark}`);
         onProgress?.(`記憶整理完成！新增 ${core.stored} 條記憶`);
 
@@ -2467,14 +2531,17 @@ export async function importDateStorySummary(
             eventBoxId: null,
             origin: 'extraction',
         };
+        // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
         const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
-            skipDedup: false, normalizeTime: 'replace', nearDup: { llm: llmConfig, charId: input.charId },
+            skipDedup: false, normalizeTime: 'replace',
+            nearDup: { llm: llmConfig, charId: input.charId, linkCandidates: pickLinkCandidates(existingBefore), linkAll: true },
         });
         await bindNearDupLinks(input.charId, result.nearDupLinks);
         if (result.stored > 0) {
             const justStored = (await MemoryNodeDB.getByCharId(input.charId)).filter(item => item.id === node.id);
             try {
-                await buildLinks(justStored, existingBefore, llmConfig);
+                if (result.linksJudged) await saveDeepLinks(result.deepLinks || []);
+                await buildLinks(justStored, existingBefore, result.linksJudged ? null : llmConfig);
             } catch (error: any) {
                 console.warn(`🏰 [DateSummary] 建立關聯失敗，記憶已寫入: ${error?.message || error}`);
             }
@@ -2567,7 +2634,11 @@ export async function importExternalMemoryText(
             embeddingConfig,
             getRemoteVectorConfig(),
             // 搬家匯入不動原文：「昨天」留著、後面補〔日期〕
-            { skipDedup: false, normalizeTime: 'annotate', nearDup: { llm: llmConfig, charId, charName } },
+            {
+                skipDedup: false, normalizeTime: 'annotate',
+                // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
+                nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(existingBefore), linkAll: true },
+            },
         );
         await bindNearDupLinks(charId, vectorResult.nearDupLinks);
 
@@ -2581,7 +2652,8 @@ export async function importExternalMemoryText(
         onProgress?.(`正在建立 ${justStored.length} 條記憶的宮殿內部關聯…`);
         let links: Awaited<ReturnType<typeof buildLinks>> = [];
         try {
-            links = await buildLinks(justStored, existingBefore, llmConfig);
+            const deep = vectorResult.linksJudged ? await saveDeepLinks(vectorResult.deepLinks || []) : [];
+            links = [...deep, ...await buildLinks(justStored, existingBefore, vectorResult.linksJudged ? null : llmConfig)];
         } catch (error: any) {
             console.warn(`🏰 [ExternalImport] 建立關聯失敗，記憶與神經鏈接雙寫仍繼續: ${error?.message || error}`);
         }
@@ -2716,6 +2788,11 @@ export async function processMessageRange(
         // 讀完了就記下這段整理過（之後再選、或自動整理走到這裡，都知道做過了）
         if (core.batches.length > 0 && core.batches.every(batch => batch.ok)) {
             await recordManualRange(charId, lo, hi, hwmNow);
+        } else if (core.coveredIds.length > 0) {
+            // 有場景沒寫到（截斷、某一段失敗）：只記寫到的那幾段，沒寫到的之後還能再整理
+            for (const [a, b] of coveredRuns(toProcess.map(m => m.id), new Set(core.coveredIds))) {
+                await recordManualRange(charId, a, b, hwmNow);
+            }
         }
 
         if (core.memories.length === 0) {

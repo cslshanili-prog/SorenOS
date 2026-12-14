@@ -165,14 +165,14 @@ describe('存入時的查重關卡', () => {
         embeddings([near]);
         fetchJson.mockRejectedValue(new Error('boom'));
         const result = await vectorizeAndStore([mem('nf-1', 'x', { charId: 'nd-fail' })], emb, undefined, { nearDup: { llm } });
-        expect(result).toEqual({ stored: 1, skipped: 0, nearDupLinks: [] });
+        expect(result).toEqual({ stored: 1, skipped: 0, nearDupLinks: [], deepLinks: [], linksJudged: false });
     });
 
     it('沒給判斷就照舊：> 0.90 跳過、0.80～0.90 存、不問模型', async () => {
         await seedOld('nd-off', 'old-c', [1, 0]);
         embeddings([veryNear, near]);
         const result = await vectorizeAndStore([mem('off-1', 'x', { charId: 'nd-off' }), mem('off-2', 'y', { charId: 'nd-off' })], emb);
-        expect(result).toEqual({ stored: 1, skipped: 1, nearDupLinks: [] });
+        expect(result).toEqual({ stored: 1, skipped: 1, nearDupLinks: [], deepLinks: [], linksJudged: false });
         expect(fetchJson).not.toHaveBeenCalled();
     });
 

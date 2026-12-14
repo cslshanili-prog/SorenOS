@@ -29,6 +29,26 @@ export function mergeRanges(ranges: IdRange[]): IdRange[] {
     return out;
 }
 
+/**
+ * 照順序排好的訊息 id 裡，整理到了的那些接成一段一段（中間夾著沒整理到的就斷開）。
+ * 記憶整理被截斷、有幾場沒寫到時用（plans/memory-palace-detail.md 2.5）：只記寫到的，沒寫到的下次再整理。
+ */
+export function coveredRuns(orderedIds: number[], covered: ReadonlySet<number>): IdRange[] {
+    const runs: IdRange[] = [];
+    let current: IdRange | null = null;
+    for (const id of orderedIds) {
+        if (covered.has(id)) {
+            if (current) current[1] = id;
+            else current = [id, id];
+        } else if (current) {
+            runs.push(current);
+            current = null;
+        }
+    }
+    if (current) runs.push(current);
+    return runs;
+}
+
 export function inRanges(id: number, ranges: IdRange[]): boolean {
     return ranges.some(([a, b]) => id >= a && id <= b);
 }

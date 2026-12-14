@@ -63,7 +63,7 @@ describe('memory extraction smart-context compatibility gate', () => {
         );
         const prompt = capturedSystemPrompt();
 
-        expect(prompt).toContain('6. **標籤**（tags）：提取 2-5 個關鍵詞標籤\n7. **不要遺漏重要記憶');
+        expect(prompt).toContain('9. **標籤**（tags）：提取 2-5 個關鍵詞標籤\n10. **場景與人**');
         expect(prompt).toContain('"tags": ["標籤1", "標籤2"],\n    "date": "YYYY-MM-DD"');
         expect(prompt).not.toContain('明確實體');
         expect(prompt).not.toContain('"entities"');
