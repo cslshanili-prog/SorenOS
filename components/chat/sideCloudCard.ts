@@ -8,6 +8,7 @@
  * 誰要名片：想一想的那位，加上一串私訊可能傳到的人（從他的私訊名單往外三層）。內容變了才重傳，
  * 兩天沒重傳的也重傳一次（雲端那邊放 7 天沒人碰就清掉）。記憶宮殿召回每一對最多一小時重找一次、說話那位跟你的私聊動了就重找。
  */
+import { sideRate, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX } from '../../utils/sideRate';
 import type { CharacterProfile, UserProfile } from '../../types';
 import { ContextBuilder } from '../../utils/context';
 import { isOnStage } from '../../utils/castRole';
@@ -161,9 +162,10 @@ export async function buildSideCard(args: {
         edges[other.id] = await buildSideEdge({ a: c, b: other, userA: user, profileBase, base, now });
     }
     const tz = resolveCharTimeZone(c);
+    const rate = sideRate(c.sideMessagesRate, SIDE_RATE_LINE_DEFAULT);
     return {
         v: 1, charId: c.id, name: c.name, refreshedAt: now, credId: charCredId(c.id, 'side'),
-        canThink: !c.sideMessagesOff, ...(tz ? { tz } : {}),
+        canThink: sideSwitchOn(c.sideMessagesOff), ...(rate < SIDE_RATE_MAX ? { thinkRate: rate } : {}), ...(tz ? { tz } : {}),
         thinkCore: think.template, thinkTime: think.time, userName: user.name,
         speakerCore: base.template, recent: base.recent,
         targets, ...(blocked.length ? { blocked } : {}),

@@ -172,6 +172,9 @@ export { extractSideMessages, type SideMessages } from './sideThinkCore';
 /** 一輪的額度：群聊一輪（好幾位成員共用）、角色私聊一輪、你的私聊一則回覆 */
 export interface SideBudget { private: number; dm: number }
 export const newSideBudget = (): SideBudget => ({ private: SIDE_PRIVATE_PER_ROUND, dm: SIDE_DM_PER_ROUND });
+/** 這一輪擲出來的額度（plans/side-messages-lively.md 第 10 節）：沒中的那種是 0，模型自己寫了也不送 */
+export const sideBudgetFor = (roll: { private: boolean; dm: boolean }): SideBudget =>
+    ({ private: roll.private ? SIDE_PRIVATE_PER_ROUND : 0, dm: roll.dm ? SIDE_DM_PER_ROUND : 0 });
 
 /**
  * PRIVATE 落在哪張卡：寫了名字就照名字（只認它認識的）；沒寫就用 fallbackKey（群裡在場、它認識的那張），

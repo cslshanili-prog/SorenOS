@@ -15,6 +15,8 @@ import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDetail } from '../../utils/sideMessageRun';
 import { noteSideThinkScene, sideMotiveOf } from '../../utils/sideThink';
+import { rollSideRound, sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
+import SideRateSlider from './SideRateSlider';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -112,10 +114,11 @@ const PairChatPage: React.FC<{
         const apiB = resolveCharacterAmsgApi(b, apiConfig);
         if (!apiA.apiKey || (!replyTo && !apiB.apiKey)) { addToast('請先配置 API', 'error'); return; }
         const plot = direction.trim();
-        // 私下找人照這一對自己的設定（不看兩人聊天設定裡的那顆，那顆只管 TA 跟你的私聊）
-        const pairSet = pairSettingsFor(a, b);
-        const allowPrivate = !pairSet.sidePrivateOff;
-        const allowDm = !pairSet.sideDmOff;
+        // 私下找人照這一對自己的設定（不看兩人聊天設定裡的那顆，那顆只管 TA 跟你的私聊）；
+        // 沒設＝關，開著也要這一輪擲中（多常，plans/side-messages-lively.md 第 10 節）：沒中就不教、聊完也不想
+        const roll = rollSideRound(pairSettingsFor(a, b), SIDE_RATE_LINE_DEFAULT);
+        const allowPrivate = roll.private;
+        const allowDm = roll.dm;
         setBusy(true);
         try {
             // 私下找人（plans/side-messages.md）：對面那位不算
@@ -151,8 +154,8 @@ const PairChatPage: React.FC<{
             if (allowPrivate || allowDm) {
                 const pid = pairLineId(a.id, b.id);
                 const sentOf = (side: typeof round.result.sideA) => [...(side?.privates || []).map(x => x.name || ''), ...(side?.dms || []).map(x => x.to)];
-                noteSideThinkScene(a.id, { kind: 'pair', pairId: pid, otherId: b.id }, Date.now(), sentOf(round.result.sideA));
-                if (!replyTo) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: a.id }, Date.now(), sentOf(round.result.sideB));
+                noteSideThinkScene(a.id, { kind: 'pair', pairId: pid, otherId: b.id, allow: roll }, Date.now(), sentOf(round.result.sideA));
+                if (!replyTo) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: a.id, allow: roll }, Date.now(), sentOf(round.result.sideB));
             }
             dispatchPairAltTags(a, round.result.altA, userProfileBase);
             if (!replyTo) dispatchPairAltTags(b, round.result.altB, userProfileBase);
@@ -562,16 +565,23 @@ const PairSettingsPage: React.FC<{
     left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings;
     onChange: (patch: PairLineSettings) => void; onClose: () => void;
 }> = ({ left, right, settings, onChange, onClose }) => {
-    const rows: Array<{ key: '私下找你' | '私讯别的角色' | '动作描写'; label: string; hint: string; on: boolean; patch: (on: boolean) => PairLineSettings }> = [
+    type Row = {
+        key: '私下找你' | '私讯别的角色' | '动作描写'; label: string; hint: string; on: boolean; patch: (on: boolean) => PairLineSettings;
+        /** 多常（開著才出現；plans/side-messages-lively.md 第 10 節） */
+        rate?: { value: number; patch: (v: number) => PairLineSettings; kind: '私下找你' | '私讯角色' };
+    };
+    const rows: Row[] = [
         {
-            key: '私下找你', label: '可以私下找你', on: !settings.sidePrivateOff,
-            hint: `${left.name} 或 ${right.name} 會自己私下找你的某張身份卡（只找得到他們認識的），可能惹出事情：聊到你、有事想問、想爆料都算。一輪最多一則。`,
-            patch: on => ({ sidePrivateOff: !on }),
+            key: '私下找你', label: '可以私下找你', on: sideSwitchOn(settings.sidePrivateOff),
+            hint: `預設關。${left.name} 或 ${right.name} 會自己私下找你的某張身份卡（只找得到他們認識的），可能惹出事情：聊到你、有事想問、想爆料都算。一輪最多一則。`,
+            patch: on => ({ sidePrivateOff: sideSwitchValue(on) }),
+            rate: { value: sideRate(settings.sidePrivateRate, SIDE_RATE_LINE_DEFAULT), patch: v => ({ sidePrivateRate: v }), kind: '私下找你' },
         },
         {
-            key: '私讯别的角色', label: '可以私訊別的角色', on: !settings.sideDmOff,
-            hint: '他們會自己去私訊別的角色（同一個世界的、關係清單上的），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句，那段會出現在他們之間的角色私聊裡、列表有未讀數字。一輪最多一則。',
-            patch: on => ({ sideDmOff: !on }),
+            key: '私讯别的角色', label: '可以私訊別的角色', on: sideSwitchOn(settings.sideDmOff),
+            hint: '預設關。他們會自己去私訊別的角色（同一個世界的、關係清單上的），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句，那段會出現在他們之間的角色私聊裡、列表有未讀數字。一輪最多一則。',
+            patch: on => ({ sideDmOff: sideSwitchValue(on) }),
+            rate: { value: sideRate(settings.sideDmRate, SIDE_RATE_LINE_DEFAULT), patch: v => ({ sideDmRate: v }), kind: '私讯角色' },
         },
         {
             key: '动作描写', label: '動作描寫', on: !!settings.onlineActions,
@@ -597,6 +607,9 @@ const PairSettingsPage: React.FC<{
                             <div className="min-w-0 flex-1">
                                 <div className="text-[15px] font-bold text-slate-800">{r.label}</div>
                                 <div className="mt-0.5 text-[11px] leading-relaxed text-slate-400">{r.hint}</div>
+                                {r.on && r.rate && (
+                                    <SideRateSlider value={r.rate.value} onCommit={v => onChange(r.rate!.patch(v))} where="角色私聊" kind={r.rate.kind} />
+                                )}
                             </div>
                             <button type="button" role="switch" aria-checked={r.on} aria-label={r.label}
                                 onClick={() => { onChange(r.patch(!r.on)); trackEvent('改角色私聊设定', { 项目: r.key, 开关: !r.on ? '开' : '关' }); }}

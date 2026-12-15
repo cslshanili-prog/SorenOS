@@ -3409,8 +3409,14 @@ export interface CharacterProfile {
   altUserFriend?: boolean;
   /** 小號：加你好友的申請（第 7 批 7c，utils/altFriend.ts）。到了 at 才出現在訊息列表「新的朋友」 */
   altFriendRequest?: AltFriendRequest;
-  /** 聊天設定「允許 TA 私下找別人」關掉（預設開；plans/side-messages.md）：TA 跟你的私聊裡不教 PRIVATE／DM。群聊、角色私聊各有自己的開關 */
+  /**
+   * 聊天設定「允許 TA 私下找別人」（plans/side-messages.md）：TA 跟你的私聊裡教不教 PRIVATE／DM、聊完想不想找人。
+   * **沒設＝關**（2026-12-15 起，以前沒設＝開）：開＝false、關＝true，讀寫一律 utils/sideRate.ts 的 sideSwitchOn／sideSwitchValue。
+   * 群聊、角色私聊各有自己的開關
+   */
   sideMessagesOff?: boolean;
+  /** 「允許 TA 私下找別人」多常：百分比 10～100（沒設＝100），每一段聊天擲一次（utils/sideRate.ts、sideThink.ts 的 sideSegmentHit） */
+  sideMessagesRate?: number;
   /** 角色私聊每一對自己的設定，存在 id 排前面那位身上、鍵是另一位的 id（utils/pairSettings.ts） */
   pairLineSettings?: Record<string, import('./utils/pairSettings').PairLineSettings>;
   /** 小號被認出來了（第 7 批 7d，utils/altReveal.ts）：你猜中它認了（admitted），或它自己說出來（told） */
@@ -4328,10 +4334,17 @@ export interface GroupProfile {
      * 群裡至少留 2 位成員，跟手動移除成員的下限一致。
      */
     allowMemberLeave?: boolean;
-    /** 私下找人（plans/side-messages.md）：關掉「成員可以私下找你」（預設開） */
+    /**
+     * 私下找人（plans/side-messages.md）：「成員可以私下找你」。**沒設＝關**（2026-12-15 起，以前沒設＝開）：
+     * 開＝false、關＝true，讀寫一律 utils/sideRate.ts 的 sideSwitchOn／sideSwitchValue
+     */
     sidePrivateOff?: boolean;
-    /** 關掉「成員之間可以私訊」（預設開；要開關係線預覽才有角色私聊） */
+    /** 「成員之間可以私訊」，同上（沒設＝關；要開關係線預覽才有角色私聊） */
     sideDmOff?: boolean;
+    /** 「成員可以私下找你」多常：百分比 10～100（沒設＝30），每一輪擲一次（utils/sideRate.ts） */
+    sidePrivateRate?: number;
+    /** 「成員之間可以私訊」多常：同上 */
+    sideDmRate?: number;
     /**
      * 群主：純標記/人設頭銜，不帶任何實際權限——不會門控任何功能開關或操作。
      * 會寫進群聊 system 提示詞讓角色知道"這位是群主"，添一點角色扮演的真實感。

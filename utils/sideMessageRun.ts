@@ -7,6 +7,7 @@ import { DB } from './db';
 import { trackEvent } from './analytics';
 import { resolveCharacterAmsgApi } from './characterApi';
 import { chainCanContinue, chainOfMeta, nextChain, noteSideSent, noteSideThinkScene } from './sideThink';
+import { sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT } from './sideRate';
 
 /** 埋點的「场合」：從 from 看是群聊、角色私聊還是你的私聊 */
 const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色私聊' | '私聊' => {
@@ -150,9 +151,12 @@ export async function deliverSideDm(args: {
     }
     // 好感度（plans/affinity.md 13.3）：整段來回結束後兩個方向各結算一次
     void settlePairRound({ a: from, b: to, messageIds: roundIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
-    // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手
+    // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手。
+    // 照被找那位自己的「允許 TA 私下找別人」（沒設＝關）和多常（第 10 節，在這裡擲）
     const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
-    if (replied && chainCanContinue(chain)) noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
+    if (replied && chainCanContinue(chain) && sideSwitchOn(to.sideMessagesOff) && sideRoll(sideRate(to.sideMessagesRate, SIDE_RATE_LINE_DEFAULT))) {
+        noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
+    }
     trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下', 跑在: '本机' });
     return replied;
 }

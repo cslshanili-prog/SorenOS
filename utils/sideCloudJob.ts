@@ -114,8 +114,10 @@ export interface SideCard {
     refreshedAt: number;
     /** 這位在角色之間說話用的 API（`char:<id>/side`，主動消息那組）：被私訊後接著想一想、私訊回一句都用它 */
     credId: string;
-    /** 允許 TA 私下找別人（角色聊天設定那顆） */
+    /** 允許 TA 私下找別人（角色聊天設定那顆；沒設＝關，2026-12-15 起） */
     canThink: boolean;
+    /** 「允許 TA 私下找別人」多常（10～100，plans/side-messages-lively.md 第 10 節）：被私訊完要不要接著想，到點照這個擲；沒有＝100 */
+    thinkRate?: number;
     /** 角色那邊的時區（想一想的「現在是」） */
     tz?: string;
     /** 被私訊後想一想的系統段（核心上下文，時間是記號） */

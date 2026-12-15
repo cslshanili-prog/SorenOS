@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runSideCloudChain, sideThinkMessages, type SideLlmCall } from './sideCloudChain';
 import {
     fillSideCore, parseSideCard, parseSideThinkCloudResult, parseSideThinkJob, sideCloudNotice, buildSideThinkCloudResult,
@@ -132,6 +132,22 @@ describe('runSideCloudChain', () => {
         expect(dm.rounds).toHaveLength(1);
         expect(out.truncated).toBe(true);
         expect(out.calls).toBe(2);
+    });
+
+    it('被私訊的那位頻率沒擲中（名片 thinkRate）：私訊照落、不接著想', async () => {
+        const replies = ['嗯？\n[[Δ:0]]', '沒事[[完]]'];
+        const llm = vi.fn(async () => replies.shift() || '');
+        const out = await runSideCloudChain({
+            job, cards: { ...cards, b: { ...cards.b, thinkRate: 30 } }, llm, now: clock(), startedAt: 10_000, newId: () => 'x', rand: () => 0.5,
+            firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: '白玉', messages: ['在嗎'] }] }),
+        });
+        expect(out.events.map(e => e.type)).toEqual(['thought', 'dm']);
+        expect(llm).toHaveBeenCalledTimes(2);
+        const hit = await runSideCloudChain({
+            job, cards: { ...cards, b: { ...cards.b, thinkRate: 30 } }, llm: async () => '{"thought":"","actions":[]}', now: clock(), startedAt: 10_000, newId: () => 'x', rand: () => 0.1,
+            firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: '白玉', messages: ['在嗎'] }] }),
+        });
+        expect(hit.events.filter(e => e.type === 'thought')).toHaveLength(2);
     });
 
     it('對方說不想理（沒寫正文）就停、不接著想', async () => {

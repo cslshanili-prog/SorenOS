@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-14.1";
+var AMSG_BUNDLE_VERSION = "2026-12-15.1";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -10120,6 +10120,13 @@ var strangerAddsHandler = {
   }
 };
 
+// utils/sideRate.ts
+var SIDE_RATE_STEP = 10;
+var SIDE_RATE_MIN = 10;
+var SIDE_RATE_MAX = 100;
+var SIDE_RATE_OPTIONS = Array.from({ length: (SIDE_RATE_MAX - SIDE_RATE_MIN) / SIDE_RATE_STEP + 1 }, (_, i) => SIDE_RATE_MIN + i * SIDE_RATE_STEP);
+var sideRoll = (rate, rand = Math.random) => rate >= SIDE_RATE_MAX || rand() * 100 < rate;
+
 // utils/sideThinkCore.ts
 var nameTag = (p) => {
   const aliases = normalizeAliases(p.aliases, p.name);
@@ -10581,6 +10588,7 @@ async function runSideCloudChain(args) {
   const thinkAfterDm = async (f) => {
     const card = cards[f.charId];
     if (!card?.canThink) return;
+    if (card.thinkRate !== void 0 && !sideRoll(card.thinkRate, args.rand)) return;
     const targets = { personas: card.targets.personas, chars: card.targets.chars.filter((c) => !f.chain.visited.includes(c.id)) };
     if (!targets.personas.length && !targets.chars.length) return;
     if (!canCall()) return;

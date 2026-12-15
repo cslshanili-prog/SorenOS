@@ -7,6 +7,7 @@
  * 第一次想（跟你私聊那段）由上游照任務的憑據叫，這裡從它回的原文接著跑。
  */
 import { looseJsonObject } from './newFriendsCloudJob';
+import { sideRoll } from './sideRate';
 import { buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, parsePairReply } from './pairSpeakerCore';
 import { stripLeakedReasoning } from './reasoningLeak';
 import {
@@ -64,6 +65,8 @@ export async function runSideCloudChain(args: {
     newId: () => string;
     budgetMs?: number;
     maxCalls?: number;
+    /** 被私訊完要不要接著想的擲骰（名片的 thinkRate；測試用，預設 Math.random） */
+    rand?: () => number;
 }): Promise<SideChainOutcome> {
     const { job, cards, llm, now } = args;
     const budgetMs = args.budgetMs ?? SIDE_CLOUD_BUDGET_MS;
@@ -175,6 +178,8 @@ export async function runSideCloudChain(args: {
     const thinkAfterDm = async (f: typeof followUps[number]) => {
         const card = cards[f.charId];
         if (!card?.canThink) return;
+        // 多常（plans/side-messages-lively.md 第 10 節）：沒擲中就不接著想
+        if (card.thinkRate !== undefined && !sideRoll(card.thinkRate, args.rand)) return;
         const targets: SideTargets = { personas: card.targets.personas, chars: card.targets.chars.filter(c => !f.chain.visited.includes(c.id)) };
         if (!targets.personas.length && !targets.chars.length) return;
         if (!canCall()) return;

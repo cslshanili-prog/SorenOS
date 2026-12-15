@@ -18,6 +18,7 @@ import { distinctPersonaNote } from '../personaSpeaker';
 import { sceneBondNote } from '../bond/scene';
 import { buildHtmlPrompt } from '../htmlPrompt';
 import { buildGroupSideMessageNote, buildSideMessagePrompt, sideTargets } from '../sideMessage';
+import { sideSwitchOn, type SideRoll } from '../sideRate';
 import { claimantPersonaKey } from './redpacket';
 import { buildMemberTimeline, DEFAULT_MEMBER_TIMELINE_CAP } from './timeline';
 import { distinctGroupPersonaSection, groupMessagePersonaKey, makeUserLineLabeler } from './memberPersona';
@@ -49,6 +50,11 @@ export interface GroupPromptEnv {
     categories: Array<{ id: string; name: string; [k: string]: any }>;
     /** 只看不送：不做記憶宮殿召回（門牌照讀），成員檔案塊另外交出各段 */
     inspect?: boolean;
+    /**
+     * 這一輪私下找人擲出來的（群聊頁每輪擲，plans/side-messages-lively.md 第 10 節）：沒中的那種這一輪不教。
+     * 沒給＝只看開關（角色頁「上下文」統計照開著的樣子算）
+     */
+    sideRoll?: SideRoll;
     /** 現在（測試用） */
     now?: number;
 }
@@ -314,10 +320,10 @@ export const groupBondNote = (env: Pick<GroupPromptEnv, 'presentKeys' | 'profile
     return note ? `${note}\n\n` : '';
 };
 
-/** 私下找人的對象與開關 */
-export const groupSideOptions = (env: Pick<GroupPromptEnv, 'group' | 'characters' | 'profileBase' | 'personaLinesEnabled'>) => ({
-    allowPrivate: !env.group.sidePrivateOff,
-    allowDm: env.personaLinesEnabled && !env.group.sideDmOff,
+/** 私下找人的對象與開關：開關沒設＝關，開著也要這一輪擲中 */
+export const groupSideOptions = (env: Pick<GroupPromptEnv, 'group' | 'characters' | 'profileBase' | 'personaLinesEnabled' | 'sideRoll'>) => ({
+    allowPrivate: sideSwitchOn(env.group.sidePrivateOff) && (env.sideRoll?.private ?? true),
+    allowDm: env.personaLinesEnabled && sideSwitchOn(env.group.sideDmOff) && (env.sideRoll?.dm ?? true),
     targetsFor: (c: CharacterProfile) => sideTargets(c, { characters: env.characters, profileBase: env.profileBase, multiPersona: env.personaLinesEnabled }),
 });
 

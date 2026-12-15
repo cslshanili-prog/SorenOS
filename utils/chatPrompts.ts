@@ -58,6 +58,7 @@ import { getCharNameById, getCharRefs, getRegisteredCharacters, getCharRelations
 import { buildAltSelfRevealPrompt, buildOwnerAltPrompt } from './altFriend';
 import { strangerAddsOn } from './newFriends';
 import { buildSideMessagePrompt, sideTargets } from './sideMessage';
+import { chatSideOn } from './sideThink';
 import { isPersonaLinesEnabled } from './devDebug';
 import { getMomentsContextForChar } from './momentsContext';
 import { buildRealBalanceBlock } from './realBalancePrompt';
@@ -482,8 +483,9 @@ export const ChatPrompts = {
         // 關係線第 7 批 · 本人私聊的「你的小號」：列出小號和狀態、教親口說出來（ALT_REVEAL）；開小號、用小號加你改在每日總結之後和角色私聊（plans/new-friends.md 第 2 批）
         if (isPersonaLinesEnabled() && !char.altOf) add('interact', buildOwnerAltPrompt(char, getRegisteredCharacters<CharacterProfile>(), userProfile.name, { addsOn: strangerAddsOn(userProfile) }));
         if (isPersonaLinesEnabled() && char.altOf) add('interact', buildAltSelfRevealPrompt(char, getCharNameById(char.altOf) || '本人', userProfile.name));
-        // 私下找人（plans/side-messages.md）：聊到某件事想私下問你別的身份、或去問別的角色；正在跟你說話的這張卡不列
-        if (isPersonaLinesEnabled() && !char.sideMessagesOff) {
+        // 私下找人（plans/side-messages.md）：聊到某件事想私下問你別的身份、或去問別的角色；正在跟你說話的這張卡不列。
+        // 開關沒設＝關；開著也要這一段擲中才教（多常，plans/side-messages-lively.md 第 10 節）
+        if (isPersonaLinesEnabled() && chatSideOn(char, lineViewPersonaKey(char) || char.primaryPersonaKey || '')) {
             add('interact', buildSideMessagePrompt({
                 targets: sideTargets(char, { characters: getRegisteredCharacters<CharacterProfile>(), profileBase: userProfile, multiPersona: true }),
                 allowPrivate: true, allowDm: true, excludePersonaKey: lineViewPersonaKey(char) || char.primaryPersonaKey,

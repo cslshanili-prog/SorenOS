@@ -4,9 +4,11 @@ import { translateGroupReplies, translateMessagesInPlace } from '../utils/chatTr
 import DecorationQuickPanel from '../components/decoration/DecorationQuickPanel';
 import { setDecorationHandoff } from '../utils/decorationHandoff';
 import { avatarDecorationImageStyle, isAnniversaryFrame } from '../utils/anniversaryGifts';
-import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideTargets, type SideBudget } from '../utils/sideMessage';
+import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideBudgetFor, sideTargets, type SideBudget } from '../utils/sideMessage';
+import { rollSideRound, sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_GROUP_DEFAULT, type SideRoll } from '../utils/sideRate';
+import SideRateSlider from '../components/chat/SideRateSlider';
 import { deliverSideDm, deliverSidePrivate } from '../utils/sideMessageRun';
-import { noteSideThinkScene, setViewingGroup } from '../utils/sideThink';
+import { noteGroupRoundThink, setViewingGroup } from '../utils/sideThink';
 
 import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
@@ -665,6 +667,15 @@ const GroupChat: React.FC = () => {
     const messagesRef = useRef<Message[]>([]);
     /** 私下找人：這一輪還能落幾條 PRIVATE／DM（每輪開始時重設，好幾位成員共用） */
     const sideBudgetRef = useRef<SideBudget>(newSideBudget());
+    /** 這一輪私下找人擲出來的（plans/side-messages-lively.md 第 10 節）：每輪開始擲，沒中的那種不教、模型寫了也不送、聊完也不想 */
+    const sideRollRef = useRef<SideRoll>({ private: false, dm: false });
+    /** 一輪開始：擲骰、照擲出來的給額度 */
+    const startSideRound = (group: GroupProfile) => {
+        const roll = rollSideRound(group, SIDE_RATE_GROUP_DEFAULT);
+        if (!personaLinesEnabled) roll.dm = false;
+        sideRollRef.current = roll;
+        sideBudgetRef.current = sideBudgetFor(roll);
+    };
     messagesRef.current = messages;
 
     // 群裡的動靜會進每個成員私聊 prompt 的【群聊背景】塊，話題盒成盒時還直接往成員私聊
@@ -717,15 +728,21 @@ const GroupChat: React.FC = () => {
         setViewingGroup(activeGroup?.id || null);
         return () => setViewingGroup(null);
     }, [activeGroup?.id]);
-    /** 一輪結束：這一輪說過話的成員各自登記，停下來之後想一次要不要私下找人 */
+    /**
+     * 一輪結束：這一輪擲中、當下還沒用掉的那種，連同這一輪說過話的成員登記成一筆；
+     * 停下來之後併成一次請求，挑最有理由的那一位去找人（plans/side-messages-lively.md 第 10 節）
+     */
     const noteGroupThink = (group: GroupProfile, since: number) => {
-        if (!personaLinesEnabled || (group.sidePrivateOff && group.sideDmOff)) return;
+        if (!personaLinesEnabled) return;
+        const roll = sideRollRef.current;
+        const budget = sideBudgetRef.current;
+        const allow = { private: roll.private && budget.private > 0, dm: roll.dm && budget.dm > 0 };
+        if (!allow.private && !allow.dm) return;
         void DB.getRecentGroupMessagesWithCount(group.id, 60).then(({ messages }) => {
-            const spoke = new Set(messages
+            const spoke = [...new Set(messages
                 .filter(m => m.role === 'assistant' && (m.timestamp || 0) >= since && m.charId && group.members.includes(m.charId) && !m.metadata?.puppeted)
-                .map(m => m.charId));
-            const now = Date.now();
-            spoke.forEach(id => noteSideThinkScene(id, { kind: 'group', groupId: group.id }, now));
+                .map(m => m.charId as string))];
+            noteGroupRoundThink(group.id, spoke, allow, Date.now());
         }).catch(e => console.warn('[GroupChat] 想一想沒登記上', e));
     };
 
@@ -1508,6 +1525,7 @@ const GroupChat: React.FC = () => {
         totalMsgCount,
         emojis,
         categories,
+        sideRoll: sideRollRef.current,
     });
     const buildGroupSystemHeader = (currentMsgs: Message[], groupMembers: CharacterProfile[]) =>
         buildGroupSystemHeaderFor(promptEnv(), currentMsgs, groupMembers);
@@ -1553,8 +1571,8 @@ const GroupChat: React.FC = () => {
     // 成員私訊成員（關係線第 6 批 6d）：群裡兩個以上角色成員才教；落進兩人的角色私聊線，對方馬上回一句，
     // 群裡只留一行你看得到的小字（userOnly，角色看不到）
     // 私下找人（plans/side-messages.md）：旁觀也教；找你任何一張它認識的卡、找同世界／關係清單上的角色
-    const sidePrivateOn = !activeGroup?.sidePrivateOff;
-    const memberDmEnabled = personaLinesEnabled && !activeGroup?.sideDmOff;
+    const sidePrivateOn = sideSwitchOn(activeGroup?.sidePrivateOff);
+    const memberDmEnabled = personaLinesEnabled && sideSwitchOn(activeGroup?.sideDmOff);
     const sideTargetsFor = (c: CharacterProfile) => sideTargets(c, { characters: charactersRef.current, profileBase: userProfileBase, multiPersona: personaLinesEnabled });
     const memberDmHandler = async (fromId: string, toName: string, content: string) => {
         if (!activeGroup || !memberDmEnabled) return;
@@ -1780,7 +1798,7 @@ const GroupChat: React.FC = () => {
 
     const triggerDirector = async (rawMsgs: Message[], plotDirection?: string) => {
         if (!activeGroup) return;
-        sideBudgetRef.current = newSideBudget();
+        startSideRound(activeGroup);
         if (!apiConfig.apiKey) {
             addToast('請先在設置裡填好 API', 'error');
             return;
@@ -1893,7 +1911,7 @@ const GroupChat: React.FC = () => {
     // 每個人看得到前面剛說的話、只說 1～2 個氣泡（utils/groupChat/beatPlan.ts）。單成員失敗只跳過該拍，不殺整輪。
     const triggerRoundRobin = async (currentMsgs: Message[], plotDirection?: string) => {
         if (!activeGroup) return;
-        sideBudgetRef.current = newSideBudget();
+        startSideRound(activeGroup);
         if (!apiConfig.apiKey) {
             addToast('請先在設置裡填好 API', 'error');
             return;
@@ -2893,44 +2911,62 @@ const GroupChat: React.FC = () => {
                         <div className="flex items-center justify-between mb-1">
                             <div className="flex-1 pr-3">
                                 <div className="text-xs font-bold text-slate-700">成員可以私下找你</div>
-                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">成員會自己找你、可能惹出事情：群裡聊到有衝突、有戲、想問清楚的，就直接私聊你（或你的其他身份）——你旁觀、那張卡不在群裡也一樣。只能找它認識的那張卡；一輪最多一條，拉黑中的不會來。</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">預設關。成員會自己找你、可能惹出事情：群裡聊到有衝突、有戲、想問清楚的，就直接私聊你（或你的其他身份）——你旁觀、那張卡不在群裡也一樣。只能找它認識的那張卡；一輪最多一位成員、一條，拉黑中的不會來。</p>
                             </div>
                             <div
-                                role="switch" aria-checked={!activeGroup?.sidePrivateOff} aria-label="成員可以私下找你"
+                                role="switch" aria-checked={sideSwitchOn(activeGroup?.sidePrivateOff)} aria-label="成員可以私下找你"
                                 onClick={async () => {
                                     if (!activeGroup) return;
-                                    const off = !activeGroup.sidePrivateOff;
-                                    await updateGroup(activeGroup.id, { sidePrivateOff: off });
-                                    setActiveGroup({ ...activeGroup, sidePrivateOff: off });
-                                    trackEvent('切换群聊成员私下找你', { enabled: !off });
+                                    const on = !sideSwitchOn(activeGroup.sidePrivateOff);
+                                    await updateGroup(activeGroup.id, { sidePrivateOff: sideSwitchValue(on) });
+                                    setActiveGroup({ ...activeGroup, sidePrivateOff: sideSwitchValue(on) });
+                                    trackEvent('切换群聊成员私下找你', { enabled: on });
                                 }}
-                                className={`w-11 h-6 rounded-full cursor-pointer transition-colors relative shrink-0 ${!activeGroup?.sidePrivateOff ? 'bg-violet-500' : 'bg-slate-200'}`}
+                                className={`w-11 h-6 rounded-full cursor-pointer transition-colors relative shrink-0 ${sideSwitchOn(activeGroup?.sidePrivateOff) ? 'bg-violet-500' : 'bg-slate-200'}`}
                             >
-                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-all ${!activeGroup?.sidePrivateOff ? 'left-[22px]' : 'left-0.5'}`} />
+                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-all ${sideSwitchOn(activeGroup?.sidePrivateOff) ? 'left-[22px]' : 'left-0.5'}`} />
                             </div>
                         </div>
+                        {activeGroup && sideSwitchOn(activeGroup.sidePrivateOff) && (
+                            <SideRateSlider
+                                value={sideRate(activeGroup.sidePrivateRate, SIDE_RATE_GROUP_DEFAULT)} where="群聊" kind="私下找你"
+                                onCommit={async v => {
+                                    await updateGroup(activeGroup.id, { sidePrivateRate: v });
+                                    setActiveGroup({ ...activeGroup, sidePrivateRate: v });
+                                }}
+                            />
+                        )}
                     </div>
                     {personaLinesEnabled && (<>
                     <div className="pt-2 border-t border-slate-100">
                         <div className="flex items-center justify-between mb-1">
                             <div className="flex-1 pr-3">
                                 <div className="text-xs font-bold text-slate-700">成員之間可以私訊</div>
-                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">成員會自己去私訊同一個世界、或關係清單上的角色（不一定在這個群），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句。群裡只有你看得到一行小字，那段在訊息列表「角色私聊」，有未讀數字。一輪最多一條。</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">預設關。成員會自己去私訊同一個世界、或關係清單上的角色（不一定在這個群），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句。群裡只有你看得到一行小字，那段在訊息列表「角色私聊」，有未讀數字。一輪最多一位成員、一條。</p>
                             </div>
                             <div
-                                role="switch" aria-checked={!activeGroup?.sideDmOff} aria-label="成員之間可以私訊"
+                                role="switch" aria-checked={sideSwitchOn(activeGroup?.sideDmOff)} aria-label="成員之間可以私訊"
                                 onClick={async () => {
                                     if (!activeGroup) return;
-                                    const off = !activeGroup.sideDmOff;
-                                    await updateGroup(activeGroup.id, { sideDmOff: off });
-                                    setActiveGroup({ ...activeGroup, sideDmOff: off });
-                                    trackEvent('切换群聊成员互相私讯', { enabled: !off });
+                                    const on = !sideSwitchOn(activeGroup.sideDmOff);
+                                    await updateGroup(activeGroup.id, { sideDmOff: sideSwitchValue(on) });
+                                    setActiveGroup({ ...activeGroup, sideDmOff: sideSwitchValue(on) });
+                                    trackEvent('切换群聊成员互相私讯', { enabled: on });
                                 }}
-                                className={`w-11 h-6 rounded-full cursor-pointer transition-colors relative shrink-0 ${!activeGroup?.sideDmOff ? 'bg-violet-500' : 'bg-slate-200'}`}
+                                className={`w-11 h-6 rounded-full cursor-pointer transition-colors relative shrink-0 ${sideSwitchOn(activeGroup?.sideDmOff) ? 'bg-violet-500' : 'bg-slate-200'}`}
                             >
-                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-all ${!activeGroup?.sideDmOff ? 'left-[22px]' : 'left-0.5'}`} />
+                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-all ${sideSwitchOn(activeGroup?.sideDmOff) ? 'left-[22px]' : 'left-0.5'}`} />
                             </div>
                         </div>
+                        {activeGroup && sideSwitchOn(activeGroup.sideDmOff) && (
+                            <SideRateSlider
+                                value={sideRate(activeGroup.sideDmRate, SIDE_RATE_GROUP_DEFAULT)} where="群聊" kind="私讯角色"
+                                onCommit={async v => {
+                                    await updateGroup(activeGroup.id, { sideDmRate: v });
+                                    setActiveGroup({ ...activeGroup, sideDmRate: v });
+                                }}
+                            />
+                        )}
                     </div>
                     </>)}
                     <div className="pt-2 border-t border-slate-100">

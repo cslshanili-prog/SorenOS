@@ -291,6 +291,110 @@ export function interpretSideThink(data: unknown, args: {
     return { thought, actions };
 }
 
+// ─── 群聊一輪結束：併成一次挑一位（plans/side-messages-lively.md 第 10 節） ───
+
+/** 一位候選成員：名字、它認識的那個你、能找誰、最近私下找過誰 */
+export interface GroupSideThinkMember {
+    name: string;
+    aliases?: string[];
+    /** 這位認識的那個你（名字） */
+    userName: string;
+    targets: SideTargets;
+    recent?: SideLogEntry[];
+}
+
+export interface GroupSideThinkPromptArgs {
+    groupName: string;
+    /** 群裡最後幾則，已經寫成「名字：內容」 */
+    history: string[];
+    members: GroupSideThinkMember[];
+    /** 這一輪還能私下找你／私訊別的角色（擲中、當下還沒用掉） */
+    allowPrivate: boolean;
+    allowDm: boolean;
+    nowText?: string;
+}
+
+/**
+ * 群聊一輪結束後的想一想：開口過的成員放在同一個請求裡（各自的檔案在 system），挑最有理由的那一位去找人，也可以都不去。
+ * 每一種（私下找你、私訊別的角色）最多一個，只有這一輪擲中、當下還沒用掉的那種才列。
+ */
+export function buildGroupSideThinkPrompt(args: GroupSideThinkPromptArgs): string {
+    const lines: string[] = [];
+    const nowText = args.nowText ? `現在是 ${args.nowText}。` : '';
+    lines.push(`## 群聊完了，想一想`);
+    lines.push(`群「${args.groupName}」剛聊完一輪。${nowText}`);
+    lines.push(`下面是剛才說過話的成員。聊完之後，誰心裡還掛著剛才的事、會私下去找人？——`);
+    lines.push(`有衝突就去對質、宣示、挑撥、警告；有戲就去爆料、轉述、說溜嘴；聽到好玩的想分享；搞不懂的想問清楚；擔心想確認；八卦；告狀；炫耀；討救兵；或任何人會去找人的理由。`);
+    lines.push(`照每個人的個性、跟對方的關係、剛才聊的內容判斷，**只挑最有理由的那一位**；沒有人真的想找，就誰都不去。會惹出麻煩也沒關係，那就是 TA 會做的事。`);
+    lines.push(SIDE_IN_CHARACTER_GROUP);
+    lines.push('');
+    lines.push(`### 剛才群裡的對話（最後 ${args.history.length} 則）`);
+    lines.push(args.history.length ? args.history.join('\n') : '（沒有）');
+    lines.push('');
+    lines.push(`### 每位成員可以找的人（只能找自己名單上的；剛才群裡的事，對方不一定知道）`);
+    for (const m of args.members) {
+        lines.push(`#### ${nameTag(m)}${m.userName ? `（TA 認識的你叫「${m.userName}」）` : ''}`);
+        if (args.allowDm && m.targets.chars.length) {
+            lines.push(`私訊別的角色（type: "dm"，對方會真的回、可能聊個幾句）：`);
+            m.targets.chars.forEach(c => lines.push(charLine(c)));
+        }
+        if (args.allowPrivate && m.targets.personas.length) {
+            lines.push(`私下找 TA 認識的這幾個人（type: "private"，落在 TA 跟那個人的私聊裡；這幾個人彼此是完全不同的人）：`);
+            m.targets.personas.forEach(p => lines.push(personaLine(p)));
+        }
+        if (m.recent?.length) {
+            lines.push(`TA 最近私下找過的（7 天內；別每次都找同一個人講同一件事）：`);
+            m.recent.forEach(e => lines.push(`  - ${e.kind === 'dm' ? '私訊' : '私下找'}「${e.toName}」：${e.gist}`));
+        }
+    }
+    const kinds = [args.allowDm ? '"dm"' : '', args.allowPrivate ? '"private"' : ''].filter(Boolean);
+    lines.push('');
+    lines.push(`### 回覆格式`);
+    lines.push(`只回一個 JSON，不要別的字：`);
+    lines.push('```json');
+    lines.push(`{"who": "去找人的那位成員", "thought": "TA 心裡怎麼想的（一兩句）", "actions": [{"type": ${kinds[0] || '"dm"'}, "to": "名字", "why": "衝突", "messages": ["第一則"]}]}`);
+    lines.push('```');
+    lines.push(`- 沒有人要去：{"who": "", "thought": "", "actions": []}。`);
+    lines.push(`- who 只能是上面列的成員，只能一位。actions 的 type 只能是 ${kinds.join('、')}，每一種最多一個；to 只能寫 who 那位自己名單上的名字。`);
+    lines.push(`- why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。`);
+    lines.push(`- messages 一到 ${SIDE_THINK_MAX_MESSAGES} 則，用 who 那位平常說話的口吻和習慣：話多的人才連發，話少的一則就夠；不要寫動作描寫、不要寫成信。`);
+    return lines.join('\n');
+}
+
+/**
+ * 讀群聊想一想回的 JSON：who 對到第幾位候選（名字、別名都收），再照那位的名單讀 actions（每一種最多一個）。
+ * 沒有人要去回 { index: -1 }；整個看不懂回 null。
+ */
+export function interpretGroupSideThink(data: unknown, args: {
+    members: Array<{ name: string; aliases?: string[]; targets: SideTargets }>;
+    allowPrivate: boolean;
+    allowDm: boolean;
+    /** 第 index 位寫的名字 → 卡鍵（認不出或不能落回 null） */
+    resolvePrivate: (index: number, name: string) => string | null;
+}): { index: number; result: SideThinkResult } | null {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const obj = data as Record<string, unknown>;
+    const who = typeof obj.who === 'string' ? obj.who.replace(/[「」]/g, '').trim() : '';
+    const thought = typeof obj.thought === 'string' ? obj.thought.trim() : '';
+    if (!who) {
+        if (!('who' in obj) && !Array.isArray(obj.actions)) return null;
+        return { index: -1, result: { thought, actions: [] } };
+    }
+    const list = args.members.map((m, i) => ({ id: String(i), name: m.name, aliases: m.aliases }));
+    const hit = matchPerson(who, list);
+    if (!hit) return { index: -1, result: { thought, actions: [] } };
+    const index = Number(hit.id);
+    const member = args.members[index];
+    const read = interpretSideThink(obj, {
+        targets: member.targets, allowPrivate: args.allowPrivate, allowDm: args.allowDm,
+        resolvePrivate: name => args.resolvePrivate(index, name),
+    });
+    if (!read) return { index, result: { thought, actions: [] } };
+    const actions: SideThinkAction[] = [];
+    for (const a of read.actions) if (!actions.some(x => x.type === a.type)) actions.push(a);
+    return { index, result: { thought: read.thought, actions } };
+}
+
 /** 雲端用的「寫的名字 → 卡鍵」：只認名單上的（名單在本機組的時候已經扣掉拉黑中的線） */
 export const resolvePrivateInList = (targets: SideTargets, name: string): string | null =>
     matchPerson(name, targets.personas)?.key || null;

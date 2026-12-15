@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CharacterProfile, UserProfile } from '../types';
-import { buildGroupSideMessageNote, buildSideMessagePrompt, extractSideMessages, newSideBudget, resolveDmTarget, resolvePrivateTarget, sideTargets } from './sideMessage';
+import { buildGroupSideMessageNote, buildSideMessagePrompt, extractSideMessages, newSideBudget, sideBudgetFor, resolveDmTarget, resolvePrivateTarget, sideTargets } from './sideMessage';
 
 const profileBase = { name: '小星', avatar: '', bio: '', personas: [{ id: 'pB', name: '身份B', avatar: '', bio: '', createdAt: 1, updatedAt: 1 }] } as unknown as UserProfile;
 const ch = (id: string, patch: Partial<CharacterProfile> = {}) => ({ id, name: id, description: '', systemPrompt: '', avatar: '', memories: [], ...patch }) as CharacterProfile;
@@ -184,5 +184,13 @@ describe('2.0：活潑、名單帶關係（plans/side-messages-lively.md）', ()
         expect(g).not.toContain('絕大多數');
         expect(g).not.toContain('罕見');
         expect(g).toContain('私訊 「小雨」〔暗戀很久的 青梅竹馬〕、「老周」〔討債的〕、「路過」');
+    });
+});
+
+describe('這一輪擲出來的額度（side-messages-lively 第 10 節）', () => {
+    it('沒擲中的那種是 0、擲中的照原本的一條', () => {
+        expect(sideBudgetFor({ private: true, dm: false })).toEqual({ private: newSideBudget().private, dm: 0 });
+        expect(sideBudgetFor({ private: false, dm: true })).toEqual({ private: 0, dm: newSideBudget().dm });
+        expect(sideBudgetFor({ private: true, dm: true })).toEqual(newSideBudget());
     });
 });

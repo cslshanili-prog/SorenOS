@@ -26,7 +26,9 @@ import { STAGE_MARK, STAGE_NAMES } from '../utils/affinity/engine';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
 import { noteSideThinkScene } from '../utils/sideThink';
+import { rollSideRound, SIDE_RATE_LINE_DEFAULT } from '../utils/sideRate';
 import { pairLineId as pairLineIdOf } from '../utils/pairLine';
+import { pairSettingsFor } from '../utils/pairSettings';
 import PersonaSim, { LifeLog, generatePersonaScript, buildPersonaScriptMessages, PERSONA_SCRIPT_TEMPERATURE, PERSONA_SCRIPT_MAX_TOKENS } from './PersonaSim';
 import { cloudGenGate, submitCloudGen } from '../utils/cloudGen/submit';
 import { dropCloudGenPending } from '../utils/cloudGen/pending';
@@ -1995,8 +1997,12 @@ ${olderText}
             // 聊完一輪也想一想（plans/side-messages-lively.md 第 2 批）：照這一對自己的私下找人設定
             {
                 const pid = pairLineIdOf(targetChar.id, b.id);
-                if (aReplied) noteSideThinkScene(targetChar.id, { kind: 'pair', pairId: pid, otherId: b.id }, Date.now());
-                if (!replyAsContact) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: targetChar.id }, Date.now());
+                // 沒設＝關；開著也要這一輪擲中（多常，plans/side-messages-lively.md 第 10 節）
+                const roll = rollSideRound(pairSettingsFor(targetChar, b), SIDE_RATE_LINE_DEFAULT);
+                if (roll.private || roll.dm) {
+                    if (aReplied) noteSideThinkScene(targetChar.id, { kind: 'pair', pairId: pid, otherId: b.id, allow: roll }, Date.now());
+                    if (!replyAsContact) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: targetChar.id, allow: roll }, Date.now());
+                }
             }
             const mark = await archivePairIfNeeded({ a: targetChar, b, aFull, api: effectiveApiConfig as any, updateCharacter });
             if (mark) addToast(`已把更早的 ${mark} 條聊天歸檔成話題記憶`, 'info');

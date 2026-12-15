@@ -28,7 +28,8 @@ import { pairLineId } from './pairLine';
 
 const ch = (id: string) => ({ id, name: id }) as CharacterProfile;
 const from = ch('Camille');
-const to = ch('Julian');
+// 被找的那位要開著「允許 TA 私下找別人」才會接著想（沒設＝關，plans/side-messages-lively.md 第 10 節）
+const to = { ...ch('Julian'), sideMessagesOff: false } as ReturnType<typeof ch>;
 const base = { from, to, content: '她以為我是你朋友', apiConfig: {} as any, profileBase: { name: '小星' } as UserProfile, updateCharacter: () => {} };
 const replied = (n = 1, ended = false): Round => ({ aReplied: true, added: n, result: { aEnded: ended } });
 
@@ -102,6 +103,18 @@ describe('deliverSideDm · 被找的人接著想（第 2 批）', () => {
     it('已經傳到第 3 手：被找的人不再想', async () => {
         script = [replied(), { aReplied: false, added: 0, result: {} }];
         await deliverSideDm({ ...base, now: 1, meta: { sideFrom: { think: true, chain: { id: 'c', hop: 3, visited: ['X', 'Y', 'Camille', 'Julian'] } } } });
+        expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+    it('被找的那位沒開「允許 TA 私下找別人」（沒設＝關）：不登記', async () => {
+        script = [replied(), { aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, to: ch('Julian'), now: 1 });
+        expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+    it('被找的那位的多常沒擲中：不登記', async () => {
+        script = [replied(), { aReplied: false, added: 0, result: {} }];
+        const spy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+        await deliverSideDm({ ...base, to: { ...to, sideMessagesRate: 30 }, now: 1 });
+        spy.mockRestore();
         expect(Object.values(readSideThinkLines())).toEqual([]);
     });
     it('第 2 手：被找的人還能想，帶著同一串', async () => {

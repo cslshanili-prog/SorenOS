@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterProfile, UserProfile } from '../types';
 import { sideTargets } from './sideMessage';
 import {
     chainCanContinue, chainOfMeta, nextChain, noteSideThinkScene, sideMotiveOf, sideThinkKey, SIDE_CHAIN_MAX_HOPS,
     buildSideThinkPrompt, markSideThought, noteSideSent, noteSideThinkReply, parseSideThink, readSideThinkLines, sideLogFor,
     sideThinkCandidates, sideThinkDue, sideThinkLineKey, SIDE_THINK_IDLE_MS, SIDE_THINK_LEAVE_IDLE_MS,
+    chatSideOn, sideSegmentHit,
 } from './sideThink';
 import { strangerMotiveNote } from './strangerFriend';
 import { altMotiveNote } from './altDecide';
@@ -212,5 +213,34 @@ describe('上帝視角：私訊的那一則', () => {
     it('一般訊息：null', () => {
         expect(sideMotiveOf({ pairSpeakerId: 'A' })).toBeNull();
         expect(sideMotiveOf(undefined)).toBeNull();
+    });
+});
+
+describe('你的私聊：一段擲一次（第 10 節）', () => {
+    it('頻率 100：一定中、不擲', () => {
+        const rand = vi.fn(() => 0.99);
+        expect(sideSegmentHit('Camille', '', 100, 1_000, rand)).toBe(true);
+        expect(rand).not.toHaveBeenCalled();
+    });
+    it('同一段答案一樣；想過之後是新的一段、重擲；改了頻率也重擲', () => {
+        expect(sideSegmentHit('Camille', '', 30, 1_000, () => 0.9)).toBe(false);
+        // 同一段：不管亂數怎麼變，答案照第一次
+        expect(sideSegmentHit('Camille', '', 30, 2_000, () => 0)).toBe(false);
+        // 換別條線各擲各的
+        expect(sideSegmentHit('Camille', 'pB', 30, 2_000, () => 0)).toBe(true);
+        // 改了頻率：重擲
+        expect(sideSegmentHit('Camille', '', 50, 3_000, () => 0.4)).toBe(true);
+        // 這段想過了 → 下一段重擲
+        noteSideThinkReply('Camille', '', 3_500);
+        markSideThought(sideThinkLineKey('Camille', ''), 4_000);
+        expect(sideSegmentHit('Camille', '', 50, 5_000, () => 0.9)).toBe(false);
+    });
+    it('chatSideOn：開關沒開（沒設＝關）就不擲；開了照頻率', () => {
+        const rand = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: undefined }, '', 1_000)).toBe(false);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: true }, '', 1_000)).toBe(false);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: false }, '', 1_000)).toBe(true);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: false, sideMessagesRate: 30 }, '', 1_000)).toBe(false);
+        rand.mockRestore();
     });
 });
