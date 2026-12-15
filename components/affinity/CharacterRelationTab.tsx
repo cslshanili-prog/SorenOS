@@ -3,8 +3,9 @@
  * - 角色層：記錄好感（開關）、難度預設、依戀類型（plans/affinity-retreat.md，進階可調波動與回撤）、
  *   權重（通用／專屬）；「照人設幫我配」同一次請求配權重和建議依戀類型，存之前不寫入。
  *   這些是角色卡的 `affinity` 欄位，跟著表單存（onChange 交給角色頁的 setFormData）。
- * - 每條線一列（他認識的每張身份卡）：階段與實際好感、這條線的難度、起始關係（照人設估／指定階段＋理由）、
- *   打開全螢幕紀錄頁。這些存在好感度的紀錄上（utils/affinity/store.ts），馬上生效。
+ * - 每條線一列（他認識的每張身份卡、手機裡連著的角色）：階段與實際好感、這條線的難度、起始關係（照人設估／
+ *   指定階段＋理由；已經建檔的存下去連六維一起重估，或只換階段）、打開全螢幕紀錄頁。
+ *   這些存在好感度的紀錄上（utils/affinity/store.ts），馬上生效。
  */
 import React, { useMemo, useState } from 'react';
 import { CaretRight, MagicWand } from '@phosphor-icons/react';
@@ -20,8 +21,9 @@ import { parseJsonObject } from '../../utils/bond/outputPromptCore';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, GENERAL_WEIGHTS, STAGE_NAMES, validWeights } from '../../utils/affinity/engine';
 import { buildWeightSuggestPrompt, parseAttachmentSuggest, parseWeightSuggest } from '../../utils/affinity/prompt';
 import { AttachmentSection, type AttachmentDraft } from './AttachmentSection';
-import { affinityIdForPair, affinityIdForPersona, affinityRecordsOfChar, pairTarget } from '../../utils/affinity/registry';
-import { applyDefaultDifficulty, applyWeightsToRecords, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
+import { affinityById, affinityIdForPair, affinityIdForPersona, affinityRecordsOfChar, pairTarget, type AffinityTarget } from '../../utils/affinity/registry';
+import { applyDefaultDifficulty, applyWeightsToRecords, personaTarget, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
+import { runAffinityBuild, runPairAffinityBuild } from './buildRun';
 import { signed, stageLabel } from '../../utils/affinity/view';
 import { AffinityRecordsPage } from './AffinityRecordsPage';
 import { useAffinityRecordById, useAffinityTick } from './useAffinity';
@@ -34,44 +36,125 @@ const Toggle: React.FC<{ on: boolean; onChange: (v: boolean) => void; label: str
     </button>
 );
 
+/**
+ * 一條線的設定（身份卡那條和角色之間共用）：這條線的難度、起始關係。
+ * 已經建檔又換起始關係：預設連六維一起照這段前史重估（叫一次 AI，2026-12-15 Liora：只換階段、六維還是個位數）；
+ * 也可以只換階段（六維留著、之後的事照新起點重算）。
+ */
+const LineSetup: React.FC<{
+    /** 看的那一方（身份卡那條是線的視圖） */
+    owner: CharacterProfile;
+    target: AffinityTarget;
+    record?: AffinityRecord;
+    /** 照起始關係重新估（叫一次 AI）；回 false＝沒估出來 */
+    rebuild: () => Promise<boolean>;
+}> = ({ owner, target, record, rebuild }) => {
+    const state = record?.start ? record.state : undefined;
+    const setup = record?.setup || {};
+    const [startStage, setStartStage] = useState<number>(setup.start?.stage || 0);
+    const [startWhy, setStartWhy] = useState(setup.start?.reason || '');
+    const [saving, setSaving] = useState<'' | 'save' | 'rebuild'>('');
+    const [note, setNote] = useState('');
+    const [err, setErr] = useState('');
+
+    const save = async (next: AffinityRecord['setup']) => {
+        setSaving('save');
+        try { await saveAffinitySetup(owner, next, target); } finally { setSaving(''); }
+    };
+    const startOf = () => (startStage > 0 ? { stage: startStage, reason: startWhy.trim() || `${stageLabel(startStage)}（你指定的）` } : undefined);
+    const track = (start: unknown) => trackEvent('设定好感度起始关系', { 方式: start ? '指定' : '照人设估' });
+
+    /** 沒建檔：存起來，建檔時照它；已經建檔：存起來＋重估（階段照指定的，六維照那段前史重新估） */
+    const saveAndRebuild = async () => {
+        const start = startOf();
+        setNote(''); setErr('');
+        if (state && !window.confirm(start
+            ? `把起點改成「${stageLabel(start.stage)}」，六維也照這段前史重新估？\n會叫一次 AI；之前記的事留在紀錄裡，不再重算。`
+            : '照人設和過往重新估一次？\n會叫一次 AI；之前記的事留在紀錄裡，不再重算。')) return;
+        await save({ ...setup, start });
+        track(start);
+        if (!state) return;
+        setSaving('rebuild');
+        try {
+            const ok = await rebuild();
+            if (!ok) { setErr('這次沒估出來，再試一次'); return; }
+            const next = affinityById(target.id)?.state;
+            if (next) setNote(`重估好了：現在是${stageLabel(next.stage)}，好感 ${signed(next.actual)}`);
+        } finally { setSaving(''); }
+    };
+
+    /** 只換階段：當場換掉起點，六維留著，之後的事件照新起點重算（不叫 AI） */
+    const rebaseOnly = async () => {
+        const start = startOf();
+        if (!start) return;
+        setNote(''); setErr('');
+        if (start.stage !== record?.start?.snapshot.stage
+            && !window.confirm(`只把起點改成「${stageLabel(start.stage)}」？\n六維不動；之後記下的事會照新的起點重算，好感也會照這一階的上限重算。`)) return;
+        setSaving('save');
+        try {
+            const next = await rebaseAffinityStart(owner, start, target);
+            if (next?.state) setNote(`改好了：現在是${stageLabel(next.state.stage)}，好感 ${signed(next.state.actual)}`);
+            track(start);
+        } finally { setSaving(''); }
+    };
+
+    return (
+        <div className="mt-3 space-y-3 border-t border-slate-100 pt-3">
+            <div>
+                <div className="text-[11.5px] font-bold text-slate-600">這條線的難度</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                    <button type="button" disabled={!!saving} onClick={() => save({ ...setup, difficulty: undefined })}
+                        className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold ${!setup.difficulty ? 'border-rose-300 bg-rose-50 text-rose-500' : 'border-slate-200 text-slate-500'}`}>跟角色預設</button>
+                    {DIFFICULTIES.map(d => (
+                        <button key={d} type="button" disabled={!!saving} onClick={() => save({ ...setup, difficulty: d })}
+                            className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold ${setup.difficulty === d ? 'border-rose-300 bg-rose-50 text-rose-500' : 'border-slate-200 text-slate-500'}`}>{DIFFICULTY_LABEL[d]}</button>
+                    ))}
+                </div>
+            </div>
+            <div>
+                <div className="text-[11.5px] font-bold text-slate-600">起始關係</div>
+                <p className="text-[10.5px] leading-relaxed text-slate-400">
+                    {state
+                        ? '已經建過檔了：存下去會照這個重新估一次（階段照你選的，六維照這段前史重估）；只想換階段、六維不動，按「只換階段」。'
+                        : '建檔時照這個。角色卡、人設裡寫明的前史（家人、多年好友）建檔時也會算進去。'}
+                </p>
+                <select value={startStage} onChange={e => setStartStage(Number(e.target.value))}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px]">
+                    <option value={0}>照人設和過往估</option>
+                    {STAGE_NAMES.slice(1).map((_, i) => <option key={i + 1} value={i + 1}>{stageLabel(i + 1)}</option>)}
+                </select>
+                {startStage > 0 && (
+                    <input value={startWhy} onChange={e => setStartWhy(e.target.value)} placeholder="一句理由（例如：大學室友、從小一起長大、親生父子）"
+                        className="mt-1.5 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-[12.5px]" />
+                )}
+                <div className="mt-1.5 flex gap-1.5">
+                    <button type="button" onClick={saveAndRebuild} disabled={!!saving} data-affinity-start-rebuild
+                        className="flex-1 rounded-xl bg-slate-700 py-1.5 text-[12px] font-bold text-white disabled:opacity-40">
+                        {saving === 'rebuild' ? '正在估…' : state ? '存下並重估' : '存起始關係'}
+                    </button>
+                    {state && startStage > 0 && (
+                        <button type="button" onClick={rebaseOnly} disabled={!!saving} data-affinity-start-rebase
+                            className="rounded-xl border border-slate-200 px-3 py-1.5 text-[12px] font-bold text-slate-500 disabled:opacity-40">只換階段</button>
+                    )}
+                </div>
+                {note && <p className="mt-1.5 text-[11px] font-bold text-emerald-600">{note}</p>}
+                {err && <p className="mt-1.5 text-[11px] font-bold text-rose-500">{err}</p>}
+            </div>
+        </div>
+    );
+};
+
 const LineRow: React.FC<{
     char: CharacterProfile;
     personaKey: string;
     personaName: string;
     onOpen: () => void;
-}> = ({ char, personaKey, personaName, onOpen }) => {
+    rebuild: (view: CharacterProfile) => Promise<boolean>;
+}> = ({ char, personaKey, personaName, onOpen, rebuild }) => {
     const view = useMemo(() => lineView(char, lineFor(char, personaKey)), [char, personaKey]);
     const record: AffinityRecord | undefined = useAffinityRecordById(affinityIdForPersona(char.id, personaKey));
     const state = record?.start ? record.state : undefined;
-    const setup = record?.setup || {};
     const [open, setOpen] = useState(false);
-    const [startStage, setStartStage] = useState<number>(setup.start?.stage || 0);
-    const [startWhy, setStartWhy] = useState(setup.start?.reason || '');
-    const [saving, setSaving] = useState(false);
-    const [note, setNote] = useState('');
-
-    const save = async (next: AffinityRecord['setup']) => {
-        setSaving(true);
-        try { await saveAffinitySetup(view, next); } finally { setSaving(false); }
-    };
-    const saveStart = async () => {
-        const start = startStage > 0 ? { stage: startStage, reason: startWhy.trim() || `${stageLabel(startStage)}（你指定的）` } : undefined;
-        setNote('');
-        if (state && start) {
-            // 已經建檔：當場換起點，之後的事件照新起點重算
-            if (start.stage !== record?.start?.snapshot.stage
-                && !window.confirm(`把起點改成「${stageLabel(start.stage)}」？\n之後記下的事會照新的起點重算，好感也會照這一階的上限重算。`)) return;
-            setSaving(true);
-            try {
-                const next = await rebaseAffinityStart(view, start);
-                if (next?.state) setNote(`改好了：現在是${stageLabel(next.state.stage)}，好感 ${signed(next.state.actual)}`);
-            } finally { setSaving(false); }
-        } else {
-            await save({ ...setup, start });
-            if (state) setNote('存好了。要照人設重新估，到紀錄頁的「調整」按「重估」。');
-        }
-        trackEvent('设定好感度起始关系', { 方式: start ? '指定' : '照人设估' });
-    };
 
     return (
         <div className="rounded-2xl border border-slate-100 bg-white px-3.5 py-3" data-affinity-line={personaKey}>
@@ -90,61 +173,35 @@ const LineRow: React.FC<{
                 <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="rounded-full px-2 py-1 text-[11.5px] font-bold text-slate-400 active:bg-slate-100">{open ? '收起' : '設定'}</button>
             </div>
             {record?.buildError && !state && <p className="mt-1 text-[11px] text-rose-500">上次沒估出來：{record.buildError}</p>}
-            {open && (
-                <div className="mt-3 space-y-3 border-t border-slate-100 pt-3">
-                    <div>
-                        <div className="text-[11.5px] font-bold text-slate-600">這條線的難度</div>
-                        <div className="mt-1 flex flex-wrap gap-1.5">
-                            <button type="button" disabled={saving} onClick={() => save({ ...setup, difficulty: undefined })}
-                                className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold ${!setup.difficulty ? 'border-rose-300 bg-rose-50 text-rose-500' : 'border-slate-200 text-slate-500'}`}>跟角色預設</button>
-                            {DIFFICULTIES.map(d => (
-                                <button key={d} type="button" disabled={saving} onClick={() => save({ ...setup, difficulty: d })}
-                                    className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold ${setup.difficulty === d ? 'border-rose-300 bg-rose-50 text-rose-500' : 'border-slate-200 text-slate-500'}`}>{DIFFICULTY_LABEL[d]}</button>
-                            ))}
-                        </div>
-                    </div>
-                    <div>
-                        <div className="text-[11.5px] font-bold text-slate-600">起始關係</div>
-                        <p className="text-[10.5px] leading-relaxed text-slate-400">{state ? '已經建過檔了：選一個階段存下去，會當場換掉起點、之後的事照新起點重算；選「照人設和過往估」要到紀錄頁按「重估」。' : '建檔時照這個。'}</p>
-                        <select value={startStage} onChange={e => setStartStage(Number(e.target.value))}
-                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px]">
-                            <option value={0}>照人設和過往估</option>
-                            {STAGE_NAMES.slice(1).map((_, i) => <option key={i + 1} value={i + 1}>{stageLabel(i + 1)}</option>)}
-                        </select>
-                        {startStage > 0 && (
-                            <input value={startWhy} onChange={e => setStartWhy(e.target.value)} placeholder="一句理由（例如：青梅竹馬、從小一起長大）"
-                                className="mt-1.5 w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-[12.5px]" />
-                        )}
-                        <button type="button" onClick={saveStart} disabled={saving}
-                            className="mt-1.5 w-full rounded-xl bg-slate-700 py-1.5 text-[12px] font-bold text-white disabled:opacity-40">{state && startStage > 0 ? '換成這個起點' : '存起始關係'}</button>
-                        {note && <p className="mt-1.5 text-[11px] font-bold text-emerald-600">{note}</p>}
-                    </div>
-                </div>
-            )}
+            {open && <LineSetup owner={view} target={personaTarget(view)} record={record} rebuild={() => rebuild(view)} />}
         </div>
     );
 };
 
-/** 對另一個角色（plans/affinity.md 13.3）：階段、實際好感；沒建檔可以先開始記 */
-const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpen: () => void }> = ({ char, other, onOpen }) => {
+/** 對另一個角色（plans/affinity.md 13.3）：階段、實際好感；沒建檔可以先開始記；設定跟身份卡那條同一套 */
+const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpen: () => void; rebuild: () => Promise<boolean> }> = ({ char, other, onOpen, rebuild }) => {
+    const target = useMemo(() => pairTarget(char.id, other.id), [char.id, other.id]);
     const record = useAffinityRecordById(affinityIdForPair(char.id, other.id));
     const state = record?.start ? record.state : undefined;
+    const [open, setOpen] = useState(false);
     return (
         <div className="rounded-2xl border border-slate-100 bg-white px-3.5 py-3" data-affinity-pair={other.id}>
             <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-bold text-slate-700">對「{other.name}」</div>
                     <div className="text-[11px] text-slate-400">
-                        {state ? <>{stageLabel(state.stage)} · 好感 <span className="font-bold tabular-nums text-rose-500">{signed(state.actual)}</span></>
+                        {state ? <>{stageLabel(state.stage)} · 好感 <span className="font-bold tabular-nums text-rose-500">{signed(state.actual)}</span>{state.retreat && <span className="text-violet-500"> · 正在退半步</span>}</>
                             : record?.building ? '正在估算…' : '還沒開始'}
                     </div>
                 </div>
                 {state
                     ? <button type="button" onClick={onOpen} className="flex items-center gap-0.5 text-[12px] font-bold text-slate-500 active:opacity-60">紀錄<CaretRight size={12} weight="bold" /></button>
-                    : !record?.building && <button type="button" onClick={() => { requestAffinityBuild(char, pairTarget(char.id, other.id)); trackEvent('好感度开始记', { 来源: '角色页' }); }}
+                    : !record?.building && <button type="button" onClick={() => { requestAffinityBuild(char, target); trackEvent('好感度开始记', { 来源: '角色页' }); }}
                         className="rounded-full bg-rose-50 px-3 py-1 text-[11.5px] font-bold text-rose-500">開始記</button>}
+                <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="rounded-full px-2 py-1 text-[11.5px] font-bold text-slate-400 active:bg-slate-100">{open ? '收起' : '設定'}</button>
             </div>
             {record?.buildError && !state && <p className="mt-1 text-[11px] text-rose-500">上次沒估出來：{record.buildError}</p>}
+            {open && <LineSetup owner={char} target={target} record={record} rebuild={rebuild} />}
         </div>
     );
 };
@@ -153,7 +210,10 @@ export const CharacterRelationTab: React.FC<{
     char: CharacterProfile;
     onChange: (patch: { affinity: CharacterAffinitySettings }) => void;
 }> = ({ char, onChange }) => {
-    const { userProfileBase, apiConfig, addToast, characters } = useOS();
+    const { userProfileBase, apiConfig, addToast, characters, groups } = useOS();
+    // 起始關係存下後重估（身份卡那條、角色之間）
+    const rebuildLine = (view: CharacterProfile) => runAffinityBuild(view, { userProfile: resolveUserProfileForChar(userProfileBase, view), groups, apiConfig }, { force: true });
+    const rebuildPair = (other: CharacterProfile) => runPairAffinityBuild(char, other, { apiConfig }, { force: true });
     const tick = useAffinityTick();
     const [openPair, setOpenPair] = useState<string | null>(null);
     // 對其他角色：已經有紀錄的，加上手機裡連著真角色的聯絡人（小號、自己不列）
@@ -319,7 +379,7 @@ export const CharacterRelationTab: React.FC<{
                     <h3 className="px-1 text-[13px] font-bold text-slate-700">每一條線</h3>
                     {keys.length === 0 && <p className="px-1 text-[12px] text-slate-400">{char.name}還不認識任何一張身份卡。</p>}
                     {keys.map(k => (
-                        <LineRow key={k} char={char} personaKey={k} personaName={personaNameForKey(userProfileBase, k)} onOpen={() => { setOpenLine(k); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
+                        <LineRow key={k} char={char} personaKey={k} personaName={personaNameForKey(userProfileBase, k)} rebuild={rebuildLine} onOpen={() => { setOpenLine(k); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
                     ))}
                 </section>
 
@@ -328,7 +388,7 @@ export const CharacterRelationTab: React.FC<{
                         <h3 className="px-1 text-[13px] font-bold text-slate-700">對其他角色</h3>
                         <p className="px-1 text-[11px] leading-relaxed text-slate-400">{char.name}和別的角色私下聊天、寫進他們的故事、在家園裡相處，也照同一套記。</p>
                         {pairOthers.map(o => (
-                            <PairRow key={o.id} char={char} other={o} onOpen={() => { setOpenPair(o.id); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
+                            <PairRow key={o.id} char={char} other={o} rebuild={() => rebuildPair(o)} onOpen={() => { setOpenPair(o.id); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
                         ))}
                     </section>
                 )}

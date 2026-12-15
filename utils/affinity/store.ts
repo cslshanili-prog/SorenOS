@@ -177,6 +177,8 @@ export interface BuildMeta {
     how: 'estimate' | 'manual' | 'fresh';
     stageFact?: string;
     why?: string;
+    /** 照的前史原文（本機驗證過在材料裡） */
+    backstory?: string;
     flagged?: boolean;
 }
 
@@ -196,7 +198,7 @@ export function applyAffinityBuild(
         const snapshot: AffinitySnapshot = hurts.length ? { ...built, hurts } : built;
         const record: AffinityRecord = {
             ...base,
-            start: { how: meta.how, at: now, snapshot, ...(meta.stageFact ? { stageFact: meta.stageFact } : {}), ...(meta.why ? { why: meta.why } : {}), ...(meta.flagged ? { flagged: true } : {}) },
+            start: { how: meta.how, at: now, snapshot, ...(meta.stageFact ? { stageFact: meta.stageFact } : {}), ...(meta.why ? { why: meta.why } : {}), ...(meta.backstory ? { backstory: meta.backstory } : {}), ...(meta.flagged ? { flagged: true } : {}) },
             building: undefined, buildError: undefined, carriedHurts: undefined,
         };
         const events = await DB.getAffinityEvents(id).catch(() => [] as AffinityEvent[]);

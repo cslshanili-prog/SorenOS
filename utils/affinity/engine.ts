@@ -13,8 +13,9 @@
  */
 import type {
     AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityHurt, AffinityIndicators,
-    AffinityLevel, AffinityRetreatForm, AffinitySnapshot, AffinityWeights,
+    AffinityLevel, AffinityRetreatForm, AffinitySnapshot, AffinityWeights, CharacterProfile,
 } from '../../types';
+import { normalizeAliases } from '../charIdentity';
 
 // ─── 參數（規劃書第 2～4 節） ───
 
@@ -385,6 +386,59 @@ export function fitEstimateToEvidence<T extends { stage: number; dims: Partial<R
         dims,
         ...(indicators ? { indicators } : {}),
     };
+}
+
+/** 比對原文用：拿掉空白、標點、符號 */
+const quoteNorm = (s: string) => s.replace(/[\s\p{P}\p{S}]/gu, '');
+
+/** 一句話在講「兩個人之間」的字：稱謂、關係（沒點名對方時，靠這些認出寫的是一段關係、不是個性） */
+const RELATION_WORD_RE = /[父母爸媽兄弟姊妹哥叔伯舅嬸祖孫]|姐姐|姊姊|姑姑|阿姨|兒子|女兒|妻子|丈夫|夫妻|女婿|媳婦|老公|老婆|戀人|情人|愛人|前任|交往|青梅|竹馬|室友|同學|同窗|同事|搭檔|夥伴|伙伴|朋友|好友|摯友|閨蜜|知己|上司|下屬|老闆|部下|學長|學姐|學姊|學弟|學妹|前輩|後輩|師父|師傅|師兄|師姐|師妹|師弟|徒弟|老師|學生|鄰居|未婚|宿敵|仇人|恩人|救命|收養|養大|撫養|從小|多年|一起長大|認識/;
+
+/**
+ * 模型說「材料裡寫明了你們的前史」時照抄的那句，算不算數（2026-12-15，Liora：大學好友、投資他開公司的，
+ * 因為兩人沒聊過天被估成①、六維個位數）：
+ * - 真的在送出去的材料裡：整句找得到就算；模型常小改幾個字，照標點切開有一段 8 字以上找得到也算。太短（不到 6 字）不算。
+ * - 講的是兩人之間：提到對方（names：名字、別名），或有稱謂、關係的字（「父親只給物質」沒點名也算）。
+ *   只寫個性的句子不算——不然 12-14 那種「才聊一晚就④」又會從人設長出來。names 不給就不看這條。
+ */
+export function backstoryQuoteHolds(quote: string | undefined, materials: string, names?: ReadonlyArray<string>): boolean {
+    const raw = (quote || '').trim();
+    const q = quoteNorm(raw);
+    if (q.length < 6) return false;
+    if (names && !names.some(n => n && n.length >= 2 && raw.includes(n)) && !RELATION_WORD_RE.test(raw)) return false;
+    const m = quoteNorm(materials);
+    if (m.includes(q)) return true;
+    return raw.split(/[\s\p{P}]+/u).map(quoteNorm).some(seg => seg.length >= 8 && m.includes(seg));
+}
+
+/** 人設裡認得出對方的字：名字、別名（兩個字以上，太短會誤認） */
+function namesOf(y: Pick<CharacterProfile, 'name' | 'aliases'>): string[] {
+    return [y.name, ...normalizeAliases(y.aliases, y.name)].map(s => (s || '').trim()).filter(s => s.length >= 2);
+}
+
+/**
+ * 角色之間：X 的材料裡有沒有寫明跟 Y 的前史（2026-12-15）——角色卡關係欄寫了 Y，或 X 的人設、簡介直接提到
+ * Y 的名字或別名。只看 X 自己這邊（Y 的卡上寫什麼，X 不一定知道）。寫成「父親」這種沒點名的，
+ * 交給模型照抄原文、本機用 backstoryQuoteHolds 驗證。
+ */
+export function pairHasBackstory(
+    x: Partial<Pick<CharacterProfile, 'relationships' | 'systemPrompt' | 'description'>>, y: Pick<CharacterProfile, 'id' | 'name' | 'aliases'>,
+): boolean {
+    if (x.relationships?.some(r => r.targetId === y.id && r.description?.trim())) return true;
+    const text = `${x.systemPrompt || ''}\n${x.description || ''}`;
+    return namesOf(y).some(n => text.includes(n));
+}
+
+/**
+ * 第二眼（不擋、不收）：有前史卻六維全負、連情感牽掛也負——家人、舊識之間少見，多半是把「關係不好」
+ * 六項一起扣了。回原因＝再問一次，第二次怎麼估就照收（Liora：爸爸只給物質，父子的牽掛不會是負的）。
+ */
+export function mixedFeelingsReason(input: Pick<BuildInput, 'dims'>, evidence: EstimateEvidence): string | null {
+    if (!evidence.backstory) return null;
+    const care = input.dims.care;
+    const vals = judgedDims(input.dims);
+    if (typeof care !== 'number' || care >= 0 || vals.length < 3 || vals.some(v => v >= 0)) return null;
+    return '六個面向全是負的，連情感牽掛（care）也是負的。家人、認識多年的人通常好壞摻雜：在乎不等於喜歡，被冷落、想被認可的那一方 care 反而偏高，不滿放在 ease、understood、trust。材料真的寫明不在乎、斷絕往來、恨對方，就維持；不然把每一面分開重判';
 }
 
 // ─── 一筆事實的結算（規劃書 5.3） ───
