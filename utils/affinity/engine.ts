@@ -15,7 +15,7 @@ import type {
     AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityHurt, AffinityIndicators,
     AffinityLevel, AffinityRetreatForm, AffinitySnapshot, AffinityWeights, CharacterProfile,
 } from '../../types';
-import { normalizeAliases } from '../charIdentity';
+import { mentionsChar } from '../charIdentity';
 
 // ─── 參數（規劃書第 2～4 節） ───
 
@@ -411,11 +411,6 @@ export function backstoryQuoteHolds(quote: string | undefined, materials: string
     return raw.split(/[\s\p{P}]+/u).map(quoteNorm).some(seg => seg.length >= 8 && m.includes(seg));
 }
 
-/** 人設裡認得出對方的字：名字、別名（兩個字以上，太短會誤認） */
-function namesOf(y: Pick<CharacterProfile, 'name' | 'aliases'>): string[] {
-    return [y.name, ...normalizeAliases(y.aliases, y.name)].map(s => (s || '').trim()).filter(s => s.length >= 2);
-}
-
 /**
  * 角色之間：X 的材料裡有沒有寫明跟 Y 的前史（2026-12-15）——角色卡關係欄寫了 Y，或 X 的人設、簡介直接提到
  * Y 的名字或別名。只看 X 自己這邊（Y 的卡上寫什麼，X 不一定知道）。寫成「父親」這種沒點名的，
@@ -425,8 +420,7 @@ export function pairHasBackstory(
     x: Partial<Pick<CharacterProfile, 'relationships' | 'systemPrompt' | 'description'>>, y: Pick<CharacterProfile, 'id' | 'name' | 'aliases'>,
 ): boolean {
     if (x.relationships?.some(r => r.targetId === y.id && r.description?.trim())) return true;
-    const text = `${x.systemPrompt || ''}\n${x.description || ''}`;
-    return namesOf(y).some(n => text.includes(n));
+    return mentionsChar(`${x.systemPrompt || ''}\n${x.description || ''}`, y);
 }
 
 /**

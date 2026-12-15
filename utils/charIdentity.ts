@@ -48,6 +48,16 @@ export const formatAliasInput = (aliases: ReadonlyArray<string> | null | undefin
 
 export const charAliases = (c: Named | null | undefined): string[] => (c ? normalizeAliases(c.aliases, c.name) : []);
 
+/** 認得出這個角色的字：名字、別名，兩個字以上（單字太容易誤中） */
+export const charMentionNames = (c: Named): string[] =>
+    [c.name, ...charAliases(c)].map(x => (x || '').trim()).filter(x => x.length >= 2);
+
+/** 這段文字有沒有點名到這個角色（名字或別名）；人設裡寫到誰，用這個認 */
+export const mentionsChar = (text: string, c: Named): boolean => {
+    if (!text) return false;
+    return charMentionNames(c).some(n => text.includes(n));
+};
+
 export const charRoleTitle = (c: Introduced | null | undefined): string => (c?.roleTitle || '').replace(/\s+/g, ' ').trim().slice(0, ROLE_TITLE_MAX_LENGTH);
 
 /** 給 AI 看的名字：有別名寫成「陸薇寧（又叫 Vivian、陸姐）」，沒有就是名字原樣 */
