@@ -35,6 +35,7 @@ Liora 的定調（2026-12-12）：
 - 沿用現有的開關（你的私聊：角色聊天設定「允許 TA 私下找別人」`sideMessagesOff`；群聊：群設定兩個；角色私聊：那段私聊的設定兩個），
   說明文字改成「會自己去找人、可能惹出事情」。**開著就照活潑的寫法教、照下面的時機自己想**，關著就完全不教、不想。
 - 不另外加「多常」的檔位：開了就是要看。只保留防失控的硬擋（見 2.6）。
+- **2026-12-15 改**：開關改成沒設＝關、加了「多常」滑桿、群聊一輪結束改成一次挑一位，見第 10 節。
 
 ### 2.2 提示詞鬆綁（回你的當下也能找）
 
@@ -210,3 +211,73 @@ Liora：「不認識的也需要認識＋朋友後才能找」。以前 `sideTar
 - 不算的：同一個世界、同一個群；好友申請還在等（`pending`）；任一邊把對方刪了（`deleted`）或拉黑（`blocked`）——就算關係清單上寫著也不算。
 - 名單只有一份，所以你的私聊、角色私聊、群聊、聊完想一想、雲端名片（`sideCloudReach` 往外三層也只沿著朋友走）一起變窄。想讓兩個不認識的角色能互相私訊：關係清單加一筆，或在查手機的通訊錄把對方加成好友。
 
+
+## 10. 預設關＋「多常」（2026-12-15，Liora 定）
+
+有用戶回報群裡「每一輪每個成員都跑去私聊」，而且覺得自己根本沒開。兩件事一起改：
+
+### 10.1 開關預設關
+
+- 五個開關：你的私聊「允許 TA 私下找別人」（`sideMessagesOff`）、角色私聊「可以私下找你」「可以私訊別的角色」（`PairLineSettings.sidePrivateOff`／`sideDmOff`）、群聊「成員可以私下找你」「成員之間可以私訊」（`GroupProfile.sidePrivateOff`／`sideDmOff`）。
+- **沒設＝關**。欄位名不改（還是 xxxOff），開＝存 `false`、關＝存 `true`；讀一律 `utils/sideRate.ts` 的 `sideSwitchOn`，寫一律 `sideSwitchValue`。新的讀開關的地方別再寫 `!xxxOff`。
+- 舊資料：以前沒碰過開關的人（沒設）會變成關；明確打開過、存了 `false` 的照舊開著。
+- 私訊一串往下傳（被私訊的人接著想）也要那位自己的「允許 TA 私下找別人」開著，而且照那位的頻率擲（本機在 `deliverSideDm` 登記時擲；雲端看名片的 `canThink`＋`thinkRate`）。
+
+### 10.2 多常（10%～100%，一格 10）
+
+每個開關打開後下面多一條滑桿（`components/chat/SideRateSlider.tsx`）：
+
+| 地方 | 擲的單位 | 預設 |
+|------|----------|------|
+| 群聊（私下找你、成員之間私訊各一條） | 一輪擲一次，兩種各擲各的 | 30% |
+| 角色私聊（兩種各一條，存在 `PairLineSettings.sidePrivateRate`／`sideDmRate`） | 聊一輪擲一次 | 100% |
+| 你的私聊（`sideMessagesRate`） | 一段擲一次（上次想過之後到下次想） | 100% |
+
+- 沒擲中的那一種：說話當下**不教**（提示詞不出現那段、額度是 0，模型自己寫了也剝掉），聊完也**不想**。
+- 純邏輯在 `utils/sideRate.ts`（`sideRate` 夾在 10～100、`sideRoll`、`rollSideRound`、`sideRateHint`），零依賴，worker 也用。
+- 你的私聊一段擲一次：`utils/sideThink.ts` 的 `sideSegmentHit`（存 localStorage `soren_side_roll_v1`，比上次想過還新、頻率沒改就沿用），說話當下教不教（`chatPrompts`）、收不收標記（`applyAssistantPostProcessing`）、聊完想不想（`sideThinkRun`）一律問 `chatSideOn`，同一段答案一樣。沒擲中也照樣登記這一段，好讓這段收得了尾、下一段重擲。
+- 雲端：名片多一個 `thinkRate`（不到 100 才帶），雲端那串在被私訊的人接著想之前照它擲（`sideCloudChain.ts` 的 `thinkAfterDm`）。`AMSG_BUNDLE_VERSION` 升到 `2026-12-15.1`。
+- 滑桿每次放手發 `调整私下找人频率`（場合／種類／檔位）。
+
+### 10.3 群聊：一輪結束只想一次、挑一位
+
+以前一輪結束每個開口的成員各自想一次（N 次請求、每人最多 2 個動作），是「每個人都跑去私聊」的主因。改成：
+
+- 一個群一筆登記（鍵 `group:<groupId>`、`charId` 空字串、scene 帶 `members` 和這一輪擲出來的 `allow`），`noteGroupRoundThink` 登記；還沒想之前下一輪又結束就併進去（成員聯集、`allow` 取或）。什麼都沒擲中（或這一輪當下已經用掉了）就不登記。
+- 到點時**一次請求**：每位開口成員的核心上下文都放進 system，user 段列每個人各自的名單與最近的群訊息，叫模型**只挑最有理由的那一位**（或都不找），回 `{who, thought, actions}`，每一種最多一個動作。提示詞 `utils/sideThinkCore.ts` 的 `buildGroupSideThinkPrompt`、解析 `interpretGroupSideThink`／`sideThink.ts` 的 `parseGroupSideThink`，準備與跑法在 `components/chat/sideThinkRun.ts` 的 `prepareGroupSideThink`。
+- 用主動消息單獨 API（`globalAmsgApi`），沒設才用主 API——背景工作不打主 API（2026-12-13 的規矩）。
+- 舊版每位成員各一筆的登記（帶 `charId` 的群場景）一律當想過、不再跑。
+- 群聊說話當下那 1＋1 的上限不變，只是沒擲中的那一種額度是 0（`sideMessage.ts` 的 `sideBudgetFor`）。
+
+測試：`utils/sideRate.test.ts`、`sideThink.test.ts`（一段擲一次）、`sideThinkRun.test.ts`（群聊合併、角色私聊的 allow）、`sideMessageRun.test.ts`（沒設＝關、沒擲中不接著想）、`sideCloudChain.test.ts`（thinkRate）、`groupChat/sideOptions.test.ts`。
+
+## 11. 收斂（2026-12-16，Liora 實測回報）
+
+Liora 開了群聊的私下找人，讓群聊一輪後：十幾個角色私聊視窗冒出來、每個 17～26 則未讀還在漲、沒有地方能停；被私訊的角色回的是用戶那邊的劇情（「*7:29 a.m.，舊金山。*」、開始問「妳想從哪個場景開始？」）；一串一定傳滿三手，理由都很瑣碎。（她測的是 PR #394 之前的 dev，但第 10 節的預設關、頻率也擋不住「開了之後」的量。）同時記憶召回報 `Vector dimension mismatch: 0 vs 1024`。
+
+### 11.1 量
+
+- **想一想預設不找**：`SIDE_THINK_BAR`（聊完大部分時候就是聊完了；只有剛才發生一件具體的事、跟某人直接有關、放不下非說不可才找；寒暄、報近況、分享心情、順口八卦都不值得），被私訊完多一句 `SIDE_HEARSAY_BAR`（聽來的事通常到此為止，也不是原樣轉述）；群聊那份同一個口徑（誰都不去是最常見的結果）。格式那行寫「不找人就 `"actions": []`（大部分時候都是這樣）」、thought 要寫出是哪一件事放不下。
+- **一次只做一件**：`SIDE_THINK_MAX_ACTIONS` 2 → 1（解析只收第一個認得出來的）。
+- **一串最多 2 手**：`SIDE_CHAIN_MAX_HOPS` 3 → 2（A 找 B，B 最多再找一個人）。
+- **一小時總量**：全部角色加起來一小時最多私下找人 `SIDE_HOURLY_MAX` = 6 次（私下找你一次、私訊一段一次；同一個人找同一個人、一分鐘內的幾筆算一次，照 `soren_side_log_v1` 算，`sideThinkCore.ts` 的 `sideActsLeftIn`／`sideActsCountIn`）。這是防失控的硬擋：用完之後群聊／角色私聊那一輪不擲（`sideThink.ts` 的 `rollSideRoundNow`）、你的私聊那一段不教（`chatSideOn`）、聊完不想（`sideThinkRun.ts` 照想過記）、私訊送不出去（`deliverSideDm`）、雲端不交（`submitSideThinkCloud`），交出去的任務帶 `left`，雲端那串做到數就停（`sideCloudChain.ts`；沒帶＝舊客戶端，照 6）。
+
+### 11.2 全部停下、全部關掉
+
+- 訊息列表頂端（`components/chat/SideActivityBar.tsx`，掛在 `ChatHub` 的消息分頁）：最近 15 分鐘有人私下找過人、私訊還在來回（`sideMessageRun.ts` 的 `runningSideDms`）、或雲端還有在等的（`sideCloud.ts` 的 `sideCloudWaiting`）就出現，寫出幾次、幾段。
+- **全部停下**（`sideThink.ts` 的 `stopAllSide`＋`sideCloud.ts` 的 `cancelSideCloudQueue`）：還沒想的登記全部當想過，記下停下的時間（localStorage `soren_side_stop_v1`）；跑到一半的私訊來回在下一回合前看這個時間停下、不再登記被找的人接著想（`sideStoppedSince`）；想一想做下一個動作前也看；還沒交出去的雲端任務取消計時、交出去的撤掉，撤不掉的結果回來時 `replyAt` 早於停下的時間就整串不落。開關不動，之後新的回覆照常。
+- **全部關掉**：置中確認後，把每個角色的「允許 TA 私下找別人」、每個群的兩個開關、每段角色私聊的兩個開關都存成關，再全部停下。
+- 埋點 `停下私下找人`（动作：停下／全部关掉）。
+
+### 11.3 私訊回話不再胡言亂語
+
+- 原因：私訊回一句的提示詞把跟你的整段私聊（自適應範圍，可能幾十則角色扮演）當背景送進去，模型就接著那邊的劇情寫；任務又是「3-6 句、可連發幾條、信息量夠」，旁白被拆成一則一則。
+- 私下找人的私訊一律 `brief`（`runPairRound`／`runRealConversation` 的 `brief`、`buildPairSpeakerPrompt` 的 `brief`，雲端 `speak()` 也帶）：背景只帶最後 16 則、每則截到 160 字（`relationshipChat.ts` 的 `recentContextText`，雲端名片的 `recent` 同一份），標題寫明那是你們之間的事、不要接著那邊的劇情場景時間寫；任務改「1-3 則短訊息，像真的在手機上打字」；沒開動作描寫時多一句只寫打出去的字（不寫 *動作*、（旁白）、時間地點開頭、「語音訊息」標題，你不是在跟用戶說話）。常數在 `pairSpeakerCore.ts` 的 `PAIR_BRIEF_*`。
+- 讀回覆：`parsePairReply` 多一個選項 `{ plain, maxLines }`，私訊時 `plain`（沒開動作描寫才開；`plainChatLines` 拿掉 `*…*`、整行的（…）／【…】、拆掉整行的「」）、最多 3 行。
+- 角色私聊頁、查手機的對聊（沒帶 `brief`）提示詞一字不差。
+
+### 11.4 記憶召回 0 vs 1024
+
+2026-12-14 加的向量快取（`embedding.ts` 的 `embedMemo`）把同一個 `Float32Array` 交出去，召回時 `vectorSearch.ts` 的 `runInWorker` 把它的 buffer transfer 給 Worker，快取裡那份就變成長度 0，下一次同一句話拿到空向量。快取存進和取出都改成複本，`runInWorker` 也先複製再交；`embedding.test.ts` 鎖著。
+
+測試：`sideThink.test.ts`（總量、停下、私訊只留打出去的字、提示詞）、`sideCloudChain.test.ts`（left、私訊 brief）、`sideCloudParity.test.ts`（brief 時名片和本機一致）、`sideMessageRun.test.ts`（2 手）、`sideThinkRun.test.ts`。`AMSG_BUNDLE_VERSION` 升到 `2026-12-16.1`。

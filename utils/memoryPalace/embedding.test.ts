@@ -222,3 +222,17 @@ describe('剛算過的向量直接用', () => {
     });
 });
 
+
+describe('剛算過的向量：記憶裡那份不能被交出去的 buffer 弄壞（2026-12-15）', () => {
+    it('呼叫端把拿到的向量 transfer 掉（長度變 0），下一次照樣拿到完整的', async () => {
+        const first = await getEmbeddings(['7'], config);
+        expect(first[0].length).toBe(1);
+        // 模擬 vectorSearch 把查詢向量的 buffer 交給 Worker：原本那份 neuter
+        structuredClone(first[0].buffer, { transfer: [first[0].buffer] });
+        expect(first[0].length).toBe(0);
+        const again = await getEmbeddings(['7'], config);
+        expect(again[0].length).toBe(1);
+        expect(again[0][0]).toBe(7);
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+});

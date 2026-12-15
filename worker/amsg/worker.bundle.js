@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-14.1";
+var AMSG_BUNDLE_VERSION = "2026-12-16.1";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -7887,7 +7887,10 @@ function parseSideCard(raw) {
 function parseSideThinkJob(raw) {
   const x = readJson(raw);
   if (!isObj(x) || x.v !== 1 || !isStr(x.jobId) || !isStr(x.charId) || !isStr(x.personaKey) || !isStr(x.lineKey) || typeof x.replyAt !== "number" || !isStr(x.credId) || !isStr(x.mainCredId) || !isStr(x.system) || !isTime(x.time) || !isObj(x.prompt) || !isTargets(x.prompt.targets) || !Array.isArray(x.prompt.history) || !isObj(x.dmLast)) return null;
-  return { ...x, notify: x.notify !== false, names: isObj(x.names) ? x.names : {} };
+  const job = { ...x, notify: x.notify !== false, names: isObj(x.names) ? x.names : {} };
+  if (typeof x.left === "number" && Number.isFinite(x.left)) job.left = Math.max(0, Math.floor(x.left));
+  else delete job.left;
+  return job;
 }
 function buildSideThinkCloudResult(args) {
   return { resultKind: SIDE_THINK_RESULT_KIND, v: 1, ...args };
@@ -10120,6 +10123,13 @@ var strangerAddsHandler = {
   }
 };
 
+// utils/sideRate.ts
+var SIDE_RATE_STEP = 10;
+var SIDE_RATE_MIN = 10;
+var SIDE_RATE_MAX = 100;
+var SIDE_RATE_OPTIONS = Array.from({ length: (SIDE_RATE_MAX - SIDE_RATE_MIN) / SIDE_RATE_STEP + 1 }, (_, i) => SIDE_RATE_MIN + i * SIDE_RATE_STEP);
+var sideRoll = (rate, rand = Math.random) => rate >= SIDE_RATE_MAX || rand() * 100 < rate;
+
 // utils/sideThinkCore.ts
 var nameTag = (p) => {
   const aliases = normalizeAliases(p.aliases, p.name);
@@ -10149,12 +10159,14 @@ function extractSideMessages(text) {
 }
 var SIDE_THINK_HISTORY = 20;
 var SIDE_LOG_DAYS = 7;
-var SIDE_THINK_MAX_ACTIONS = 2;
+var SIDE_THINK_MAX_ACTIONS = 1;
 var SIDE_THINK_MAX_MESSAGES = 3;
 var MESSAGE_MAX = 300;
 var SIDE_IN_CHARACTER = "\u627E\u4E0D\u627E\u3001\u600E\u9EBC\u958B\u53E3\u90FD\u7167\u4F60\u7684\u4EBA\u8A2D\u4F86\uFF0C\u5225 OOC\uFF1A\u4E0A\u9762\u90A3\u4E9B\u53EA\u662F\u4EBA\u6703\u53BB\u627E\u4EBA\u7684\u7406\u7531\uFF0C\u4E0D\u662F\u8981\u4F60\u8B8A\u6210\u90A3\u6A23\u7684\u4EBA\u3002\u5167\u6582\u3001\u8A71\u5C11\u3001\u51B7\u6DE1\u7684\u4EBA\u5C31\u7B97\u60F3\u8AAA\uFF0C\u4E5F\u662F\u4E00\u5169\u53E5\u3001\u9EDE\u5230\u70BA\u6B62\uFF0C\u6216\u8005\u4E7E\u8106\u618B\u8457\u4E0D\u8AAA\uFF1B\u672C\u4F86\u5C31\u5634\u788E\u3001\u611B\u71B1\u9B27\u7684\u624D\u6703\u300C\u8A92\u8A92\u6211\u8DDF\u4F60\u8AAA\u300D\u9023\u767C\u4E00\u4E32\u3002\u53E3\u6C23\u3001\u7528\u8A5E\u3001\u6A19\u9EDE\u3001\u8868\u60C5\u7B26\u865F\u90FD\u8DDF\u4F60\u5E73\u5E38\u8AAA\u8A71\u4E00\u6A23\uFF0C\u4E0D\u8981\u56E0\u70BA\u662F\u79C1\u4E0B\u627E\u4EBA\u5C31\u7A81\u7136\u8B8A\u6D3B\u6F51\u3001\u8B8A\u516B\u5366\u3002";
+var SIDE_THINK_BAR = "\u804A\u5B8C\u4E4B\u5F8C\uFF0C\u5927\u90E8\u5206\u6642\u5019\u5C31\u662F\u804A\u5B8C\u4E86\u2014\u2014\u4E0D\u6703\u7279\u5730\u518D\u53BB\u627E\u8AB0\uFF0C\u9019\u662F\u6700\u5E38\u898B\u3001\u4E5F\u6700\u6B63\u5E38\u7684\u7D50\u679C\u3002\u53EA\u6709\u525B\u624D\u7684\u5C0D\u8A71\u88E1\u767C\u751F\u4E86\u4E00\u4EF6**\u5177\u9AD4\u7684\u4E8B**\uFF0C\u5B83\u8DDF\u67D0\u500B\u4EBA**\u76F4\u63A5\u6709\u95DC**\uFF0C\u800C\u4E14\u4F60**\u653E\u4E0D\u4E0B\u3001\u975E\u8AAA\u4E0D\u53EF**\uFF08\u4F8B\u5982\uFF1A\u77E5\u9053\u4E86\u6703\u50B7\u5230 TA \u7684\u4E8B\u3001\u8981\u7576\u9762\u5C0D\u8CEA\u7684\u8AA4\u6703\u3001TA \u5FC5\u9808\u99AC\u4E0A\u77E5\u9053\u7684\u6D88\u606F\u3001\u4F60\u771F\u7684\u64D4\u5FC3 TA\uFF09\uFF0C\u4F60\u624D\u6703\u53BB\u627E\u90A3\u500B\u4EBA\u3002\u5BD2\u6684\u3001\u5831\u544A\u8FD1\u6CC1\u3001\u5206\u4EAB\u5FC3\u60C5\u3001\u9806\u53E3\u516B\u5366\u3001\u63A5\u8457\u9592\u804A\uFF0C\u90FD\u4E0D\u503C\u5F97\u7279\u5730\u79C1\u4E0B\u627E\u4EBA\u3002\u771F\u7684\u8981\u53BB\u6642\uFF0C\u6709\u885D\u7A81\u5C31\u5C0D\u8CEA\u3001\u6709\u9EBB\u7169\u5C31\u8B66\u544A\u6216\u544A\u72C0\u3001\u64D4\u5FC3\u5C31\u78BA\u8A8D\uFF0C\u7167\u4F60\u7684\u500B\u6027\u6C7A\u5B9A\u600E\u9EBC\u8AAA\uFF1B\u6703\u60F9\u51FA\u9EBB\u7169\u4E5F\u6C92\u95DC\u4FC2\u3002";
+var SIDE_HEARSAY_BAR = (otherName) => `\u525B\u624D\u90A3\u4E9B\u662F\u300C${otherName}\u300D\u79C1\u4E0B\u8DDF\u4F60\u8AAA\u7684\u3002\u807D\u5B8C\u901A\u5E38\u5C31\u5230\u6B64\u70BA\u6B62\uFF1B\u53EA\u6709\u5B83\u8DDF\u53E6\u4E00\u500B\u4EBA\u76F4\u63A5\u6709\u95DC\u3001\u90A3\u500B\u4EBA\u975E\u77E5\u9053\u4E0D\u53EF\uFF0C\u4F60\u624D\u6703\u518D\u53BB\u627E\u4EBA\u2014\u2014\u800C\u4E14\u4E0D\u662F\u628A\u8A71\u539F\u6A23\u8F49\u8FF0\u4E00\u904D\u3002`;
 var SIDE_WHY_TAGS = ["\u885D\u7A81", "\u6232\u5287", "\u5206\u4EAB", "\u7591\u60D1", "\u64D4\u5FC3", "\u516B\u5366", "\u544A\u72C0", "\u70AB\u8000", "\u6C42\u52A9", "\u5176\u4ED6"];
-var SIDE_CHAIN_MAX_HOPS = 3;
+var SIDE_CHAIN_MAX_HOPS = 2;
 function nextChain(prev, fromId, toId, newId) {
   if (!prev) return { id: newId(), hop: 1, visited: [fromId, toId] };
   const visited = [...prev.visited];
@@ -10162,6 +10174,8 @@ function nextChain(prev, fromId, toId, newId) {
   return { id: prev.id, hop: prev.hop + 1, visited };
 }
 var chainCanContinue = (chain) => chain.hop < SIDE_CHAIN_MAX_HOPS;
+var SIDE_HOURLY_MAX = 6;
+var HOUR = 60 * 6e4;
 var sideLogGist = (text) => {
   const gist = text.replace(/\s+/g, " ").trim();
   return gist.length > 40 ? `${gist.slice(0, 40)}\u2026` : gist;
@@ -10182,9 +10196,8 @@ function buildSideThinkPrompt(args) {
     lines.push(`\u4F60\uFF08${me}\uFF09\u525B\u88AB\u300C${where.otherName}\u300D\u79C1\u8A0A\uFF0C\u4F60\u5011\u79C1\u4E0B\u804A\u4E86\u5E7E\u53E5\u3002${nowText}`);
     if (where.path && where.path.length > 1) lines.push(`\u9019\u4EF6\u4E8B\u662F\u4E00\u8DEF\u50B3\u904E\u4F86\u7684\uFF1A${where.path.map((n) => `\u300C${n}\u300D`).join(" \u2192 ")} \u2192 \u4F60\u3002`);
   }
-  lines.push(`\u4F60\u662F\u6D3B\u751F\u751F\u7684\u4EBA\uFF1A\u804A\u5B8C\u4E4B\u5F8C\uFF0C\u5FC3\u88E1\u9084\u639B\u8457\u525B\u624D\u7684\u4E8B\uFF0C\u53EF\u80FD\u6703\u53BB\u627E\u8AB0\u2014\u2014`);
-  lines.push(`\u6709\u885D\u7A81\u5C31\u53BB\u5C0D\u8CEA\u3001\u5BA3\u793A\u3001\u6311\u64A5\u3001\u8B66\u544A\uFF1B\u6709\u6232\u5C31\u53BB\u7206\u6599\u3001\u8F49\u8FF0\u3001\u8AAA\u6E9C\u5634\uFF1B\u807D\u5230\u597D\u73A9\u7684\u60F3\u5206\u4EAB\uFF1B\u641E\u4E0D\u61C2\u7684\u60F3\u554F\u6E05\u695A\uFF1B\u64D4\u5FC3\u60F3\u78BA\u8A8D\uFF1B\u516B\u5366\uFF1B\u544A\u72C0\uFF1B\u70AB\u8000\uFF1B\u8A0E\u6551\u5175\uFF1B\u6216\u4EFB\u4F55\u4F60\u6703\u53BB\u627E\u4EBA\u7684\u7406\u7531\u3002`);
-  lines.push(`\u6703\u60F9\u51FA\u9EBB\u7169\u4E5F\u6C92\u95DC\u4FC2\uFF0C\u90A3\u5C31\u662F\u4F60\u6703\u505A\u7684\u4E8B\u3002\u7167\u4F60\u7684\u500B\u6027\u3001\u4F60\u8DDF\u90A3\u500B\u4EBA\u7684\u95DC\u4FC2\u3001\u525B\u624D\u804A\u7684\u5167\u5BB9\u6C7A\u5B9A\uFF1B\u771F\u7684\u6C92\u6709\u60F3\u627E\u7684\u5C31\u4E0D\u627E\u3002`);
+  lines.push(SIDE_THINK_BAR);
+  if (where.kind === "dm") lines.push(SIDE_HEARSAY_BAR(where.otherName));
   lines.push(SIDE_IN_CHARACTER);
   lines.push("");
   lines.push(`### \u525B\u624D\u7684\u5C0D\u8A71\uFF08\u6700\u5F8C ${args.history.length} \u5247\uFF09`);
@@ -10219,8 +10232,8 @@ function buildSideThinkPrompt(args) {
   lines.push("```json");
   lines.push(`{"thought": "\u4F60\u5FC3\u88E1\u600E\u9EBC\u60F3\u7684\uFF08\u4E00\u5169\u53E5\uFF09", "actions": [{"type": "dm", "to": "\u540D\u5B57", "why": "\u885D\u7A81", "messages": ["\u7B2C\u4E00\u5247", "\u7B2C\u4E8C\u5247"]}]}`);
   lines.push("```");
-  lines.push(`- actions \u6700\u591A ${SIDE_THINK_MAX_ACTIONS} \u500B\uFF1B\u4E0D\u627E\u4EBA\u5C31 "actions": []\u3002`);
-  lines.push(`- to \u53EA\u80FD\u5BEB\u4E0A\u9762\u540D\u55AE\u88E1\u7684\u540D\u5B57\u3002why \u5F9E\u9019\u5E7E\u500B\u6311\u4E00\u500B\uFF1A${SIDE_WHY_TAGS.join("\u3001")}\u3002`);
+  lines.push(`- actions \u6700\u591A ${SIDE_THINK_MAX_ACTIONS} \u500B\uFF1B\u4E0D\u627E\u4EBA\u5C31 "actions": []\uFF08\u5927\u90E8\u5206\u6642\u5019\u90FD\u662F\u9019\u6A23\uFF09\u3002`);
+  lines.push(`- to \u53EA\u80FD\u5BEB\u4E0A\u9762\u540D\u55AE\u88E1\u7684\u540D\u5B57\u3002why \u5F9E\u9019\u5E7E\u500B\u6311\u4E00\u500B\uFF1A${SIDE_WHY_TAGS.join("\u3001")}\u3002thought \u8981\u5BEB\u51FA\u662F\u525B\u624D\u54EA\u4E00\u4EF6\u4E8B\u8B93\u4F60\u653E\u4E0D\u4E0B\u3002`);
   lines.push(`- messages \u4E00\u5230 ${SIDE_THINK_MAX_MESSAGES} \u5247\uFF0C\u50CF\u771F\u7684\u5728\u624B\u6A5F\u4E0A\u50B3\u8A0A\u606F\uFF0C\u7528\u4F60\u5E73\u5E38\u8AAA\u8A71\u7684\u53E3\u543B\u548C\u7FD2\u6163\uFF1A\u8A71\u591A\u7684\u4EBA\u624D\u9023\u767C\uFF0C\u8A71\u5C11\u7684\u4E00\u5247\u5C31\u5920\uFF1B\u4E0D\u8981\u5BEB\u52D5\u4F5C\u63CF\u5BEB\u3001\u4E0D\u8981\u5BEB\u6210\u4FE1\u3002`);
   return lines.join("\n");
 }
@@ -10360,12 +10373,16 @@ ${text}
 var pairAffinityText = (affinity, lines) => lines?.length ? lines.join("\n") : `\u4F60\u5C0D TA \u7684\u7576\u524D\u597D\u611F\u5EA6\uFF1A${affinity}\uFF08-100~100\uFF1B>0 \u89AA\u8FD1\u3001=0 \u666E\u901A\u3001<0 \u624D\u6709\u53CD\u611F\uFF09\u3002`;
 var pairDeltaAsk = (lines, when) => lines?.length ? "" : `\u7136\u5F8C\u53E6\u8D77\u4E00\u884C\uFF0C\u7528 [[\u0394:+N]] \u6A19\u8A3B${when}\u4F60\u5C0D TA \u7684\u597D\u611F\u8B8A\u5316\uFF08N \u70BA -20~20 \u7684\u6574\u6578\uFF0C\u6C92\u8B8A\u5316\u5BEB [[\u0394:0]]\uFF09\u3002
 `;
+var PAIR_BRIEF_RECENT_HEADER = (userName) => `### [\u4F60\u548C\u7528\u6236\u300C${userName}\u300D\u7684\u79C1\u804A\u80CC\u666F\uFF08\u53EA\u662F\u80CC\u666F\uFF1A\u90A3\u662F\u4F60\u8DDF\u300C${userName}\u300D\u4E4B\u9593\u7684\u4E8B\uFF0C\u4E0D\u662F\u9019\u5834\u79C1\u8A0A\uFF1B\u4E0D\u8981\u63A5\u8457\u90A3\u908A\u7684\u5287\u60C5\u3001\u5834\u666F\u6216\u6642\u9593\u5F80\u4E0B\u5BEB\uFF09]`;
+var PAIR_BRIEF_TASK = "1-3 \u5247\u77ED\u8A0A\u606F\uFF0C\u50CF\u771F\u7684\u5728\u624B\u6A5F\u4E0A\u6253\u5B57\uFF0C\u4E0D\u7528\u628A\u8A71\u8AAA\u6EFF";
+var PAIR_BRIEF_PLAIN = (userName) => `\u9019\u662F\u624B\u6A5F\u79C1\u8A0A\uFF1A\u4E00\u884C\u5C31\u662F\u4F60\u6253\u51FA\u53BB\u7684\u4E00\u5247\uFF0C\u53EA\u5BEB\u6253\u51FA\u53BB\u7684\u5B57\u3002\u4E0D\u5BEB *\u52D5\u4F5C*\u3001\uFF08\u62EC\u865F\u65C1\u767D\uFF09\u3001\u6642\u9593\u5730\u9EDE\u958B\u982D\u3001\u300C\u8A9E\u97F3\u8A0A\u606F\u300D\u4E4B\u985E\u7684\u6A19\u984C\uFF0C\u4E5F\u4E0D\u8981\u5BEB\u6210\u5C0F\u8AAA\u6216\u5287\u672C\uFF1B\u4F60\u4E0D\u662F\u5728\u8DDF\u300C${userName}\u300D\u8AAA\u8A71\uFF0C\u4E5F\u4E0D\u662F\u5728\u958B\u59CB\u4E00\u5834\u89D2\u8272\u626E\u6F14\u3002`;
+var PAIR_BRIEF_MAX_LINES = 3;
 var labeledTurns = (turns, aName, bName) => turns.length ? turns.map((t) => `${t.speaker === "A" ? aName : bName}: ${t.text}`).join("\n") : "";
 function buildPairSpeakerPrompt(p) {
   const { selfName: a, otherName: b, userName } = p;
   return `${p.ctx}
 
-### [\u4F60\u548C\u7528\u6236\u300C${userName}\u300D\u7684\u79C1\u804A\u80CC\u666F\uFF08\u50C5\u4F9B\u53C3\u8003\uFF0C\u4E0D\u662F\u9019\u5834\u5C0D\u8A71\uFF09]
+${p.brief ? PAIR_BRIEF_RECENT_HEADER(userName) : `### [\u4F60\u548C\u7528\u6236\u300C${userName}\u300D\u7684\u79C1\u804A\u80CC\u666F\uFF08\u50C5\u4F9B\u53C3\u8003\uFF0C\u4E0D\u662F\u9019\u5834\u5C0D\u8A71\uFF09]`}
 ${p.recent}
 
 ### [\u4EBA\u969B\u95DC\u4FC2 \xB7 \u79C1\u804A\u300C${b}\u300D]
@@ -10402,13 +10419,17 @@ ${p.replyMode ? `- \u4F60\u662F\u4E00\u500B**\u5B8C\u6574\u3001\u7368\u7ACB\u768
 - \u4F9D\u64DA\u4F60\u5011\u7684\u771F\u5BE6\u95DC\u4FC2\uFF08\u898B\u4E0A\u65B9\u5099\u8A3B\uFF09\u548C\u597D\u611F\u5EA6\u81EA\u7136\u5730\u804A\uFF1B**\u4E0D\u8981\u6191\u7A7A\u88FD\u9020\u6575\u610F\u3001\u9670\u967D\u602A\u6C23\u3001\u653B\u64CA\u6216\u72D7\u8840\u885D\u7A81**\u2014\u2014\u9664\u975E\u4F60\u7684\u4EBA\u8A2D\u3001\u5099\u8A3B\u6216\u660E\u986F\u7684\u8CA0\u597D\u611F\u78BA\u5BE6\u5982\u6B64\u3002\u597D\u611F\u70BA\u6B63\u6216\u4E2D\u6027\u6642\u5C31\u6B63\u5E38\u3001\u53CB\u597D\u5730\u4EA4\u6D41\u3002
 - \u7DCA\u6263\u5DF2\u6709\u5C0D\u8A71\u7684\u8A71\u984C\u5F80\u4E0B\u63A5\uFF0C\u5225\u8DF3\u6232\u3001\u5225\u628A\u5C0D\u65B9\u7576\u6210\u5225\u4EBA\u3002
 
-\u4EFB\u52D9\uFF1A\u4EE5\u300C${a}\u300D\u7684\u8EAB\u4EFD\uFF0C${p.replyMode ? `\u56DE\u8986\u300C${b}\u300D\u525B\u8AAA\u7684\u8A71` : `\u767C\u7D66\u300C${b}\u300D\u63A5\u4E0B\u4F86\u7684\u6D88\u606F`}\uFF083-6 \u53E5\u3001\u53EF\u9023\u767C\u5E7E\u689D\uFF0CIM \u98A8\u683C\uFF0C\u4FE1\u606F\u91CF\u5920\uFF09\u3002
+\u4EFB\u52D9\uFF1A\u4EE5\u300C${a}\u300D\u7684\u8EAB\u4EFD\uFF0C${p.replyMode ? `\u56DE\u8986\u300C${b}\u300D\u525B\u8AAA\u7684\u8A71` : `\u767C\u7D66\u300C${b}\u300D\u63A5\u4E0B\u4F86\u7684\u6D88\u606F`}\uFF08${p.brief ? PAIR_BRIEF_TASK : "3-6 \u53E5\u3001\u53EF\u9023\u767C\u5E7E\u689D\uFF0CIM \u98A8\u683C\uFF0C\u4FE1\u606F\u91CF\u5920"}\uFF09\u3002
 \u53EA\u8F38\u51FA\u6D88\u606F\u6B63\u6587\uFF0C\u4E0D\u8981\u52A0\u300C${a}:\u300D\u4E4B\u985E\u524D\u7DB4\uFF0C\u4E0D\u8981\u89E3\u91CB\u3001\u4E0D\u8981\u65C1\u767D\u3002${p.actionsNote ? `
-${p.actionsNote}` : ""}
+${p.actionsNote}` : p.brief ? `
+${PAIR_BRIEF_PLAIN(userName)}` : ""}
 ${pairDeltaAsk(p.affinityLines, "\u8AAA\u5B8C\u9019\u6BB5\u5F8C")}\u5982\u679C\u9019\u6B21\u4EA4\u6D41\u8B93\u4F60\u5C0D\u300C${b}\u300D**\u6709\u4E86\u65B0\u7684\u8A8D\u8B58**\uFF08TA \u662F\u8AB0\u3001\u4EC0\u9EBC\u8EAB\u4EFD\u3001\u5728\u610F\u4EC0\u9EBC\u3001\u900F\u9732\u4E86\u4EC0\u9EBC\u95DC\u9375\u4FE1\u606F\u2014\u2014\u8A18\u4F4F\u9019\u4E9B\u53EA\u662F TA \u81EA\u5DF1\u8AAA\u7684\u3001**\u672A\u5FC5\u662F\u771F\u7684**\uFF0C\u5BEB\u6210\u4F60\u7684\u5224\u65B7\uFF09\uFF0C\u518D\u53E6\u8D77\u4E00\u884C\u7528 [[\u77AD\u89E3:\u4E00\u53E5\u8A71]] \u8A18\u4E0B\u4F86\uFF1B\u6C92\u6709\u65B0\u8A8D\u8B58\u5C31\u5225\u5BEB\u9019\u4E00\u884C\u3002${p.sideNote || ""}${p.altNote || ""}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ""}`;
 }
 var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function parsePairReply(raw, selfName, altExtract) {
+function plainChatLines(text) {
+  return text.split("\n").map((l) => l.replace(/\*{1,3}[^*\n]+?\*{1,3}/g, "").trim()).filter((l) => l && !/^[（(][^）)]*[）)]$/.test(l) && !/^[【\[][^】\]]*[】\]]$/.test(l)).map((l) => /^「[^「」]*」$/.test(l) ? l.slice(1, -1).trim() : l).filter(Boolean).join("\n");
+}
+function parsePairReply(raw, selfName, altExtract, opts) {
   let delta = 0;
   let ended = false;
   raw = raw.replace(END_MARK_RE, () => {
@@ -10436,6 +10457,10 @@ function parsePairReply(raw, selfName, altExtract) {
     return "";
   });
   text = text.replace(/^[「"']|[」"']$/g, "").replace(new RegExp(`^\\s*(\u6211|${escapeRe(selfName)})\\s*[:\uFF1A]\\s*`), "").trim();
+  if (opts?.plain) text = plainChatLines(text);
+  if (opts?.maxLines && opts.maxLines > 0) {
+    text = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, opts.maxLines).join("\n");
+  }
   return {
     text,
     delta: Math.max(-20, Math.min(20, delta)),
@@ -10476,6 +10501,8 @@ async function runSideCloudChain(args) {
   const logExtra = [];
   let calls = 1;
   let truncated = false;
+  const left = job.left ?? SIDE_HOURLY_MAX;
+  let acts = 0;
   const nameOf = (id) => cards[id]?.name || job.names[id] || "\u67D0\u4EBA";
   const canCall = () => {
     if (calls < maxCalls && now() - args.startedAt < budgetMs) return true;
@@ -10512,7 +10539,8 @@ async function runSideCloudChain(args) {
       labeled: labeledTurns(turns, card.name, edge.otherName),
       replyMode: !!reply || turns.length > 0,
       actionsNote: edge.actionsNote,
-      endNote: true
+      endNote: true,
+      brief: true
     });
     let raw = "";
     try {
@@ -10520,7 +10548,7 @@ async function runSideCloudChain(args) {
     } catch {
       return { replied: false, ended: true, lines: 0 };
     }
-    const parsed = parsePairReply(raw, card.name);
+    const parsed = parsePairReply(raw, card.name, void 0, { plain: !edge.actionsNote, maxLines: PAIR_BRIEF_MAX_LINES });
     const lines = parsed.text.split("\n").map((l) => l.trim()).filter(Boolean);
     if (lines.length || parsed.delta || parsed.learned) {
       round.push({ speakerId, lines, delta: parsed.delta, learned: parsed.learned, at: now() });
@@ -10536,6 +10564,7 @@ async function runSideCloudChain(args) {
     const last = dmLast[pairId];
     if (last && at - last < SIDE_CLOUD_DM_GAP_MS) return;
     dmLast[pairId] = at;
+    acts += 1;
     note({ from: fromId, kind: "dm", toName: nameOf(toId), gist: content, at, timing: "after" });
     const rounds = [];
     events.push({
@@ -10568,7 +10597,9 @@ async function runSideCloudChain(args) {
   const act = async (charId, scene, result, prevChain) => {
     events.push({ type: "thought", scene, thought: result.thought, acted: result.actions.length, at: now() });
     for (const a of result.actions) {
+      if (acts >= left) break;
       if (a.type === "private") {
+        acts += 1;
         const at = now();
         events.push({ type: "private", scene, speakerId: charId, personaKey: a.target, toName: a.toName, messages: a.messages, why: a.why, at });
         for (const m of a.messages) note({ from: charId, kind: "private", toName: a.toName, gist: m, at, timing: "after" });
@@ -10580,7 +10611,8 @@ async function runSideCloudChain(args) {
   };
   const thinkAfterDm = async (f) => {
     const card = cards[f.charId];
-    if (!card?.canThink) return;
+    if (!card?.canThink || acts >= left) return;
+    if (card.thinkRate !== void 0 && !sideRoll(card.thinkRate, args.rand)) return;
     const targets = { personas: card.targets.personas, chars: card.targets.chars.filter((c) => !f.chain.visited.includes(c.id)) };
     if (!targets.personas.length && !targets.chars.length) return;
     if (!canCall()) return;

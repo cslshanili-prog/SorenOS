@@ -28,10 +28,12 @@ import { deliverSideDm, deliverSidePrivate, isViewingPair } from '../../utils/si
 import { strangerMotiveNote } from '../../utils/strangerFriend';
 import { sideNowText, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
 import {
-    buildSideThinkPrompt, isViewingGroup, markSideThought, nextChain, parseSideThink, readSideThinkLines, sideLogFor,
-    sideThinkCandidates, sideThinkDue, sideThinkKeyOf, SIDE_THINK_HISTORY,
-    type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
+    buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
+    parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
+    SIDE_THINK_HISTORY, type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
 } from '../../utils/sideThink';
+import { sideSwitchOn } from '../../utils/sideRate';
+import { globalAmsgApi } from '../../utils/apiCenter';
 import { trackEvent } from '../../utils/analytics';
 import { sideCloudCovers } from '../../utils/sideCloudPending';
 
@@ -55,9 +57,9 @@ function baseCanThink(char: CharacterProfile | undefined): char is CharacterProf
     return !!char && isPersonaLinesEnabled() && !char.altOf && isOnStage(char);
 }
 
-/** 跟你私聊、被私訊的場合照角色聊天設定的那顆「允許 TA 私下找別人」 */
+/** 跟你私聊、被私訊的場合照角色聊天設定的那顆「允許 TA 私下找別人」（沒設＝關） */
 export function canSideThink(char: CharacterProfile | undefined): char is CharacterProfile {
-    return baseCanThink(char) && !char.sideMessagesOff;
+    return baseCanThink(char) && sideSwitchOn(char.sideMessagesOff);
 }
 
 export interface SideThinkPrep {
@@ -102,7 +104,8 @@ async function sceneViewOf(args: {
     const nameOf = (id: string | undefined) => characters.find(c => c.id === id)?.name || '某人';
 
     if (scene.kind === 'chat') {
-        if (char.sideMessagesOff) return 'skip';
+        // 開關開著、這一段擲中（頻率，第 10 節；沒中就當想過，下一段重擲）
+        if (!chatSideOn(char, line.personaKey, now)) return 'skip';
         const card = cardOf(char, line.personaKey);
         const chatLine = lineFor(char, line.personaKey || undefined);
         const view = lineView(char, chatLine);
@@ -125,12 +128,14 @@ async function sceneViewOf(args: {
         let allowPrivate = true;
         let allowDm = true;
         if (scene.kind === 'dm') {
-            if (char.sideMessagesOff) return 'skip';
+            // 頻率在登記時擲過了（sideMessageRun.ts 的 deliverSideDm）
+            if (!sideSwitchOn(char.sideMessagesOff)) return 'skip';
         } else {
             if (!other) return 'skip';
             const set = pairSettingsFor(char, other);
-            allowPrivate = !set.sidePrivateOff;
-            allowDm = !set.sideDmOff;
+            // 這一輪擲中的才算（舊登記沒有 allow＝都算）
+            allowPrivate = sideSwitchOn(set.sidePrivateOff) && (scene.allow?.private ?? true);
+            allowDm = sideSwitchOn(set.sideDmOff) && (scene.allow?.dm ?? true);
             if (!allowPrivate && !allowDm) return 'skip';
         }
         const recent = (await DB.getRecentMessagesByCharId(scene.pairId, SIDE_THINK_HISTORY * 2))
@@ -147,25 +152,8 @@ async function sceneViewOf(args: {
         };
     }
 
-    // group
-    const group = (await args.groups()).find(g => g.id === scene.groupId);
-    if (!group || !group.members.includes(char.id)) return 'skip';
-    const allowPrivate = !group.sidePrivateOff;
-    const allowDm = !group.sideDmOff;
-    if (!allowPrivate && !allowDm) return 'skip';
-    const { messages } = await DB.getRecentGroupMessagesWithCount(group.id, SIDE_THINK_HISTORY * 2);
-    // 旁觀時你打的（offstage）角色看不到
-    const recent = messages.filter(m => visible(m) && !m.metadata?.offstage);
-    const history = recent.slice(-SIDE_THINK_HISTORY).map(m => {
-        const who = m.role === 'user'
-            ? personaNameForKey(profileBase, String(m.metadata?.personaKey || REAL_IDENTITY_PERSONA_ID))
-            : nameOf(m.charId);
-        return `${who}：${oneLine(normalizeMessageContent(m, who, user.name))}`;
-    });
-    return {
-        recent, history, where: { kind: 'group', groupName: group.name }, allowPrivate, allowDm,
-        view: char, user, motive: '', excludeChars: [], viewing: isViewingGroup(group.id),
-    };
+    // 群聊：舊版每位成員各一筆的登記，到了就當想過（2026-12-15 起一個群一筆，見 runGroupSideThink）
+    return 'skip';
 }
 
 /** 這一段想一想要用的東西（不看到沒到時候）：場合的那一半、能找誰、API、提示詞參數（「現在是」以外） */
@@ -253,11 +241,16 @@ export async function applySideThink(args: {
     profileBase: UserProfile;
     apiConfig: APIConfig;
     updateCharacter: UpdateCharacter;
+    /** 這次想是什麼時候開始的：中途按了「全部停下」就不送（第 11 節） */
+    startedAt?: number;
 }): Promise<void> {
     const { char, result, line } = args;
     const from = fromOf(char, line);
     const prevChain: SideChain | null = line.scene?.kind === 'dm' ? line.scene.chain : null;
     for (const a of result.actions) {
+        if (args.startedAt !== undefined && sideStoppedSince(args.startedAt)) break;
+        // 這一小時全部加起來找滿了（第 11 節，防失控）
+        if (sideActsLeft(Date.now()) <= 0) break;
         if (a.type === 'private') {
             for (const content of a.messages) {
                 await deliverSidePrivate({ speaker: char, personaKey: a.target, toName: a.toName, content, from: { ...from, why: a.why } });
@@ -274,6 +267,131 @@ export async function applySideThink(args: {
             }).catch(e => console.warn('[聊完想一想] 私訊沒送成', e));
         }
     }
+}
+
+// ─── 群聊一輪結束：併成一次挑一位（plans/side-messages-lively.md 第 10 節） ───
+
+/** 群裡最後幾則，寫成「名字：內容」（旁觀時你打的角色看不到；你那句照當時在場的身份卡寫名字） */
+async function groupHistoryOf(group: GroupProfile, characters: CharacterProfile[], profileBase: UserProfile): Promise<{ recent: Message[]; history: string[] }> {
+    const { messages } = await DB.getRecentGroupMessagesWithCount(group.id, SIDE_THINK_HISTORY * 2);
+    const recent = messages.filter(m => visible(m) && !m.metadata?.offstage);
+    const userNameOf = (m: Message) => personaNameForKey(profileBase, String(m.metadata?.personaKey || REAL_IDENTITY_PERSONA_ID));
+    const lastUser = [...recent].reverse().find(m => m.role === 'user');
+    const userName = lastUser ? userNameOf(lastUser) : profileBase.name;
+    const history = recent.slice(-SIDE_THINK_HISTORY).map(m => {
+        const who = m.role === 'user' ? userNameOf(m) : (characters.find(c => c.id === m.charId)?.name || '某人');
+        return `${who}：${oneLine(normalizeMessageContent(m, who, m.role === 'user' ? who : userName))}`;
+    });
+    return { recent, history };
+}
+
+export interface GroupSideThinkPrep {
+    group: GroupProfile;
+    members: Array<{ speaker: CharacterProfile; targets: SideTargets }>;
+    allowPrivate: boolean;
+    allowDm: boolean;
+    api: { baseUrl: string; apiKey: string; model: string };
+    messages: Array<{ role: 'system' | 'user'; content: string }>;
+}
+
+/**
+ * 組群聊一輪結束的想一想：這幾輪開口、還能找人的成員各自的檔案放 system，任務放 user，一次請求挑一位。
+ * 這個群不能想、沒人可找回 'skip'（當作想過）；還沒到時候、沒 API 回 null。
+ * API 用系統設置「主動消息單獨 API」，沒設就主 API（背景的話不打主 API，跟角色之間說話同一個想法；這一次不屬於哪一位）。
+ */
+export async function prepareGroupSideThink(args: {
+    line: SideThinkLine;
+    characters: CharacterProfile[];
+    profileBase: UserProfile;
+    apiConfig: APIConfig;
+    groups: () => Promise<GroupProfile[]>;
+    now: number;
+}): Promise<GroupSideThinkPrep | 'skip' | null> {
+    const { line, characters, profileBase, now } = args;
+    const scene = line.scene;
+    if (!scene || scene.kind !== 'group' || !scene.members) return 'skip';
+    const group = (await args.groups()).find(g => g.id === scene.groupId);
+    if (!group) return 'skip';
+    const allowPrivate = sideSwitchOn(group.sidePrivateOff) && !!scene.allow?.private;
+    const allowDm = sideSwitchOn(group.sideDmOff) && !!scene.allow?.dm;
+    if (!allowPrivate && !allowDm) return 'skip';
+    const members = scene.members
+        .map(id => characters.find(c => c.id === id))
+        .filter((c): c is CharacterProfile => baseCanThink(c) && group.members.includes(c.id))
+        .map(speaker => {
+            const all = sideTargets(speaker, { characters, profileBase, multiPersona: true });
+            return { speaker, targets: { personas: allowPrivate ? all.personas : [], chars: allowDm ? all.chars : [] } as SideTargets };
+        })
+        .filter(m => m.targets.personas.length || m.targets.chars.length);
+    if (!members.length) return 'skip';
+    const { recent, history } = await groupHistoryOf(group, characters, profileBase);
+    const lastAt = recent.length ? Math.max(...recent.map(m => m.timestamp || 0)) : 0;
+    if (!sideThinkDue(line, { now, lastAt, viewing: isViewingGroup(group.id) })) return null;
+    const api = globalAmsgApi(args.apiConfig) || args.apiConfig;
+    if (!api.baseUrl || !api.apiKey) return null;
+    const users = members.map(m => resolveUserProfileForChar(profileBase, m.speaker));
+    const prompt = buildGroupSideThinkPrompt({
+        groupName: group.name, history, allowPrivate, allowDm, nowText: sideNowText(now, undefined),
+        members: members.map((m, i) => ({
+            name: m.speaker.name, aliases: m.speaker.aliases, userName: users[i].name, targets: m.targets, recent: sideLogFor(m.speaker.id, now),
+        })),
+    });
+    const profiles = members.map((m, i) => `<<< 角色檔案 START: ${m.speaker.name} >>>
+${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` })}
+<<< 角色檔案 END >>>`).join('\n\n');
+    return {
+        group, members, allowPrivate, allowDm, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },
+        messages: [
+            { role: 'system', content: `以下是群「${group.name}」裡剛說過話的成員，各自的檔案。\n\n${profiles}` },
+            { role: 'user', content: prompt },
+        ],
+    };
+}
+
+/** 跑一次群聊一輪結束的想一想（已經確定到時候、先記了想過）；挑中的那位照 applySideThink 送出去 */
+async function runGroupSideThink(args: {
+    line: SideThinkLine;
+    prep: GroupSideThinkPrep;
+    characters: CharacterProfile[];
+    profileBase: UserProfile;
+    apiConfig: APIConfig;
+    updateCharacter: UpdateCharacter;
+    now: number;
+}): Promise<void> {
+    const { prep, line, now } = args;
+    const key = sideThinkKeyOf(line);
+    let raw = '';
+    try {
+        const data = await safeFetchJson(`${prep.api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prep.api.apiKey}` },
+            body: JSON.stringify({ model: prep.api.model, messages: prep.messages, temperature: SIDE_THINK_TEMPERATURE, max_tokens: SIDE_THINK_MAX_TOKENS }),
+        }, 1, 120_000, { appName: '私下找人', purpose: `群聊完想一想 · ${prep.group.name}` });
+        raw = extractContent(data);
+    } catch (e) {
+        console.warn('[聊完想一想:群聊] 沒想成', e);
+        trackEvent('角色聊完想找人', { 结果: '失败', 场合: '群聊', 跑在: '本机' });
+        return;
+    }
+    // 想的這段時間名單可能變了（拉黑、下戲）：照現在的角色卡解析
+    const members = prep.members.map(m => ({ ...m, speaker: args.characters.find(c => c.id === m.speaker.id) || m.speaker }));
+    const parsed = parseGroupSideThink(raw, { members, allowPrivate: prep.allowPrivate, allowDm: prep.allowDm });
+    if (!parsed) {
+        trackEvent('角色聊完想找人', { 结果: '看不懂', 场合: '群聊', 跑在: '本机' });
+        return;
+    }
+    const picked = parsed.index >= 0 ? members[parsed.index] : null;
+    const thought = picked && parsed.result.thought ? `${picked.speaker.name}：${parsed.result.thought}` : undefined;
+    markSideThought(key, now, thought);
+    trackEvent('角色聊完想找人', { 结果: picked && parsed.result.actions.length ? '找了' : '没找', 场合: '群聊', 跑在: '本机' });
+    if (!picked || !parsed.result.actions.length) return;
+    if (thought) console.log(`[聊完想一想] 群「${prep.group.name}」：${thought}`);
+    await applySideThink({
+        char: picked.speaker,
+        line: { charId: picked.speaker.id, personaKey: '', replyAt: line.replyAt, scene: { kind: 'group', groupId: prep.group.id } },
+        result: parsed.result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter,
+        startedAt: now,
+    });
 }
 
 /**
@@ -298,6 +416,17 @@ export async function runDueSideThink(args: {
             const key = sideThinkKeyOf(line);
             // 第 3 批：跟你私聊的這一段交給雲端了、還在等：讓路（到點半小時還沒回來才接手）
             if (!line.scene && sideCloudCovers(key, line.replyAt, now)) continue;
+            // 這一小時全部加起來找滿了（第 11 節，防失控）：這一段不想了，不打 API
+            if (sideActsLeft(now) <= 0) { markSideThought(key, now); continue; }
+            // 群聊一輪結束（第 10 節）：一個群一筆，併成一次挑一位
+            if (isGroupRoundLine(line)) {
+                const gp = await prepareGroupSideThink({ ...args, line, now, groups });
+                if (gp === 'skip') { markSideThought(key, now); continue; }
+                if (!gp) continue;
+                markSideThought(key, now);
+                await runGroupSideThink({ ...args, line, prep: gp, now });
+                return line;
+            }
             const char = args.characters.find(c => c.id === line.charId);
             if (!baseCanThink(char)) { markSideThought(key, now); continue; }
             const prep = await prepareSideThink({ ...args, char, line, now, groups });
@@ -328,7 +457,7 @@ export async function runDueSideThink(args: {
             markSideThought(key, now, result.thought || undefined);
             trackEvent('角色聊完想找人', { 结果: result.actions.length ? '找了' : '没找', 场合: sceneLabel(line), 跑在: '本机' });
             if (result.thought) console.log(`[聊完想一想] ${char.name}（${sceneLabel(line)}）：${result.thought}`);
-            await applySideThink({ char: fresh, line, result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
+            await applySideThink({ char: fresh, line, result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter, startedAt: now });
             return line;
         }
         return null;

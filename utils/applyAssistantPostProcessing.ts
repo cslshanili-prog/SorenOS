@@ -64,7 +64,8 @@ import { extractSideMessages, SIDE_ACTION_EVENT, type SideActionDetail, type Sid
 import { writeAltRevealNotes } from './altRevealActions';
 import { getRegisteredCharacter, getRegisteredCharacters } from './charNameRegistry';
 import { REAL_IDENTITY_PERSONA_ID } from './userPersona';
-import { noteSideThinkReply } from './sideThink';
+import { chatSideOn, noteSideThinkReply } from './sideThink';
+import { sideSwitchOn } from './sideRate';
 import { canCharCallNow, describeCharCall, extractCharCall, INCOMING_CHAR_CALL_EVENT, markCharCallAttempt, shouldRingNow, type CharCallMeta, type CharCallMode, type IncomingCharCallDetail } from './charCall';
 import { buildNoReplyNarration, extractNoReplyDirective, pickAutoReplyText } from './readNoReply';
 import { getReadNoReplyDecision } from './readNoReplyRuntime';
@@ -920,10 +921,12 @@ export async function applyAssistantPostProcessing(
     };
 
     // 私下找人（plans/side-messages.md）：PRIVATE／DM 一律剝掉；開關開著才收下，這一輪話都落完再交給 OSContext 送
+    const sideLineKey = lineViewPersonaKey(char) || char.primaryPersonaKey || '';
     const pendingSide: Pick<SideMessages, 'privates' | 'dms'> = { privates: [], dms: [] };
     const consumeSide = (content: string): string => {
         const r = extractSideMessages(content);
-        if (isPersonaLinesEnabled() && !char.sideMessagesOff) { pendingSide.privates.push(...r.privates); pendingSide.dms.push(...r.dms); }
+        // 開關開著（沒設＝關）、這一段擲中才收（plans/side-messages-lively.md 第 10 節，跟教不教同一個答案）
+        if (isPersonaLinesEnabled() && chatSideOn(char, sideLineKey, Date.now())) { pendingSide.privates.push(...r.privates); pendingSide.dms.push(...r.dms); }
         return r.cleanedText;
     };
 
@@ -2609,8 +2612,9 @@ export async function applyAssistantPostProcessing(
     }
 
     // 私下找人 2.0 · 聊完想一想（plans/side-messages-lively.md 2.3）：記下這條線剛回過你、這一則順手找了誰
-    if (isPersonaLinesEnabled() && !char.sideMessagesOff && !char.altOf) {
-        const sidePersonaKey = lineViewPersonaKey(char) || char.primaryPersonaKey || '';
+    // 這一段沒擲中也照登記（停下來之後當想過，下一段重擲；第 10 節）
+    if (isPersonaLinesEnabled() && sideSwitchOn(char.sideMessagesOff) && !char.altOf) {
+        const sidePersonaKey = sideLineKey;
         noteSideThinkReply(char.id, sidePersonaKey, Date.now(),
             [...pendingSide.privates.map(p => p.name || ''), ...pendingSide.dms.map(d => d.to)]);
         // 第 3 批：交一份給雲端，App 關著也會想（交不出去本機照舊想）

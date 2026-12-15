@@ -61,11 +61,14 @@ describe('私訊回一句：雲端名片 ↔ 本機', () => {
         const content = '你昨天怎麼沒回我\n在忙嗎';
         await runPairRound({
             a: speaker, b: other, api: { baseUrl: 'https://llm.test/v1', apiKey: 'k', model: 'm' },
-            userA: profileBase, userB: profileBase, samePersona: true, asB: content, asBImpersonated: false, endNote: true, now: NOW,
+            // 私下找人的私訊一律 brief（sideMessageRun 的 deliverSideDm，第 11 節）
+            userA: profileBase, userB: profileBase, samePersona: true, asB: content, asBImpersonated: false, endNote: true, brief: true, now: NOW,
         });
         const local = prompts[0];
         expect(local).toBeTruthy();
         if (speaker === a) expect(local).toContain('【記憶召回】關於白玉的事');
+        expect(local).toContain('1-3 則短訊息');
+        expect(local).toContain('不寫 *動作*');
 
         const cards = {
             a: await buildSideCard({ char: a, characters, profileBase, now: NOW }),

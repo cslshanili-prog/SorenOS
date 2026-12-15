@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterProfile, UserProfile } from '../types';
 import { sideTargets } from './sideMessage';
 import {
     chainCanContinue, chainOfMeta, nextChain, noteSideThinkScene, sideMotiveOf, sideThinkKey, SIDE_CHAIN_MAX_HOPS,
     buildSideThinkPrompt, markSideThought, noteSideSent, noteSideThinkReply, parseSideThink, readSideThinkLines, sideLogFor,
     sideThinkCandidates, sideThinkDue, sideThinkLineKey, SIDE_THINK_IDLE_MS, SIDE_THINK_LEAVE_IDLE_MS,
+    chatSideOn, sideSegmentHit,
+    rollSideRoundNow, sideActsLeft, sideActsLeftIn, sideStoppedAt, sideStoppedSince, stopAllSide, pendingSideThinks, SIDE_HOURLY_MAX,
 } from './sideThink';
+import { parsePairReply, plainChatLines } from './pairSpeakerCore';
 import { strangerMotiveNote } from './strangerFriend';
 import { altMotiveNote } from './altDecide';
 
@@ -68,9 +71,14 @@ describe('提示詞', () => {
         speakerName: 'Camille', userName: '小星', history: ['小星：妳是誰？', 'Camille：Julian 的朋友呀'],
         targets: minusMe, allowPrivate: true, allowDm: true,
     };
-    it('活潑的寫法、名單帶關係、不寫罕見', () => {
+    it('沒事不找是常態、名單帶關係、不寫罕見（第 11 節）', () => {
         const p = buildSideThinkPrompt(base);
-        expect(p).toContain('有衝突就去對質');
+        expect(p).toContain('大部分時候就是聊完了');
+        expect(p).toContain('具體的事');
+        expect(p).toContain('有衝突就對質');
+        expect(p).toContain('"actions": []（大部分時候都是這樣）');
+        expect(p).toContain('actions 最多 1 個');
+        expect(p).not.toContain('私下跟你說的');
         expect(p).toContain('「Julian」〔暗戀他很久〕');
         expect(p).toContain('「身份B」');
         expect(p).toContain('小星：妳是誰？');
@@ -98,7 +106,7 @@ describe('提示詞', () => {
 
 describe('解析', () => {
     const args = { speaker: Camille, targets: minusMe, allowPrivate: true, allowDm: true };
-    it('寬鬆收：外面包字、why 不在清單當其他、最多 2 個、每個最多 3 則、標記剝掉', () => {
+    it('寬鬆收：外面包字、why 不在清單當其他、最多 1 個（第 11 節）、每個最多 3 則、標記剝掉', () => {
         const raw = '好的\n```json\n' + JSON.stringify({
             thought: '讓他知道',
             actions: [
@@ -109,9 +117,13 @@ describe('解析', () => {
         }) + '\n```';
         const r = parseSideThink(raw, args)!;
         expect(r.thought).toBe('讓他知道');
-        expect(r.actions).toHaveLength(2);
+        expect(r.actions).toHaveLength(1);
         expect(r.actions[0]).toEqual({ type: 'dm', target: 'Julian', toName: 'Julian', why: '衝突', messages: ['你的小秘密終於接電話了', '她以為我是你朋友', '笑死'] });
-        expect(r.actions[1]).toMatchObject({ type: 'private', target: 'pB', why: '其他' });
+        // 第一個沒認出來時往下找第一個認得出來的
+        const r2 = parseSideThink(JSON.stringify({ thought: '', actions: [
+            { type: 'dm', to: '路人', messages: ['x'] }, { type: 'private', to: '身份B', why: '奇怪的', messages: ['嗨'] },
+        ] }), args)!;
+        expect(r2.actions).toEqual([expect.objectContaining({ type: 'private', target: 'pB', why: '其他' })]);
     });
     it('名單外的、空訊息的、重複的丟掉；不想找人＝空陣列', () => {
         const r = parseSideThink(JSON.stringify({ thought: '算了', actions: [
@@ -169,15 +181,14 @@ describe('第 2 批：別的場合、一串傳幾手', () => {
         expect(sideThinkDue(line, { now: T + SIDE_THINK_LEAVE_IDLE_MS, lastAt: T, viewing: true })).toBe(false);
         expect(sideThinkDue(line, { now: T + SIDE_THINK_LEAVE_IDLE_MS, lastAt: T, viewing: false })).toBe(true);
     });
-    it('一串：新開是第 1 手；接著傳 hop+1、碰過的人記著；傳到第 3 手就停', () => {
+    it('一串：新開是第 1 手；接著傳 hop+1、碰過的人記著；傳到第 2 手就停（第 11 節）', () => {
         const first = nextChain(null, 'Camille', 'Julian', () => 'c1');
         expect(first).toEqual({ id: 'c1', hop: 1, visited: ['Camille', 'Julian'] });
         expect(chainCanContinue(first)).toBe(true);
         const second = nextChain(first, 'Julian', '阿澈', () => 'x');
         expect(second).toEqual({ id: 'c1', hop: 2, visited: ['Camille', 'Julian', '阿澈'] });
-        const third = nextChain(second, '阿澈', '老周', () => 'x');
-        expect(third.hop).toBe(SIDE_CHAIN_MAX_HOPS);
-        expect(chainCanContinue(third)).toBe(false);
+        expect(second.hop).toBe(SIDE_CHAIN_MAX_HOPS);
+        expect(chainCanContinue(second)).toBe(false);
     });
     it('從私訊的 metadata 讀回那一串；格式不對就當沒有', () => {
         const chain = { id: 'c', hop: 2, visited: ['A', 'B', 'C'] };
@@ -212,5 +223,86 @@ describe('上帝視角：私訊的那一則', () => {
     it('一般訊息：null', () => {
         expect(sideMotiveOf({ pairSpeakerId: 'A' })).toBeNull();
         expect(sideMotiveOf(undefined)).toBeNull();
+    });
+});
+
+describe('你的私聊：一段擲一次（第 10 節）', () => {
+    it('頻率 100：一定中、不擲', () => {
+        const rand = vi.fn(() => 0.99);
+        expect(sideSegmentHit('Camille', '', 100, 1_000, rand)).toBe(true);
+        expect(rand).not.toHaveBeenCalled();
+    });
+    it('同一段答案一樣；想過之後是新的一段、重擲；改了頻率也重擲', () => {
+        expect(sideSegmentHit('Camille', '', 30, 1_000, () => 0.9)).toBe(false);
+        // 同一段：不管亂數怎麼變，答案照第一次
+        expect(sideSegmentHit('Camille', '', 30, 2_000, () => 0)).toBe(false);
+        // 換別條線各擲各的
+        expect(sideSegmentHit('Camille', 'pB', 30, 2_000, () => 0)).toBe(true);
+        // 改了頻率：重擲
+        expect(sideSegmentHit('Camille', '', 50, 3_000, () => 0.4)).toBe(true);
+        // 這段想過了 → 下一段重擲
+        noteSideThinkReply('Camille', '', 3_500);
+        markSideThought(sideThinkLineKey('Camille', ''), 4_000);
+        expect(sideSegmentHit('Camille', '', 50, 5_000, () => 0.9)).toBe(false);
+    });
+    it('chatSideOn：開關沒開（沒設＝關）就不擲；開了照頻率', () => {
+        const rand = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: undefined }, '', 1_000)).toBe(false);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: true }, '', 1_000)).toBe(false);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: false }, '', 1_000)).toBe(true);
+        expect(chatSideOn({ id: 'Julian', sideMessagesOff: false, sideMessagesRate: 30 }, '', 1_000)).toBe(false);
+        rand.mockRestore();
+    });
+});
+
+describe('第 11 節：收斂（一小時總量、全部停下、私訊只留打出去的字）', () => {
+    const H = 3_600_000;
+    it('一小時總量：私下找你連發幾則、一分鐘內同一對算一次；超過一小時的不算', () => {
+        const now = 10 * H;
+        expect(sideActsLeftIn([], now)).toBe(SIDE_HOURLY_MAX);
+        const log = [
+            { from: 'A', kind: 'private', toName: '小星', at: now - 1000 },
+            { from: 'A', kind: 'private', toName: '小星', at: now - 900 },
+            { from: 'A', kind: 'private', toName: '小星', at: now - 800 },
+            { from: 'A', kind: 'dm', toName: 'B', at: now - 500 },
+            { from: 'B', kind: 'dm', toName: 'C', at: now - 400 },
+            { from: 'A', kind: 'private', toName: '小星', at: now - 2 * H },
+        ];
+        expect(sideActsLeftIn(log, now)).toBe(SIDE_HOURLY_MAX - 3);
+        // 同一對隔了一分鐘以上就是另一次
+        expect(sideActsLeftIn([...log, { from: 'A', kind: 'private', toName: '小星', at: now - 1000 + 61_000 }], now + 61_000)).toBe(SIDE_HOURLY_MAX - 4);
+    });
+    it('找滿了：群聊／角色私聊這一輪都不中、你的私聊不教', () => {
+        const now = 10 * H;
+        for (let i = 0; i < SIDE_HOURLY_MAX; i++) noteSideSent({ from: `c${i}`, kind: 'dm', toName: 'x', gist: 'g', at: now - i * 1000, timing: 'after' });
+        expect(sideActsLeft(now)).toBe(0);
+        const spy = vi.spyOn(Math, 'random').mockReturnValue(0);
+        expect(rollSideRoundNow({ sidePrivateOff: false, sideDmOff: false, sidePrivateRate: 100, sideDmRate: 100 } as any, 100, now)).toEqual({ private: false, dm: false });
+        expect(chatSideOn(ch('A', { sideMessagesOff: false, sideMessagesRate: 100 }), '__real__', now)).toBe(false);
+        spy.mockRestore();
+        // 一小時後又能找
+        expect(sideActsLeft(now + H)).toBe(SIDE_HOURLY_MAX);
+    });
+    it('全部停下：還沒想的全部當想過、記下時間；之後新的回覆照常', () => {
+        noteSideThinkReply('Camille', '__real__', 1_000);
+        noteSideThinkReply('Julian', '__real__', 2_000);
+        markSideThought(sideThinkLineKey('Julian', '__real__'), 2_500);
+        expect(pendingSideThinks()).toHaveLength(1);
+        expect(stopAllSide(3_000)).toBe(1);
+        expect(pendingSideThinks()).toHaveLength(0);
+        expect(sideStoppedAt()).toBe(3_000);
+        expect(sideStoppedSince(2_000)).toBe(true);
+        expect(sideStoppedSince(3_001)).toBe(false);
+        noteSideThinkReply('Camille', '__real__', 4_000);
+        expect(pendingSideThinks()).toHaveLength(1);
+    });
+    it('私訊只留打出去的字：*動作*、（旁白）、【標題】拿掉，「」拆掉；最多 3 行', () => {
+        expect(plainChatLines('*7:29 a.m.，舊金山。*\n（他看著螢幕）\n【語音訊息】\n「嗯，我在」\n剛起床 *揉眼睛*')).toBe('嗯，我在\n剛起床');
+        const r = parsePairReply('Julian: 一\n*走過去*\n二\n三\n四\n[[Δ:+2]][[完]]', 'Julian', undefined, { plain: true, maxLines: 3 });
+        expect(r.text).toBe('一\n二\n三');
+        expect(r.delta).toBe(2);
+        expect(r.ended).toBe(true);
+        // 沒給選項時照舊
+        expect(parsePairReply('一\n*走過去*', 'Julian').text).toBe('一\n*走過去*');
     });
 });

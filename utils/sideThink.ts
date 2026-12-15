@@ -11,16 +11,17 @@
 import type { CharacterProfile } from '../types';
 import { extractJson } from './safeApi';
 import { resolvePrivateTarget } from './sideMessage';
+import { rollSideRound, sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX, type SideRoll, type SideRoundSettings } from './sideRate';
 import {
-    interpretSideThink, sideLogGist, SIDE_LOG_DAYS,
+    interpretGroupSideThink, interpretSideThink, sideActsCountIn, sideActsLeftIn, sideLogGist, SIDE_LOG_DAYS,
     type SideChain, type SideLogEntry, type SideTargets, type SideThinkResult,
 } from './sideThinkCore';
 
 // 提示詞、解析、一串傳幾手的那些在零依賴的 sideThinkCore（worker 也用），這裡原樣再匯出
 export {
-    buildSideThinkPrompt, chainCanContinue, nextChain, SIDE_CHAIN_MAX_HOPS, SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
-    SIDE_THINK_MAX_ACTIONS, SIDE_THINK_MAX_MESSAGES, SIDE_WHY_TAGS,
-    type SideChain, type SideLogEntry, type SideThinkAction, type SideThinkResult, type SideThinkWhere, type SideWhy,
+    buildGroupSideThinkPrompt, buildSideThinkPrompt, chainCanContinue, nextChain, SIDE_CHAIN_MAX_HOPS, SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
+    SIDE_THINK_MAX_ACTIONS, SIDE_THINK_MAX_MESSAGES, SIDE_WHY_TAGS, SIDE_HOURLY_MAX, sideActsLeftIn,
+    type GroupSideThinkMember, type SideChain, type SideLogEntry, type SideThinkAction, type SideThinkResult, type SideThinkWhere, type SideWhy,
 } from './sideThinkCore';
 
 /** 停多久算聊完 */
@@ -35,14 +36,16 @@ const DAY = 24 * 3600_000;
  * 在哪裡聊完的（第 2 批）：
  * - chat：跟你私聊（舊資料沒有 scene 就是這個）
  * - dm：剛被別的角色私訊、聊了幾句（一串裡的下一手；聊完馬上想）
- * - pair：角色私聊聊完一輪（你按「讓他們聊一輪」、或查手機）
- * - group：群聊一輪結束
+ * - pair：角色私聊聊完一輪（你按「讓他們聊一輪」、或查手機）；allow＝這一輪擲中的（第 10 節，沒有＝都算）
+ * - group：群聊一輪結束。2026-12-15 起（第 10 節）一個群只登記一筆（charId 空字串）：members＝這幾輪開口的成員、
+ *   allow＝還能私下找你／私訊的那種，聊完併成一次請求挑一位（components/chat/sideThinkRun.ts）。
+ *   沒有 members 的是舊版每位成員各一筆，到了就當想過、不再跑
  */
 export type SideThinkScene =
     | { kind: 'chat' }
     | { kind: 'dm'; pairId: string; otherId: string; chain: SideChain }
-    | { kind: 'pair'; pairId: string; otherId: string }
-    | { kind: 'group'; groupId: string };
+    | { kind: 'pair'; pairId: string; otherId: string; allow?: SideRoll }
+    | { kind: 'group'; groupId: string; members?: string[]; allow?: SideRoll };
 
 /** 一位角色在一個場合的這一段 */
 export interface SideThinkLine {
@@ -63,12 +66,16 @@ export interface SideThinkLine {
 
 export const sideThinkLineKey = (charId: string, personaKey: string): string => `${charId}::${personaKey}`;
 
-/** 登記表的鍵：跟你私聊照舊 `charId::卡鍵`，別的場合帶前綴 */
+/** 登記表的鍵：跟你私聊照舊 `charId::卡鍵`，別的場合帶前綴；群聊整輪那筆是 `group:<群 id>`（舊版每位成員 `group:<群 id>:<角色 id>`） */
 export function sideThinkKey(charId: string, scene: SideThinkScene | undefined, personaKey = ''): string {
     if (!scene || scene.kind === 'chat') return sideThinkLineKey(charId, personaKey);
-    if (scene.kind === 'group') return `group:${scene.groupId}:${charId}`;
+    if (scene.kind === 'group') return charId ? `group:${scene.groupId}:${charId}` : `group:${scene.groupId}`;
     return `${scene.kind}:${scene.pairId}:${charId}`;
 }
+
+/** 群聊整輪那筆（2026-12-15 起）：沒有 charId、帶 members */
+export const isGroupRoundLine = (l: Pick<SideThinkLine, 'charId' | 'scene'>): boolean =>
+    !l.charId && l.scene?.kind === 'group' && Array.isArray(l.scene.members);
 export const sideThinkKeyOf = (l: SideThinkLine): string => sideThinkKey(l.charId, l.scene, l.personaKey);
 
 /** 被私訊的那位聊完馬上想（不等停下來）；其他照停多久 */
@@ -134,6 +141,28 @@ export function noteSideThinkScene(charId: string, scene: SideThinkScene, now: n
     writeLines(all, now);
 }
 
+/**
+ * 群聊一輪結束（第 10 節）：這一輪擲中、當下還沒用掉的那種（allow），連同開口的成員登記成一筆，
+ * 停下來之後併成一次請求挑一位去找人。上一筆還沒想的話併進去（成員取聯集、allow 取或）。
+ */
+export function noteGroupRoundThink(groupId: string, members: string[], allow: SideRoll, now: number): void {
+    if (!members.length || (!allow.private && !allow.dm)) return;
+    const all = readSideThinkLines();
+    const key = sideThinkKey('', { kind: 'group', groupId });
+    const prev = all[key];
+    const pending = prev && !(prev.thoughtAt != null && prev.thoughtAt >= prev.replyAt) && prev.scene?.kind === 'group' ? prev.scene : null;
+    const merged = [...(pending?.members || []), ...members].filter((x, i, arr) => x && arr.indexOf(x) === i);
+    all[key] = {
+        ...(prev || {}), charId: '', personaKey: '', replyAt: now,
+        scene: {
+            kind: 'group', groupId, members: merged,
+            allow: { private: allow.private || !!pending?.allow?.private, dm: allow.dm || !!pending?.allow?.dm },
+        },
+    };
+    delete all[key].sent;
+    writeLines(all, now);
+}
+
 /** 角色回了你一則（後處理呼叫） */
 export function noteSideThinkReply(charId: string, personaKey: string, now: number, sent: string[] = []): void {
     noteSideThinkScene(charId, { kind: 'chat' }, now, sent, personaKey);
@@ -146,6 +175,39 @@ export function markSideThought(key: string, now: number, thought?: string): voi
     if (!prev) return;
     all[key] = { ...prev, thoughtAt: now, ...(thought ? { thought } : {}) };
     writeLines(all, now);
+}
+
+// ─── 你的私聊：這一段有沒有輪到（第 10 節） ───
+
+const ROLL_KEY = 'soren_side_roll_v1';
+interface SegmentRoll { at: number; hit: boolean; rate: number }
+
+/**
+ * 你的私聊這一段有沒有輪到私下找人：從上次想過之後到下次想，擲一次（頻率 100 不擲、一定中）。
+ * 說話當下教不教、收不收標記、聊完想不想都問這個，同一段答案一樣；改了頻率就重擲。
+ */
+export function sideSegmentHit(charId: string, personaKey: string, rate: number, now: number, rand: () => number = Math.random): boolean {
+    if (rate >= SIDE_RATE_MAX) return true;
+    const key = sideThinkLineKey(charId, personaKey);
+    const segStart = readSideThinkLines()[key]?.thoughtAt ?? 0;
+    const rolls = readJson<Record<string, SegmentRoll>>(ROLL_KEY, {});
+    const r = rolls[key];
+    if (r && r.rate === rate && r.at > segStart) return r.hit;
+    const hit = sideRoll(rate, rand);
+    rolls[key] = { at: now, hit, rate };
+    writeJson(ROLL_KEY, Object.fromEntries(Object.entries(rolls).filter(([, v]) => now - v.at < 3 * DAY)));
+    return hit;
+}
+
+/**
+ * 你的私聊這一段可不可以私下找人：開關開著（沒設＝關）、而且這一段擲中。char 是那條線的樣子，
+ * personaKey 照 `lineViewPersonaKey(char) || char.primaryPersonaKey || ''`（跟登記 noteSideThinkReply 同一個）
+ */
+export function chatSideOn(char: Pick<CharacterProfile, 'id' | 'sideMessagesOff' | 'sideMessagesRate'>, personaKey: string, now = Date.now()): boolean {
+    if (!sideSwitchOn(char.sideMessagesOff)) return false;
+    // 這一小時全部加起來已經找滿了（第 11 節）：這一段不教、不收、不想，也不擲（不浪費這一段的骰）
+    if (sideActsLeft(now) <= 0) return false;
+    return sideSegmentHit(char.id, personaKey, sideRate(char.sideMessagesRate, SIDE_RATE_LINE_DEFAULT), now);
 }
 
 // ─── 一串私下找人 ───
@@ -195,6 +257,50 @@ export function noteSideSent(entry: SideLogEntry): void {
     writeJson(LOG_KEY, all.filter(e => entry.at - e.at < SIDE_LOG_DAYS * DAY).slice(-200));
 }
 
+/** 這一小時全部角色加起來還能私下找人幾次（第 11 節，防失控；SIDE_HOURLY_MAX） */
+export const sideActsLeft = (now: number): number => sideActsLeftIn(readJson<SideLogEntry[]>(LOG_KEY, []), now);
+/** 最近 windowMs 內全部角色加起來私下找了幾次人（訊息列表那條「進行中」用） */
+export const sideActsWithin = (now: number, windowMs: number): number => sideActsCountIn(readJson<SideLogEntry[]>(LOG_KEY, []), now, windowMs);
+
+/** 群聊、角色私聊這一輪擲骰：這一小時已經找滿了就都不中（第 11 節） */
+export const rollSideRoundNow = (s: SideRoundSettings | null | undefined, defaultRate: number, now = Date.now()): SideRoll =>
+    sideActsLeft(now) > 0 ? rollSideRound(s, defaultRate) : { private: false, dm: false };
+
+// ─── 全部停下（第 11 節） ───
+
+const STOP_KEY = 'soren_side_stop_v1';
+/** 「全部停下」之後發的事件（畫面重讀進行中的數字） */
+export const SIDE_ACTIVITY_EVENT = 'soren-side-activity';
+const ping = () => { if (typeof window !== 'undefined') window.dispatchEvent(new Event(SIDE_ACTIVITY_EVENT)); };
+
+/** 上次按「全部停下」是什麼時候（沒按過 0） */
+export const sideStoppedAt = (): number => readJson<{ at?: number }>(STOP_KEY, {}).at || 0;
+/** 從 since 開始的這件事，中途有沒有被按停 */
+export const sideStoppedSince = (since: number): boolean => {
+    const at = sideStoppedAt();
+    return at > 0 && at >= since;
+};
+
+/** 還沒想的登記（進行中提示列的數字用） */
+export const pendingSideThinks = (): SideThinkLine[] =>
+    Object.values(readSideThinkLines()).filter(l => l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt));
+
+/**
+ * 全部停下：還沒想的全部當想過、記下停下的時間。跑到一半的私訊來回下一回合前會看這個時間停下，
+ * 雲端交出去的、落地時照它丟掉（components/chat/sideCloud.ts）。開關不動。
+ */
+export function stopAllSide(now: number): number {
+    const all = readSideThinkLines();
+    let n = 0;
+    for (const [k, l] of Object.entries(all)) {
+        if (l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt)) { all[k] = { ...l, thoughtAt: Math.max(now, l.replyAt) }; n += 1; }
+    }
+    writeJson(THINK_KEY, all);
+    writeJson(STOP_KEY, { at: now });
+    ping();
+    return n;
+}
+
 /** 這位最近私下找過誰（新的在後） */
 export function sideLogFor(charId: string, now: number, limit = 8): SideLogEntry[] {
     return readJson<SideLogEntry[]>(LOG_KEY, [])
@@ -217,5 +323,21 @@ export function parseSideThink(raw: string, args: {
     return interpretSideThink(extractJson(raw), {
         targets: args.targets, allowPrivate: args.allowPrivate, allowDm: args.allowDm,
         resolvePrivate: name => resolvePrivateTarget(args.speaker, { name, targets: args.targets }),
+    });
+}
+
+/**
+ * 解析群聊一輪結束的想一想（第 10 節）：挑中第幾位成員、那位要找誰。沒有人要去回 { index: -1 }；整個看不懂回 null。
+ * 讀法在 sideThinkCore 的 interpretGroupSideThink。
+ */
+export function parseGroupSideThink(raw: string, args: {
+    members: Array<{ speaker: CharacterProfile; targets: SideTargets }>;
+    allowPrivate: boolean;
+    allowDm: boolean;
+}): { index: number; result: SideThinkResult } | null {
+    return interpretGroupSideThink(extractJson(raw), {
+        members: args.members.map(m => ({ name: m.speaker.name, aliases: m.speaker.aliases, targets: m.targets })),
+        allowPrivate: args.allowPrivate, allowDm: args.allowDm,
+        resolvePrivate: (i, name) => resolvePrivateTarget(args.members[i].speaker, { name, targets: args.members[i].targets }),
     });
 }

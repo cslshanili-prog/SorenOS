@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
+import SideRateSlider from './SideRateSlider';
 import { createPortal } from 'react-dom';
 import { isPersonaLinesEnabled } from '../../utils/devDebug';
 import { lineArgOf } from '../../utils/chatLine';
@@ -32,7 +34,7 @@ export type ChatSettingsPatch = Pick<CharacterProfile,
     'chatNickname' | 'userNickname' | 'userViewRelationship' | 'charViewRelationship'
     | 'allowCharChangeRelationship' | 'acquaintanceStartDate' | 'readNoReply' | 'delayedReply'
     | 'dateInvite' | 'onlineActions' | 'charCall' | 'allowCharBlockUser' | 'charBlockCooldown' | 'tempChatLimits'
-    | 'replyDrafts' | 'sideMessagesOff' | 'chatPresetId' | 'callPresetId' | 'chatLanguage' | 'chatTime'>;
+    | 'replyDrafts' | 'sideMessagesOff' | 'sideMessagesRate' | 'chatPresetId' | 'callPresetId' | 'chatLanguage' | 'chatTime'>;
 
 /** 拉黑是當下就生效的動作，不等「完成」。 */
 export type ChatBlockAction = 'block' | 'unblock' | 'forceUnblock';
@@ -104,7 +106,8 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
     const [onlineActions, setOnlineActions] = useState(false);
     const [charCall, setCharCall] = useState(false);
     const [allowBlock, setAllowBlock] = useState(false);
-    const [sideOn, setSideOn] = useState(true);
+    const [sideOn, setSideOn] = useState(false);
+    const [sideRateValue, setSideRateValue] = useState(SIDE_RATE_LINE_DEFAULT);
     const [blockCooldown, setBlockCooldown] = useState<CharBlockCooldown>('normal');
     const [confirmBlock, setConfirmBlock] = useState(false);
     const [tempLimits, setTempLimits] = useState<TempChatLimits>(DEFAULT_TEMP_CHAT_LIMITS);
@@ -137,7 +140,8 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
         setOnlineActions(!!char.onlineActions);
         setCharCall(!!char.charCall);
         setAllowBlock(!!char.allowCharBlockUser);
-        setSideOn(!char.sideMessagesOff);
+        setSideOn(sideSwitchOn(char.sideMessagesOff));
+        setSideRateValue(sideRate(char.sideMessagesRate, SIDE_RATE_LINE_DEFAULT));
         setBlockCooldown(char.charBlockCooldown || 'normal');
         setConfirmBlock(false);
         setTempLimits(normalizeTempChatLimits(char.tempChatLimits));
@@ -206,7 +210,9 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
             onlineActions: onlineActions || undefined,
             charCall: charCall || undefined,
             allowCharBlockUser: allowBlock || undefined,
-            sideMessagesOff: sideOn ? undefined : true,
+            // 沒設＝關（plans/side-messages-lively.md 第 10 節）：開＝false；從沒打開過又沒開的不寫
+            sideMessagesOff: sideOn ? sideSwitchValue(true) : (char.sideMessagesOff !== undefined ? sideSwitchValue(false) : undefined),
+            sideMessagesRate: sideRateValue === SIDE_RATE_LINE_DEFAULT && char.sideMessagesRate === undefined ? undefined : sideRateValue,
             charBlockCooldown: allowBlock && blockCooldown !== 'normal' ? blockCooldown : undefined,
             tempChatLimits: tempLimits.daily === DEFAULT_TEMP_CHAT_LIMITS.daily && tempLimits.maxChars === DEFAULT_TEMP_CHAT_LIMITS.maxChars
                 ? undefined : tempLimits,
@@ -390,9 +396,14 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                             </div>
                             {isPersonaLinesEnabled() && (
                                 <div>
-                                    <Row label="允許 TA 私下找別人" hint="TA 會自己去找人、可能惹出事情：聊到有衝突、有戲、好玩的、搞不懂的，就私下去找你的其他身份、或私訊別的角色（同一個世界的、關係清單上的），對方會回、可能來回幾句。回你的當下會找，聊完停下來（3 分鐘沒說話、或你離開聊天頁）TA 也會想一次要不要去找誰。私訊別的角色那段在訊息列表「角色私聊」，有未讀數字。群聊在群設定、角色私聊在那段私聊的「⋯ → 這段私聊的設定」另外開關">
+                                    <Row label="允許 TA 私下找別人" hint="預設關。TA 會自己去找人、可能惹出事情：聊到有衝突、有戲、好玩的、搞不懂的，就私下去找你的其他身份、或私訊別的角色（同一個世界的、關係清單上的），對方會回、可能來回幾句。回你的當下會找，聊完停下來（3 分鐘沒說話、或你離開聊天頁）TA 也會想一次要不要去找誰。私訊別的角色那段在訊息列表「角色私聊」，有未讀數字。群聊在群設定、角色私聊在那段私聊的「⋯ → 這段私聊的設定」另外開關">
                                         <Toggle on={sideOn} onToggle={() => setSideOn(v => !v)} label="允許 TA 私下找別人" />
                                     </Row>
+                                    {sideOn && (
+                                        <div className="px-5 pb-4 -mt-1">
+                                            <SideRateSlider value={sideRateValue} onCommit={setSideRateValue} where="私聊" kind="全部" unit="段" />
+                                        </div>
+                                    )}
                                 </div>
                             )}
                             <div>

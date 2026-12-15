@@ -30,7 +30,7 @@ import {
 import { putSideCloudPending, readSideCloudPending, takeSideCloudPending } from '../../utils/sideCloudPending';
 import { resolveSideCloud } from '../../utils/sideCloudSettings';
 import { deliverSidePrivate, landCloudSideDm, readSideDmLast } from '../../utils/sideMessageRun';
-import { markSideThought, readSideThinkLines, sideThinkLineKey } from '../../utils/sideThink';
+import { markSideThought, readSideThinkLines, sideActsLeft, sideStoppedAt, sideThinkLineKey } from '../../utils/sideThink';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { buildSideCard, sideCardEligible, sideCardHash, sideCloudReach, thinkCoreTemplate } from './sideCloudCard';
 import { canSideThink, sideThinkInputs } from './sideThinkRun';
@@ -189,6 +189,28 @@ export function queueSideThinkCloud(charId: string, personaKey: string): void {
     }, SUBMIT_DEBOUNCE_MS));
 }
 
+/**
+ * 「全部停下」：還沒交出去的先不交；已經交出去、還沒到點的撤掉（撤不掉的回來時照停下的時間丟掉）。
+ * 回撤掉幾份。
+ */
+export async function cancelSideCloudQueue(): Promise<number> {
+    for (const t of debounce.values()) clearTimeout(t);
+    debounce.clear();
+    const pending = readSideCloudPending();
+    let n = 0;
+    for (const [lineKey, p] of Object.entries(pending)) {
+        takeSideCloudPending(lineKey, p.jobId);
+        n += 1;
+        if (p.uuid) void ActiveMsgClient.cancelTask(p.uuid).catch(() => undefined);
+    }
+    return n;
+}
+
+/** 雲端還有幾份在等（交出去還沒回來的） */
+export function sideCloudWaiting(): number {
+    return Object.keys(readSideCloudPending()).length;
+}
+
 /** 交一份；交出去了回 true */
 export async function submitSideThinkCloud(charId: string, personaKey: string, now = Date.now()): Promise<boolean> {
     const d = bound;
@@ -199,6 +221,9 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
     const characters = d.characters();
     const char = characters.find(c => c.id === charId);
     if (!canSideThink(char)) return false;
+    // 這一小時找人的次數用完了：不交（本機到點也照樣不想）
+    const left = sideActsLeft(now);
+    if (left <= 0) return false;
     const profileBase = d.profileBase();
     const apiConfig = d.apiConfig();
     const inputs = await sideThinkInputs({
@@ -234,7 +259,7 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
         notify: resolveSideCloud(config).notify,
         system: think.template, time: think.time, ...(tz ? { tz } : {}),
         prompt: inputs.prompt, ...(blocked.length ? { blocked } : {}),
-        dmLast, names, createdAt: now,
+        dmLast, names, left, createdAt: now,
     };
     const fireAt = Math.max(line.replyAt, now) + SIDE_CLOUD_DELAY_MS;
     const devTz = deviceTz();
@@ -298,6 +323,14 @@ export async function applySideThinkCloudResult(payload: unknown, context?: Amsg
     }
     // 先記落過了（落到一半出錯也不重落，免得私訊存兩份）
     markLanded(r.jobId, now);
+    // 交出去之後按了「全部停下」：這一串整個不落（想過了照記，免得又想一次）
+    const stoppedAt = sideStoppedAt();
+    if (stoppedAt && stoppedAt >= r.replyAt) {
+        const line = readSideThinkLines()[r.lineKey];
+        if (line && line.replyAt <= r.replyAt) markSideThought(r.lineKey, now);
+        console.log(HEADER, '這一串是停下之前交出去的，不落');
+        return true;
+    }
     const d = bound;
     const characters = d.characters();
     const byId = (id: string) => characters.find(c => c.id === id);
