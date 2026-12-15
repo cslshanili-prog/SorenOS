@@ -6768,6 +6768,54 @@ export interface CharacterAffinitySettings {
     weights?: AffinityWeights;
     /** 「照人設幫我配」寫的理由 */
     weightsWhy?: string;
+    /**
+     * 依戀類型（plans/affinity-retreat.md）：曲線的形狀。沒設＝不開（等於安全型，提示詞與結算一字不差）。
+     * 下面三格是進階，沒設就照類型的預設；設了以設的為準。讀一律走 utils/affinity/attachment.ts 的 resolveAttachment。
+     */
+    attachment?: AffinityAttachment;
+    /** 波動係數 0.5～2：等級換成幅度後乘它，正負都乘 */
+    volatility?: number;
+    /** 回撤（恐懼迴避）：靠近之後自己退半步 */
+    retreat?: AffinityRetreatSettings;
+    /** 「照人設幫我配」建議依戀類型的理由 */
+    attachmentWhy?: string;
+}
+
+export type AffinityAttachment = 'secure' | 'anxious' | 'fearful';
+
+export interface AffinityRetreatSettings {
+    enabled?: boolean;
+    /** 升階之後退（預設開） */
+    onStageUp?: boolean;
+    /** 被深深理解／脆弱分享之後退（預設開） */
+    onDeep?: boolean;
+    /** 實際好感第一次到這些值也退 */
+    thresholds?: number[];
+    /** 相處自在掉多少（預設 tiny） */
+    ease?: 'tiny' | 'clear';
+    /** 同時情感牽掛 +tiny（想靠近但怕） */
+    care?: boolean;
+    /** 他為什麼怕（一句，進「正在退」那行） */
+    why?: string;
+}
+
+/** 退法（跟著階段長大）：前期冷下來、中期找理由、後期說得出口 */
+export type AffinityRetreatForm = 'cold' | 'excuse' | 'named';
+
+/** 正在退（存在快照裡，重放會重建） */
+export interface AffinityRetreatState {
+    key: string;
+    /** 開始退的那筆事件 */
+    eventId: string;
+    /** 開始時這條線結算到第幾輪（AffinityRecord.rounds） */
+    startRound: number;
+    form: AffinityRetreatForm;
+    reason: string;
+    why?: string;
+    /** 這次相處自在實際掉了多少（回暖時補回） */
+    lost: number;
+    /** 這次實際好感掉了多少（≥0，回暖時補回） */
+    lostActual: number;
 }
 
 /** 某一刻的整份狀態（重放的起點、每筆事件的前後） */
@@ -6786,6 +6834,12 @@ export interface AffinitySnapshot {
     conduct: string;
     /** 受過的傷（重大的負面事實；補救過的留著標 repairedAt）。沒有＝空，不寫這個欄位 */
     hurts?: AffinityHurt[];
+    /** 正在退（plans/affinity-retreat.md 第 5 節）；沒有＝沒在退 */
+    retreat?: AffinityRetreatState;
+    /** 用過的回撤 key（每個 key 一生一次） */
+    retreatUsed?: string[];
+    /** 結算到第幾輪之後才能再退（冷卻） */
+    retreatCooldownUntil?: number;
 }
 
 /** 一筆傷（plans/affinity.md 第 3 批，從羈絆的親近與信任搬過來）：還沒修好的會進提示詞、事件卡也看它 */
@@ -6849,6 +6903,8 @@ export interface AffinityRecord {
     legacyFeelingAt?: number;
     /** 最近一筆事實讓實際好感動了多少（見面預設的 {{affinity_change}} 讀它）；沒有＝還沒有事件 */
     lastChange?: number;
+    /** 這條線結算過幾輪（開了回撤的角色才記；電話、見面一場算 2 輪）：回撤的冷卻與「自己平復」照它算 */
+    rounds?: number;
     /** 正在估算（開始的時間） */
     building?: number;
     /** 估算失敗的原因（下次再試會清掉） */
@@ -6872,7 +6928,7 @@ export interface AffinityEvent {
     at: number;
     /** fact：一件新事實；state：只更新四項指標／關係分寸；manual：手動調整 */
     kind: 'fact' | 'state' | 'manual';
-    scene: 'chat' | 'date' | 'call' | 'group' | 'story' | 'pair' | 'summary' | 'manual';
+    scene: 'chat' | 'date' | 'call' | 'group' | 'story' | 'pair' | 'summary' | 'manual' | 'retreat';
     /** 結算時那幾則回覆（重新生成／刪掉就靠它找回來） */
     messageIds?: number[];
     /** 事後得知真相之類：關聯原事件，只算新影響 */
@@ -6901,7 +6957,26 @@ export interface AffinityEvent {
     before?: AffinitySnapshot;
     after?: AffinitySnapshot;
     change?: number;
-    limitedBy?: 'step' | 'room' | 'negCap';
+    limitedBy?: 'step' | 'room' | 'negCap' | 'turnCap' | 'dayCap';
+    /** 同一次評估落地的事件共用一個（輪閘照它算） */
+    batch?: string;
+    /** 落地當時的規則（重放照它算，不照角色卡現在的設定）；沒有＝舊規則：波動 1、沒有總閘 */
+    rules?: { v: 1; vol?: number };
+    /** 回撤（plans/affinity-retreat.md）：start 開始退、warm 回暖、calm 自己平復、press 被逼（評估記的那筆） */
+    retreat?: {
+        kind: 'start' | 'warm' | 'calm' | 'press';
+        key?: string;
+        /** 同一次一起命中、也算用掉的 key */
+        alsoKeys?: string[];
+        form?: AffinityRetreatForm;
+        reason?: string;
+        why?: string;
+        startRound?: number;
+        /** 結束時：冷卻到第幾輪 */
+        until?: number;
+    };
+    /** 重放時撐不起來、等於沒發生（例如觸發它的那筆被撤回了）。結算結果，重放時重寫 */
+    voided?: boolean;
     deletedAt?: number;
     /** 為什麼撤回：你按的、訊息刪了、重新生成 */
     deletedWhy?: 'undo' | 'message' | 'regenerate';

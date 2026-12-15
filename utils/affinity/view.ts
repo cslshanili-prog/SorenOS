@@ -11,6 +11,7 @@ export const INDICATOR_LABEL: Record<keyof AffinityIndicators, string> = {
 
 export const SCENE_LABEL: Record<AffinityEvent['scene'], string> = {
     chat: '私聊', date: '見面', call: '電話', group: '群聊', story: '劇情', pair: '角色私聊', summary: '每日總結', manual: '手動調整',
+    retreat: 'TA 自己的心防',
 };
 
 export const BUILD_HOW_LABEL: Record<NonNullable<AffinityRecord['start']>['how'], string> = {
@@ -42,6 +43,8 @@ export function limitedText(ev: Pick<AffinityEvent, 'limitedBy' | 'before'>): st
     if (!ev.limitedBy) return '';
     if (ev.limitedBy === 'negCap') return '單次負向上限';
     if (ev.limitedBy === 'room') return '已到這一階的上限';
+    if (ev.limitedBy === 'turnCap') return '一輪最多漲多少（總閘）';
+    if (ev.limitedBy === 'dayCap') return '一天最多漲多少（總閘）';
     return ev.before ? `${DIFFICULTY_LABEL[ev.before.difficulty]}單次上限` : '單次上限';
 }
 

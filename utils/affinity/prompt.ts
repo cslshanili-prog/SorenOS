@@ -7,9 +7,10 @@
  * - 建檔：讀角色卡和過往，估階段、六維、四項指標、關係分寸。
  */
 import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights, BondRoute } from '../../types';
+import type { AffinityAttachment, AffinityRetreatForm, AffinityRetreatState } from '../../types';
 import {
     AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
-    type EstimateEvidence,
+    sanitizeConduct, type EstimateEvidence,
 } from './engine';
 
 // ─── 程度描述（給模型看的都是字，不是數字） ───
@@ -57,6 +58,8 @@ function evalBody(input: EvalSectionInput, fieldIntro: string): string {
         for (const h of hurts) lines.push(`- ${h.id}：${h.fact}`);
         lines.push(`${other}真心道歉、而且有具體的補救行動，才寫一筆 tag 為 repair 的事實，用 "repairs" 指回上面那筆的 id；只有嘴上道歉的是 apology，不算修好。`);
     }
+    const rt = state.retreat;
+    if (rt) lines.push(retreatEvalNote(rt, me, other));
     const next = state.stage < 8 ? state.stage + 1 : 0;
     return `${lines.join('\n')}
 
@@ -64,7 +67,8 @@ ${fieldIntro}
 "affinity": {
   "events": [ { "fact": "對方做了什麼（一句）", "known": "${me}怎麼知道的", "tag": "類別", "dims": [ { "key": "admire|ease|values|understood|trust|care", "level": "tiny|clear|shift|major", "dir": 1 或 -1, "amount": 數字（可省略）, "why": "為什麼這一維動了" } ], "stageUp": { "to": ${next || '（已經是最高階，不要寫）'}, "fact": "支持升階、可以核對的那句事實" }, "sameAs": "已記過的事件 id（是同一件事才寫，寫了就不會再算）"${hurts.length ? ', "repairs": "修好的是哪一筆（tag 為 repair 才寫）"' : ''} } ],
   "indicators": { "attraction": 0-100, "desire": 0-100, "curiosity": 0-100, "romance": 0-100 },
-  "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在（有變才寫）"
+  "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在（有變才寫）"${rt ? `,
+  "retreat": "warm 或 press（${me}正在退半步，照上面那段判斷；看不出來就不寫）"` : ''}
 }
 規則：
 - 只算${me}確實知道的新事實；聽說的、猜的、別條故事線的都不算。回憶、重述、同一件事被重提不是新事實。**沒有新事實就不寫 events**——絕大多數輪都不需要。
@@ -76,6 +80,14 @@ ${fieldIntro}
 - stageUp 只能升到下一階${next ? `（${STAGE_MARK[next]}${STAGE_NAMES[next]}：${STAGE_RULES[next]}）` : ''}，要有可以核對的事實；跨日、換場景、從見面轉私聊、聊得久、生日都不算升階。
 - indicators 照這一刻寫，沒依據的那項省略；romance（戀愛意願）＝${me}此刻願不願意跟${other}嘗試戀愛、承擔關係責任，很喜歡對方也可以很低。
 - tag 從這些挑一個：${Object.entries(AFFINITY_TAGS).map(([k, v]) => `${k}＝${v}`).join('、')}。`;
+}
+
+/** 正在退的時候，評估方向反過來（plans/affinity-retreat.md 5.4） */
+function retreatEvalNote(rt: AffinityRetreatState, me: string, other: string): string {
+    return `${me}正在退半步（${rt.reason || '察覺自己靠得太近'}）。這段時間判斷的方向跟平常不一樣：
+- ${other}給空間、不追問、照常穩穩地在：記一筆 tag 為 boundary 的事實（相處自在或被理解，tiny 或 clear），並在 affinity 裡寫 "retreat": "warm"；
+- ${other}追問、逼${me}表態、情緒勒索、拿關係施壓：記一筆 tag 為 overstep 的事實（相處自在負向），並寫 "retreat": "press"；
+- 普通聊天、還看不出來：不寫 retreat。`;
 }
 
 /** 情緒評估順風車那段（接在評估提示詞後面，跟小屋動態、親近與信任同一招） */
@@ -115,6 +127,8 @@ export interface ParsedAffinity {
     events: ParsedAffinityEvent[];
     indicators?: AffinityIndicators;
     conduct?: string;
+    /** 正在退的時候：對方給了空間（warm）或被逼了（press） */
+    retreat?: 'warm' | 'press';
 }
 
 const LEVELS: AffinityLevel[] = ['tiny', 'clear', 'shift', 'major'];
@@ -164,9 +178,11 @@ export function parseAffinityEval(obj: unknown): ParsedAffinity | null {
         });
     }
     const indicators = cleanIndicators(a.indicators);
-    const conduct = str(a.conduct, 200);
-    if (!events.length && !indicators && !conduct) return { events: [] };
-    return { events, ...(indicators ? { indicators } : {}), ...(conduct ? { conduct } : {}) };
+    const conduct = sanitizeConduct(str(a.conduct, 200));
+    const rtRaw = str(a.retreat, 20).toLowerCase();
+    const retreat = rtRaw === 'warm' || rtRaw === 'press' ? rtRaw : undefined;
+    if (!events.length && !indicators && !conduct && !retreat) return { events: [] };
+    return { events, ...(indicators ? { indicators } : {}), ...(conduct ? { conduct } : {}), ...(retreat ? { retreat } : {}) };
 }
 
 // ─── 給角色看的（私聊核心上下文的一段） ───
@@ -187,6 +203,18 @@ const NEG_NOTE: Record<AffinityDimKey, string> = {
     trust: '你在防著 TA，不會把要緊的事交給 TA',
     care: '你在刻意跟 TA 拉開距離',
 };
+
+const RETREAT_FORM_TEXT: Record<AffinityRetreatForm, (other: string) => string> = {
+    cold: () => '你會冷下來：回得短、回得慢，把話題岔開，不接深的話，也不主動提起前幾天的事',
+    excuse: () => '你會找理由退：說忙、說改天，把話題帶回安全的地方；人還在，心往後撤',
+    named: other => `你會直接說出來：你需要一點空間，不是${other}的問題；話少一點，但不冷`,
+};
+
+/** 正在退的那一行（plans/affinity-retreat.md 5.4）：固定的，評估模型改不掉；一定會回，不消失 */
+export function retreatPromptLine(rt: AffinityRetreatState, otherName: string): string {
+    const other = otherName || '對方';
+    return `你正在退半步：${rt.reason || '察覺自己靠得太近'}${rt.why ? `（你怕的是：${rt.why}）` : ''}。${RETREAT_FORM_TEXT[rt.form](other)}。不管怎麼退，${other}說話你都會回——冷一點、短一點都行，但不消失、不已讀不回。${other}給你空間、沒有逼你，你會慢慢鬆下來；被追問、被逼著表態，你會退得更遠。`;
+}
 
 /** 私聊提示詞那段（沒有數字）。state 沒有＝空陣列 */
 /** 羈絆定了路線的：這段關係在乎的方式（從羈絆的親近與信任搬過來，第 3 批） */
@@ -219,6 +247,7 @@ export function affinityPromptLines(state: AffinitySnapshot | undefined, otherNa
         lines.push(`- 還沒修好的事：${hurts.map(h => h.fact).filter(Boolean).join('；') || '之前那件讓你受傷的事'}。這件事還卡在你心裡：你可以冷淡、要求${otherName}道歉、要求一點空間；不可以若無其事，也不會因為親近就自動原諒。${otherName}真心道歉而且有具體的補救，你才會慢慢鬆動。`);
     }
     if (route && AFFINITY_ROUTE_LINE[route]) lines.push(`- ${AFFINITY_ROUTE_LINE[route]}`);
+    if (state.retreat) lines.push(`- ${retreatPromptLine(state.retreat, otherName)}`);
     lines.push(`- 照這個分寸說話做事：可以心動、可以靠近，但別因為一時的情緒就跳過該有的經歷——告白、交往、承諾、交出私事，都要真的走到那一步。`);
     return lines;
 }
@@ -316,7 +345,7 @@ export function parseAffinityEstimate(obj: unknown): ParsedEstimate | null {
     return {
         stage, dims,
         stageFact: str(o.stageFact, 200),
-        conduct: str(o.conduct, 200),
+        conduct: sanitizeConduct(str(o.conduct, 200)),
         why: str(o.why, 300),
         ...(indicators ? { indicators } : {}),
     };
@@ -331,7 +360,23 @@ export function buildWeightSuggestPrompt(input: { charName: string; persona: str
 六個面向（加總剛好 100，每項 0～40 的整數）：
 ${DIM_KEYS.map(k => `- ${k}（${DIM_LABEL[k]}）：${DIM_QUESTION[k]}`).join('\n')}
 通用的配法是 admire 20、ease 20、values 15、understood 15、trust 20、care 10。照${input.charName}的個性調：例如多疑的人信任佔比高、重感情的人情感牽掛高、驕傲的人欣賞高。差不多就照通用的，不用硬改。
-只輸出 JSON：{"weights":{"admire":數字,"ease":數字,"values":數字,"understood":數字,"trust":數字,"care":數字},"why":"一兩句理由，用${input.charName}的個性說明"}`;
+
+順便判斷${input.charName}在關係裡的依戀類型（決定好感曲線的形狀，不是快慢）：
+- secure（安全型）：靠近了就自在，好感平穩往上。人設沒特別寫就選這個。
+- anxious（焦慮型）：怕被丟下、敏感多想，容易被哄開心也容易炸。
+- fearful（恐懼迴避型）：想靠近又怕，太靠近、被看穿就想逃，習慣用距離換安全感。
+只看人設寫明的，不要腦補；拿不準就選 secure。
+只輸出 JSON：{"weights":{"admire":數字,"ease":數字,"values":數字,"understood":數字,"trust":數字,"care":數字},"why":"一兩句理由，用${input.charName}的個性說明","attachment":"secure|anxious|fearful","attachmentWhy":"一句理由","fear":"選 fearful 才寫：${input.charName}怕的是什麼（一句，十來個字，不帶名字）"}`;
+}
+
+/** 解析依戀類型建議（跟權重同一次請求）；沒寫或寫錯回 null */
+export function parseAttachmentSuggest(obj: unknown): { type: AffinityAttachment; why: string; fear?: string } | null {
+    if (!obj || typeof obj !== 'object') return null;
+    const o = obj as Record<string, unknown>;
+    const type = str(o.attachment, 20).toLowerCase() as AffinityAttachment;
+    if (!['secure', 'anxious', 'fearful'].includes(type)) return null;
+    const fear = type === 'fearful' ? str(o.fear, 60) : '';
+    return { type, why: str(o.attachmentWhy, 200), ...(fear ? { fear } : {}) };
 }
 
 /** 解析權重建議：加總不是 100 就照比例換算成 100（整數），有負數或全零回 null */

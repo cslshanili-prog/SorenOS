@@ -1,7 +1,8 @@
 /**
  * 神經鏈接角色頁的「關係」分頁（plans/affinity.md 6.3）：不用開聊天就能設好感度。
- * - 角色層：記錄好感（開關）、難度預設、權重（通用／專屬，「照人設幫我配」存之前不寫入）。
- *   這三樣是角色卡的 `affinity` 欄位，跟著表單存（onChange 交給角色頁的 setFormData）。
+ * - 角色層：記錄好感（開關）、難度預設、依戀類型（plans/affinity-retreat.md，進階可調波動與回撤）、
+ *   權重（通用／專屬）；「照人設幫我配」同一次請求配權重和建議依戀類型，存之前不寫入。
+ *   這些是角色卡的 `affinity` 欄位，跟著表單存（onChange 交給角色頁的 setFormData）。
  * - 每條線一列（他認識的每張身份卡）：階段與實際好感、這條線的難度、起始關係（照人設估／指定階段＋理由）、
  *   打開全螢幕紀錄頁。這些存在好感度的紀錄上（utils/affinity/store.ts），馬上生效。
  */
@@ -17,7 +18,8 @@ import { safeFetchJson } from '../../utils/safeApi';
 import { extractAssistantText } from '../../utils/emotionApply';
 import { parseJsonObject } from '../../utils/bond/outputPromptCore';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, GENERAL_WEIGHTS, STAGE_NAMES, validWeights } from '../../utils/affinity/engine';
-import { buildWeightSuggestPrompt, parseWeightSuggest } from '../../utils/affinity/prompt';
+import { buildWeightSuggestPrompt, parseAttachmentSuggest, parseWeightSuggest } from '../../utils/affinity/prompt';
+import { AttachmentSection, type AttachmentDraft } from './AttachmentSection';
 import { affinityIdForPair, affinityIdForPersona, affinityRecordsOfChar, pairTarget } from '../../utils/affinity/registry';
 import { applyDefaultDifficulty, applyWeightsToRecords, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { signed, stageLabel } from '../../utils/affinity/view';
@@ -77,7 +79,7 @@ const LineRow: React.FC<{
                 <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-bold text-slate-700">對「{personaName}」</div>
                     <div className="text-[11px] text-slate-400">
-                        {state ? <>{stageLabel(state.stage)} · 好感 <span className="font-bold tabular-nums text-rose-500">{signed(state.actual)}</span></>
+                        {state ? <>{stageLabel(state.stage)} · 好感 <span className="font-bold tabular-nums text-rose-500">{signed(state.actual)}</span>{state.retreat && <span className="text-violet-500"> · 正在退半步</span>}</>
                             : record?.building ? '正在估算…' : '還沒開始'}
                     </div>
                 </div>
@@ -166,6 +168,7 @@ export const CharacterRelationTab: React.FC<{
     const custom = validWeights(settings.weights);
     const weights: AffinityWeights = custom ? settings.weights! : GENERAL_WEIGHTS;
     const [draft, setDraft] = useState<{ weights: AffinityWeights; why: string } | null>(null);
+    const [attachDraft, setAttachDraft] = useState<AttachmentDraft | null>(null);
     const [editing, setEditing] = useState<Record<string, string> | null>(null);
     const [suggesting, setSuggesting] = useState(false);
     const [openLine, setOpenLine] = useState<string | null>(null);
@@ -194,11 +197,15 @@ export const CharacterRelationTab: React.FC<{
             const data = await safeFetchJson(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey || 'sk-none'}` },
-                body: JSON.stringify({ model: api.model, messages: [{ role: 'user', content: buildWeightSuggestPrompt({ charName: char.name, persona }) }], temperature: 0.4, max_tokens: 800, stream: false }),
+                body: JSON.stringify({ model: api.model, messages: [{ role: 'user', content: buildWeightSuggestPrompt({ charName: char.name, persona }) }], temperature: 0.4, max_tokens: 1200, stream: false }),
             }, 1, 90_000, { appName: '神經鏈接', charId: char.id, charName: char.name, purpose: '好感度權重建議' });
-            const out = parseWeightSuggest(parseJsonObject(extractAssistantText(data?.choices?.[0]?.message) || ''));
-            if (!out) throw new Error('這次沒配出來，再試一次');
-            setDraft(out);
+            const obj = parseJsonObject(extractAssistantText(data?.choices?.[0]?.message) || '');
+            const out = parseWeightSuggest(obj);
+            // 同一次請求順便建議依戀類型（plans/affinity-retreat.md 第 10 節）
+            const att = parseAttachmentSuggest(obj);
+            if (!out && !att) throw new Error('這次沒配出來，再試一次');
+            if (out) setDraft(out);
+            if (att) setAttachDraft(att);
             trackEvent('好感度权重建议');
         } catch (e: any) {
             addToast(String(e?.message || e).slice(0, 80), 'error');
@@ -227,7 +234,7 @@ export const CharacterRelationTab: React.FC<{
             {on && <>
                 <section className="rounded-3xl border border-slate-100 bg-white px-4 py-4 shadow-sm">
                     <h3 className="text-[14px] font-bold text-slate-800">難度預設</h3>
-                    <p className="mt-0.5 text-[11.5px] text-slate-500">新的線照這個；某條線想不一樣，在下面那條線另外設。</p>
+                    <p className="mt-0.5 text-[11.5px] text-slate-500">新的線照這個；某條線想不一樣，在下面那條線另外設。更困難、地獄難另有總閘：一輪、一天最多漲多少（修好一件事不算在內）。</p>
                     <div className="mt-2 grid grid-cols-2 gap-1.5">
                         {DIFFICULTIES.map(d => (
                             <button key={d} type="button" onClick={() => setDifficulty(d)}
@@ -238,6 +245,9 @@ export const CharacterRelationTab: React.FC<{
                         ))}
                     </div>
                 </section>
+
+                <AttachmentSection charName={char.name} settings={settings} set={set} suggesting={suggesting} onSuggest={suggest}
+                    draft={attachDraft} onDraftDone={() => setAttachDraft(null)} />
 
                 <section className="rounded-3xl border border-slate-100 bg-white px-4 py-4 shadow-sm">
                     <div className="flex items-center gap-2">

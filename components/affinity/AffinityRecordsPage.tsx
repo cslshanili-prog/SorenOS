@@ -11,6 +11,7 @@ import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfil
 import { useOS } from '../../context/OSContext';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts } from '../../utils/affinity/engine';
+import { RETREAT_FORM_LABEL } from '../../utils/affinity/attachment';
 import { adjustAffinity, difficultyOf, repairAffinityHurt, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { affinityIdForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
 import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from '../../utils/affinity/view';
@@ -151,6 +152,14 @@ export const AffinityRecordsPage: React.FC<{
                         )}
                         {record?.buildError && !record.building && <p className="mt-2 text-[11.5px] text-amber-600">上次沒估出來：{record.buildError}</p>}
                     </div>
+                )}
+
+                {state && tab === 'records' && state.retreat && (
+                    <section className="mb-3 rounded-2xl border border-violet-100 bg-white px-3.5 py-3" data-affinity-retreat>
+                        <h2 className="text-[12.5px] font-bold text-violet-500">{char.name}正在退半步（{RETREAT_FORM_LABEL[state.retreat.form]}）</h2>
+                        <p className="mt-1 text-[12px] leading-relaxed text-slate-600">{state.retreat.reason}{state.retreat.why ? `——${state.retreat.why}` : ''}</p>
+                        <p className="mt-1 text-[10.5px] leading-relaxed text-slate-400">TA 還是會回你，只是冷一點、短一點。給 TA 空間、不追問，TA 會慢慢鬆下來（退掉的會補回來）；被追問、被逼著表態，TA 會退得更遠。一直沒回暖，過一陣子也會自己平復。</p>
+                    </section>
                 )}
 
                 {state && tab === 'records' && hurts.length > 0 && (
