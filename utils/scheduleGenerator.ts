@@ -80,6 +80,8 @@ export function formatChatHistoryForSchedule(
     char: CharacterProfile,
     user: UserProfile,
     emojis: Emoji[] = [],
+    /** 記錄上的時間照私聊的時鐘換算（utils/lineStoryTimeLoad.ts 的 chatHistoryTimeOptionsFor）；不給＝照現實 */
+    timeOpts?: Parameters<typeof ChatPrompts.buildMessageHistory>[6],
 ): string {
     if (!messages || messages.length === 0) return '';
     const { apiMessages } = ChatPrompts.buildMessageHistory(
@@ -88,6 +90,8 @@ export function formatChatHistoryForSchedule(
         char,
         user,
         emojis,
+        undefined,
+        timeOpts,
     );
     const cleaned = cleanApiMessages(flattenImageContentParts(apiMessages));
     const lines = cleaned.map(m => {

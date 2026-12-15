@@ -106,3 +106,20 @@ describe('日程歷史與私聊消息格式對齊', () => {
         expect(block.length).toBeLessThan(1000);
     });
 });
+
+describe('記錄上的時間照私聊的時鐘', () => {
+    it('給了換算就照換算後的時間標、算間隔（自定義心聲不再照現實說「兩天沒聯絡」）', () => {
+        const timed = { ...char, timeAwarenessEnabled: true } as CharacterProfile;
+        const twoDays = 2 * 24 * 3600 * 1000;
+        const list = [
+            msg({ id: 1, role: 'user', type: 'text', content: '見面那天', timestamp }),
+            msg({ id: 2, role: 'user', type: 'text', content: '回家了', timestamp: timestamp + twoDays }),
+        ];
+        const real = formatChatHistoryForSchedule(list, timed, user);
+        // 故事時鐘靜止：兩則都落在同一刻
+        const frozen = formatChatHistoryForSchedule(list, timed, user, [], { mapTimestamp: () => timestamp });
+        expect(real).not.toBe(frozen);
+        expect(frozen).not.toContain('2 天');
+        expect(frozen).not.toContain('兩天');
+    });
+});
