@@ -5,6 +5,7 @@
  * 複用日程生成同一套"人設上下文 + 最近聊天記錄"拼 prompt 的方式（utils/scheduleGenerator.ts），
  * 只是任務更單一，不走完整的記憶宮殿注入。
  */
+import { prepareMeetingHistory } from './meetingHistoryView';
 import { CharacterProfile, CharacterCustomMeter, UserProfile } from '../types';
 import { ContextBuilder } from './context';
 import { safeResponseJson, extractContent } from './safeApi';
@@ -33,7 +34,7 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
     undefined,
     { worldbookMessages: historyMessages },
   );
-  const chatHistoryBlock = formatChatHistoryForSchedule(historyMessages, char, user, emojis);
+  const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis);
   return `${baseContext}\n${chatHistoryBlock}`;
 }
 

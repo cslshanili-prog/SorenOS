@@ -5,6 +5,7 @@
  * 順序注入；現場這句帶 [通話] 標。系統段照 buildCallPromptParts，選了自訂預設照預設組；羈絆的關係底線貼最後。
  * 視訊那幾段（動作白名單、攝像頭情緒、快照）是畫面上現抓的，由 CallApp 先備好傳進來。
  */
+import { prepareMeetingHistory } from './meetingHistoryView';
 import type { CharacterProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { ChatPrompts } from './chatPrompts';
@@ -83,7 +84,7 @@ export async function buildCallHistoryMessages(
         loadCharacterContextMessages(char),
         DB.getEmojis().catch(() => []),
     ]);
-    const filtered = allMsgs.filter(m => !(skipDbId && m.id === skipDbId));
+    const filtered = await prepareMeetingHistory(allMsgs.filter(m => !(skipDbId && m.id === skipDbId)), char, userProfile?.name);
     const { apiMessages } = ChatPrompts.buildMessageHistory(
         filtered, Math.max(1, filtered.length), char, userProfile || ({} as any), emojis,
     );

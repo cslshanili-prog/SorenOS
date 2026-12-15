@@ -1,4 +1,5 @@
 import { hasTimeAwareness } from './timeAwareness';
+import { prepareMeetingHistory } from './meetingHistoryView';
 import type { APIConfig, CharacterProfile, ImageGenApiConfig, MomentPost, UserProfile } from '../types';
 import { canGenerateFor } from './imageStyle';
 import { looksLikeSelfieDescription } from './imageGeneration';
@@ -69,7 +70,8 @@ async function loadMomentContext(char: CharacterProfile, userProfileBase?: UserP
     if (userProfileBase) {
         try {
             const messages = (await loadCharacterContextRange(char)).messages.slice(-MOMENT_CHAT_TAIL);
-            chatBlock = formatChatHistoryForSchedule(messages, char, resolveUserProfileForChar(userProfileBase, char));
+            const lineUser = resolveUserProfileForChar(userProfileBase, char);
+            chatBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(messages, char, lineUser?.name), char, lineUser);
         } catch (e) {
             console.warn('[Moments] 讀最近聊天失敗，這次不帶', e);
         }
