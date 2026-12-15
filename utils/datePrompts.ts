@@ -24,6 +24,7 @@ import { buildBridgeOpeningTask, type DateBridgeMeta } from './storyBridge';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { TIME_JUMP_RULE } from './timeJump';
+import { emotionTimeOf } from './emotionDecay';
 import { applyClockToHistory, clockTurnNote, describeClockNote, historyTimeOptions, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
 import { buildDateInputPerceptionRule, formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
 import { buildLengthLine, buildScenarioBlock } from './dateExtras';
@@ -548,6 +549,8 @@ export const DatePrompts = {
         const baseContext = ContextBuilder.buildCoreContext(char, userProfile, false, undefined, undefined, {
             skipTimeAwareness: !dateTimeOn || !!clock,
             worldbookMessages: apiMessages,
+            // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
+            emotionTime: emotionTimeOf(rawClock),
         });
 
         // 文風預設也作用於開場感知；人稱（pov）刻意不作用——peek 的設計就是
@@ -640,6 +643,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
             skipTimeAwareness: !isDateTimeAwarenessOn(char, rawClock) || !!clock,
             conversational: true,
             worldbookMessages: worldbookScan,
+            // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
+            emotionTime: emotionTimeOf(rawClock),
         });
         const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock) + (input.joinRule ? `\n${input.joinRule}\n` : '');
         const sar = ContextBuilder.buildSARModuleContext(char, userProfile, 'date');

@@ -17,6 +17,7 @@
  * 內建模式的格式規則、文風預設、「說出口／旁白」標記、表達底線都不帶——這些交給預設自己決定。
  */
 
+import { emotionTimeOf } from './emotionDecay';
 import { resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { TIME_JUMP_RULE } from './timeJump';
@@ -94,6 +95,8 @@ export const buildMeetingPresetPayload = async (input: {
         skipTimeAwareness: !timeOn || !!clock,
         conversational: true,
         worldbookMessages: scan,
+        // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
+        emotionTime: emotionTimeOf(rawClock),
     });
 
     const lengthGlobals = presetLengthGlobals(preset.globalVars, char);

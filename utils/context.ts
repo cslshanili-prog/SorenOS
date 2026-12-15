@@ -1,6 +1,6 @@
 
 import { charAliases, charIdentityLines, normalizeAliases } from './charIdentity';
-import { buildEmotionInjection } from './emotionDecay';
+import { buildEmotionInjection, chatEmotionTime, type EmotionTime } from './emotionDecay';
 import { CharacterProfile, UserProfile, DailySchedule, MountedWorldbook } from '../types';
 import { normalizeUserImpression } from './impression';
 import { lineViewPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from './userPersona';
@@ -261,6 +261,8 @@ export const ContextBuilder = {
             skipUserHoliday?: boolean;
             /** 不傳就讀 localStorage 裡的實時感知設定。 */
             userHolidays?: UserHolidayConfig;
+            /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
+            emotionTime?: EmotionTime;
         },
         layout?: {
             /**
@@ -485,7 +487,8 @@ export const ContextBuilder = {
         // 總開關關閉時完全跳過，防止殘留 buff 繼續汙染 prompt
         // deferVolatile：buff 每輪情緒評估後都可能變 → 移交 buildVolatileCoreState。
         // 情緒會褪色：總結後面補一行此刻還剩什麼；全部淡掉就不帶（utils/emotionDecay.ts）
-        const emotionInjection = buildEmotionInjection(char);
+        // 褪了多少照這條線的故事時鐘（私聊照私聊的，見面傳那場的；沒設時間照現實）
+        const emotionInjection = buildEmotionInjection(char, timeOptions?.emotionTime ?? chatEmotionTime(char));
         if (!layout?.deferVolatile && isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection) {
             sections.emotionBuff = `${emotionInjection}\n\n`;
             console.log(`🎭 [Context] Buff injected for ${char.name}:\n`, char.buffInjection);
@@ -559,6 +562,8 @@ export const ContextBuilder = {
             skipUserHoliday?: boolean;
             /** 不傳就讀 localStorage 裡的實時感知設定。 */
             userHolidays?: UserHolidayConfig;
+            /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
+            emotionTime?: EmotionTime;
         },
         layout?: {
             /**
@@ -607,6 +612,8 @@ export const ContextBuilder = {
             skipUserHoliday?: boolean;
             /** 不傳就讀 localStorage 裡的實時感知設定。 */
             userHolidays?: UserHolidayConfig;
+            /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
+            emotionTime?: EmotionTime;
         },
         layout?: {
             /**
@@ -686,7 +693,7 @@ export const ContextBuilder = {
         options?: {
             includeDetailedMemories?: boolean;
             memoryPalaceContext?: string;
-            timeOptions?: { lastInteractionTs?: number; skipTimeAwareness?: boolean; conversational?: boolean; now?: number; clockNote?: string; userTz?: string };
+            timeOptions?: { lastInteractionTs?: number; skipTimeAwareness?: boolean; conversational?: boolean; now?: number; clockNote?: string; userTz?: string; emotionTime?: EmotionTime };
         },
     ): string => {
         let context = ContextBuilder.buildTimeAwarenessBlock(char, options?.timeOptions);
@@ -699,7 +706,7 @@ export const ContextBuilder = {
             }
         }
 
-        const emotionInjection = buildEmotionInjection(char);
+        const emotionInjection = buildEmotionInjection(char, options?.timeOptions?.emotionTime ?? chatEmotionTime(char));
         if (isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection) {
             context += `${emotionInjection}\n\n`;
             console.log(`🎭 [Context] Buff injected for ${char.name}:\n`, char.buffInjection);

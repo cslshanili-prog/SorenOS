@@ -17,6 +17,7 @@ import { buildMeetingPresetPayload } from '../utils/meetingPresetSession';
 import { extractObservation, hasObservation, isObserveActive } from '../utils/dateObserve';
 import ObserveHUD from '../components/date/ObserveHUD';
 import { dateEmotionState, patchDateEmotion, runDateEmotionEval, withStoryEmotion } from '../utils/dateEmotion';
+import { dateEmotionTime } from '../utils/emotionDecay';
 import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
@@ -2195,6 +2196,7 @@ const DateApp: React.FC = () => {
                     historyReachedEnd={dateHistoryReachedEnd}
                     onFinishStory={activeStory ? () => setShowFinishModal(true) : undefined}
                     emotion={dateEmotionState(char, activeStory)}
+                    emotionTimeAt={realNow => dateEmotionTime(char, activeStory, realNow)}
                     onEmotionChange={activeStory && dateEmotionState(char, activeStory) ? patch => { void patchDateEmotion(char, activeStory.id, patch); } : undefined}
                     suppressAutoSaveRef={suppressSessionSaveRef}
                     onCollectToBond={activeStory ? (ids => handleCollectToBond(ids)) : undefined}

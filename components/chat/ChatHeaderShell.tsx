@@ -1,4 +1,4 @@
-import { liveBuffs } from '../../utils/emotionDecay';
+import { chatEmotionTime, liveBuffs } from '../../utils/emotionDecay';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretLeft, Lightning, Stop } from '@phosphor-icons/react';
@@ -6,7 +6,9 @@ import { CharacterBuff, CharacterProfile } from '../../types';
 import TokenImg from '../os/TokenImg';
 
 /** header 實際只用到這些字段——放寬類型讓群聊傳合成對象（群名/群頭像）複用本組件 */
-type HeaderCharacter = Pick<CharacterProfile, 'id' | 'name' | 'avatar' | 'chatNickname'> & { activeBuffs?: CharacterBuff[] };
+type HeaderCharacter = Pick<CharacterProfile, 'id' | 'name' | 'avatar' | 'chatNickname'> & { activeBuffs?: CharacterBuff[] }
+    // 私聊傳整張角色卡：情緒照這條線的時鐘褪（utils/emotionDecay.ts）；群聊那個假角色沒有就照現實
+    & Partial<Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>>;
 
 interface TokenBreakdown {
     prompt: number;
@@ -95,8 +97,8 @@ const ChatHeaderShell: React.FC<ChatHeaderShellProps> = ({
     chromeStyle = 'soft',
     acnh = false,
 }) => {
-    // 已經淡掉的情緒不顯示（utils/emotionDecay.ts）
-    const buffs: CharacterBuff[] = hideBuffs ? [] : liveBuffs(activeCharacter.activeBuffs);
+    // 已經淡掉的情緒不顯示（utils/emotionDecay.ts；照這條線的故事時鐘褪）
+    const buffs: CharacterBuff[] = hideBuffs ? [] : liveBuffs(activeCharacter.activeBuffs, chatEmotionTime(activeCharacter));
     const [openBuff, setOpenBuff] = useState<CharacterBuff | null>(null);
     const [isBuffListExpanded, setIsBuffListExpanded] = useState(false);
     const [confirmDeleteBuff, setConfirmDeleteBuff] = useState<CharacterBuff | null>(null);

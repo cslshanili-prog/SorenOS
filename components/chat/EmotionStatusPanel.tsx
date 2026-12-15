@@ -4,7 +4,7 @@ import ExpandableTextarea from '../common/ExpandableTextarea';
 import { CharacterProfile, CharacterBuff } from '../../types';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { useOS } from '../../context/OSContext';
-import { buffRemaining, buffStrengthDots, liveBuffs } from '../../utils/emotionDecay';
+import { buffAge, buffRemaining, buffStrengthDots, chatEmotionTime, liveBuffs, type EmotionTime } from '../../utils/emotionDecay';
 
 interface EmotionStatusPanelProps {
     char: CharacterProfile;
@@ -13,6 +13,8 @@ interface EmotionStatusPanelProps {
     alwaysShow?: boolean;
     /** 改動寫去哪：見面「線下情緒獨立」時寫進故事；沒給就寫角色 */
     onUpdate?: (patch: Partial<Pick<CharacterProfile, 'activeBuffs' | 'buffInjection' | 'buffInjectionAt'>>) => void;
+    /** 照哪把尺褪（utils/emotionDecay.ts）：見面傳那場的時鐘；沒給照私聊這條線的時鐘 */
+    timeAt?: (realNow: number) => EmotionTime;
 }
 
 const HOUR = 3_600_000;
@@ -22,14 +24,16 @@ const agoText = (ms: number) => ms < HOUR ? '剛剛' : ms < 48 * HOUR ? `${Math.
  * 「當前情緒狀態」：私聊設定和見面共用。情緒會褪色（utils/emotionDecay.ts），強度條是此刻還剩多少；
  * 每條可刪、當下情緒總結可改、可整個重置。
  */
-const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBuffs, alwaysShow, onUpdate }) => {
+const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBuffs, alwaysShow, onUpdate, timeAt }) => {
     const { updateCharacter, addToast } = useOS();
     const apply = onUpdate ?? ((patch: Partial<CharacterProfile>) => updateCharacter(char.id, patch));
     // 每分鐘重算一次強度條
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
     const stored: CharacterBuff[] = char.activeBuffs || [];
-    const buffs = liveBuffs(stored, now);
+    // 褪色照故事時鐘（設了自定義時間、時間跳轉、靜止都算進去）；沒設時間就是現實
+    const time = timeAt ? timeAt(now) : chatEmotionTime(char, now);
+    const buffs = liveBuffs(stored, time);
     const faded = stored.length - buffs.length;
     const scheduleOn = isScheduleFeatureOn(char);
 
@@ -60,17 +64,18 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
                 <ul className="space-y-2">
                     {buffs.map(buff => {
                         const color = buff.color || '#db2777';
+                        const age = buffAge(buff, time);
                         return (
                             <li key={buff.id} className="rounded-xl border border-slate-100 bg-white px-3 py-2">
                                 <div className="flex items-center gap-2 text-xs">
                                     {buff.emoji && <span>{buff.emoji}</span>}
                                     <span className="font-bold truncate" style={{ color }}>{buff.label}</span>
-                                    <span className="text-[10px] tracking-tighter opacity-70" style={{ color }}>{buffStrengthDots(buff, now)}</span>
-                                    {buff.since && <span className="text-[10px] text-slate-300 ml-auto shrink-0">{agoText(now - buff.since)}</span>}
-                                    <button onClick={() => removeBuff(buff.id)} aria-label={`刪除 ${buff.label}`} className={`${buff.since ? '' : 'ml-auto'} shrink-0 px-1 text-slate-300 hover:text-red-400`}>×</button>
+                                    <span className="text-[10px] tracking-tighter opacity-70" style={{ color }}>{buffStrengthDots(buff, time)}</span>
+                                    {age !== null && <span className="text-[10px] text-slate-300 ml-auto shrink-0">{agoText(age)}</span>}
+                                    <button onClick={() => removeBuff(buff.id)} aria-label={`刪除 ${buff.label}`} className={`${age !== null ? '' : 'ml-auto'} shrink-0 px-1 text-slate-300 hover:text-red-400`}>×</button>
                                 </div>
                                 <div className="mt-1.5 h-1 rounded-full bg-slate-100 overflow-hidden" title="此刻還剩多少">
-                                    <div className="h-full rounded-full" style={{ width: `${Math.round(buffRemaining(buff, now) * 100)}%`, backgroundColor: color }} />
+                                    <div className="h-full rounded-full" style={{ width: `${Math.round(buffRemaining(buff, time) * 100)}%`, backgroundColor: color }} />
                                 </div>
                                 {buff.description && <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">{buff.description}</p>}
                             </li>
@@ -83,7 +88,10 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
                 </div>
             )}
             {faded > 0 && buffs.length > 0 && <p className="text-[10px] text-slate-300 mt-1.5">另有 {faded} 條已經淡掉，下次情緒評估時清掉。</p>}
-            <p className="text-[10px] text-slate-300 mt-1.5 leading-relaxed">情緒會隨時間褪色：淺的幾小時、中等的一天、深的三四天。最多記 12 條，提示詞只帶最強的 6 條。</p>
+            <p className="text-[10px] text-slate-300 mt-1.5 leading-relaxed">
+                情緒會隨時間褪色：淺的幾小時、中等的一天、深的三四天。最多記 12 條，提示詞只帶最強的 6 條。
+                {time.story && (time.frozen ? '現在照故事裡的時間算，故事時間停著，情緒先不褪。' : '現在照故事裡的時間算（自定義時間、時間跳轉都算進去）。')}
+            </p>
 
             {(char.buffInjection || stored.length > 0) && (
                 <div className="mt-3">

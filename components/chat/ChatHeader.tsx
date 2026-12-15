@@ -1,5 +1,5 @@
 
-import { liveBuffs } from '../../utils/emotionDecay';
+import { chatEmotionTime, liveBuffs } from '../../utils/emotionDecay';
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretLeft, Lightning } from '@phosphor-icons/react';
@@ -69,8 +69,8 @@ const ChatHeader: React.FC<ChatHeaderProps> = ({
     statusStyle = 'subtle',
     chromeStyle = 'soft',
 }) => {
-    // 已經淡掉的情緒不顯示（utils/emotionDecay.ts）
-    const buffs: CharacterBuff[] = liveBuffs(activeCharacter.activeBuffs);
+    // 已經淡掉的情緒不顯示（utils/emotionDecay.ts；照這條線的故事時鐘褪）
+    const buffs: CharacterBuff[] = liveBuffs(activeCharacter.activeBuffs, chatEmotionTime(activeCharacter));
     const [openBuff, setOpenBuff] = useState<CharacterBuff | null>(null);
     const [isBuffListExpanded, setIsBuffListExpanded] = useState(false);
     const [confirmDeleteBuff, setConfirmDeleteBuff] = useState<CharacterBuff | null>(null);

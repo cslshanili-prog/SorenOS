@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUFF_STORE_MAX, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, liveBuffs, settleBuffs } from './emotionDecay';
+import { BUFF_STORE_MAX, buffAge, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, chatEmotionTime, dateEmotionTime, liveBuffs, settleBuffs } from './emotionDecay';
 import type { CharacterBuff } from '../types';
 
 const H = 3_600_000;
@@ -56,5 +56,65 @@ describe('提示詞裡的情緒段', () => {
         expect((buildEmotionInjection({ buffInjection: 'x', activeBuffs: many }, NOW).match(/e\d/g) || []).length).toBe(6);
         // 不到一小時不寫分鐘數，提示詞才不會每分鐘都變
         expect(buildEmotionInjection({ buffInjection: 'x', buffInjectionAt: NOW - 10 * 60_000, activeBuffs: [buff('a', 2, 0)] }, NOW)).toContain('不到 1 小時前');
+    });
+});
+
+describe('照故事時鐘褪（2026-12-16，Liora：設了自定義時間，情緒還照現實時間褪）', () => {
+    const char = (chatTime: any): any => ({ id: 'c1', name: '阿澈', chatTime });
+
+    it('沒設時間（真實＋流動）：跟給數字一模一樣', () => {
+        const t = chatEmotionTime(char(undefined), NOW);
+        expect(t.story).toBeFalsy();
+        const b = buff('a', 2, 10);
+        expect(buffStrength(b, t)).toBe(buffStrength(b, NOW));
+        expect(buffAge(b, t)).toBe(10 * H);
+    });
+
+    it('自定義＋流動：起點換了，經過多久還是跟現實一樣', () => {
+        const t = chatEmotionTime(char({ source: 'custom', flow: 'flowing', customStart: '2025-03-01T21:00', anchorAt: NOW - 100 * H }), NOW);
+        expect(t.story).toBe(true);
+        const b = buff('a', 3, 30);
+        expect(buffStrength(b, t)).toBeCloseTo(buffStrength(b, NOW));
+        expect(buffAge(b, t)).toBe(30 * H);
+    });
+
+    it('故事時間靜止：不褪、持續多久是 0、總結還是「剛寫的」', () => {
+        const t = chatEmotionTime(char({ source: 'custom', flow: 'frozen', customStart: '2025-03-01T21:00', anchorAt: NOW - 100 * H }), NOW);
+        expect(t.frozen).toBe(true);
+        const shallow = buff('shallow', 1, 30);
+        expect(liveBuffs([shallow], NOW)).toEqual([]);
+        expect(liveBuffs([shallow], t).map(b => b.id)).toEqual(['shallow']);
+        expect(buffAge(shallow, t)).toBe(0);
+        expect(buffRemaining(shallow, t)).toBe(1);
+        const text = buildEmotionInjection({ activeBuffs: [shallow], buffInjection: '還在氣', buffInjectionAt: NOW - 30 * H }, t);
+        expect(text).toContain('不到 1 小時前');
+        expect(text).toContain('shallow');
+    });
+
+    it('時間往後跳三天：現實才過兩小時，情緒照跳過去的時間褪', () => {
+        const jump = { id: 'j1', at: NOW - H, from: NOW - H, to: NOW - H + 72 * H, frozen: false, by: 'user' };
+        const t = chatEmotionTime(char({ source: 'real', flow: 'flowing', jumps: [jump] }), NOW);
+        const shallow = buff('shallow', 1, 2);
+        const deep = buff('deep', 3, 2);
+        expect(liveBuffs([shallow, deep], NOW).map(b => b.id)).toEqual(['deep', 'shallow']);
+        expect(liveBuffs([shallow, deep], t).map(b => b.id)).toEqual(['deep']);
+        expect(buffAge(deep, t)).toBe(74 * H);
+        expect(buffsForEvaluation([deep], t)[0].已持續).toBe('3 天');
+    });
+
+    it('落庫：新情緒的 since 蓋現實時刻，淡掉沒有照故事時間判斷', () => {
+        const t = chatEmotionTime(char({ source: 'custom', flow: 'frozen', customStart: '2025-03-01T21:00', anchorAt: NOW - 100 * H }), NOW);
+        const next = settleBuffs([buff('old', 1, 30)], [buff('old', 1), buff('new', 2)], t);
+        expect(next.find(b => b.id === 'new')?.since).toBe(NOW);
+        expect(next.find(b => b.id === 'old')?.since).toBe(NOW - 30 * H);
+        expect(settleBuffs([buff('old', 1, 30)], [buff('old', 1)], NOW)).toEqual([]);
+    });
+
+    it('見面照那場的時鐘：見面明確設了真實，就算私聊靜止也照現實褪', () => {
+        const c = char({ source: 'custom', flow: 'frozen', customStart: '2025-03-01T21:00', anchorAt: NOW - 100 * H });
+        const story: any = { id: 's1', charId: 'c1', status: 'ongoing', createdAt: NOW, updatedAt: NOW, time: { source: 'real', flow: 'flowing' } };
+        expect(dateEmotionTime(c, story, NOW).story).toBeFalsy();
+        // 見面沒設就跟著私聊
+        expect(dateEmotionTime(c, { ...story, time: undefined }, NOW).frozen).toBe(true);
     });
 });

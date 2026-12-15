@@ -37,7 +37,7 @@ import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
 import DecorationFrame from './DecorationFrame';
 import { DateLiveReply, DateReplyTags, DateRerollSheet } from './DateReplyTrace';
 import EmotionStatusPanel from '../chat/EmotionStatusPanel';
-import { liveBuffs } from '../../utils/emotionDecay';
+import { liveBuffs, type EmotionTime } from '../../utils/emotionDecay';
 import { dateDrafts, type DateQuickLeaveTarget } from '../../utils/dateSuspend';
 import DateQuickChatSheet from './DateQuickChatSheet';
 import { describeMomentLock } from '../../utils/dateMoment';
@@ -115,6 +115,8 @@ interface DateSessionProps {
     emotion?: EmotionState | null;
     /** 面板裡刪條、改總結、重置寫回故事那份；沒給就寫角色 */
     onEmotionChange?: (patch: Partial<EmotionState>) => void;
+    /** 情緒照這場見面的時鐘褪（utils/emotionDecay.ts 的 dateEmotionTime）；沒給照私聊的時鐘 */
+    emotionTimeAt?: (realNow: number) => EmotionTime;
     /** 設成 true 就不再自動存檔：故事完結後離開會話，別把舊的角色資料（含存檔、進行中的故事）寫回去 */
     suppressAutoSaveRef?: React.MutableRefObject<boolean>;
     /** 拍下這一刻（utils/dateMoment.ts） */
@@ -213,6 +215,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     presetRegex,
     onFinishStory,
     emotion,
+    emotionTimeAt,
     onEmotionChange,
     suppressAutoSaveRef,
     onCaptureMoment,
@@ -243,7 +246,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     const decorationDarkCard = light && appearance?.decorationDarkCard === true;
     const [showEmotion, setShowEmotion] = useState(false);
     const emotionChar = emotion ? { ...char, ...emotion } : char;
-    const emotionNow = liveBuffs(emotionChar.activeBuffs);
+    const emotionNow = liveBuffs(emotionChar.activeBuffs, emotionTimeAt?.(Date.now()));
 
     // Interaction State
     // 沒送出的字按角色記在記憶體裡：中途去私聊再回來，打到一半的還在
@@ -1396,7 +1399,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             />
 
             <Modal isOpen={showEmotion} title={`${char.name}此刻的情緒${emotion ? '（這場故事）' : ''}`} onClose={() => setShowEmotion(false)}>
-                <EmotionStatusPanel char={emotionChar} alwaysShow onUpdate={onEmotionChange} onClearBuffs={() => {
+                <EmotionStatusPanel char={emotionChar} alwaysShow onUpdate={onEmotionChange} timeAt={emotionTimeAt} onClearBuffs={() => {
                     const cleared = { activeBuffs: [], buffInjection: '' };
                     if (onEmotionChange) onEmotionChange(cleared); else updateCharacter(char.id, cleared);
                     setShowEmotion(false);
