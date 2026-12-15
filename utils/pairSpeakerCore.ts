@@ -45,6 +45,18 @@ export const pairAffinityText = (affinity: number, lines?: string[]): string =>
 export const pairDeltaAsk = (lines: string[] | undefined, when: string): string =>
     lines?.length ? '' : `然後另起一行，用 [[Δ:+N]] 標註${when}你對 TA 的好感變化（N 為 -20~20 的整數，沒變化寫 [[Δ:0]]）。\n`;
 
+/**
+ * 私下找人的私訊（plans/side-messages-lively.md 第 11 節）：短、像真的在手機上打字。
+ * 背景那段的標題、任務的長度、只寫打出去的字那句；沒開 brief 時提示詞一字不差。
+ */
+export const PAIR_BRIEF_RECENT_HEADER = (userName: string) =>
+    `### [你和用戶「${userName}」的私聊背景（只是背景：那是你跟「${userName}」之間的事，不是這場私訊；不要接著那邊的劇情、場景或時間往下寫）]`;
+export const PAIR_BRIEF_TASK = '1-3 則短訊息，像真的在手機上打字，不用把話說滿';
+export const PAIR_BRIEF_PLAIN = (userName: string) =>
+    `這是手機私訊：一行就是你打出去的一則，只寫打出去的字。不寫 *動作*、（括號旁白）、時間地點開頭、「語音訊息」之類的標題，也不要寫成小說或劇本；你不是在跟「${userName}」說話，也不是在開始一場角色扮演。`;
+/** 私下找人的私訊一段最多幾行（解析時照這個截） */
+export const PAIR_BRIEF_MAX_LINES = 3;
+
 /** 已經發生的對話，用名字標：「名字: 內容」一行一則 */
 export const labeledTurns = (turns: Array<{ speaker: 'A' | 'B'; text: string }>, aName: string, bName: string): string =>
     turns.length ? turns.map(t => `${t.speaker === 'A' ? aName : bName}: ${t.text}`).join('\n') : '';
@@ -81,6 +93,8 @@ export interface PairSpeakerPromptArgs {
     altNote?: string;
     /** 教「說完了寫 [[完]]」（只在 replyMode 時生效） */
     endNote?: boolean;
+    /** 私下找人的私訊：短、只寫打出去的字、背景不接著寫（沒給時一字不差） */
+    brief?: boolean;
 }
 
 /** A 這一段的提示詞（runRealConversation 的 aPrompt；雲端被私訊的人回一句也是這一份的 replyMode） */
@@ -88,7 +102,7 @@ export function buildPairSpeakerPrompt(p: PairSpeakerPromptArgs): string {
     const { selfName: a, otherName: b, userName } = p;
     return `${p.ctx}
 
-### [你和用戶「${userName}」的私聊背景（僅供參考，不是這場對話）]
+${p.brief ? PAIR_BRIEF_RECENT_HEADER(userName) : `### [你和用戶「${userName}」的私聊背景（僅供參考，不是這場對話）]`}
 ${p.recent}
 
 ### [人際關係 · 私聊「${b}」]
@@ -131,8 +145,8 @@ ${p.replyMode ? `- 你是一個**完整、獨立的人格**，有自己的生活
 - 依據你們的真實關係（見上方備註）和好感度自然地聊；**不要憑空製造敵意、陰陽怪氣、攻擊或狗血衝突**——除非你的人設、備註或明顯的負好感確實如此。好感為正或中性時就正常、友好地交流。
 - 緊扣已有對話的話題往下接，別跳戲、別把對方當成別人。
 
-任務：以「${a}」的身份，${p.replyMode ? `回覆「${b}」剛說的話` : `發給「${b}」接下來的消息`}（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出消息正文，不要加「${a}:」之類前綴，不要解釋、不要旁白。${p.actionsNote ? `\n${p.actionsNote}` : ''}
+任務：以「${a}」的身份，${p.replyMode ? `回覆「${b}」剛說的話` : `發給「${b}」接下來的消息`}（${p.brief ? PAIR_BRIEF_TASK : '3-6 句、可連發幾條，IM 風格，信息量夠'}）。
+只輸出消息正文，不要加「${a}:」之類前綴，不要解釋、不要旁白。${p.actionsNote ? `\n${p.actionsNote}` : p.brief ? `\n${PAIR_BRIEF_PLAIN(userName)}` : ''}
 ${pairDeltaAsk(p.affinityLines, '說完這段後')}如果這次交流讓你對「${b}」**有了新的認識**（TA 是誰、什麼身份、在意什麼、透露了什麼關鍵信息——記住這些只是 TA 自己說的、**未必是真的**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有新認識就別寫這一行。${p.sideNote || ''}${p.altNote || ''}${p.endNote && p.replyMode ? PAIR_END_NOTE(b) : ''}`;
 }
 
@@ -153,6 +167,26 @@ export interface PairReplyParsed<Alt> {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
+ * 私訊只留打出去的字（plans/side-messages-lively.md 第 11 節，沒開動作描寫時）：*動作*、**旁白** 整段拿掉，
+ * 整行是（括號旁白）的拿掉，整行被「」包著的拆掉引號；空行不留。
+ */
+export function plainChatLines(text: string): string {
+    return text.split('\n')
+        .map(l => l.replace(/\*{1,3}[^*\n]+?\*{1,3}/g, '').trim())
+        .filter(l => l && !/^[（(][^）)]*[）)]$/.test(l) && !/^[【\[][^】\]]*[】\]]$/.test(l))
+        .map(l => (/^「[^「」]*」$/.test(l) ? l.slice(1, -1).trim() : l))
+        .filter(Boolean)
+        .join('\n');
+}
+
+export interface PairReplyOptions {
+    /** 只留打出去的字（plainChatLines） */
+    plain?: boolean;
+    /** 最多留幾行（多的截掉） */
+    maxLines?: number;
+}
+
+/**
  * 讀一方回的那段：剝掉 [[完]]、私下找人、小號標籤、好感 [[Δ:+N]]、瞭解 [[瞭解:…]]，再去掉可能的「名字:」前綴與引號。
  * altExtract：要收小號標籤時給（本機的 extractAltTags）；不給就只剝。
  */
@@ -160,6 +194,7 @@ export function parsePairReply<Alt = never>(
     raw: string,
     selfName: string,
     altExtract?: (text: string) => { cleanedText: string } & Alt,
+    opts?: PairReplyOptions,
 ): PairReplyParsed<Alt> {
     let delta = 0;
     let ended = false;
@@ -188,6 +223,10 @@ export function parsePairReply<Alt = never>(
         .replace(/^[「"']|[」"']$/g, '')
         .replace(new RegExp(`^\\s*(我|${escapeRe(selfName)})\\s*[:：]\\s*`), '')
         .trim();
+    if (opts?.plain) text = plainChatLines(text);
+    if (opts?.maxLines && opts.maxLines > 0) {
+        text = text.split('\n').map(l => l.trim()).filter(Boolean).slice(0, opts.maxLines).join('\n');
+    }
     return {
         text, delta: Math.max(-20, Math.min(20, delta)), learned: learnedParts.join('；'), ended,
         side: { privates: sm.privates, dms: sm.dms }, alt,

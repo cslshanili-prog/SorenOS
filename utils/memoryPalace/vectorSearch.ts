@@ -210,7 +210,8 @@ function runInWorker(
         // ensureFloat32 兼容三種存儲形態（number[] / Float32Array / Uint8Array）。
         // 即使上游 DB 改了存儲格式也不會因為 `new Float32Array(uint8)` 把字節
         // 當成 number 誤讀出 4× 長的錯誤向量。
-        const qv = ensureFloat32(queryVector);
+        // 查詢向量另抄一份再交出去：呼叫端手上那份（可能是向量化記憶裡的、或好幾路共用的）不能被 neuter
+        const qv = ensureFloat32(queryVector).slice();
         const fvs = vectors.map(v => ({
             memoryId: v.memoryId,
             vector: ensureFloat32(v.vector),

@@ -6,7 +6,7 @@ import type { APIConfig, CharacterProfile, UserProfile } from '../types';
 import { DB } from './db';
 import { trackEvent } from './analytics';
 import { resolveCharacterAmsgApi } from './characterApi';
-import { chainCanContinue, chainOfMeta, nextChain, noteSideSent, noteSideThinkScene } from './sideThink';
+import { chainCanContinue, chainOfMeta, nextChain, noteSideSent, noteSideThinkScene, sideActsLeft, sideStoppedSince, SIDE_ACTIVITY_EVENT } from './sideThink';
 import { sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT } from './sideRate';
 
 /** 埋點的「场合」：從 from 看是群聊、角色私聊還是你的私聊 */
@@ -71,6 +71,14 @@ export const SIDE_DM_MAX_ROUNDS = 3;
 export const SIDE_DM_PAIR_GAP_MS = 10 * 60_000;
 const DM_LAST_KEY = 'soren_side_dm_last_v1';
 
+/** 正在跑的私訊來回有幾段（角色私聊分頁「進行中」那列用） */
+let runningDms = 0;
+export const runningSideDms = (): number => runningDms;
+const bumpRunning = (d: number) => {
+    runningDms = Math.max(0, runningDms + d);
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(SIDE_ACTIVITY_EVENT));
+};
+
 /** 每一對上次私訊是什麼時候（交給雲端時帶上去） */
 export const readSideDmLast = (): Record<string, number> => {
     try { return JSON.parse(localStorage.getItem(DM_LAST_KEY) || '{}') || {}; } catch { return {}; }
@@ -106,7 +114,7 @@ export async function deliverSideDm(args: {
     maxRounds?: number;
     now?: number;
 }): Promise<boolean> {
-    const { from, to, profileBase } = args;
+    const { from, to } = args;
     const pairId = pairLineId(from.id, to.id);
     const now = args.now ?? Date.now();
     const last = lastSideDmAt(pairId);
@@ -114,7 +122,22 @@ export async function deliverSideDm(args: {
         console.log(`[私下找人] ${from.name} → ${to.name}：10 分鐘內私訊過，這次不送`);
         return false;
     }
+    // 這一小時全部加起來找滿了（第 11 節，防失控）
+    if (sideActsLeft(now) <= 0) {
+        console.log(`[私下找人] ${from.name} → ${to.name}：這一小時已經找滿了，這次不送`);
+        return false;
+    }
     markSideDm(pairId, now);
+    bumpRunning(1);
+    try {
+        return await runSideDm(args, pairId, now);
+    } finally {
+        bumpRunning(-1);
+    }
+}
+
+async function runSideDm(args: Parameters<typeof deliverSideDm>[0], pairId: string, now: number): Promise<boolean> {
+    const { from, to, profileBase } = args;
     const after = isAfterThink(args.meta);
     noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at: now, timing: after ? 'after' : 'now' });
     const userOf = (c: CharacterProfile) => resolveUserProfileForChar(profileBase, c);
@@ -130,19 +153,22 @@ export async function deliverSideDm(args: {
         commitPairToPhones({ a, b, round, updateCharacter: args.updateCharacter });
     };
     // 第一回合：私訊那幾句記成 from 說的，to 回
+    // 私訊是手機上的幾句話：每次回 1～3 則（brief），不寫旁白（第 11 節）
     const first = await runPairRound({
         a: to, b: from, api: apiOf(to), userA: userOf(to), userB: userOf(from), samePersona,
-        asB: args.content, asBImpersonated: false, ...(args.meta ? { asBMeta: args.meta } : {}), endNote: maxRounds > 1,
+        asB: args.content, asBImpersonated: false, ...(args.meta ? { asBMeta: args.meta } : {}), endNote: maxRounds > 1, brief: true,
     });
     commit(to, from, first);
     const replied = first.aReplied;
     let ended = !first.aReplied || !!first.result.aEnded;
     for (let i = 1; i < maxRounds && !ended; i++) {
+        // 按了「全部停下」：下一回合不跑
+        if (sideStoppedSince(now)) break;
         // 找人的那位接著回
-        const back = await runPairRound({ a: from, b: to, api: apiOf(from), userA: userOf(from), userB: userOf(to), samePersona, aReplyOnly: true, endNote: true });
+        const back = await runPairRound({ a: from, b: to, api: apiOf(from), userA: userOf(from), userB: userOf(to), samePersona, aReplyOnly: true, endNote: true, brief: true });
         commit(from, to, back);
-        if (!back.aReplied || back.result.aEnded) break;
-        const again = await runPairRound({ a: to, b: from, api: apiOf(to), userA: userOf(to), userB: userOf(from), samePersona, aReplyOnly: true, endNote: true });
+        if (!back.aReplied || back.result.aEnded || sideStoppedSince(now)) break;
+        const again = await runPairRound({ a: to, b: from, api: apiOf(to), userA: userOf(to), userB: userOf(from), samePersona, aReplyOnly: true, endNote: true, brief: true });
         commit(to, from, again);
         ended = !again.aReplied || !!again.result.aEnded;
     }
@@ -151,10 +177,10 @@ export async function deliverSideDm(args: {
     }
     // 好感度（plans/affinity.md 13.3）：整段來回結束後兩個方向各結算一次
     void settlePairRound({ a: from, b: to, messageIds: roundIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
-    // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 3 手。
-    // 照被找那位自己的「允許 TA 私下找別人」（沒設＝關）和多常（第 10 節，在這裡擲）
+    // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 2 手（第 11 節）。
+    // 照被找那位自己的「允許 TA 私下找別人」（沒設＝關）和多常（第 10 節，在這裡擲）；按過「全部停下」就不接著想
     const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
-    if (replied && chainCanContinue(chain) && sideSwitchOn(to.sideMessagesOff) && sideRoll(sideRate(to.sideMessagesRate, SIDE_RATE_LINE_DEFAULT))) {
+    if (replied && chainCanContinue(chain) && !sideStoppedSince(now) && sideSwitchOn(to.sideMessagesOff) && sideRoll(sideRate(to.sideMessagesRate, SIDE_RATE_LINE_DEFAULT))) {
         noteSideThinkScene(to.id, { kind: 'dm', pairId, otherId: from.id, chain }, Date.now());
     }
     trackEvent('角色私下找人', { 方式: '私讯角色', 场合: whereOf(args.meta), 时机: after ? '聊完' : '当下', 跑在: '本机' });
@@ -245,14 +271,14 @@ export async function deliverSideBatch(args: {
         chars: all.chars.filter(c => c.id !== args.excludeCharId),
     };
     for (const p of side.privates) {
-        if (budget.private <= 0) break;
+        if (budget.private <= 0 || sideActsLeft(Date.now()) <= 0) break;
         const key = resolvePrivateTarget(speaker, { name: p.name, targets });
         if (!key) continue;
         budget.private -= 1;
         await deliverSidePrivate({ speaker, personaKey: key, toName: targets.personas.find(x => x.key === key)?.name || args.profileBase.name, content: p.content, from: args.from });
     }
     for (const d of side.dms) {
-        if (budget.dm <= 0) break;
+        if (budget.dm <= 0 || sideActsLeft(Date.now()) <= 0) break;
         const toId = resolveDmTarget(targets, d.to);
         const to = toId ? args.characters.find(c => c.id === toId) : undefined;
         if (!to) continue;

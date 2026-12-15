@@ -5,10 +5,10 @@ import DecorationQuickPanel from '../components/decoration/DecorationQuickPanel'
 import { setDecorationHandoff } from '../utils/decorationHandoff';
 import { avatarDecorationImageStyle, isAnniversaryFrame } from '../utils/anniversaryGifts';
 import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideBudgetFor, sideTargets, type SideBudget } from '../utils/sideMessage';
-import { rollSideRound, sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_GROUP_DEFAULT, type SideRoll } from '../utils/sideRate';
+import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_GROUP_DEFAULT, type SideRoll } from '../utils/sideRate';
 import SideRateSlider from '../components/chat/SideRateSlider';
 import { deliverSideDm, deliverSidePrivate } from '../utils/sideMessageRun';
-import { noteGroupRoundThink, setViewingGroup } from '../utils/sideThink';
+import { noteGroupRoundThink, rollSideRoundNow, setViewingGroup, sideActsLeft } from '../utils/sideThink';
 
 import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
@@ -671,7 +671,7 @@ const GroupChat: React.FC = () => {
     const sideRollRef = useRef<SideRoll>({ private: false, dm: false });
     /** 一輪開始：擲骰、照擲出來的給額度 */
     const startSideRound = (group: GroupProfile) => {
-        const roll = rollSideRound(group, SIDE_RATE_GROUP_DEFAULT);
+        const roll = rollSideRoundNow(group, SIDE_RATE_GROUP_DEFAULT);
         if (!personaLinesEnabled) roll.dm = false;
         sideRollRef.current = roll;
         sideBudgetRef.current = sideBudgetFor(roll);
@@ -1580,7 +1580,7 @@ const GroupChat: React.FC = () => {
         const from = charactersRef.current.find(c => c.id === fromId);
         const toId = from ? resolveDmTarget(sideTargetsFor(from), toName) : null;
         const to = toId ? charactersRef.current.find(c => c.id === toId) : undefined;
-        if (!from || !to || sideBudgetRef.current.dm <= 0) return;
+        if (!from || !to || sideBudgetRef.current.dm <= 0 || sideActsLeft(Date.now()) <= 0) return;
         sideBudgetRef.current.dm -= 1;
         await DB.saveMessage({ charId: from.id, groupId: group.id, role: 'system', type: 'system', content: `${from.name} 私訊了 ${to.name}`, metadata: { userOnly: true, pairDm: { from: from.id, to: to.id } } });
         void refreshMessages(group.id);
@@ -1599,7 +1599,7 @@ const GroupChat: React.FC = () => {
     // 成員的 [[PRIVATE:]] 落在哪條線：它認識的在場卡；指定了名字就照名字，否則最近在群裡說話、它認識的那張。
     // 旁觀中、或在場的它一張都不認識 → 丟掉（群裡沒有它能私下說話的人）
     const privateTargetFor = (charId: string, name?: string) => {
-        if (!sidePrivateOn || sideBudgetRef.current.private <= 0) return null;
+        if (!sidePrivateOn || sideBudgetRef.current.private <= 0 || sideActsLeft(Date.now()) <= 0) return null;
         const c = charactersRef.current.find(ch => ch.id === charId);
         if (!c) return null;
         // 沒寫名字：群裡在場、它認識的那張；你旁觀或它都不認識，只認識一張時就是那張

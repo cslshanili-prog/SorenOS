@@ -142,7 +142,8 @@ describe('群聊一輪結束（group，第 10 節：一個群一筆、併成一�
         expect(prep.messages[0].content).toContain('[CORE:Camille]');
         const prompt = prep.messages[1].content;
         expect(prompt).toContain('群「週末群」剛聊完一輪');
-        expect(prompt).toContain('只挑最有理由的那一位');
+        expect(prompt).toContain('誰都不去是最常見的結果');
+        expect(prompt).toContain('actions 最多 1 個');
         expect(prompt).toContain('Camille：Julian 你臉紅什麼');
         expect(prompt).not.toContain('偷偷說');
         expect(prompt).toContain('「老周」〔老同學〕');

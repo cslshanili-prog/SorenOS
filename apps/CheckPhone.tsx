@@ -25,8 +25,8 @@ import { affinityForPair } from '../utils/affinity/registry';
 import { STAGE_MARK, STAGE_NAMES } from '../utils/affinity/engine';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTurn, syncPairPhones, type PairEditPlan } from '../utils/pairLineEdit';
-import { noteSideThinkScene } from '../utils/sideThink';
-import { rollSideRound, SIDE_RATE_LINE_DEFAULT } from '../utils/sideRate';
+import { noteSideThinkScene, rollSideRoundNow } from '../utils/sideThink';
+import { SIDE_RATE_LINE_DEFAULT } from '../utils/sideRate';
 import { pairLineId as pairLineIdOf } from '../utils/pairLine';
 import { pairSettingsFor } from '../utils/pairSettings';
 import PersonaSim, { LifeLog, generatePersonaScript, buildPersonaScriptMessages, PERSONA_SCRIPT_TEMPERATURE, PERSONA_SCRIPT_MAX_TOKENS } from './PersonaSim';
@@ -1998,7 +1998,7 @@ ${olderText}
             {
                 const pid = pairLineIdOf(targetChar.id, b.id);
                 // 沒設＝關；開著也要這一輪擲中（多常，plans/side-messages-lively.md 第 10 節）
-                const roll = rollSideRound(pairSettingsFor(targetChar, b), SIDE_RATE_LINE_DEFAULT);
+                const roll = rollSideRoundNow(pairSettingsFor(targetChar, b), SIDE_RATE_LINE_DEFAULT);
                 if (roll.private || roll.dm) {
                     if (aReplied) noteSideThinkScene(targetChar.id, { kind: 'pair', pairId: pid, otherId: b.id, allow: roll }, Date.now());
                     if (!replyAsContact) noteSideThinkScene(b.id, { kind: 'pair', pairId: pid, otherId: targetChar.id, allow: roll }, Date.now());

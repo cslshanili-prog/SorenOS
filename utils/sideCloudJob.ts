@@ -167,6 +167,8 @@ export interface SideThinkJob {
     dmLast: Record<string, number>;
     /** 角色 id → 名字（一串碰過誰的那句用） */
     names: Record<string, string>;
+    /** 這一小時還能找幾次人（私下找你、私訊各算一次；沒帶＝舊的客戶端，照 SIDE_HOURLY_MAX） */
+    left?: number;
     createdAt: number;
 }
 
@@ -270,7 +272,10 @@ export function parseSideThinkJob(raw: unknown): SideThinkJob | null {
     if (!isObj(x) || x.v !== 1 || !isStr(x.jobId) || !isStr(x.charId) || !isStr(x.personaKey) || !isStr(x.lineKey)
         || typeof x.replyAt !== 'number' || !isStr(x.credId) || !isStr(x.mainCredId) || !isStr(x.system) || !isTime(x.time)
         || !isObj(x.prompt) || !isTargets(x.prompt.targets) || !Array.isArray(x.prompt.history) || !isObj(x.dmLast)) return null;
-    return { ...(x as unknown as SideThinkJob), notify: x.notify !== false, names: isObj(x.names) ? x.names as Record<string, string> : {} };
+    const job: SideThinkJob = { ...(x as unknown as SideThinkJob), notify: x.notify !== false, names: isObj(x.names) ? x.names as Record<string, string> : {} };
+    if (typeof x.left === 'number' && Number.isFinite(x.left)) job.left = Math.max(0, Math.floor(x.left));
+    else delete job.left;
+    return job;
 }
 
 export function buildSideThinkCloudResult(args: Omit<SideThinkCloudResult, 'resultKind' | 'v'>): SideThinkCloudResult {

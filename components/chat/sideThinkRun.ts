@@ -29,7 +29,7 @@ import { strangerMotiveNote } from '../../utils/strangerFriend';
 import { sideNowText, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
 import {
     buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
-    parseGroupSideThink, parseSideThink, readSideThinkLines, sideLogFor, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
+    parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
     SIDE_THINK_HISTORY, type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
 } from '../../utils/sideThink';
 import { sideSwitchOn } from '../../utils/sideRate';
@@ -241,11 +241,16 @@ export async function applySideThink(args: {
     profileBase: UserProfile;
     apiConfig: APIConfig;
     updateCharacter: UpdateCharacter;
+    /** 這次想是什麼時候開始的：中途按了「全部停下」就不送（第 11 節） */
+    startedAt?: number;
 }): Promise<void> {
     const { char, result, line } = args;
     const from = fromOf(char, line);
     const prevChain: SideChain | null = line.scene?.kind === 'dm' ? line.scene.chain : null;
     for (const a of result.actions) {
+        if (args.startedAt !== undefined && sideStoppedSince(args.startedAt)) break;
+        // 這一小時全部加起來找滿了（第 11 節，防失控）
+        if (sideActsLeft(Date.now()) <= 0) break;
         if (a.type === 'private') {
             for (const content of a.messages) {
                 await deliverSidePrivate({ speaker: char, personaKey: a.target, toName: a.toName, content, from: { ...from, why: a.why } });
@@ -385,6 +390,7 @@ async function runGroupSideThink(args: {
         char: picked.speaker,
         line: { charId: picked.speaker.id, personaKey: '', replyAt: line.replyAt, scene: { kind: 'group', groupId: prep.group.id } },
         result: parsed.result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter,
+        startedAt: now,
     });
 }
 
@@ -410,6 +416,8 @@ export async function runDueSideThink(args: {
             const key = sideThinkKeyOf(line);
             // 第 3 批：跟你私聊的這一段交給雲端了、還在等：讓路（到點半小時還沒回來才接手）
             if (!line.scene && sideCloudCovers(key, line.replyAt, now)) continue;
+            // 這一小時全部加起來找滿了（第 11 節，防失控）：這一段不想了，不打 API
+            if (sideActsLeft(now) <= 0) { markSideThought(key, now); continue; }
             // 群聊一輪結束（第 10 節）：一個群一筆，併成一次挑一位
             if (isGroupRoundLine(line)) {
                 const gp = await prepareGroupSideThink({ ...args, line, now, groups });
@@ -449,7 +457,7 @@ export async function runDueSideThink(args: {
             markSideThought(key, now, result.thought || undefined);
             trackEvent('角色聊完想找人', { 结果: result.actions.length ? '找了' : '没找', 场合: sceneLabel(line), 跑在: '本机' });
             if (result.thought) console.log(`[聊完想一想] ${char.name}（${sceneLabel(line)}）：${result.thought}`);
-            await applySideThink({ char: fresh, line, result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
+            await applySideThink({ char: fresh, line, result, characters: args.characters, profileBase: args.profileBase, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter, startedAt: now });
             return line;
         }
         return null;

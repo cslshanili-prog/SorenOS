@@ -11,16 +11,16 @@
 import type { CharacterProfile } from '../types';
 import { extractJson } from './safeApi';
 import { resolvePrivateTarget } from './sideMessage';
-import { sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX, type SideRoll } from './sideRate';
+import { rollSideRound, sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX, type SideRoll, type SideRoundSettings } from './sideRate';
 import {
-    interpretGroupSideThink, interpretSideThink, sideLogGist, SIDE_LOG_DAYS,
+    interpretGroupSideThink, interpretSideThink, sideActsCountIn, sideActsLeftIn, sideLogGist, SIDE_LOG_DAYS,
     type SideChain, type SideLogEntry, type SideTargets, type SideThinkResult,
 } from './sideThinkCore';
 
 // 提示詞、解析、一串傳幾手的那些在零依賴的 sideThinkCore（worker 也用），這裡原樣再匯出
 export {
     buildGroupSideThinkPrompt, buildSideThinkPrompt, chainCanContinue, nextChain, SIDE_CHAIN_MAX_HOPS, SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
-    SIDE_THINK_MAX_ACTIONS, SIDE_THINK_MAX_MESSAGES, SIDE_WHY_TAGS,
+    SIDE_THINK_MAX_ACTIONS, SIDE_THINK_MAX_MESSAGES, SIDE_WHY_TAGS, SIDE_HOURLY_MAX, sideActsLeftIn,
     type GroupSideThinkMember, type SideChain, type SideLogEntry, type SideThinkAction, type SideThinkResult, type SideThinkWhere, type SideWhy,
 } from './sideThinkCore';
 
@@ -205,6 +205,8 @@ export function sideSegmentHit(charId: string, personaKey: string, rate: number,
  */
 export function chatSideOn(char: Pick<CharacterProfile, 'id' | 'sideMessagesOff' | 'sideMessagesRate'>, personaKey: string, now = Date.now()): boolean {
     if (!sideSwitchOn(char.sideMessagesOff)) return false;
+    // 這一小時全部加起來已經找滿了（第 11 節）：這一段不教、不收、不想，也不擲（不浪費這一段的骰）
+    if (sideActsLeft(now) <= 0) return false;
     return sideSegmentHit(char.id, personaKey, sideRate(char.sideMessagesRate, SIDE_RATE_LINE_DEFAULT), now);
 }
 
@@ -253,6 +255,50 @@ export function noteSideSent(entry: SideLogEntry): void {
     const all = readJson<SideLogEntry[]>(LOG_KEY, []);
     all.push({ ...entry, gist: sideLogGist(entry.gist) });
     writeJson(LOG_KEY, all.filter(e => entry.at - e.at < SIDE_LOG_DAYS * DAY).slice(-200));
+}
+
+/** 這一小時全部角色加起來還能私下找人幾次（第 11 節，防失控；SIDE_HOURLY_MAX） */
+export const sideActsLeft = (now: number): number => sideActsLeftIn(readJson<SideLogEntry[]>(LOG_KEY, []), now);
+/** 最近 windowMs 內全部角色加起來私下找了幾次人（訊息列表那條「進行中」用） */
+export const sideActsWithin = (now: number, windowMs: number): number => sideActsCountIn(readJson<SideLogEntry[]>(LOG_KEY, []), now, windowMs);
+
+/** 群聊、角色私聊這一輪擲骰：這一小時已經找滿了就都不中（第 11 節） */
+export const rollSideRoundNow = (s: SideRoundSettings | null | undefined, defaultRate: number, now = Date.now()): SideRoll =>
+    sideActsLeft(now) > 0 ? rollSideRound(s, defaultRate) : { private: false, dm: false };
+
+// ─── 全部停下（第 11 節） ───
+
+const STOP_KEY = 'soren_side_stop_v1';
+/** 「全部停下」之後發的事件（畫面重讀進行中的數字） */
+export const SIDE_ACTIVITY_EVENT = 'soren-side-activity';
+const ping = () => { if (typeof window !== 'undefined') window.dispatchEvent(new Event(SIDE_ACTIVITY_EVENT)); };
+
+/** 上次按「全部停下」是什麼時候（沒按過 0） */
+export const sideStoppedAt = (): number => readJson<{ at?: number }>(STOP_KEY, {}).at || 0;
+/** 從 since 開始的這件事，中途有沒有被按停 */
+export const sideStoppedSince = (since: number): boolean => {
+    const at = sideStoppedAt();
+    return at > 0 && at >= since;
+};
+
+/** 還沒想的登記（進行中提示列的數字用） */
+export const pendingSideThinks = (): SideThinkLine[] =>
+    Object.values(readSideThinkLines()).filter(l => l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt));
+
+/**
+ * 全部停下：還沒想的全部當想過、記下停下的時間。跑到一半的私訊來回下一回合前會看這個時間停下，
+ * 雲端交出去的、落地時照它丟掉（components/chat/sideCloud.ts）。開關不動。
+ */
+export function stopAllSide(now: number): number {
+    const all = readSideThinkLines();
+    let n = 0;
+    for (const [k, l] of Object.entries(all)) {
+        if (l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt)) { all[k] = { ...l, thoughtAt: Math.max(now, l.replyAt) }; n += 1; }
+    }
+    writeJson(THINK_KEY, all);
+    writeJson(STOP_KEY, { at: now });
+    ping();
+    return n;
 }
 
 /** 這位最近私下找過誰（新的在後） */

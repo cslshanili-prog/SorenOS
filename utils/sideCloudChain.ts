@@ -1,6 +1,6 @@
 /**
  * 私下找人在雲端的那一串（plans/side-messages-lively.md 第 3 批）：想一想 → 私下找你／私訊別的角色（一段來回）
- * → 被私訊的那位回完接著想 → …（一串最多 3 手）。零依賴、不碰網路：叫模型由呼叫端注入（worker 用到點現讀的憑據 fetch）。
+ * → 被私訊的那位回完接著想 → …（一串最多 2 手，一小時總量照任務帶的 left）。零依賴、不碰網路：叫模型由呼叫端注入（worker 用到點現讀的憑據 fetch）。
  *
  * 每一步照本機那幾條路的寫法來（提示詞、解析、回合數、10 分鐘間隔、碰過的人不再找），
  * 只是本機是「送出去 → 存庫 → 下一次 tick 再想」，這裡是一口氣跑完、把發生的事照順序記成 events 送回本機落地。
@@ -8,11 +8,11 @@
  */
 import { looseJsonObject } from './newFriendsCloudJob';
 import { sideRoll } from './sideRate';
-import { buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, parsePairReply } from './pairSpeakerCore';
+import { buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, parsePairReply, PAIR_BRIEF_MAX_LINES } from './pairSpeakerCore';
 import { stripLeakedReasoning } from './reasoningLeak';
 import {
     buildSideThinkPrompt, chainCanContinue, interpretSideThink, nextChain, resolvePrivateInList, sideLogGist, sideNowText,
-    SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
+    SIDE_HOURLY_MAX, SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
     type SideChain, type SideLogEntry, type SideTargets, type SideThinkResult, type SideWhy,
 } from './sideThinkCore';
 import {
@@ -78,6 +78,9 @@ export async function runSideCloudChain(args: {
     const logExtra: SideLogEntry[] = [];
     let calls = 1;
     let truncated = false;
+    /** 這一小時還能找幾次（本機交任務時算好的；私下找你、私訊各算一次） */
+    const left = job.left ?? SIDE_HOURLY_MAX;
+    let acts = 0;
 
     const nameOf = (id: string) => cards[id]?.name || job.names[id] || '某人';
     const canCall = (): boolean => {
@@ -107,7 +110,7 @@ export async function runSideCloudChain(args: {
             ctx, recent: card.recent, selfName: card.name, otherName: edge.otherName, userName: card.userName, crossNote: edge.crossNote,
             otherNote: edge.note, otherLearned: edge.learned, selfSummary: edge.summary, affinity: edge.affinity, affinityLines: edge.affinityLines,
             labeled: labeledTurns(turns, card.name, edge.otherName), replyMode: !!reply || turns.length > 0,
-            actionsNote: edge.actionsNote, endNote: true,
+            actionsNote: edge.actionsNote, endNote: true, brief: true,
         });
         let raw = '';
         try {
@@ -115,7 +118,7 @@ export async function runSideCloudChain(args: {
         } catch {
             return { replied: false, ended: true, lines: 0 };
         }
-        const parsed = parsePairReply(raw, card.name);
+        const parsed = parsePairReply(raw, card.name, undefined, { plain: !edge.actionsNote, maxLines: PAIR_BRIEF_MAX_LINES });
         const lines = parsed.text.split('\n').map(l => l.trim()).filter(Boolean);
         if (lines.length || parsed.delta || parsed.learned) {
             round.push({ speakerId, lines, delta: parsed.delta, learned: parsed.learned, at: now() });
@@ -135,6 +138,7 @@ export async function runSideCloudChain(args: {
         const last = dmLast[pairId];
         if (last && at - last < SIDE_CLOUD_DM_GAP_MS) return;
         dmLast[pairId] = at;
+        acts += 1;
         note({ from: fromId, kind: 'dm', toName: nameOf(toId), gist: content, at, timing: 'after' });
         const rounds: SideCloudRound[] = [];
         events.push({
@@ -163,7 +167,9 @@ export async function runSideCloudChain(args: {
     const act = async (charId: string, scene: SideCloudScene, result: SideThinkResult, prevChain: SideChain | null) => {
         events.push({ type: 'thought', scene, thought: result.thought, acted: result.actions.length, at: now() });
         for (const a of result.actions) {
+            if (acts >= left) break;
             if (a.type === 'private') {
+                acts += 1;
                 const at = now();
                 events.push({ type: 'private', scene, speakerId: charId, personaKey: a.target, toName: a.toName, messages: a.messages, why: a.why, at });
                 for (const m of a.messages) note({ from: charId, kind: 'private', toName: a.toName, gist: m, at, timing: 'after' });
@@ -177,7 +183,7 @@ export async function runSideCloudChain(args: {
     /** 被私訊完想一想（本機 prepareSideThink 的 dm 場合） */
     const thinkAfterDm = async (f: typeof followUps[number]) => {
         const card = cards[f.charId];
-        if (!card?.canThink) return;
+        if (!card?.canThink || acts >= left) return;
         // 多常（plans/side-messages-lively.md 第 10 節）：沒擲中就不接著想
         if (card.thinkRate !== undefined && !sideRoll(card.thinkRate, args.rand)) return;
         const targets: SideTargets = { personas: card.targets.personas, chars: card.targets.chars.filter(c => !f.chain.visited.includes(c.id)) };

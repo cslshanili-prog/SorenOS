@@ -21,7 +21,10 @@ import { SIDE_PALACE_TOKEN, SIDE_PLATES_TOKEN, SIDE_TIME_TOKEN, type SideTimeSpe
 import { resolveTimeAwareness } from './timeAwareness';
 import { resolveCharTimeZone } from './timezone';
 import { resolveCharCalendar } from './worldCalendar';
-import { appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairAffinityText, pairDeltaAsk, pairPlotDirectionNote, parsePairReply } from './pairSpeakerCore';
+import {
+    appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairAffinityText, pairDeltaAsk, pairPlotDirectionNote, parsePairReply,
+    PAIR_BRIEF_MAX_LINES, PAIR_BRIEF_PLAIN, PAIR_BRIEF_RECENT_HEADER, PAIR_BRIEF_TASK,
+} from './pairSpeakerCore';
 
 import { withApiCallMeta, type ApiCallMeta } from './apiCallLog';
 import { bondForPair } from './bond/registry';
@@ -258,18 +261,28 @@ async function chatCompletion(
     return stripLeakedReasoning(String(data?.choices?.[0]?.message?.content || '')).content;
 }
 
-/** 取某角色的有效原文範圍（自適應 / 手動），壓成純文本 */
+/** 私下找人的私訊只看跟你最近的這幾則、每則截到這麼長（plans/side-messages-lively.md 第 11 節：整段帶進去，模型會接著那邊的劇情寫） */
+export const BRIEF_RECENT_COUNT = 16;
+export const BRIEF_RECENT_CHARS = 160;
+
+/** 取某角色的有效原文範圍（自適應 / 手動），壓成純文本；brief＝私下找人的私訊，只帶最後幾則、每則截短 */
 async function recentContextText(
     char: CharacterProfile,
     selfLabel: string,
     userName: string,
+    brief = false,
 ): Promise<string> {
-    const msgs = await loadCharacterContextMessages(char);
+    const all = await loadCharacterContextMessages(char);
+    const msgs = brief ? all.slice(-BRIEF_RECENT_COUNT) : all;
     if (!msgs.length) return '（暫無最近聊天）';
     return msgs
         .map(m => {
             const who = m.role === 'user' ? userName : selfLabel;
-            const body = m.type === 'text' ? m.content : `[${m.type}]`;
+            let body = m.type === 'text' ? m.content : `[${m.type}]`;
+            if (brief) {
+                body = body.replace(/\s+/g, ' ').trim();
+                if (body.length > BRIEF_RECENT_CHARS) body = `${body.slice(0, BRIEF_RECENT_CHARS)}…`;
+            }
             return `${who}: ${body}`;
         })
         .join('\n');
@@ -349,7 +362,8 @@ export async function speakerCloudBase(speaker: CharacterProfile, user: UserProf
             level, tz: resolveCharTimeZone(speaker), timeline: resolveCharCalendar(speaker), userTz: user.timezone,
             ...(lastTs ? { lastInteractionTs: lastTs } : {}),
         },
-        recent: await recentContextText(speaker, speaker.name, user.name),
+        // 雲端名片只給私下找人的私訊用：跟本機那條路一樣只帶最後幾則
+        recent: await recentContextText(speaker, speaker.name, user.name, true),
         recentMsgs,
     };
 }
@@ -486,6 +500,11 @@ interface RunRealConversationParams {
      * 結果的 aEnded 告訴呼叫的人這段要不要繼續。沒給時提示詞一字不差。
      */
     endNote?: boolean;
+    /**
+     * 私下找人的私訊（plans/side-messages-lively.md 第 11 節）：一段 1-3 則、只寫打出去的字（沒開動作描寫時剝掉旁白）、
+     * 跟你的私聊背景只帶最後幾則。沒給時提示詞一字不差。
+     */
+    brief?: boolean;
 }
 
 // 私訊來回的 [[完]]、劇情方向那段、A 那一段的提示詞與讀回覆都在零依賴的 pairSpeakerCore（雲端也用）
@@ -508,8 +527,9 @@ export async function runRealConversation(
 
     const ctxA = await buildSpeakerContext(a, user, b.name, b.id, p.clock);
     const ctxB = await buildSpeakerContext(b, userB, a.name, a.id, p.clock);
-    const recentA = await recentContextText(a, a.name, user.name);
-    const recentB = await recentContextText(b, b.name, userB.name);
+    const recentA = await recentContextText(a, a.name, user.name, p.brief);
+    const recentB = await recentContextText(b, b.name, userB.name, p.brief);
+    const replyOpts = p.brief ? { plain: !p.onlineActions, maxLines: PAIR_BRIEF_MAX_LINES } : undefined;
 
     // transcript: 用名字標註，餵給兩邊的 prompt
     const turns: { speaker: 'A' | 'B'; text: string }[] = [];
@@ -539,7 +559,7 @@ export async function runRealConversation(
     const extract = (raw: string, selfName: string, side?: Pick<SideMessages, 'privates' | 'dms'>, alt?: AltTagsOut): { text: string; delta: number; learned: string; ended: boolean } => {
         // 私下找人的標記一律剝掉（沒教的時候寫了也不會出現在對話裡）；有教才收下來
         // 小號標籤也一律剝掉；有教才收（每位一輪各以第一個為準）。說出小號是自己只對你說，這裡不收
-        const r = parsePairReply(raw, selfName, extractAltTags);
+        const r = parsePairReply(raw, selfName, extractAltTags, replyOpts);
         if (side) { side.privates.push(...r.side.privates); side.dms.push(...r.side.dms); }
         if (alt && r.alt) { alt.openAlt ||= r.alt.openAlt; alt.altAdd ||= r.alt.altAdd; }
         return { text: r.text, delta: r.delta, learned: r.learned, ended: r.ended };
@@ -557,7 +577,7 @@ export async function runRealConversation(
             otherNote: p.bNote, otherLearned: p.bLearned, selfSummary: p.aSummary, affinity: affinityA, affinityLines: p.affinityLinesA,
             labeled: labeled(), plotDirection: p.plotDirection, replyMode,
             actionsNote: p.onlineActions ? PAIR_ONLINE_ACTIONS_NOTE : undefined,
-            sideNote: p.sideNoteA, altNote: p.altNoteA, endNote: p.endNote,
+            sideNote: p.sideNoteA, altNote: p.altNoteA, endNote: p.endNote, brief: p.brief,
         });
         let aRaw = '';
         try {
@@ -576,7 +596,7 @@ export async function runRealConversation(
         // ---- B 回 ----
         const bPrompt = `${ctxB}
 
-### [你和用戶「${userB.name}」的私聊背景（僅供參考，不是這場對話）]
+${p.brief ? PAIR_BRIEF_RECENT_HEADER(userB.name) : `### [你和用戶「${userB.name}」的私聊背景（僅供參考，不是這場對話）]`}
 ${recentB}
 
 ### [人際關係 · 「${a.name}」私聊你]
@@ -611,8 +631,8 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
 - 依據你們的真實關係（見上方備註）和好感度自然回覆；**不要憑空製造敵意、陰陽怪氣或衝突**——除非人設、備註或明顯的負好感確實如此。好感為正或中性時就正常、友好地回。
 - 緊扣對方剛說的話回應，別跳戲、別認錯人。
 
-任務：以「${b.name}」的身份回覆「${a.name}」（3-6 句、可連發幾條，IM 風格，信息量夠）。
-只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : ''}
+任務：以「${b.name}」的身份回覆「${a.name}」（${p.brief ? PAIR_BRIEF_TASK : '3-6 句、可連發幾條，IM 風格，信息量夠'}）。
+只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : p.brief ? `\n${PAIR_BRIEF_PLAIN(userB.name)}` : ''}
 ${pairDeltaAsk(p.affinityLinesB, '回完這段後')}如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}${p.altNoteB || ''}`;
         let bRaw = '';
         try {

@@ -60,7 +60,7 @@ describe('sideThinkMessages', () => {
 });
 
 describe('runSideCloudChain', () => {
-    it('私下找你＋私訊來回＋被私訊的人接著想', async () => {
+    it('私訊來回＋被私訊的人接著想（一次只做一件事，第 11 節）', async () => {
         const calls: SideLlmCall[] = [];
         const replies = [
             '白玉：你昨天去哪了？\n[[Δ:+3]]\n[[瞭解:阿青很在意]]',
@@ -71,11 +71,12 @@ describe('runSideCloudChain', () => {
         const llm = async (c: SideLlmCall) => { calls.push(c); return replies.shift() || ''; };
         const out = await runSideCloudChain({
             job, cards, llm, now: clock(), startedAt: 10_000, newId: () => 'chain1',
-            firstRaw: JSON.stringify({ thought: '有點吃醋', actions: [{ type: 'private', to: '小月', why: '擔心', messages: ['你還好嗎'] }, { type: 'dm', to: '白玉', why: '衝突', messages: ['你昨天怎麼不理我', '說清楚'] }] }),
+            firstRaw: JSON.stringify({ thought: '有點吃醋', actions: [{ type: 'dm', to: '白玉', why: '衝突', messages: ['你昨天怎麼不理我', '說清楚'] }, { type: 'private', to: '小月', why: '擔心', messages: ['你還好嗎'] }] }),
         });
         expect(out.unreadable).toBe(false);
-        expect(out.events.map(e => e.type)).toEqual(['thought', 'private', 'dm', 'thought', 'private']);
-        const dm = out.events[2] as any;
+        // 第二件（私下找你）不做：一次只做一件
+        expect(out.events.map(e => e.type)).toEqual(['thought', 'dm', 'thought', 'private']);
+        const dm = out.events[1] as any;
         expect(dm.content).toBe('你昨天怎麼不理我\n說清楚');
         expect(dm.chain).toEqual({ id: 'chain1', hop: 1, visited: ['a', 'b'] });
         expect(dm.rounds.map((r: any) => [r.speakerId, r.lines, r.delta])).toEqual([
@@ -93,13 +94,37 @@ describe('runSideCloudChain', () => {
         expect(calls[3].credId).toBe('b--side');
         expect(calls[3].messages[1].content).toContain('白玉：好吧');
         expect(calls[3].messages[1].content).not.toContain('· 阿青');
-        const follow = out.events[3] as any;
+        const follow = out.events[2] as any;
         expect(follow.scene).toEqual({ kind: 'dm', charId: 'b', pairId: 'pair~a~b', otherId: 'a', chain: dm.chain });
-        // 想私訊阿青：碰過了，名單上沒有，丟掉
         expect(follow.acted).toBe(1);
-        expect((out.events[4] as any).speakerId).toBe('b');
-        expect(sideCloudNotice(out.events, job.names, true)).toEqual({ title: '阿青、白玉', body: '你還好嗎（還有 1 則）' });
+        expect((out.events[3] as any).speakerId).toBe('b');
+        expect(sideCloudNotice(out.events, job.names, true)).toEqual({ title: '白玉', body: '阿青剛剛來問我' });
         expect(sideCloudNotice(out.events, job.names, false)).toBeNull();
+    });
+
+    it('私訊回話：短、只留打出去的字（沒開動作描寫）', async () => {
+        const replies = ['*7:29 a.m.，舊金山。*\n（他看著螢幕）\n「嗯，我在」\n剛起床\n你呢\n第四行不要\n[[Δ:0]][[完]]'];
+        const out = await runSideCloudChain({
+            job, cards, llm: async () => replies.shift() || '', now: clock(), startedAt: 10_000, newId: () => 'x',
+            firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: '白玉', messages: ['在嗎'] }] }),
+        });
+        const dm = out.events.find(e => e.type === 'dm') as any;
+        expect(dm.rounds[0].lines).toEqual(['嗯，我在', '剛起床', '你呢']);
+    });
+
+    it('一小時的總量：任務帶的 left 用完就停', async () => {
+        const none = await runSideCloudChain({
+            job: { ...job, left: 0 }, cards, llm: async () => '', now: clock(), startedAt: 10_000, newId: () => 'x',
+            firstRaw: JSON.stringify({ thought: '想找她', actions: [{ type: 'private', to: '小月', messages: ['在嗎'] }] }),
+        });
+        expect(none.events.map(e => e.type)).toEqual(['thought']);
+        // 剩 1 次：私訊做了，被找的人不再接著想
+        const replies = ['嗯\n[[Δ:0]][[完]]', JSON.stringify({ thought: '', actions: [{ type: 'private', to: '小月', messages: ['x'] }] })];
+        const one = await runSideCloudChain({
+            job: { ...job, left: 1 }, cards, llm: async () => replies.shift() || '', now: clock(), startedAt: 10_000, newId: () => 'x',
+            firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: '白玉', messages: ['在嗎'] }] }),
+        });
+        expect(one.events.map(e => e.type)).toEqual(['thought', 'dm']);
     });
 
     it('拉黑中的那張卡寫了也不落', async () => {

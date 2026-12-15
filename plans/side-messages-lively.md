@@ -250,3 +250,34 @@ Liora：「不認識的也需要認識＋朋友後才能找」。以前 `sideTar
 - 群聊說話當下那 1＋1 的上限不變，只是沒擲中的那一種額度是 0（`sideMessage.ts` 的 `sideBudgetFor`）。
 
 測試：`utils/sideRate.test.ts`、`sideThink.test.ts`（一段擲一次）、`sideThinkRun.test.ts`（群聊合併、角色私聊的 allow）、`sideMessageRun.test.ts`（沒設＝關、沒擲中不接著想）、`sideCloudChain.test.ts`（thinkRate）、`groupChat/sideOptions.test.ts`。
+
+## 11. 收斂（2026-12-16，Liora 實測回報）
+
+Liora 開了群聊的私下找人，讓群聊一輪後：十幾個角色私聊視窗冒出來、每個 17～26 則未讀還在漲、沒有地方能停；被私訊的角色回的是用戶那邊的劇情（「*7:29 a.m.，舊金山。*」、開始問「妳想從哪個場景開始？」）；一串一定傳滿三手，理由都很瑣碎。（她測的是 PR #394 之前的 dev，但第 10 節的預設關、頻率也擋不住「開了之後」的量。）同時記憶召回報 `Vector dimension mismatch: 0 vs 1024`。
+
+### 11.1 量
+
+- **想一想預設不找**：`SIDE_THINK_BAR`（聊完大部分時候就是聊完了；只有剛才發生一件具體的事、跟某人直接有關、放不下非說不可才找；寒暄、報近況、分享心情、順口八卦都不值得），被私訊完多一句 `SIDE_HEARSAY_BAR`（聽來的事通常到此為止，也不是原樣轉述）；群聊那份同一個口徑（誰都不去是最常見的結果）。格式那行寫「不找人就 `"actions": []`（大部分時候都是這樣）」、thought 要寫出是哪一件事放不下。
+- **一次只做一件**：`SIDE_THINK_MAX_ACTIONS` 2 → 1（解析只收第一個認得出來的）。
+- **一串最多 2 手**：`SIDE_CHAIN_MAX_HOPS` 3 → 2（A 找 B，B 最多再找一個人）。
+- **一小時總量**：全部角色加起來一小時最多私下找人 `SIDE_HOURLY_MAX` = 6 次（私下找你一次、私訊一段一次；同一個人找同一個人、一分鐘內的幾筆算一次，照 `soren_side_log_v1` 算，`sideThinkCore.ts` 的 `sideActsLeftIn`／`sideActsCountIn`）。這是防失控的硬擋：用完之後群聊／角色私聊那一輪不擲（`sideThink.ts` 的 `rollSideRoundNow`）、你的私聊那一段不教（`chatSideOn`）、聊完不想（`sideThinkRun.ts` 照想過記）、私訊送不出去（`deliverSideDm`）、雲端不交（`submitSideThinkCloud`），交出去的任務帶 `left`，雲端那串做到數就停（`sideCloudChain.ts`；沒帶＝舊客戶端，照 6）。
+
+### 11.2 全部停下、全部關掉
+
+- 訊息列表頂端（`components/chat/SideActivityBar.tsx`，掛在 `ChatHub` 的消息分頁）：最近 15 分鐘有人私下找過人、私訊還在來回（`sideMessageRun.ts` 的 `runningSideDms`）、或雲端還有在等的（`sideCloud.ts` 的 `sideCloudWaiting`）就出現，寫出幾次、幾段。
+- **全部停下**（`sideThink.ts` 的 `stopAllSide`＋`sideCloud.ts` 的 `cancelSideCloudQueue`）：還沒想的登記全部當想過，記下停下的時間（localStorage `soren_side_stop_v1`）；跑到一半的私訊來回在下一回合前看這個時間停下、不再登記被找的人接著想（`sideStoppedSince`）；想一想做下一個動作前也看；還沒交出去的雲端任務取消計時、交出去的撤掉，撤不掉的結果回來時 `replyAt` 早於停下的時間就整串不落。開關不動，之後新的回覆照常。
+- **全部關掉**：置中確認後，把每個角色的「允許 TA 私下找別人」、每個群的兩個開關、每段角色私聊的兩個開關都存成關，再全部停下。
+- 埋點 `停下私下找人`（动作：停下／全部关掉）。
+
+### 11.3 私訊回話不再胡言亂語
+
+- 原因：私訊回一句的提示詞把跟你的整段私聊（自適應範圍，可能幾十則角色扮演）當背景送進去，模型就接著那邊的劇情寫；任務又是「3-6 句、可連發幾條、信息量夠」，旁白被拆成一則一則。
+- 私下找人的私訊一律 `brief`（`runPairRound`／`runRealConversation` 的 `brief`、`buildPairSpeakerPrompt` 的 `brief`，雲端 `speak()` 也帶）：背景只帶最後 16 則、每則截到 160 字（`relationshipChat.ts` 的 `recentContextText`，雲端名片的 `recent` 同一份），標題寫明那是你們之間的事、不要接著那邊的劇情場景時間寫；任務改「1-3 則短訊息，像真的在手機上打字」；沒開動作描寫時多一句只寫打出去的字（不寫 *動作*、（旁白）、時間地點開頭、「語音訊息」標題，你不是在跟用戶說話）。常數在 `pairSpeakerCore.ts` 的 `PAIR_BRIEF_*`。
+- 讀回覆：`parsePairReply` 多一個選項 `{ plain, maxLines }`，私訊時 `plain`（沒開動作描寫才開；`plainChatLines` 拿掉 `*…*`、整行的（…）／【…】、拆掉整行的「」）、最多 3 行。
+- 角色私聊頁、查手機的對聊（沒帶 `brief`）提示詞一字不差。
+
+### 11.4 記憶召回 0 vs 1024
+
+2026-12-14 加的向量快取（`embedding.ts` 的 `embedMemo`）把同一個 `Float32Array` 交出去，召回時 `vectorSearch.ts` 的 `runInWorker` 把它的 buffer transfer 給 Worker，快取裡那份就變成長度 0，下一次同一句話拿到空向量。快取存進和取出都改成複本，`runInWorker` 也先複製再交；`embedding.test.ts` 鎖著。
+
+測試：`sideThink.test.ts`（總量、停下、私訊只留打出去的字、提示詞）、`sideCloudChain.test.ts`（left、私訊 brief）、`sideCloudParity.test.ts`（brief 時名片和本機一致）、`sideMessageRun.test.ts`（2 手）、`sideThinkRun.test.ts`。`AMSG_BUNDLE_VERSION` 升到 `2026-12-16.1`。

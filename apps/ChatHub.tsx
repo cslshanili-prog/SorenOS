@@ -25,6 +25,7 @@ import PhoneChatImport, { type PhoneChatImportHandle } from '../components/chat/
 import { knowPersonaDirectly, strangerAction } from '../utils/friendRequest';
 import NewFriendsEntry from '../components/chat/NewFriendsEntry';
 import NewFriendsPage from '../components/chat/NewFriendsPage';
+import SideActivityBar from '../components/chat/SideActivityBar';
 import { isPairLineId, pairSpeakerOf, parsePairLineId } from '../utils/pairLine';
 import { globalPersonaKey, personaAvatarForKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import {
@@ -486,6 +487,7 @@ const ChatHub: React.FC = () => {
                             ))}
                         </div>
 
+                        <SideActivityBar />
                         {personaLinesEnabled && msgFilter !== 'group' && msgFilter !== 'pair' && (
                             <NewFriendsEntry onOpen={() => { setNewFriendsOpen(true); trackEvent('打开新的朋友页', { 来源: '消息列表' }); }} />
                         )}

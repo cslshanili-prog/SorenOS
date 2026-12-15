@@ -14,8 +14,8 @@ import { trackEvent } from '../../utils/analytics';
 import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { buildSideMessagePrompt, newSideBudget, sideTargets } from '../../utils/sideMessage';
 import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDetail } from '../../utils/sideMessageRun';
-import { noteSideThinkScene, sideMotiveOf } from '../../utils/sideThink';
-import { rollSideRound, sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
+import { noteSideThinkScene, rollSideRoundNow, sideMotiveOf } from '../../utils/sideThink';
+import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
 import SideRateSlider from './SideRateSlider';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
@@ -116,7 +116,7 @@ const PairChatPage: React.FC<{
         const plot = direction.trim();
         // 私下找人照這一對自己的設定（不看兩人聊天設定裡的那顆，那顆只管 TA 跟你的私聊）；
         // 沒設＝關，開著也要這一輪擲中（多常，plans/side-messages-lively.md 第 10 節）：沒中就不教、聊完也不想
-        const roll = rollSideRound(pairSettingsFor(a, b), SIDE_RATE_LINE_DEFAULT);
+        const roll = rollSideRoundNow(pairSettingsFor(a, b), SIDE_RATE_LINE_DEFAULT);
         const allowPrivate = roll.private;
         const allowDm = roll.dm;
         setBusy(true);

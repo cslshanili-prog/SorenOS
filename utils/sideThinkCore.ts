@@ -69,8 +69,8 @@ export function extractSideMessages(text: string): SideMessages {
 export const SIDE_THINK_HISTORY = 20;
 /** 「最近私下找過誰」看幾天 */
 export const SIDE_LOG_DAYS = 7;
-/** 一次最多找幾個人、每個人最多連發幾則 */
-export const SIDE_THINK_MAX_ACTIONS = 2;
+/** 一次最多找幾個人、每個人最多連發幾則（2026-12-16 從 2 降到 1：Liora 測群聊，每個人都去找兩個人，一下子十幾段） */
+export const SIDE_THINK_MAX_ACTIONS = 1;
 export const SIDE_THINK_MAX_MESSAGES = 3;
 /** 一則最多幾個字（防模型寫成一篇） */
 const MESSAGE_MAX = 300;
@@ -85,6 +85,14 @@ export const SIDE_IN_CHARACTER = '找不找、怎麼開口都照你的人設來�
 /** 群聊導演模式那段（說的是「每位成員」） */
 export const SIDE_IN_CHARACTER_GROUP = '找不找、怎麼開口都照那位成員的人設來，別 OOC：上面那些只是人會去找人的理由，不是要每個人都變成那樣。內斂、話少、冷淡的成員就算想說，也是一兩句、點到為止，或者乾脆不找；本來就嘴碎、愛熱鬧的才會連發一串。口氣、用詞、標點、表情符號都跟 TA 在群裡說話一樣，不要因為是私下找人就突然變活潑、變八卦。';
 
+/**
+ * 聊完想一想的門檻（第 11 節，2026-12-16）：沒事不找是常態。以前那段寫「心裡還掛著剛才的事，可能會去找誰」＋一長串理由，
+ * 模型每次都找得到理由，連寒暄、報近況都私訊出去，一串傳滿三手。頻率交給「多常」滑桿，這裡只管值不值得。
+ */
+export const SIDE_THINK_BAR = '聊完之後，大部分時候就是聊完了——不會特地再去找誰，這是最常見、也最正常的結果。只有剛才的對話裡發生了一件**具體的事**，它跟某個人**直接有關**，而且你**放不下、非說不可**（例如：知道了會傷到 TA 的事、要當面對質的誤會、TA 必須馬上知道的消息、你真的擔心 TA），你才會去找那個人。寒暄、報告近況、分享心情、順口八卦、接著閒聊，都不值得特地私下找人。真的要去時，有衝突就對質、有麻煩就警告或告狀、擔心就確認，照你的個性決定怎麼說；會惹出麻煩也沒關係。';
+/** 被私訊完想一想時多一句：聽來的事通常到此為止 */
+export const SIDE_HEARSAY_BAR = (otherName: string) => `剛才那些是「${otherName}」私下跟你說的。聽完通常就到此為止；只有它跟另一個人直接有關、那個人非知道不可，你才會再去找人——而且不是把話原樣轉述一遍。`;
+
 export const SIDE_WHY_TAGS = ['衝突', '戲劇', '分享', '疑惑', '擔心', '八卦', '告狀', '炫耀', '求助', '其他'] as const;
 export type SideWhy = typeof SIDE_WHY_TAGS[number];
 
@@ -96,8 +104,11 @@ export interface SideChain {
     hop: number;
     visited: string[];
 }
-/** 一串最多傳幾手（第 2 批，plans/side-messages-lively.md 2.4） */
-export const SIDE_CHAIN_MAX_HOPS = 3;
+/**
+ * 一串最多傳幾手（第 2 批，plans/side-messages-lively.md 2.4）。2026-12-16 從 3 降到 2（第 11 節）：
+ * 最多「A 找 B、B 再告訴 C」，C 聽完不再往下傳。Liora：說最多三手，實際上每串都傳滿。
+ */
+export const SIDE_CHAIN_MAX_HOPS = 2;
 
 /** from 私訊 to 這一手：接著 from 所在的那串（沒有就開新的一串，這是第 1 手） */
 export function nextChain(prev: SideChain | null, fromId: string, toId: string, newId: () => string): SideChain {
@@ -109,6 +120,37 @@ export function nextChain(prev: SideChain | null, fromId: string, toId: string, 
 
 /** 這一手私訊完，被找的人還能不能接著想（再傳下一手） */
 export const chainCanContinue = (chain: SideChain): boolean => chain.hop < SIDE_CHAIN_MAX_HOPS;
+
+// ─── 一小時的總量（第 11 節，防失控） ───
+
+/**
+ * 全部角色加起來，一小時內私下找人最多幾次（私下找你一次、私訊一段算一次；當下順手的、聊完想的、雲端跑的都算）。
+ * 這是防失控的硬擋，不是常態上限：正常的頻率碰不到它。
+ */
+export const SIDE_HOURLY_MAX = 6;
+const HOUR = 60 * 60_000;
+
+/**
+ * 照紀錄算這一小時還能找幾次。紀錄是一則一筆（私下找你連發三則記三筆），
+ * 同一個人找同一個人、一分鐘內的幾筆算同一次。
+ */
+export function sideActsLeftIn(log: Array<{ at: number; from?: string; kind?: string; toName?: string }>, now: number): number {
+    return Math.max(0, SIDE_HOURLY_MAX - sideActsCountIn(log, now, HOUR));
+}
+
+/** 最近 windowMs 內私下找人幾次（算法同 sideActsLeftIn） */
+export function sideActsCountIn(log: Array<{ at: number; from?: string; kind?: string; toName?: string }>, now: number, windowMs: number): number {
+    const recent = log.filter(e => now - e.at < windowMs && e.at <= now).sort((a, b) => a.at - b.at);
+    const lastOf = new Map<string, number>();
+    let acts = 0;
+    for (const e of recent) {
+        const key = `${e.from || ''}|${e.kind || ''}|${e.toName || ''}`;
+        const prev = lastOf.get(key);
+        if (prev === undefined || e.at - prev > 60_000) acts += 1;
+        lastOf.set(key, e.at);
+    }
+    return acts;
+}
 
 // ─── 最近私下找過誰 ───
 
@@ -177,9 +219,8 @@ export function buildSideThinkPrompt(args: SideThinkPromptArgs): string {
         lines.push(`你（${me}）剛被「${where.otherName}」私訊，你們私下聊了幾句。${nowText}`);
         if (where.path && where.path.length > 1) lines.push(`這件事是一路傳過來的：${where.path.map(n => `「${n}」`).join(' → ')} → 你。`);
     }
-    lines.push(`你是活生生的人：聊完之後，心裡還掛著剛才的事，可能會去找誰——`);
-    lines.push(`有衝突就去對質、宣示、挑撥、警告；有戲就去爆料、轉述、說溜嘴；聽到好玩的想分享；搞不懂的想問清楚；擔心想確認；八卦；告狀；炫耀；討救兵；或任何你會去找人的理由。`);
-    lines.push(`會惹出麻煩也沒關係，那就是你會做的事。照你的個性、你跟那個人的關係、剛才聊的內容決定；真的沒有想找的就不找。`);
+    lines.push(SIDE_THINK_BAR);
+    if (where.kind === 'dm') lines.push(SIDE_HEARSAY_BAR(where.otherName));
     lines.push(SIDE_IN_CHARACTER);
     lines.push('');
     lines.push(`### 剛才的對話（最後 ${args.history.length} 則）`);
@@ -216,8 +257,8 @@ export function buildSideThinkPrompt(args: SideThinkPromptArgs): string {
     lines.push('```json');
     lines.push(`{"thought": "你心裡怎麼想的（一兩句）", "actions": [{"type": "dm", "to": "名字", "why": "衝突", "messages": ["第一則", "第二則"]}]}`);
     lines.push('```');
-    lines.push(`- actions 最多 ${SIDE_THINK_MAX_ACTIONS} 個；不找人就 "actions": []。`);
-    lines.push(`- to 只能寫上面名單裡的名字。why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。`);
+    lines.push(`- actions 最多 ${SIDE_THINK_MAX_ACTIONS} 個；不找人就 "actions": []（大部分時候都是這樣）。`);
+    lines.push(`- to 只能寫上面名單裡的名字。why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。thought 要寫出是剛才哪一件事讓你放不下。`);
     lines.push(`- messages 一到 ${SIDE_THINK_MAX_MESSAGES} 則，像真的在手機上傳訊息，用你平常說話的口吻和習慣：話多的人才連發，話少的一則就夠；不要寫動作描寫、不要寫成信。`);
     return lines.join('\n');
 }
@@ -323,9 +364,9 @@ export function buildGroupSideThinkPrompt(args: GroupSideThinkPromptArgs): strin
     const nowText = args.nowText ? `現在是 ${args.nowText}。` : '';
     lines.push(`## 群聊完了，想一想`);
     lines.push(`群「${args.groupName}」剛聊完一輪。${nowText}`);
-    lines.push(`下面是剛才說過話的成員。聊完之後，誰心裡還掛著剛才的事、會私下去找人？——`);
-    lines.push(`有衝突就去對質、宣示、挑撥、警告；有戲就去爆料、轉述、說溜嘴；聽到好玩的想分享；搞不懂的想問清楚；擔心想確認；八卦；告狀；炫耀；討救兵；或任何人會去找人的理由。`);
-    lines.push(`照每個人的個性、跟對方的關係、剛才聊的內容判斷，**只挑最有理由的那一位**；沒有人真的想找，就誰都不去。會惹出麻煩也沒關係，那就是 TA 會做的事。`);
+    lines.push(`下面是剛才說過話的成員。群聊完了，大部分時候大家就各忙各的，不會有誰特地再私下去找人——**誰都不去是最常見的結果**。`);
+    lines.push(`只有剛才群裡發生了一件**具體的事**，它跟某個人**直接有關**，而且某位成員**放不下、非說不可**（例如：知道了會傷到誰的事、要私下對質的誤會、某人必須馬上知道的消息、真的擔心誰），才挑**那一位**去找那個人。寒暄、報告近況、分享心情、順口八卦、接著閒聊，都不值得特地私下找人。`);
+    lines.push(`真的有人要去，照 TA 的個性、跟對方的關係決定怎麼說；會惹出麻煩也沒關係。`);
     lines.push(SIDE_IN_CHARACTER_GROUP);
     lines.push('');
     lines.push(`### 剛才群裡的對話（最後 ${args.history.length} 則）`);
@@ -355,8 +396,8 @@ export function buildGroupSideThinkPrompt(args: GroupSideThinkPromptArgs): strin
     lines.push(`{"who": "去找人的那位成員", "thought": "TA 心裡怎麼想的（一兩句）", "actions": [{"type": ${kinds[0] || '"dm"'}, "to": "名字", "why": "衝突", "messages": ["第一則"]}]}`);
     lines.push('```');
     lines.push(`- 沒有人要去：{"who": "", "thought": "", "actions": []}。`);
-    lines.push(`- who 只能是上面列的成員，只能一位。actions 的 type 只能是 ${kinds.join('、')}，每一種最多一個；to 只能寫 who 那位自己名單上的名字。`);
-    lines.push(`- why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。`);
+    lines.push(`- who 只能是上面列的成員，只能一位。actions 最多 ${SIDE_THINK_MAX_ACTIONS} 個，type 只能是 ${kinds.join('、')}；to 只能寫 who 那位自己名單上的名字。`);
+    lines.push(`- why 從這幾個挑一個：${SIDE_WHY_TAGS.join('、')}。thought 要寫出是剛才哪一件事讓 TA 放不下。`);
     lines.push(`- messages 一到 ${SIDE_THINK_MAX_MESSAGES} 則，用 who 那位平常說話的口吻和習慣：話多的人才連發，話少的一則就夠；不要寫動作描寫、不要寫成信。`);
     return lines.join('\n');
 }

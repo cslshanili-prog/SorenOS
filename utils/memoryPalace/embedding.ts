@@ -57,15 +57,19 @@ const EMBED_MEMO_MAX = 400;
 const embedMemo = new Map<string, { at: number; vec: Float32Array }>();
 const memoKey = (c: EmbeddingConfig, text: string) =>
     `${(c.baseUrl || '').replace(/\/+$/, '').replace('ai.siliconflow.cn', 'api.siliconflow.cn').toLowerCase()}|${c.model}|${modelSupportsDimensions(c.model) ? c.dimensions || '' : ''}|${text}`;
+// 存與取一律各給一份副本：向量檢索會把查詢向量的 buffer transfer 給 Worker（vectorSearch.ts 的 runInWorker），
+// 交出去之後原本那份就變成長度 0。記憶裡存的要是同一份，下一次取到的就是空的，
+// 檢索報「Vector dimension mismatch: 0 vs 1024」（2026-12-15 Liora 回報）。
 function memoGet(key: string, now: number): Float32Array | undefined {
     const hit = embedMemo.get(key);
     if (!hit) return undefined;
-    if (now - hit.at > EMBED_MEMO_TTL_MS) { embedMemo.delete(key); return undefined; }
-    return hit.vec;
+    if (now - hit.at > EMBED_MEMO_TTL_MS || !hit.vec.length) { embedMemo.delete(key); return undefined; }
+    return hit.vec.slice();
 }
 function memoSet(key: string, vec: Float32Array, now: number) {
+    if (!vec.length) return;
     embedMemo.delete(key);
-    embedMemo.set(key, { at: now, vec });
+    embedMemo.set(key, { at: now, vec: vec.slice() });
     while (embedMemo.size > EMBED_MEMO_MAX) embedMemo.delete(embedMemo.keys().next().value as string);
 }
 /** 只給測試 */
