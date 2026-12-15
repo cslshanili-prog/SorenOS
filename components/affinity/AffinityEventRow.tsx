@@ -4,6 +4,7 @@ import { ArrowCounterClockwise } from '@phosphor-icons/react';
 import type { AffinityEvent } from '../../types';
 import { dimChangesText, eventTitle, legacyText, limitedText, manualText, SCENE_LABEL, signed, stageLabel, tagLabel } from '../../utils/affinity/view';
 import { undoAffinityEvent } from '../../utils/affinity/store';
+import { retreatEventLabel } from '../../utils/affinity/attachment';
 import { formatRelativeAge } from '../../utils/groupChat/relativeTime';
 import { trackEvent } from '../../utils/analytics';
 
@@ -16,6 +17,7 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
     const manual = ev.kind === 'manual' ? manualText(ev) : '';
     const limited = limitedText(ev);
     const legacy = legacyText(ev);
+    const retreat = retreatEventLabel(ev);
     const undo = async () => {
         if (busy) return;
         setBusy(true);
@@ -40,8 +42,9 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
                 <span>· {formatRelativeAge(ev.at, now)}</span>
                 {gone && ev.deletedWhy && <span className="text-slate-500">· {WHY_GONE[ev.deletedWhy]}</span>}
             </div>
-            {(dims || manual || ev.stageTo || limited || legacy || ev.hurt || ev.repairs) && (
+            {(dims || manual || ev.stageTo || limited || legacy || ev.hurt || ev.repairs || retreat) && (
                 <div className="mt-1 space-y-0.5 text-[11.5px] leading-relaxed text-slate-500">
+                    {retreat && <div className={ev.voided ? 'text-slate-400' : 'text-violet-500'}>{retreat}</div>}
                     {legacy && <div>{legacy}</div>}
                     {dims && <div>{dims}</div>}
                     {manual && <div>{manual}</div>}

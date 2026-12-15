@@ -8,10 +8,12 @@
  * - 階段一次最多升一階，升階一定要有一句事實。
  * - 手動調整（換難度、換權重、改階段、改維度）都不加不扣實際好感。
  * - 傷（第 3 批，從羈絆搬來）：負向 shift／major 的事實記一筆傷；之後一筆 repair 修好它，最多回補那筆扣掉的 70%。
+ * - 依戀類型（plans/affinity-retreat.md）：總閘（只套更困難／地獄難）、波動係數、回撤（正在退的狀態、回暖補回、重放校驗）。
+ *   每筆事件記落地當時的規則（`rules`），重放照它算；沒有 `rules` 的舊事件照舊算（波動 1、沒有總閘）。
  */
 import type {
     AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityHurt, AffinityIndicators,
-    AffinityLevel, AffinitySnapshot, AffinityWeights,
+    AffinityLevel, AffinityRetreatForm, AffinitySnapshot, AffinityWeights,
 } from '../../types';
 
 // ─── 參數（規劃書第 2～4 節） ───
@@ -101,6 +103,40 @@ const MAJOR_HURT_TAGS = new Set(['betrayal', 'cheating']);
 /** 道歉＋補救最多回補那筆傷扣掉的多少 */
 export const REPAIR_RATIO = 0.7;
 
+// ─── 依戀類型（plans/affinity-retreat.md）：倍率都是拍的，playtest 再調，只改這一處 ───
+
+/** 規則版本：事件落地時記下，重放照它算 */
+export const RULES_VERSION = 1 as const;
+/** 總閘只套這兩種難度 */
+export const GATED_DIFFICULTIES: ReadonlySet<AffinityDifficulty> = new Set<AffinityDifficulty>(['hard', 'hell']);
+/** 輪閘：同一次評估落地，正向合計 ≤ 單次上限 × 1.5 */
+export const TURN_GATE = 1.5;
+/** 電話、見面整場結算：輪閘再 ×2 */
+export const TURN_GATE_SCENE_FACTOR: Partial<Record<AffinityEvent['scene'], number>> = { call: 2, date: 2 };
+/** 日閘：往回 24 小時正向合計 ≤ 單次上限 × 3 */
+export const DAY_GATE = 3;
+/** 不過總閘、不乘波動的類別：把掉的拿回來，不是新的好感 */
+const GATE_EXEMPT_TAGS = new Set(['repair', 'clarify']);
+export const VOLATILITY_MIN = 0.5;
+export const VOLATILITY_MAX = 2;
+/** 乘完波動，單維一次最多動多少 */
+const VOLATILITY_DIM_CAP = 40;
+
+/** 退法跟著階段長大：①～③ 冷下來、④～⑤ 找理由、⑥～⑧ 說得出口 */
+export const retreatFormOf = (stage: number): AffinityRetreatForm => (stage <= 3 ? 'cold' : stage <= 5 ? 'excuse' : 'named');
+/** 退了幾輪還沒回暖，就自己平復 */
+export const RETREAT_MAX_ROUNDS: Record<AffinityRetreatForm, number> = { cold: 6, excuse: 4, named: 2 };
+/** 退完之後幾輪內不再退 */
+export const RETREAT_COOLDOWN = 8;
+/** 電話、見面一場算幾輪 */
+export const roundsOfScene = (scene: AffinityEvent['scene']): number => (scene === 'call' || scene === 'date' ? 2 : 1);
+/** 開始退時相處自在掉多少：冷下來照設定、找理由減半、說得出口只剩 tiny 的下限 */
+export function retreatEaseAmount(form: AffinityRetreatForm, ease: 'tiny' | 'clear'): number {
+    if (form === 'named') return 1;
+    if (form === 'excuse') return ease === 'clear' ? 3 : 1;
+    return ease === 'clear' ? 6 : 2;
+}
+
 export interface EngineConfig {
     stageCaps?: StageCapTable;
     stepCaps?: Record<AffinityDifficulty, number>;
@@ -109,6 +145,8 @@ export interface EngineConfig {
 // ─── 小工具 ───
 
 export const round1 = (n: number) => Math.round(n * 10) / 10;
+/** 往下取到一位小數（總閘的剩餘空間：寧可少給一點，不要超過） */
+const floor1 = (n: number) => Math.floor(n * 10 + 1e-6) / 10;
 const clampDim = (n: number) => Math.max(-100, Math.min(100, n));
 const clampActual = (n: number) => Math.max(-100, Math.min(100, n));
 const clampIndicator = (n: number) => round1(Math.max(0, Math.min(100, n)));
@@ -124,6 +162,8 @@ export function cloneSnapshot(s: AffinitySnapshot): AffinitySnapshot {
     for (const k of DIM_KEYS) dims[k] = { ...s.dims[k] };
     const out: AffinitySnapshot = { ...s, dims, weights: { ...s.weights }, indicators: { ...s.indicators } };
     if (s.hurts?.length) out.hurts = s.hurts.map(h => ({ ...h })); else delete out.hurts;
+    if (s.retreat) out.retreat = { ...s.retreat }; else delete out.retreat;
+    if (s.retreatUsed?.length) out.retreatUsed = [...s.retreatUsed]; else delete out.retreatUsed;
     return out;
 }
 
@@ -359,10 +399,16 @@ export interface FactInput {
     tag?: string;
     dims: Array<{ key: AffinityDimKey; level: AffinityLevel; dir: 1 | -1; amount?: number; why?: string }>;
     stageUp?: { to: number; fact: string };
+    /** 落地當時的規則（沒有＝舊規則：波動 1、沒有總閘） */
+    rules?: AffinityEvent['rules'];
+    /** 同一次評估落地的一批（輪閘） */
+    batch?: string;
+    scene?: AffinityEvent['scene'];
 }
 
-/** 防刷要看的：之前（時間更早、沒撤回）的事實 */
-export type PriorFact = Pick<AffinityEvent, 'at' | 'tag' | 'applied' | 'kind' | 'deletedAt'>;
+/** 防刷、總閘、回撤校驗要看的：之前（時間更早）的事件 */
+export type PriorFact = Pick<AffinityEvent, 'at' | 'tag' | 'applied' | 'kind' | 'deletedAt'>
+    & Partial<Pick<AffinityEvent, 'id' | 'change' | 'batch' | 'retreat' | 'voided'>>;
 
 interface FarmPlan {
     /** 這筆正向的倍率 */
@@ -396,16 +442,45 @@ export function farmPlan(tag: string | undefined, at: number, prior: PriorFact[]
     return { factor };
 }
 
+/** 這筆不算進總閘（修好、澄清、回撤自己那幾筆） */
+const gateExempt = (p: Pick<PriorFact, 'tag' | 'retreat'>) => (!!p.tag && GATE_EXEMPT_TAGS.has(p.tag)) || (!!p.retreat && p.retreat.kind !== 'press');
+
+/** 波動係數（沒記＝1；修好、澄清不乘） */
+function volatilityOf(input: Pick<FactInput, 'rules' | 'tag'>): number {
+    const v = input.rules?.vol;
+    if (typeof v !== 'number' || !Number.isFinite(v) || (input.tag && GATE_EXEMPT_TAGS.has(input.tag))) return 1;
+    return Math.max(VOLATILITY_MIN, Math.min(VOLATILITY_MAX, v));
+}
+
+/**
+ * 總閘還剩多少（plans/affinity-retreat.md 第 4 節）：輪閘、日閘取緊的那個。回 null＝這筆不過閘
+ * （舊規則、不是更困難／地獄難、修好之類）。
+ */
+export function gateRoom(
+    input: Pick<FactInput, 'at' | 'tag' | 'rules' | 'batch' | 'scene'>, difficulty: AffinityDifficulty, prior: PriorFact[], cfg: EngineConfig = {},
+): { room: number; by: 'turnCap' | 'dayCap' } | null {
+    if (!input.rules || input.rules.v < 1 || !GATED_DIFFICULTIES.has(difficulty) || gateExempt(input)) return null;
+    const step = (cfg.stepCaps || STEP_CAP)[difficulty];
+    const counted = prior.filter(p => p.kind === 'fact' && !p.deletedAt && !p.voided && p.at <= input.at && (p.change || 0) > 0 && !gateExempt(p));
+    const sum = (list: PriorFact[]) => list.reduce((acc, p) => acc + (p.change || 0), 0);
+    const turnCap = step * TURN_GATE * (TURN_GATE_SCENE_FACTOR[input.scene || 'chat'] || 1);
+    const turnRoom = turnCap - (input.batch ? sum(counted.filter(p => p.batch === input.batch)) : 0);
+    const dayRoom = step * DAY_GATE - sum(counted.filter(p => input.at - p.at < DAY));
+    return turnRoom <= dayRoom ? { room: Math.max(0, floor1(turnRoom)), by: 'turnCap' } : { room: Math.max(0, floor1(dayRoom)), by: 'dayCap' };
+}
+
 export interface FactResult {
     after: AffinitySnapshot;
     applied: AffinityDimChange[];
     change: number;
     stageTo?: number;
-    limitedBy?: 'step' | 'room' | 'negCap';
+    limitedBy?: AffinityEvent['limitedBy'];
     /** 這筆記下了一筆傷 */
     hurt?: 'mid' | 'major';
     /** 這筆修好了哪一筆傷 */
     repairs?: string;
+    /** 回撤那幾筆撐不起來（重放時觸發它的那筆不在了） */
+    voided?: boolean;
 }
 
 export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: PriorFact[] = [], cfg: EngineConfig = {}): FactResult {
@@ -421,10 +496,13 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
         budget = typeof budget === 'number' ? Math.min(budget, room) : room;
     }
     const seen = new Set<AffinityDimKey>();
+    const vol = volatilityOf(input);
     for (const d of input.dims) {
         if (!DIM_KEYS.includes(d.key) || seen.has(d.key)) continue;
         seen.add(d.key);
         let amount = levelAmount(d.level, d.dir, d.amount);
+        // 波動係數：正負都乘，單維一次最多 40
+        if (vol !== 1) amount = Math.min(VOLATILITY_DIM_CAP, Math.round(amount * vol * 2) / 2);
         if (d.dir > 0) {
             amount = round1(amount * plan.factor);
             if (typeof budget === 'number') { amount = Math.min(amount, budget); budget = round1(budget - amount); }
@@ -457,6 +535,12 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
         const room = Math.max(0, stageCap(next.stage, next.difficulty, cfg) - prev.actual);
         change = Math.min(diff, step, room);
         if (change < diff - 1e-9) limitedBy = room <= step ? 'room' : 'step';
+        // 總閘（只閘正向）：照事件順序先到先得，後面的夾掉
+        const gate = gateRoom(input, next.difficulty, prior, cfg);
+        if (gate && change > gate.room + 1e-9) {
+            change = gate.room;
+            limitedBy = gate.by;
+        }
     } else if (diff < -1e-9) {
         change = Math.max(diff, -NEG_CAP);
         if (diff < -NEG_CAP) limitedBy = 'negCap';
@@ -487,6 +571,84 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
         after: next, applied, change: round1(next.actual - prev.actual),
         ...(stageTo ? { stageTo } : {}), ...(limitedBy ? { limitedBy } : {}), ...(hurt ? { hurt } : {}), ...(repairs ? { repairs } : {}),
     };
+}
+
+// ─── 回撤（plans/affinity-retreat.md 第 5 節） ───
+
+/** 這個 key 在這一刻撐不撐得起來（重放校驗：觸發它的那筆被撤回、從沒到過那一階／那個值，就撐不起） */
+function retreatKeyHolds(key: string, s: AffinitySnapshot): boolean {
+    const m = /^(stage|deep|th):(\d+(?:\.\d+)?)$/.exec(key);
+    if (!m) return false;
+    const n = Number(m[2]);
+    if (m[1] === 'th') return s.actual >= n;
+    return s.stage >= n;
+}
+
+const voidedResult = (prev: AffinitySnapshot): FactResult => ({ after: cloneSnapshot(prev), applied: [], change: 0, voided: true });
+
+/**
+ * 回撤自己那幾筆：start 開始退（照一般結算掉相處自在、記下正在退）、warm 回暖／calm 自己平復（補回那次掉的、清狀態、開始冷卻）。
+ * 撐不起來的（觸發它的那筆不在了、指回的那次退已經不在）回 voided，等於沒發生，key 也不算用掉。
+ */
+export function settleRetreat(prev: AffinitySnapshot, ev: AffinityEvent, prior: PriorFact[], cfg: EngineConfig = {}): FactResult {
+    const r = ev.retreat;
+    if (!r || r.kind === 'press') return voidedResult(prev);
+    if (r.kind === 'start') {
+        const used = new Set(prev.retreatUsed || []);
+        const trigger = ev.relates ? prior.find(p => p.id === ev.relates) : undefined;
+        const ok = !prev.retreat && !!r.key && !used.has(r.key) && !!trigger && !trigger.deletedAt && !trigger.voided && retreatKeyHolds(r.key, prev);
+        if (!ok) return voidedResult(prev);
+        const res = settleFact(prev, { at: ev.at, id: ev.id, fact: ev.fact, dims: ev.input?.dims || [] }, prior, cfg);
+        const next = res.after;
+        const lost = round1(res.applied.filter(d => d.key === 'ease' && d.dir < 0).reduce((acc, d) => acc + d.amount, 0));
+        next.retreat = {
+            key: r.key!, eventId: ev.id, startRound: r.startRound || 0, form: r.form || retreatFormOf(prev.stage),
+            reason: r.reason || '', ...(r.why ? { why: r.why } : {}), lost, lostActual: Math.max(0, round1(-res.change)),
+        };
+        next.retreatUsed = [...used, r.key!, ...(r.alsoKeys || []).filter(k => k !== r.key && !used.has(k))];
+        return res;
+    }
+    // warm／calm：只認現在正在退的那一次
+    const rt = prev.retreat;
+    if (!rt || rt.eventId !== ev.relates) return voidedResult(prev);
+    const next = cloneSnapshot(prev);
+    const applied: AffinityDimChange[] = [];
+    if (rt.lost > 0) {
+        const dim = next.dims.ease;
+        dim.judged = true;
+        dim.value = clampDim(dim.value + rt.lost);
+        applied.push({ key: 'ease', level: rt.lost <= 3 ? 'tiny' : 'clear', dir: 1, amount: rt.lost, why: r.kind === 'warm' ? '對方給了空間，慢慢鬆下來' : '自己平復下來' });
+    }
+    next.weighted = weightedValue(next.dims, next.weights);
+    const diff = next.weighted - prev.weighted;
+    // 補回那次掉的（不過單次上限、不過總閘），不超過階段上限
+    const room = Math.max(0, stageCap(next.stage, next.difficulty, cfg) - prev.actual);
+    const change = diff > 1e-9 ? Math.min(diff, rt.lostActual, room) : 0;
+    next.actual = round1(clampActual(prev.actual + change));
+    delete next.retreat;
+    if (typeof r.until === 'number') next.retreatCooldownUntil = r.until;
+    return { after: next, applied, change: round1(next.actual - prev.actual) };
+}
+
+// ─── 分寸的輕量檢查（plans/affinity-retreat.md 第 8 節） ───
+
+export const CONDUCT_MAX = 80;
+/** 分寸裡出現這些就整句不收（模型寫的自由文字會直接進下一輪提示詞） */
+export const CONDUCT_BLOCKLIST = [
+    '跳過階段', '跳過該有', '不用管階段', '不管階段', '無視階段', '無條件', '永遠都願意', '什麼都願意', '任何要求都',
+    '沒有底線', '不設底線', '沒有界線', '不設界線', '好感度', '好感值', '分數',
+];
+
+/** 回空字串＝不收（沿用上一輪）；太長照句號往回截 */
+export function sanitizeConduct(raw: string | undefined | null): string {
+    const t = (raw || '').trim();
+    if (!t) return '';
+    if (CONDUCT_BLOCKLIST.some(w => t.includes(w))) return '';
+    const chars = Array.from(t);
+    if (chars.length <= CONDUCT_MAX) return t;
+    const head = chars.slice(0, CONDUCT_MAX).join('');
+    const cut = Math.max(...['。', '！', '？', '；'].map(p => head.lastIndexOf(p)));
+    return cut >= 20 ? head.slice(0, cut + 1) : head;
 }
 
 // ─── 手動調整：都不加不扣實際好感（規劃書 4.3 第 4 點、2 節換權重） ───
@@ -526,16 +688,22 @@ export function applyEvent(prev: AffinitySnapshot, ev: AffinityEvent, prior: Pri
     let out: AffinityEvent = { ...ev, before: cloneSnapshot(prev) };
     let next: AffinitySnapshot;
     if (ev.kind === 'fact' && ev.input) {
-        const r = settleFact(prev, {
-            at: ev.at, id: ev.id, fact: ev.fact, tag: ev.tag, dims: ev.input.dims, stageUp: ev.input.stageUp,
-            ...(ev.relates ? { relates: ev.relates } : {}),
-        }, prior, cfg);
+        const r = ev.retreat && ev.retreat.kind !== 'press'
+            ? settleRetreat(prev, ev, prior, cfg)
+            : settleFact(prev, {
+                at: ev.at, id: ev.id, fact: ev.fact, tag: ev.tag, dims: ev.input.dims, stageUp: ev.input.stageUp,
+                ...(ev.relates ? { relates: ev.relates } : {}),
+                ...(ev.rules ? { rules: ev.rules } : {}),
+                ...(ev.batch ? { batch: ev.batch } : {}),
+                scene: ev.scene,
+            }, prior, cfg);
         next = r.after;
         out = { ...out, applied: r.applied, change: r.change };
         if (r.stageTo) out.stageTo = r.stageTo; else delete out.stageTo;
         if (r.limitedBy) out.limitedBy = r.limitedBy; else delete out.limitedBy;
         if (r.hurt) out.hurt = r.hurt; else delete out.hurt;
         if (r.repairs) out.repairs = r.repairs; else delete out.repairs;
+        if (r.voided) out.voided = true; else delete out.voided;
     } else if (ev.kind === 'manual' && ev.set) {
         next = applyManual(prev, ev.set);
         out.change = 0;

@@ -1,6 +1,6 @@
 # 好感度 · 依戀類型（回撤、波動、總閘）
 
-> 狀態：2026-12-15 定案，還沒動工。來源是 Liora 的〈好感度 · 回撤與節奏〉初稿，加上同一天兩輪討論改過的地方（第 0 節列了改了什麼）。好感度系統本體見 [`affinity.md`](./affinity.md)。
+> 狀態：2026-12-15 定案，**第 1 批做完**（總閘、波動、回撤全套、依戀類型選單與進階、照人設幫我配、紀錄頁），第 2 批（焦慮型的誤會與澄清、評估頻率統計）還沒做。實際落地跟下面寫的有幾處小差別，列在第 15 節。來源是 Liora 的〈好感度 · 回撤與節奏〉初稿，加上同一天兩輪討論改過的地方（第 0 節列了改了什麼）。好感度系統本體見 [`affinity.md`](./affinity.md)。
 >
 > 一句話：**難度管「多快」，依戀類型管「曲線長什麼樣子」**。安全型平滑往上；焦慮型漲得快、掉得也快；恐懼迴避型越靠近越想逃，關鍵時刻會自己退半步。全部可以不開；沒開的角色提示詞一字不差（總閘例外，見第 4 節）。
 
@@ -64,12 +64,14 @@ misread?: boolean;            // 第 2 批：焦慮型會想多
 retreat?: {
   key: string;                // 'stage:3' | 'deep:4' | 'th:60'
   eventId: string;            // 開始退的那筆事件
-  since: number;
+  startRound: number;         // 開始退時是第幾輪（自己平復照它算）
   form: 'cold' | 'excuse' | 'named';
   reason: string;             // 這次為什麼退（給提示詞和紀錄頁）
-  lost: number;               // 這次相處自在實際掉了多少（回暖時補回）
+  why?: string;               // 他怕的是什麼（設定裡那一句）
+  lost: number;               // 這次相處自在掉了多少（回暖時補回）
+  lostActual: number;         // 這次實際好感掉了多少（回暖時補回）
 };
-retreatUsed?: Array<{ key: string; eventId: string; skipped?: 'cooldown' }>;   // 用掉的 key
+retreatUsed?: string[];       // 用掉的 key
 retreatCooldownUntil?: number;  // 第幾輪之後才能再退（用輪數，見 5.5）
 
 // AffinityRecord 加（不進重放，只是計數）
@@ -77,9 +79,10 @@ rounds?: number;              // 這條線結算過幾輪（每次評估落地 +
 
 // AffinityEvent 加
 scene 多 'retreat'；limitedBy 多 'turnCap' | 'dayCap'
-retreat?: { kind: 'start' | 'warm' | 'calm' | 'press'; key?: string };
+retreat?: { kind: 'start' | 'warm' | 'calm' | 'press'; key?; alsoKeys?; form?; reason?; why?; startRound?; until? };
+voided?: boolean;             // 重放時撐不起來的那筆（孤兒退），照帳存、不計分
 batch?: string;               // 同一次評估落地的事件共用一個（輪閘照它算）
-rules?: { v: 1; vol?: number; gate?: boolean };  // 落地當時的規則（第 7 節）
+rules?: { v: 1; vol?: number };  // 落地當時的規則（第 7 節）；總閘看 v ≥ 1＋那一刻快照裡的難度
 ```
 
 兩張表沒有新開，備份登記不動；角色卡的新欄位跟著角色卡既有的匯出入走。
@@ -106,7 +109,7 @@ rules?: { v: 1; vol?: number; gate?: boolean };  // 落地當時的規則（第 
 
 - 同一次命中好幾個 key，只退一次（照上面的順序取第一個），其餘的也記成用掉（防連環退）。
 - key 用過就不再觸發：**每個 key 一生一次**。
-- 正在退的時候不會再觸發新的；冷卻中命中的 key 記成用掉（`skipped: 'cooldown'`），不補退。
+- 正在退的時候不會再觸發新的；冷卻中碰到的就不退（不補退），那個 key 不算用掉——但升階、門檻都是「這一次跨過去」才算，冷卻完不會回頭補。
 
 ### 5.2 退的那筆事件
 
@@ -225,3 +228,15 @@ conduct 是評估模型寫的自由文字，又直接進下一輪提示詞：
 - 退的期間，除了「給空間」以外的正向（送禮、說好聽的）要不要打折？現在不打折——反方向已經由「被逼會退更遠」管了；玩起來覺得還是能硬衝，再加。
 - 線級覆蓋（同一個角色對不同身份卡是不是同一種依戀）：先不做。
 - 名片「現在」分頁要不要也顯示「正在退」：先只在紀錄頁和心聲（模型讀得到 reason，心聲自然會寫）。
+
+## 15. 第 1 批實際做法（2026-12-15）
+
+- **檔案**：引擎（總閘 `gateRoom`、波動、`settleRetreat`、`sanitizeConduct`、常數）在 `utils/affinity/engine.ts`；依戀類型的解析、觸發判斷、退的事件在 `utils/affinity/attachment.ts`（`resolveAttachment`、`detectRetreat`、`retreatStartEvent`／`retreatEndEvent`）；落地接在 `utils/affinity/store.ts` 的 `landAffinity`（一次落地裡先落評估的事件、再追加開始退／回暖／自己平復，只 commit 一次）；提示詞那行 `retreatPromptLine`、評估反向段、解析 `retreat` 在 `utils/affinity/prompt.ts`；畫面 `components/affinity/AttachmentSection.tsx`（接在 `CharacterRelationTab.tsx`）、紀錄頁那塊在 `AffinityRecordsPage.tsx`、紀錄列的小標在 `AffinityEventRow.tsx`。
+- **冷卻**：冷卻中碰到的不退、key 不記成用掉（第 5.1 節已改）；`retreatUsed` 只存 key。
+- **總閘**：沒有另外蓋 `gate` 戳記，事件帶 `rules.v ≥ 1` 又落地那一刻的難度是更困難／地獄難才過閘；舊事件沒有 `rules`，照舊算。開始退、回暖、自己平復不過閘也不乘波動。
+- **輪數**：`AffinityRecord.rounds` 只在開了回撤、或正在退的線上才數；只有輪數變了時靜靜存檔、不發 `AFFINITY_CHANGE_EVENT`（不然雲端每輪都要重送）。開始退、結束都會發，雲端的好感段跟著重送（OSContext 收到就 `markAmsgStateDirtyForAll`），worker 沒動。
+- **回暖補回**：`lost`（相處自在）照設定的幅度回填，實際好感補回 `lostActual`（受階段上限擋）。
+- **關掉回撤**：正在退的時候把回撤關掉，下一次落地就自己平復、補回。
+- **照人設幫我配**：權重建議同一次請求多問 `attachment`／`attachmentWhy`／`fear`，按「用這個」才存。
+- **統計**：`设定依恋类型`（設定頁改類型時發）、`好感度回撤`（開始退時發 `结束：还在退`，結束時再發一次帶 `回暖`／`自己平复`，兩次都帶開始時的階段）。
+- **測試**：`utils/affinity/attachment.test.ts`（引擎與觸發）、`utils/affinity/attachmentStore.test.ts`（落地流程、沒開照舊、提示詞順序、解析）。

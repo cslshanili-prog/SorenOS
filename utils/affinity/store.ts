@@ -10,7 +10,11 @@ import type {
     AffinityDifficulty, AffinityDimKey, AffinityEvent, AffinityRecord, AffinitySnapshot, AffinityWeights, BondFeeling, BondFeelingEvent, CharacterProfile,
 } from '../../types';
 import { DB } from '../db';
-import { DIM_KEYS, GENERAL_WEIGHTS, applyEvent, buildSnapshot, openHurts, replay, stageMarks, validWeights, type BuildInput } from './engine';
+import { trackEvent } from '../analytics';
+import {
+    DIM_KEYS, GENERAL_WEIGHTS, RULES_VERSION, applyEvent, buildSnapshot, openHurts, replay, roundsOfScene, stageMarks, validWeights, type BuildInput,
+} from './engine';
+import { detectRetreat, resolveAttachment, retreatEndEvent, retreatOverdue, retreatStartEvent, rulesFor, type ResolvedAttachment } from './attachment';
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
 import {
     affinityById, affinityIdForChar, affinityIdForLine, affinityOn, dropAffinityFromRegistry, putAffinityInRegistry, setAffinityRegistry,
@@ -92,7 +96,8 @@ export function blankAffinityRecord(char: Pick<CharacterProfile, 'id' | 'primary
 }
 
 const recentOf = (events: AffinityEvent[]) => events
-    .filter(e => e.kind === 'fact' && !e.deletedAt && e.fact)
+    // 回撤那幾筆是角色自己的心防，不是對方做的事：不放進「已經記過的事」
+    .filter(e => e.kind === 'fact' && !e.deletedAt && e.fact && e.scene !== 'retreat')
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT_KEEP)
     .map(e => ({ id: e.id, fact: e.fact! }));
@@ -220,29 +225,94 @@ export function requestAffinityBuild(char: Pick<CharacterProfile, 'id' | 'primar
 
 // ─── 事件 ───
 
-/** 接在最後面（時間最新）：逐筆套上去，不用整條重放 */
-async function appendEvents(record: AffinityRecord, incoming: AffinityEvent[]): Promise<AffinityRecord> {
+/**
+ * 這一批落地之後要接著追加的（回撤：開始退、回暖、自己平復）。before／state 是這一批前後的狀態，
+ * landed 是這一批結算過的事件，lastAt 是目前最晚的事件時間（追加的要排在它後面）。
+ */
+type AppendFollow = (ctx: { before: AffinitySnapshot; state: AffinitySnapshot; landed: AffinityEvent[]; lastAt: number }) => AffinityEvent[];
+
+/**
+ * 接在最後面（時間最新）：逐筆套上去，不用整條重放。follow 追加的也一起寫；patch 是紀錄上要一起改的欄位（輪數）。
+ * appended 會收到這次寫下的事件 id（含追加的）。
+ */
+async function appendEvents(
+    record: AffinityRecord, incoming: AffinityEvent[],
+    more: { follow?: AppendFollow; patch?: Partial<AffinityRecord>; appended?: string[] } = {},
+): Promise<AffinityRecord> {
     if (!record.start || !record.state) return commit(record);
     // 重放只看起點之後的事件：剛建檔的同一毫秒落下的事件往後挪 1ms，不然重算時會被當成建檔前的
     const startAt = record.start.at;
     const fresh = incoming.map(e => (e.at > startAt ? e : { ...e, at: startAt + 1 }));
     const prior = (await DB.getAffinityEvents(record.id).catch(() => [] as AffinityEvent[])).filter(e => e.at > record.start!.at);
     const latest = prior.reduce((m, e) => Math.max(m, e.at), 0);
+    const before = record.state;
+    let state: AffinitySnapshot;
+    let done: AffinityEvent[];
+    let written: AffinityEvent[];
     // 萬一時鐘倒退、新事件比舊的還早：整條重放
     if (fresh.some(e => e.at <= latest)) {
-        const out = rebuildFrom(record, [...prior, ...fresh]);
-        return commit(out.record, out.events);
+        const r = replay(record.start.snapshot, [...prior, ...fresh]);
+        state = r.state; done = r.events; written = [...r.events];
+    } else {
+        state = record.state;
+        done = [...prior];
+        written = [];
+        for (const ev of fresh) {
+            const r = applyEvent(state, ev, done);
+            done.push(r); written.push(r);
+            if (r.after) state = r.after;
+        }
     }
-    let state = record.state;
-    const done: AffinityEvent[] = [...prior];
-    const written: AffinityEvent[] = [];
-    for (const ev of fresh) {
+    const freshIds = new Set(fresh.map(e => e.id));
+    const followed = more.follow?.({
+        before, state, landed: done.filter(e => freshIds.has(e.id)),
+        lastAt: done.reduce((m, e) => Math.max(m, e.at), startAt),
+    }) || [];
+    for (const ev of followed) {
         const r = applyEvent(state, ev, done);
         done.push(r); written.push(r);
         if (r.after) state = r.after;
     }
+    more.appended?.push(...fresh.map(e => e.id), ...followed.map(e => e.id));
     const marks = stageMarks(record.start.snapshot.stage, record.start.stageFact, record.start.at, done);
-    return commit({ ...record, state, stageLog: marks, recent: recentOf(done), lastChange: lastChangeOf(done), updatedAt: Date.now() }, written);
+    const saved = await commit({
+        ...record, ...(more.patch || {}), state, stageLog: marks, recent: recentOf(done), lastChange: lastChangeOf(done), updatedAt: Date.now(),
+    }, written);
+    for (const ev of followed) noteRetreat(ev, done);
+    return saved;
+}
+
+/** 回撤的統計：開始退記階段，結束記怎麼結束的（plans/affinity-retreat.md 第 12 節） */
+function noteRetreat(ev: AffinityEvent, done: AffinityEvent[]): void {
+    const r = ev.retreat;
+    if (!r || r.kind === 'press') return;
+    const startForm = r.kind === 'start' ? r.form : done.find(e => e.id === ev.relates)?.retreat?.form;
+    const 阶段 = startForm === 'named' ? '后期' : startForm === 'excuse' ? '中期' : '前期';
+    if (r.kind === 'start') trackEvent('好感度回撤', { 阶段, 结束: '还在退' });
+    else trackEvent('好感度回撤', { 阶段, 结束: r.kind === 'warm' ? '回暖' : '自己平复' });
+}
+
+/**
+ * 回撤（plans/affinity-retreat.md 第 5 節）：一次評估落地之後要追加的。
+ * 正在退：模型說給了空間 → 回暖；退太久 → 自己平復；角色關掉回撤 → 也當自己平復（不留一個永遠在退的狀態）。
+ * 沒在退：照設定看要不要開始退（冷卻中、key 用過都不退）。
+ */
+function retreatFollow(
+    att: ResolvedAttachment, recordId: string, rounds: number, signal: 'warm' | 'press' | undefined, messageIds: number[] | undefined, newId: () => string,
+): AppendFollow {
+    return ({ before, state, landed, lastAt }) => {
+        let at = lastAt + 1;
+        const base = () => ({ id: newId(), recordId, at: at++, round: rounds });
+        const withMsgs = (e: AffinityEvent) => (messageIds?.length ? { ...e, messageIds } : e);
+        if (state.retreat) {
+            const kind = !att.retreat ? 'calm' : signal === 'warm' ? 'warm' : retreatOverdue(state, rounds) ? 'calm' : null;
+            const end = kind && retreatEndEvent(kind, state, base());
+            return end ? [kind === 'warm' ? withMsgs(end) : end] : [];
+        }
+        if (!att.retreat) return [];
+        const hit = detectRetreat(att.retreat, before, state, landed, rounds);
+        return hit ? [withMsgs(retreatStartEvent(hit, att.retreat, base()))] : [];
+    };
 }
 
 const sameIndicators = (a: AffinitySnapshot['indicators'], b: AffinitySnapshot['indicators'] | undefined) => {
@@ -294,11 +364,18 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
         if (!record.state) return false;
         const known = new Set((await DB.getAffinityEvents(id).catch(() => [] as AffinityEvent[])).filter(e => !e.deletedAt).map(e => e.id));
         const base = opts.now ?? Date.now();
+        // 依戀類型（plans/affinity-retreat.md）：每筆記下落地當時的規則；同一次落地共用一個 batch（輪閘）
+        const att = resolveAttachment(char.affinity);
+        const rules = rulesFor(att);
+        const batch = newAffinityEventId();
+        const retreating = !!record.state.retreat;
         const fresh: AffinityEvent[] = [];
         parsed.events.forEach((e, i) => {
             // 模型說這件已經記過了：不再算（指錯了 id、但真的是新事實的，才照新的記）
             if (e.sameAs && known.has(e.sameAs)) return;
             if (!e.dims.length && !e.stageUp) return;
+            // 正在退又被逼：這一輪負向的那幾筆標「被逼」（紀錄頁看得出來；照一般事件扣、不補回）
+            const pressed = retreating && parsed.retreat === 'press' && e.dims.some(d => d.dir < 0);
             fresh.push({
                 id: newAffinityEventId(), recordId: id, at: base + i, kind: 'fact', scene: opts.scene,
                 ...(opts.messageIds?.length ? { messageIds: opts.messageIds } : {}),
@@ -306,6 +383,8 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
                 ...(e.tag ? { tag: e.tag } : {}),
                 ...(e.repairs ? { relates: e.repairs } : {}),
                 input: { dims: e.dims, ...(e.stageUp ? { stageUp: e.stageUp } : {}) },
+                rules, batch,
+                ...(pressed ? { retreat: { kind: 'press' as const } } : {}),
             });
         });
         const indicatorsChanged = parsed.indicators && !sameIndicators(record.state.indicators, parsed.indicators);
@@ -324,9 +403,25 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
                 });
             }
         }
-        if (!fresh.length) return false;
-        await appendEvents(record, fresh);
-        opts.onLanded?.(fresh.map(e => e.id));
+        // 開了回撤（或還有一次退沒結束）才數輪：回撤的冷卻與「自己平復」照它算
+        const counting = !!att.retreat || retreating;
+        const rounds = counting ? (record.rounds || 0) + roundsOfScene(opts.scene) : record.rounds || 0;
+        const appended: string[] = [];
+        const follow = counting ? retreatFollow(att, id, rounds, retreating ? parsed.retreat : undefined, opts.messageIds, newAffinityEventId) : undefined;
+        if (!fresh.length) {
+            // 這一輪沒事：回撤可能還是要結束（自己平復、回暖）；都沒有就只記輪數（不廣播、不打髒雲端）
+            const ends = follow?.({ before: record.state, state: record.state, landed: [], lastAt: base - 1 }) || [];
+            if (!ends.length) {
+                if (counting) {
+                    const saved = { ...record, rounds };
+                    await DB.saveAffinity(saved, [], []);
+                    putAffinityInRegistry(saved);
+                }
+                return false;
+            }
+        }
+        await appendEvents(record, fresh, { ...(follow ? { follow } : {}), ...(counting ? { patch: { rounds } } : {}), appended });
+        opts.onLanded?.(appended);
         return true;
     });
 }
@@ -347,6 +442,7 @@ export function repairAffinityHurt(recordId: string, opts: { hurtId?: string; fa
             ...(opts.messageIds?.length ? { messageIds: opts.messageIds } : {}),
             fact: opts.fact, tag: 'repair', relates: target.id,
             input: { dims: [{ key: 'trust', level: 'shift', dir: 1, why: '好好談過，也有具體的補救' }, { key: 'care', level: 'clear', dir: 1, why: '願意再靠近一點' }] },
+            rules: { v: RULES_VERSION },
         };
         return appendEvents(record, [ev]);
     });
