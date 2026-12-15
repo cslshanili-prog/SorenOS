@@ -6,6 +6,8 @@
  * 只是任務更單一，不走完整的記憶宮殿注入。
  */
 import { prepareMeetingHistory } from './meetingHistoryView';
+import { describeClockNote, makeChatClock } from './dateStoryTime';
+import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
 import { CharacterProfile, CharacterCustomMeter, UserProfile } from '../types';
 import { ContextBuilder } from './context';
 import { safeResponseJson, extractContent } from './safeApi';
@@ -26,15 +28,20 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
     .then(snapshot => snapshot.messages)
     .catch(() => []);
   const emojis = await DB.getEmojis().catch(() => []);
+  // 私聊設了自定義／靜止的時間：「現在是」和記錄上的時間都照聊天的時鐘（見面裡的話照那場見面的時間），
+  // 跟私聊回覆同一把尺；不然心聲會拿現實時間算「多久沒聯絡」（2026-12-15 Liora 回報）
+  const realNow = Date.now();
+  const clock = makeChatClock(char, realNow);
+  const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
   const baseContext = ContextBuilder.buildCoreContext(
     char,
     user,
     true,
     undefined,
     undefined,
-    { worldbookMessages: historyMessages },
+    { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}) },
   );
-  const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis);
+  const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis, historyTimeOpts);
   return `${baseContext}\n${chatHistoryBlock}`;
 }
 
