@@ -216,7 +216,8 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
             chatPresetId: presetChoice || undefined,
             callPresetId: callPresetChoice || undefined,
             // 沒改就照舊（起算點不動）；改了從按「完成」這一刻起算
-            chatTime: chatTime === char.chatTime ? char.chatTime : chatTime ? { ...chatTime, anchorAt: Date.now() } : undefined,
+            // 時間跳轉在跳轉頁就直接存了，草稿跟著換過，比內容不比參照（plans/time-jump.md）
+            chatTime: chatTime === char.chatTime || JSON.stringify(chatTime ?? null) === JSON.stringify(char.chatTime ?? null) ? char.chatTime : chatTime ? { ...chatTime, anchorAt: Date.now() } : undefined,
             chatLanguage: cleanChatLanguage(chatLanguage),
         });
     };

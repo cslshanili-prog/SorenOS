@@ -7,6 +7,10 @@ import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { isPrimaryLine, lineOf, linePatchForChar } from '../../utils/chatLine';
 import DateSettings from './DateSettings';
+import DateTimePage from './DateTimePage';
+import type { TimeJumpRecord } from '../common/TimeJumpPanel';
+import { formatCalendarClock, resolveCharCalendar } from '../../utils/worldCalendar';
+import { resolveCharTimeZone } from '../../utils/timezone';
 import ChatApiSettingsPanel from '../chat/ChatApiSettingsPanel';
 import { useBlobRefUrl } from '../../utils/blobRef';
 import TokenImg from '../os/TokenImg';
@@ -101,6 +105,8 @@ interface DateSessionProps {
     onQuickLeave?: (target: DateQuickLeaveTarget) => void;
     /** 走開時還在生成的那一輪還沒落定：照樣顯示「正在輸入」、不讓再送一次 */
     externalTyping?: boolean;
+    /** 這場見面的時間跳轉（utils/timeJumpRun.ts 的 meetingJumps）：閱讀視圖畫分隔線 */
+    timeJumps?: TimeJumpRecord[];
 }
 
 // Long replies can expand into many DOM lines. Keeping a smaller reading window
@@ -183,6 +189,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     onOpenMoment,
     onQuickLeave,
     externalTyping,
+    timeJumps,
 }) => {
     const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
 
@@ -227,6 +234,8 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     // Settings Overlay State (Internal)
     const [showSettings, setShowSettings] = useState(false);
+    // 時間頁（plans/time-jump.md）：選單「見面設定」下面那顆
+    const [showTime, setShowTime] = useState(false);
     // 換模型：見面跟私聊用同一個「對話模型」（char.chatApi），API 掛了或想換不用先存檔退出
     const [showApiPanel, setShowApiPanel] = useState(false);
 
@@ -443,6 +452,10 @@ const DateSession: React.FC<DateSessionProps> = ({
                 if (!voiceFavoriteBusy) setVoiceFavoriteTarget(null);
                 return true;
             }
+            if (showTime) {
+                setShowTime(false);
+                return true;
+            }
             if (showSettings) {
                 setShowSettings(false);
                 return true;
@@ -468,7 +481,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             return true;
         });
         return unregister;
-    }, [voiceFavoriteTarget, voiceFavoriteBusy, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
+    }, [voiceFavoriteTarget, voiceFavoriteBusy, showTime, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
 
     // Show only the current session: from the LAST message with `isOpening: true` onwards.
     const sessionMessages = React.useMemo(() => {
@@ -733,9 +746,28 @@ const DateSession: React.FC<DateSessionProps> = ({
     const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment });
     h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment };
     const hasOpenMoment = !!onOpenMoment;
+    // 時間跳轉的分隔線（plans/time-jump.md）：AI 跳的接在那段後面，你按的照跳的那一刻放在當時最後一則後面
+    const jumpsAfter = useMemo(() => {
+        const map = new Map<number, TimeJumpRecord[]>();
+        if (!timeJumps?.length || visibleSessionMessages.length === 0) return map;
+        const ids = new Set(visibleSessionMessages.map(m => m.id));
+        for (const jump of timeJumps) {
+            let anchorId: number | undefined;
+            if (jump.messageId !== undefined) anchorId = ids.has(jump.messageId) ? jump.messageId : undefined;
+            else {
+                const before = visibleSessionMessages.filter(m => typeof m.timestamp === 'number' && m.timestamp <= jump.at);
+                anchorId = before.length ? before[before.length - 1].id : undefined;
+            }
+            if (anchorId === undefined) continue;
+            map.set(anchorId, [...(map.get(anchorId) || []), jump].sort((a, b) => a.at - b.at));
+        }
+        return map;
+    }, [timeJumps, visibleSessionMessages]);
+    const jumpTz = resolveCharTimeZone(char);
+    const jumpTimeline = resolveCharCalendar(char);
     const messageListNodes = useMemo(() => visibleSessionMessages.map((msg) => (
+                <React.Fragment key={msg.id}>
                 <div
-                    key={msg.id}
                     className={`date-message ${msg.role === 'user' ? 'date-message-user' : 'date-message-ai'} group relative rounded-xl transition-colors -mx-4 px-4 py-2 ${isBatchSelectMode ? 'pl-10' : ''} ${light ? 'active:bg-stone-100' : 'active:bg-white/5'}`}
                     onClick={(e) => {
                         if (!isBatchSelectMode) return;
@@ -884,9 +916,18 @@ const DateSession: React.FC<DateSessionProps> = ({
                         </div>
                     )}
                 </div>
+                {(jumpsAfter.get(msg.id) || []).map(jump => (
+                    <button key={jump.id} type="button" data-date-time-jump onClick={(e) => { e.stopPropagation(); setShowTime(true); }}
+                        className={`date-time-jump w-full flex items-center gap-3 py-2 text-[10px] tracking-wider ${light ? 'text-stone-400' : 'text-white/40'}`}>
+                        <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
+                        <span className="shrink-0">時間跳到 {formatCalendarClock(jump.to, jumpTz, jumpTimeline)}</span>
+                        <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
+                    </button>
+                ))}
+                </React.Fragment>
     )),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
+    [jumpsAfter, jumpTz, jumpTimeline, visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
         voiceEnabled, novelPlayingId, novelVoiceLoading, messageOrdinal, hasOpenMoment, observeActive, observeCustomKey,
         char.id, char.name, char.avatar, char.dateReadingShowAvatars, char.dateObserve, userProfile.name, userProfile.avatar]);
 
@@ -997,6 +1038,11 @@ const DateSession: React.FC<DateSessionProps> = ({
                         <button onClick={() => { setShowSettings(true); closeMenu(); }} className={menuButton}>
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 0 1 0 2.555c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.212 1.281c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 0 1 0-2.555c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281Z" /><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" /></svg>
                             見面設定
+                        </button>
+
+                        <button onClick={() => { setShowTime(true); closeMenu(); }} className={menuButton} data-date-menu-time>
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>
+                            時間
                         </button>
 
                         {onCaptureMoment && (
@@ -1161,6 +1207,13 @@ const DateSession: React.FC<DateSessionProps> = ({
                             }}
                         />
                     </div>
+                </div>
+            )}
+
+            {/* 時間頁（跳轉＋時間設定） */}
+            {showTime && (
+                <div className="absolute inset-0 z-[200] animate-slide-up bg-slate-50">
+                    <DateTimePage char={char} onBack={() => setShowTime(false)} />
                 </div>
             )}
 

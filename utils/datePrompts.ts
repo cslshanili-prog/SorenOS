@@ -23,6 +23,7 @@
 import { buildBridgeOpeningTask, type DateBridgeMeta } from './storyBridge';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
+import { TIME_JUMP_RULE } from './timeJump';
 import { applyClockToHistory, clockTurnNote, describeClockNote, historyTimeOptions, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
 import { buildDateInputPerceptionRule, formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
 import { buildLengthLine, buildScenarioBlock } from './dateExtras';
@@ -376,10 +377,11 @@ export interface DateSessionInspection {
 const buildMeetingProseBlock = (char: CharacterProfile, userName: string, recap = '', rawClock: DateClock | null = null): string => {
     const dateTimeOn = isDateTimeAwarenessOn(char, rawClock);
     const clock = storyClock(rawClock);
+    // 時間開著就教時間跳轉（plans/time-jump.md）：故事往前跳時留 [[時間|…]]，時鐘跟著跳
     const timeLine = !dateTimeOn ? ''
         : clock
-            ? `1. **Time**: 當前時間 ${getRealTimeStr(char, clock.now)}。${describeClockNote(clock)}\n`
-            : `1. **Time**: 當前時間 ${getRealTimeStr(char)}。\n`;
+            ? `1. **Time**: 當前時間 ${getRealTimeStr(char, clock.now)}。${describeClockNote(clock)}\n   ${TIME_JUMP_RULE}\n`
+            : `1. **Time**: 當前時間 ${getRealTimeStr(char)}。\n   ${TIME_JUMP_RULE}\n`;
     const styleConfig = char.dateStyleConfig;
     const preset = getStylePreset(styleConfig);
     const povBlock = buildPovBlock(styleConfig, char.name, userName);

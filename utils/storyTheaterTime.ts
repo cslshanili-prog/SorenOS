@@ -9,6 +9,7 @@
 
 import type { CharacterProfile, DateStoryTime, StoryTheaterEntry, WorldTimeline } from '../types';
 import { clockFromTime, describeClockNote, formatStoryClock, type DateClock } from './dateStoryTime';
+import { TIME_JUMP_RULE } from './timeJump';
 import { charTimeZoneSource, resolveCharTimeZone, tzLabel } from './timezone';
 import { calendarWallNow, formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 
@@ -45,7 +46,7 @@ export function storyTheaterClock(
 export const storyTimeNote = (clock: DateClock | null, zone: StoryTimeZoneInfo): string => {
     if (!clock) return '';
     const note = describeClockNote(clock);
-    return `### 故事裡的時間\n故事裡現在是 ${formatStoryClock(clock, zone.tz, zone.timeline)}。${note}`;
+    return `### 故事裡的時間\n故事裡現在是 ${formatStoryClock(clock, zone.tz, zone.timeline)}。${note}\n${TIME_JUMP_RULE}`;
 };
 
 /** 鏡像進私聊的時間：演員自己填了記憶時間＞劇情的時鐘＞現實 */

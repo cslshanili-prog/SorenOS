@@ -17,9 +17,10 @@
 import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline } from '../types';
 import { resolveCharTimeZone } from './timezone';
 import { formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
+import { jumpsOf, segmentedMap } from './timeJump';
 
 export const isDefaultStoryTime = (time: DateStoryTime | undefined | null): boolean =>
-    !time || (time.source === 'real' && time.flow !== 'frozen');
+    !time || (time.source === 'real' && time.flow !== 'frozen' && !jumpsOf(time).length);
 
 /** 見面的時間關著（純架空）：時間來源選了「關閉」，或舊的 dateTimeAwarenessEnabled 還是 false */
 export const isStoryTimeOff = (char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime' | 'chatTime'>, story: Pick<DateStory, 'time'> | null | undefined): boolean =>
@@ -65,19 +66,28 @@ export const clockFromTime = (time: DateStoryTime | undefined, tz: string | unde
     if (isDefaultStoryTime(time)) return null;
     const anchor = time!.anchorAt ?? realNow;
     const frozen = time!.flow === 'frozen';
+    // 時間跳轉（utils/timeJump.ts）：之前的記錄照原本的時鐘，跳過之後照跳到的時刻
+    const jumps = jumpsOf(time);
     let base = anchor;
+    let plain = time!.source === 'real' && !frozen;
     if (time!.source === 'custom') {
         // 架空曆法的世界：填的是世界的日期，先換回現實（utils/worldCalendar.ts）
         const custom = time!.customStart ? worldWallClockToTimestamp(time!.customStart, tz, timeline) : NaN;
         // 自定義沒填或填壞了：當成真實
         if (!Number.isFinite(custom)) {
-            if (!frozen) return null;
+            if (!frozen) plain = true;
         } else {
             base = custom;
         }
     }
-    const map = (realMs: number) => (frozen ? base : base + (realMs - anchor));
-    return { now: map(realNow), frozen, custom: time!.source === 'custom', storyId, map };
+    if (plain && !jumps.length) return null;
+    const baseMap = (realMs: number) => (plain ? realMs : frozen ? base : base + (realMs - anchor));
+    const map = jumps.length ? segmentedMap(baseMap, time!.anchorAt, jumps) : baseMap;
+    // 跳過（或往後的時間跟現實不一樣）就算故事裡的時間；靜止看這一刻落在哪一段
+    const now = map(realNow);
+    const lastJump = jumps.filter(j => j.at <= realNow).pop();
+    const segmentFrozen = lastJump && !(time!.anchorAt !== undefined && time!.anchorAt > lastJump.at) ? lastJump.frozen : frozen;
+    return { now, frozen: segmentFrozen, custom: time!.source === 'custom' || jumps.length > 0, storyId, map };
 };
 
 /** 預設（真實＋流動）回 null：呼叫端照原本的路走 */
@@ -163,8 +173,9 @@ export const clockTurnNote = (clock: DateClock, tz?: string, timeline?: WorldTim
 export const nextStoryTimeAfter = (char: Pick<CharacterProfile, 'dateNextStoryTime'>, finished: Pick<DateStory, 'time'>): DateStoryTime | undefined => {
     if (!isDefaultStoryTime(char.dateNextStoryTime)) return char.dateNextStoryTime;
     if (isDefaultStoryTime(finished.time)) return undefined;
-    const { anchorAt: _anchor, ...rest } = finished.time!;
-    return rest;
+    // 跳轉是那一場的事，下一場不帶（跟起算點一樣）
+    const { anchorAt: _anchor, jumps: _jumps, ...rest } = finished.time!;
+    return isDefaultStoryTime(rest) ? undefined : rest;
 };
 
 /** 新故事的時間設定：帶進故事、從故事開始那一刻起算 */
