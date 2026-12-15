@@ -6779,6 +6779,8 @@ export interface CharacterAffinitySettings {
     retreat?: AffinityRetreatSettings;
     /** 「照人設幫我配」建議依戀類型的理由 */
     attachmentWhy?: string;
+    /** 會想多（plans/affinity-retreat.md 第 9 節）：對中性的事可能想歪、之後能澄清。沒設＝照類型（焦慮型開） */
+    misread?: boolean;
 }
 
 export type AffinityAttachment = 'secure' | 'anxious' | 'fearful';
@@ -6840,6 +6842,20 @@ export interface AffinitySnapshot {
     retreatUsed?: string[];
     /** 結算到第幾輪之後才能再退（冷卻） */
     retreatCooldownUntil?: number;
+    /** 可能想多了、還沒澄清的事（第 2 批；澄清了就拿掉）。沒有＝空，不寫這個欄位 */
+    misreads?: AffinityMisread[];
+}
+
+/** 一件可能想多了的事（plans/affinity-retreat.md 第 9 節）：中性的事被想歪，只扣 tiny，澄清了照原量補回 */
+export interface AffinityMisread {
+    /** 想歪的那筆事件 id */
+    id: string;
+    at: number;
+    fact: string;
+    /** 那次真的扣掉的（澄清時照原量補回） */
+    dims: AffinityDimChange[];
+    /** 實際好感掉了多少（≥0） */
+    lostActual: number;
 }
 
 /** 一筆傷（plans/affinity.md 第 3 批，從羈絆的親近與信任搬過來）：還沒修好的會進提示詞、事件卡也看它 */
@@ -6959,7 +6975,7 @@ export interface AffinityEvent {
     before?: AffinitySnapshot;
     after?: AffinitySnapshot;
     change?: number;
-    limitedBy?: 'step' | 'room' | 'negCap' | 'turnCap' | 'dayCap';
+    limitedBy?: 'step' | 'room' | 'negCap' | 'turnCap' | 'dayCap' | 'misreadDay';
     /** 同一次評估落地的事件共用一個（輪閘照它算） */
     batch?: string;
     /** 落地當時的規則（重放照它算，不照角色卡現在的設定）；沒有＝舊規則：波動 1、沒有總閘 */
@@ -6986,6 +7002,8 @@ export interface AffinityEvent {
     hurt?: 'mid' | 'major';
     /** 這筆修好了哪一筆傷（結算結果，重放時重寫） */
     repairs?: string;
+    /** 這筆澄清了哪一件想多了的事（結算結果，重放時重寫） */
+    clarifies?: string;
     /**
      * 從羈絆「親近與信任」搬過來的舊紀錄（第 3 批）：只留著看、不計分（建檔時已經參考過那兩個數字）。
      * 原本的 Δ 和類別照存。

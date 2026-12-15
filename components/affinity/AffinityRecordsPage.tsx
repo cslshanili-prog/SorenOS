@@ -3,16 +3,17 @@
  * （改階段、手動改六維、這條線的難度、重估）。手動的一律寫成 scene: 'manual' 的事件，不加不扣實際好感、可以撤回。
  * 頭像卡「關係」分頁、角色頁「關係」分頁、羈絆首頁的「我們現在」都開它。掛到 body。
  * 第 3 批：上面列「還沒修好的事」（可以按「好好談過、也補救了」），從羈絆搬過來的舊紀錄照時間列著、不另計、不能撤回。
+ * 依戀類型第 2 批：「TA 可能想多了的事」（可以按「說清楚了」，照原量補回）。
  */
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowsClockwise, CaretLeft, HandHeart } from '@phosphor-icons/react';
+import { ArrowsClockwise, CaretLeft, ChatCircleDots, HandHeart } from '@phosphor-icons/react';
 import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfile } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
-import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts } from '../../utils/affinity/engine';
+import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts, openMisreads } from '../../utils/affinity/engine';
 import { RETREAT_FORM_LABEL } from '../../utils/affinity/attachment';
-import { adjustAffinity, difficultyOf, repairAffinityHurt, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
+import { adjustAffinity, clarifyAffinityMisread, difficultyOf, repairAffinityHurt, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { affinityIdForPair, affinityOn, pairTarget } from '../../utils/affinity/registry';
 import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from '../../utils/affinity/view';
 import { runAffinityBuild, runPairAffinityBuild } from './buildRun';
@@ -111,6 +112,13 @@ export const AffinityRecordsPage: React.FC<{
         trackEvent('修好一件事', { 来源: from === 'bond' ? '羁绊' : '纪录页' });
     }, '記下了：好好談過，也補救了');
 
+    const misreads = openMisreads(state);
+    const clarify = (misreadId: string, fact: string) => record && run(`clarify:${misreadId}`, async () => {
+        const r = await clarifyAffinityMisread(record.id, { misreadId, fact: `說清楚了「${fact}」，是${char.name}想多了` });
+        if (!r) throw new Error('這件事已經說清楚了');
+        trackEvent('澄清误会', { 来源: from === 'bond' ? '羁绊' : '纪录页' });
+    }, '記下了：說清楚了，扣掉的補回來了');
+
     const startBuild = () => {
         requestAffinityBuild(char, target);
         trackEvent('好感度开始记', { 来源: from === 'bond' ? '羁绊' : from === 'relation' ? '角色页' : '名片' });
@@ -175,6 +183,27 @@ export const AffinityRecordsPage: React.FC<{
                                         <button type="button" disabled={!!busy} onClick={() => repair(h.id, h.fact)}
                                             className="ml-auto inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-rose-500 disabled:opacity-40">
                                             <HandHeart size={12} weight="bold" />好好談過、也補救了
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                )}
+
+                {state && tab === 'records' && misreads.length > 0 && (
+                    <section className="mb-3 rounded-2xl border border-amber-100 bg-white px-3.5 py-3" data-affinity-misreads>
+                        <h2 className="text-[12.5px] font-bold text-amber-600">{char.name}可能想多了的事</h2>
+                        <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-400">本來中性的小事被 TA 往壞處想了，只扣了一點點。說清楚了，扣掉的照原量補回來；聊天裡解釋清楚了，模型也會自己記。</p>
+                        <div className="mt-2 space-y-2">
+                            {misreads.map(m => (
+                                <div key={m.id} className="rounded-xl bg-amber-50/60 px-3 py-2">
+                                    <div className="text-[12.5px] leading-relaxed text-slate-700">{m.fact}</div>
+                                    <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-slate-400">
+                                        <span>{fmtDate(m.at)}{m.lostActual ? ` · 好感 ${signed(-m.lostActual)}` : ''}</span>
+                                        <button type="button" disabled={!!busy} onClick={() => clarify(m.id, m.fact)} data-affinity-action="clarify"
+                                            className="ml-auto inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-amber-600 disabled:opacity-40">
+                                            <ChatCircleDots size={12} weight="bold" />說清楚了
                                         </button>
                                     </div>
                                 </div>

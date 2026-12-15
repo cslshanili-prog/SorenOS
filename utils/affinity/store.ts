@@ -12,7 +12,7 @@ import type {
 import { DB } from '../db';
 import { trackEvent } from '../analytics';
 import {
-    DIM_KEYS, GENERAL_WEIGHTS, RULES_VERSION, applyEvent, buildSnapshot, openHurts, replay, roundsOfScene, stageMarks, validWeights, type BuildInput,
+    DIM_KEYS, GENERAL_WEIGHTS, RULES_VERSION, applyEvent, buildSnapshot, openHurts, openMisreads, replay, roundsOfScene, stageMarks, validWeights, type BuildInput,
 } from './engine';
 import { detectRetreat, resolveAttachment, retreatEndEvent, retreatOverdue, retreatStartEvent, rulesFor, type ResolvedAttachment } from './attachment';
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
@@ -317,6 +317,21 @@ function retreatFollow(
     };
 }
 
+/**
+ * 評估頻率（plans/affinity-retreat.md 第 12 節）：每次評估落地報這一輪記了幾件新事實＋場景＋難度。
+ * 「絕大多數輪不寫 events」要是看得到的統計事實，不是提示詞裡的願望。不帶角色、事實、分數。
+ */
+const EVAL_SCENE: Partial<Record<AffinityEvent['scene'], string>> = {
+    chat: '私聊', date: '见面', call: '电话', group: '群聊', story: '剧情', pair: '角色之间', summary: '每日总结',
+};
+function noteEvalFrequency(facts: number, scene: AffinityEvent['scene'], difficulty: AffinityDifficulty): void {
+    trackEvent('好感度评估', {
+        事件数: facts <= 0 ? '0' : facts === 1 ? '1' : facts === 2 ? '2' : '3plus',
+        场景: EVAL_SCENE[scene] || '其他',
+        难度: difficulty === 'easy' ? 'easy' : difficulty === 'hard' ? 'hard' : difficulty === 'hell' ? 'hell' : 'normal',
+    });
+}
+
 const sameIndicators = (a: AffinitySnapshot['indicators'], b: AffinitySnapshot['indicators'] | undefined) => {
     if (!b) return true;
     return (Object.keys(b) as Array<keyof typeof b>).every(k => typeof b[k] !== 'number' || Math.abs((a[k] ?? -999) - (b[k] as number)) < 1);
@@ -371,11 +386,15 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
         const rules = rulesFor(att);
         const batch = newAffinityEventId();
         const retreating = !!record.state.retreat;
+        const misreadsOpen = openMisreads(record.state);
         const fresh: AffinityEvent[] = [];
         parsed.events.forEach((e, i) => {
             // 模型說這件已經記過了：不再算（指錯了 id、但真的是新事實的，才照新的記）
             if (e.sameAs && known.has(e.sameAs)) return;
-            if (!e.dims.length && !e.stageUp) return;
+            // 想多了只收開了「會想多」的角色；澄清要真的有還掛著的事（依戀類型第 2 批）
+            if (e.tag === 'misread' && !att.misread) return;
+            if (e.tag === 'clarify' && !misreadsOpen.length) return;
+            if (!e.dims.length && !e.stageUp && e.tag !== 'clarify') return;
             // 正在退又被逼：這一輪負向的那幾筆標「被逼」（紀錄頁看得出來；照一般事件扣、不補回）
             const pressed = retreating && parsed.retreat === 'press' && e.dims.some(d => d.dir < 0);
             fresh.push({
@@ -384,6 +403,8 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
                 fact: e.known ? `${e.fact}（${e.known}）` : e.fact,
                 ...(e.tag ? { tag: e.tag } : {}),
                 ...(e.repairs ? { relates: e.repairs } : {}),
+                // 澄清一律指回一件真的還掛著的（模型指錯 id 就當最近那件），重放時才不會跑去澄清別件
+                ...(e.tag === 'clarify' ? { relates: (misreadsOpen.find(m => m.id === e.clarifies) || misreadsOpen[0]).id } : {}),
                 input: { dims: e.dims, ...(e.stageUp ? { stageUp: e.stageUp } : {}) },
                 rules, batch,
                 ...(pressed ? { retreat: { kind: 'press' as const } } : {}),
@@ -405,6 +426,7 @@ export async function landAffinity(char: CharacterProfile, rawIn: unknown, opts:
                 });
             }
         }
+        noteEvalFrequency(fresh.filter(e => e.kind === 'fact').length, opts.scene, record.state.difficulty);
         // 開了回撤（或還有一次退沒結束）才數輪：回撤的冷卻與「自己平復」照它算
         const counting = !!att.retreat || retreating;
         const rounds = counting ? (record.rounds || 0) + roundsOfScene(opts.scene) : record.rounds || 0;
@@ -445,6 +467,25 @@ export function repairAffinityHurt(recordId: string, opts: { hurtId?: string; fa
             fact: opts.fact, tag: 'repair', relates: target.id,
             input: { dims: [{ key: 'trust', level: 'shift', dir: 1, why: '好好談過，也有具體的補救' }, { key: 'care', level: 'clear', dir: 1, why: '願意再靠近一點' }] },
             rules: { v: RULES_VERSION },
+        };
+        return appendEvents(record, [ev]);
+    });
+}
+
+/**
+ * 說清楚了（紀錄頁「TA 可能想多了的事」的按鈕）：寫一筆 clarify 的事實，把那件想多了的事當初扣掉的照原量補回
+ * （不過總閘）。沒有還掛著的回 null。
+ */
+export function clarifyAffinityMisread(recordId: string, opts: { misreadId?: string; fact: string; scene?: AffinityEvent['scene'] }): Promise<AffinityRecord | null> {
+    return queued(recordId, async () => {
+        const record = affinityById(recordId);
+        if (!record?.state) return null;
+        const open = openMisreads(record.state);
+        const target = open.find(m => m.id === opts.misreadId) || open[0];
+        if (!target) return null;
+        const ev: AffinityEvent = {
+            id: newAffinityEventId(), recordId, at: Date.now(), kind: 'fact', scene: opts.scene || 'manual',
+            fact: opts.fact, tag: 'clarify', relates: target.id, input: { dims: [] }, rules: { v: RULES_VERSION },
         };
         return appendEvents(record, [ev]);
     });

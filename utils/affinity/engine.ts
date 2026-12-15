@@ -10,10 +10,11 @@
  * - 傷（第 3 批，從羈絆搬來）：負向 shift／major 的事實記一筆傷；之後一筆 repair 修好它，最多回補那筆扣掉的 70%。
  * - 依戀類型（plans/affinity-retreat.md）：總閘（只套更困難／地獄難）、波動係數、回撤（正在退的狀態、回暖補回、重放校驗）。
  *   每筆事件記落地當時的規則（`rules`），重放照它算；沒有 `rules` 的舊事件照舊算（波動 1、沒有總閘）。
+ * - 想多了與澄清（同一份第 9 節）：misread 只扣 tiny、一天一筆，記進「想多了的事」；clarify 照原量補回、不過總閘。
  */
 import type {
     AffinityDifficulty, AffinityDimChange, AffinityDimKey, AffinityDims, AffinityEvent, AffinityHurt, AffinityIndicators,
-    AffinityLevel, AffinityRetreatForm, AffinitySnapshot, AffinityWeights, CharacterProfile,
+    AffinityLevel, AffinityMisread, AffinityRetreatForm, AffinitySnapshot, AffinityWeights, CharacterProfile,
 } from '../../types';
 import { mentionsChar } from '../charIdentity';
 
@@ -94,6 +95,17 @@ export const AFFINITY_TAGS: Record<string, string> = {
     hurt: '傷害', misunderstand: '誤解', broken: '失約', neglect: '冷落', belittle: '貶低', deceive: '欺騙', overstep: '越界',
     betrayal: '背叛', cheating: '劈腿', other: '其他',
 };
+/**
+ * 想多了與澄清（plans/affinity-retreat.md 第 9 節）：只有開了「會想多」的角色評估段才教，
+ * 不放進 AFFINITY_TAGS（沒開的角色評估段一字不差）；解析、紀錄頁的標籤兩份一起認。
+ */
+export const MISREAD_TAGS: Record<'misread' | 'clarify', string> = { misread: '想多了', clarify: '澄清' };
+/** 認得的類別（一般的＋想多了、澄清） */
+export const affinityTagLabel = (tag?: string): string => (tag ? AFFINITY_TAGS[tag] || (MISREAD_TAGS as Record<string, string>)[tag] || '' : '');
+/** 想多了：一次最多扣多少（tiny 那一檔的上限，乘完波動也不超過） */
+export const MISREAD_MAX = 3;
+/** 還沒澄清的最多留幾件（再多，最舊的那件就淡了：不補回、不再列） */
+export const MISREAD_KEEP = 8;
 const REPEAT_FACTOR = [1, 0.5, 0.2, 0];
 /** 一天合計有上限的正向類別（單維正向加總） */
 const CAPPED_TAGS = new Set(['gift', 'praise', 'please']);
@@ -165,12 +177,17 @@ export function cloneSnapshot(s: AffinitySnapshot): AffinitySnapshot {
     if (s.hurts?.length) out.hurts = s.hurts.map(h => ({ ...h })); else delete out.hurts;
     if (s.retreat) out.retreat = { ...s.retreat }; else delete out.retreat;
     if (s.retreatUsed?.length) out.retreatUsed = [...s.retreatUsed]; else delete out.retreatUsed;
+    if (s.misreads?.length) out.misreads = s.misreads.map(m => ({ ...m, dims: m.dims.map(d => ({ ...d })) })); else delete out.misreads;
     return out;
 }
 
 /** 還沒修好的傷（新的在前） */
 export const openHurts = (s: Pick<AffinitySnapshot, 'hurts'> | undefined | null): AffinityHurt[] =>
     (s?.hurts || []).filter(h => !h.repairedAt).sort((a, b) => b.at - a.at);
+
+/** 還沒澄清、可能想多了的事（新的在前） */
+export const openMisreads = (s: Pick<AffinitySnapshot, 'misreads'> | undefined | null): AffinityMisread[] =>
+    [...(s?.misreads || [])].sort((a, b) => b.at - a.at);
 
 /** 權重合不合法：六格都在、都 ≥0、加總 100 */
 export function validWeights(w: Partial<AffinityWeights> | undefined): w is AffinityWeights {
@@ -442,7 +459,7 @@ export interface FactInput {
     /** 事件 id（記傷、補救用） */
     id?: string;
     fact?: string;
-    /** 補救時指回哪一筆傷（沒寫就修最近那筆） */
+    /** 補救時指回哪一筆傷、澄清時指回哪一件想多了的事（沒寫就挑最近那筆） */
     relates?: string;
     tag?: string;
     dims: Array<{ key: AffinityDimKey; level: AffinityLevel; dir: 1 | -1; amount?: number; why?: string }>;
@@ -527,11 +544,47 @@ export interface FactResult {
     hurt?: 'mid' | 'major';
     /** 這筆修好了哪一筆傷 */
     repairs?: string;
+    /** 這筆澄清了哪一件想多了的事 */
+    clarifies?: string;
     /** 回撤那幾筆撐不起來（重放時觸發它的那筆不在了） */
     voided?: boolean;
 }
 
+/** 往回 24 小時內已經有一筆真的扣了的想多了（一天最多一筆，跟防刷同一個「一天」） */
+function misreadToday(at: number, prior: PriorFact[]): boolean {
+    return prior.some(p => p.kind === 'fact' && p.tag === 'misread' && !p.deletedAt && !p.voided && p.at <= at && at - p.at < DAY && (p.applied || []).length > 0);
+}
+
+/**
+ * 澄清（plans/affinity-retreat.md 第 9 節）：把那件想多了的事當初扣掉的照原量補回（模型給的 dims 不看），
+ * 不乘波動、不過單次上限和總閘，只受階段上限擋。沒有還掛著的就什麼都不動。
+ */
+function settleClarify(prev: AffinitySnapshot, input: FactInput, cfg: EngineConfig): FactResult {
+    const next = cloneSnapshot(prev);
+    const open = openMisreads(prev);
+    // 指名了哪一件就只認那件（重放時那件被撤回了，這筆就不動，不會跑去澄清別件）；沒指名澄清最近那件
+    const target = input.relates ? open.find(m => m.id === input.relates) : open[0];
+    if (!target) return { after: next, applied: [], change: 0 };
+    const applied: AffinityDimChange[] = [];
+    for (const d of target.dims) {
+        if (!DIM_KEYS.includes(d.key) || !(d.amount > 0)) continue;
+        const dim = next.dims[d.key];
+        dim.judged = true;
+        dim.value = clampDim(dim.value + d.amount);
+        applied.push({ key: d.key, level: d.level, dir: 1, amount: d.amount, why: '弄清楚了，是自己想多了' });
+    }
+    next.weighted = weightedValue(next.dims, next.weights);
+    const diff = next.weighted - prev.weighted;
+    const room = Math.max(0, stageCap(next.stage, next.difficulty, cfg) - prev.actual);
+    const change = diff > 1e-9 ? Math.min(diff, target.lostActual, room) : 0;
+    next.actual = round1(clampActual(prev.actual + change));
+    const rest = (next.misreads || []).filter(m => m.id !== target.id);
+    if (rest.length) next.misreads = rest; else delete next.misreads;
+    return { after: next, applied, change: round1(next.actual - prev.actual), clarifies: target.id };
+}
+
 export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: PriorFact[] = [], cfg: EngineConfig = {}): FactResult {
+    if (input.tag === 'clarify') return settleClarify(prev, input, cfg);
     const next = cloneSnapshot(prev);
     const plan = farmPlan(input.tag, input.at, prior);
     const applied: AffinityDimChange[] = [];
@@ -545,12 +598,19 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
     }
     const seen = new Set<AffinityDimKey>();
     const vol = volatilityOf(input);
-    for (const d of input.dims) {
+    // 想多了：只認第一個負向的那一維、只當 tiny；一天已經想歪過一次，這筆不扣
+    const misread = input.tag === 'misread';
+    const misreadBlocked = misread && misreadToday(input.at, prior);
+    const dimsIn = misread
+        ? (misreadBlocked ? [] : input.dims.filter(d => d.dir < 0).slice(0, 1).map(d => ({ ...d, level: 'tiny' as AffinityLevel })))
+        : input.dims;
+    for (const d of dimsIn) {
         if (!DIM_KEYS.includes(d.key) || seen.has(d.key)) continue;
         seen.add(d.key);
         let amount = levelAmount(d.level, d.dir, d.amount);
         // 波動係數：正負都乘，單維一次最多 40
         if (vol !== 1) amount = Math.min(VOLATILITY_DIM_CAP, Math.round(amount * vol * 2) / 2);
+        if (misread) amount = Math.min(amount, MISREAD_MAX);
         if (d.dir > 0) {
             amount = round1(amount * plan.factor);
             if (typeof budget === 'number') { amount = Math.min(amount, budget); budget = round1(budget - amount); }
@@ -593,7 +653,19 @@ export function settleFact(prev: AffinitySnapshot, input: FactInput, prior: Prio
         change = Math.max(diff, -NEG_CAP);
         if (diff < -NEG_CAP) limitedBy = 'negCap';
     }
+    if (misreadBlocked) limitedBy = 'misreadDay';
     next.actual = round1(clampActual(prev.actual + change));
+    // 想多了：記進還沒澄清的清單（澄清時照原量補回）；太多了最舊的淡掉
+    if (misread && applied.length) {
+        const entry: AffinityMisread = {
+            id: input.id || `misread_${input.at}`, at: input.at, fact: (input.fact || '').slice(0, 120),
+            dims: applied.map(d => ({ ...d })), lostActual: Math.max(0, round1(prev.actual - next.actual)),
+        };
+        if (!next.misreads?.some(m => m.id === entry.id)) {
+            const all = [...(next.misreads || []), entry].sort((a, b) => a.at - b.at);
+            next.misreads = all.slice(Math.max(0, all.length - MISREAD_KEEP));
+        }
+    }
 
     // 傷：補救的那筆標修好；重大的負面事實記一筆新的
     let repairs: string | undefined;
@@ -751,6 +823,7 @@ export function applyEvent(prev: AffinitySnapshot, ev: AffinityEvent, prior: Pri
         if (r.limitedBy) out.limitedBy = r.limitedBy; else delete out.limitedBy;
         if (r.hurt) out.hurt = r.hurt; else delete out.hurt;
         if (r.repairs) out.repairs = r.repairs; else delete out.repairs;
+        if (r.clarifies) out.clarifies = r.clarifies; else delete out.clarifies;
         if (r.voided) out.voided = true; else delete out.voided;
     } else if (ev.kind === 'manual' && ev.set) {
         next = applyManual(prev, ev.set);

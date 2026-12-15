@@ -9,8 +9,8 @@
 import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, AffinitySnapshot, AffinityWeights, BondRoute } from '../../types';
 import type { AffinityAttachment, AffinityRetreatForm, AffinityRetreatState } from '../../types';
 import {
-    AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
-    sanitizeConduct, type EstimateEvidence,
+    AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, MISREAD_TAGS, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
+    openMisreads, sanitizeConduct, type EstimateEvidence,
 } from './engine';
 
 // ─── 程度描述（給模型看的都是字，不是數字） ───
@@ -38,7 +38,14 @@ export interface EvalSectionInput {
     stageFact?: string;
     /** 最近記過的事（id＋一句），讓它認得「這件記過了」 */
     recent: Array<Pick<AffinityEvent, 'id' | 'fact'>>;
+    /** 會想多（依戀類型第 2 批）：開了才教 misread；沒開時評估段一字不差 */
+    misread?: boolean;
 }
+
+/** 評估段裡「還沒弄清楚的事」最多列幾件 */
+const MISREAD_EVAL_LIST = 5;
+/** 角色那行「心裡還掛著的事」最多帶幾件 */
+const MISREAD_PROMPT_LIST = 3;
 
 function evalBody(input: EvalSectionInput, fieldIntro: string): string {
     const { state, charName: me, otherName: other } = input;
@@ -58,14 +65,22 @@ function evalBody(input: EvalSectionInput, fieldIntro: string): string {
         for (const h of hurts) lines.push(`- ${h.id}：${h.fact}`);
         lines.push(`${other}真心道歉、而且有具體的補救行動，才寫一筆 tag 為 repair 的事實，用 "repairs" 指回上面那筆的 id；只有嘴上道歉的是 apology，不算修好。`);
     }
+    if (input.misread) lines.push(misreadEvalNote(me, other));
+    const misreads = openMisreads(state).slice(0, MISREAD_EVAL_LIST);
+    if (misreads.length) {
+        lines.push(`${me}可能想多了、還沒弄清楚的事：`);
+        for (const m of misreads) lines.push(`- ${m.id}：${m.fact}`);
+        lines.push(`${other}解釋清楚了、或事實證明是${me}想多了，就寫一筆 tag 為 clarify 的事實，用 "clarifies" 指回上面那筆的 id（dims 留空就好，當初扣掉的會照原量補回）。還沒弄清楚就不寫。`);
+    }
     const rt = state.retreat;
     if (rt) lines.push(retreatEvalNote(rt, me, other));
     const next = state.stage < 8 ? state.stage + 1 : 0;
+    const tags = { ...AFFINITY_TAGS, ...(input.misread ? { misread: MISREAD_TAGS.misread } : {}), ...(misreads.length ? { clarify: MISREAD_TAGS.clarify } : {}) };
     return `${lines.join('\n')}
 
 ${fieldIntro}
 "affinity": {
-  "events": [ { "fact": "對方做了什麼（一句）", "known": "${me}怎麼知道的", "tag": "類別", "dims": [ { "key": "admire|ease|values|understood|trust|care", "level": "tiny|clear|shift|major", "dir": 1 或 -1, "amount": 數字（可省略）, "why": "為什麼這一維動了" } ], "stageUp": { "to": ${next || '（已經是最高階，不要寫）'}, "fact": "支持升階、可以核對的那句事實" }, "sameAs": "已記過的事件 id（是同一件事才寫，寫了就不會再算）"${hurts.length ? ', "repairs": "修好的是哪一筆（tag 為 repair 才寫）"' : ''} } ],
+  "events": [ { "fact": "對方做了什麼（一句）", "known": "${me}怎麼知道的", "tag": "類別", "dims": [ { "key": "admire|ease|values|understood|trust|care", "level": "tiny|clear|shift|major", "dir": 1 或 -1, "amount": 數字（可省略）, "why": "為什麼這一維動了" } ], "stageUp": { "to": ${next || '（已經是最高階，不要寫）'}, "fact": "支持升階、可以核對的那句事實" }, "sameAs": "已記過的事件 id（是同一件事才寫，寫了就不會再算）"${hurts.length ? ', "repairs": "修好的是哪一筆（tag 為 repair 才寫）"' : ''}${misreads.length ? ', "clarifies": "澄清的是哪一筆（tag 為 clarify 才寫）"' : ''} } ],
   "indicators": { "attraction": 0-100, "desire": 0-100, "curiosity": 0-100, "romance": 0-100 },
   "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在（有變才寫）"${rt ? `,
   "retreat": "warm 或 press（${me}正在退半步，照上面那段判斷；看不出來就不寫）"` : ''}
@@ -79,7 +94,15 @@ ${fieldIntro}
 - 新識的人還沒被驗證，信任通常是中性；要曾被背叛、主動防備才寫負的。出於戒備而一直留意某人，不算情感牽掛。
 - stageUp 只能升到下一階${next ? `（${STAGE_MARK[next]}${STAGE_NAMES[next]}：${STAGE_RULES[next]}）` : ''}，要有可以核對的事實；跨日、換場景、從見面轉私聊、聊得久、生日都不算升階。
 - indicators 照這一刻寫，沒依據的那項省略；romance（戀愛意願）＝${me}此刻願不願意跟${other}嘗試戀愛、承擔關係責任，很喜歡對方也可以很低。
-- tag 從這些挑一個：${Object.entries(AFFINITY_TAGS).map(([k, v]) => `${k}＝${v}`).join('、')}。`;
+- tag 從這些挑一個：${Object.entries(tags).map(([k, v]) => `${k}＝${v}`).join('、')}。`;
+}
+
+/**
+ * 會想多（plans/affinity-retreat.md 第 9 節）：中性的事可以想歪，但只能 tiny、要有事實錨、之後能澄清。
+ * 措辭要跟「正常拒絕邀約、忙不扣分」分清楚：那件事本身沒錯，記下的是角色自己想多了。
+ */
+function misreadEvalNote(me: string, other: string): string {
+    return `${me}容易想多：${other}做了本身中性的事——隔很久才回、回得很短、臨時取消或改期——${me}有時會往壞處想。真的想歪了，可以記一筆 tag 為 misread 的事實：只能是負的、只能 tiny、只動一維，fact 寫清楚${other}實際做了什麼、${me}把它想成了什麼（例如「回得很短，${me}以為是被嫌煩了」）。六個面向本來就是${me}的主觀看法，想歪了也是真實的感受；但一定要有實際發生的事當依據，之後也可能被澄清。這跟「正常拒絕邀約、忙不會自動扣分」不衝突：那件事本身沒有錯，記下的是${me}自己想多了。一天最多一筆；沒有想歪就不寫。`;
 }
 
 /** 正在退的時候，評估方向反過來（plans/affinity-retreat.md 5.4） */
@@ -122,6 +145,8 @@ export interface ParsedAffinityEvent {
     sameAs?: string;
     /** tag 為 repair 時：修好的是哪一筆傷 */
     repairs?: string;
+    /** tag 為 clarify 時：澄清的是哪一件想多了的事 */
+    clarifies?: string;
 }
 export interface ParsedAffinity {
     events: ParsedAffinityEvent[];
@@ -164,17 +189,21 @@ export function parseAffinityEval(obj: unknown): ParsedAffinity | null {
             const sf = str(su.fact, 200);
             if (Number.isFinite(to) && sf) stageUp = { to: Math.round(to), fact: sf };
         }
-        if (!fact && !sameAs) continue;
-        if (!sameAs && !dims.length && !stageUp) continue;
         const tag = str(e.tag, 20);
+        const isClarify = tag === 'clarify';
+        if (!fact && !sameAs && !isClarify) continue;
+        // 澄清可以不帶 dims（照原量補回）
+        if (!sameAs && !dims.length && !stageUp && !isClarify) continue;
         const repairs = tag === 'repair' ? str(e.repairs, 60) : '';
+        const clarifies = isClarify ? str(e.clarifies, 60) : '';
         events.push({
-            fact, dims,
+            fact: fact || (isClarify ? '說清楚了，是自己想多了' : fact), dims,
             ...(str(e.known) ? { known: str(e.known, 120) } : {}),
-            ...(tag && AFFINITY_TAGS[tag] ? { tag } : {}),
+            ...(tag && (AFFINITY_TAGS[tag] || tag === 'misread' || isClarify) ? { tag } : {}),
             ...(stageUp ? { stageUp } : {}),
             ...(sameAs ? { sameAs } : {}),
             ...(repairs ? { repairs } : {}),
+            ...(clarifies ? { clarifies } : {}),
         });
     }
     const indicators = cleanIndicators(a.indicators);
@@ -245,6 +274,11 @@ export function affinityPromptLines(state: AffinitySnapshot | undefined, otherNa
     const hurts = openHurts(state);
     if (hurts.length) {
         lines.push(`- 還沒修好的事：${hurts.map(h => h.fact).filter(Boolean).join('；') || '之前那件讓你受傷的事'}。這件事還卡在你心裡：你可以冷淡、要求${otherName}道歉、要求一點空間；不可以若無其事，也不會因為親近就自動原諒。${otherName}真心道歉而且有具體的補救，你才會慢慢鬆動。`);
+    }
+    // 可能想多了、還沒弄清楚的事（依戀類型第 2 批）：心裡掛著，但不翻舊帳
+    const misreads = openMisreads(state).slice(0, MISREAD_PROMPT_LIST);
+    if (misreads.length) {
+        lines.push(`- 你心裡還掛著的事：${misreads.map(m => m.fact).filter(Boolean).join('；') || '最近一件讓你多想的小事'}。可能只是你想多了，但還沒弄清楚：你會在意、忍不住多想，也許試探一下、旁敲側擊；${otherName}解釋清楚了，你就放下，不翻舊帳。`);
     }
     if (route && AFFINITY_ROUTE_LINE[route]) lines.push(`- ${AFFINITY_ROUTE_LINE[route]}`);
     if (state.retreat) lines.push(`- ${retreatPromptLine(state.retreat, otherName)}`);
