@@ -18,6 +18,7 @@ import { ROOM_CONFIGS, getRoomLabel } from './types';
 import { MemoryNodeDB, EventBoxDB } from './db';
 import { recordRecallReceipt } from './recallReceipts';
 import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
+import type { StoryTimeMap } from '../storyTimeMap';
 import { memoryContentForRecall } from './relativeTime';
 import { memorySourceText, stripSourcePrefix } from './sourceLabel';
 import { getCharNameById } from '../charNameRegistry';
@@ -71,10 +72,16 @@ export async function expandAndFormat(
     maxOutputItems: number = DEFAULT_MAX_OUTPUT_ITEMS,
     /** 關係線：別條線的記憶加標籤（只有一條線的角色不傳）。見 lineLabels.ts */
     lineLabels?: MemoryLineLabels,
+    /**
+     * 故事的時鐘（utils/storyTimeMap.ts）：日期、「約幾天前的事」、內文〔〕裡的日期照故事裡的時間說。
+     * 只有說「現在是」也照故事時鐘的地方（私聊、見面）才給；沒給照現實、一字不差。便利貼的「剩餘幾天」照舊是現實。
+     */
+    storyTime?: StoryTimeMap,
 ): Promise<string> {
     const MAX_OUTPUT_ITEMS = maxOutputItems;
     // 0. 加載便利貼置頂記憶（pinnedUntil > now，不佔 15 條名額）
     const now = Date.now();
+    const dates = recallDates(now, storyTime);
     const allCharNodes = await MemoryNodeDB.getByCharId(charId);
     const pinnedNodes = allCharNodes.filter(n => n.pinnedUntil && n.pinnedUntil > now && !n.archived);
     const pinnedIds = new Set(pinnedNodes.map(n => n.id));
@@ -118,15 +125,15 @@ export async function expandAndFormat(
         const box = await EventBoxDB.getById(boxId);
         if (!box) {
             // box 丟失 → 退化為單條命中
-            renderItems.push(buildStandaloneItem(hit.sample, now, lineLabels));
+            renderItems.push(buildStandaloneItem(hit.sample, dates, lineLabels));
             continue;
         }
-        const item = await buildBoxItem(box, hit.topScore, localNodeMap, now, hit.guaranteed, lineLabels);
+        const item = await buildBoxItem(box, hit.topScore, localNodeMap, dates, hit.guaranteed, lineLabels);
         if (item) renderItems.push(item);
     }
 
     for (const r of standaloneItems) {
-        renderItems.push(buildStandaloneItem(r, now, lineLabels));
+        renderItems.push(buildStandaloneItem(r, dates, lineLabels));
     }
 
     // 3. 排序（finalScore 降序，同分時較新者優先）+ 截斷到 MAX_OUTPUT_ITEMS
@@ -227,7 +234,7 @@ export async function expandAndFormat(
         for (const node of pinnedNodes) {
             const daysLeft = Math.ceil((node.pinnedUntil! - now) / (24 * 60 * 60 * 1000));
             const pLabel = memoryLineLabel(node, lineLabels);
-            output += `- [${formatMemoryDateWithDistance(node.createdAt, now)}]${pLabel ? ` ${pLabel}` : ''} ${memoryContentForRecall(node)}（剩餘 ${daysLeft} 天）\n`;
+            output += `- [${dates.day(node.createdAt)}]${pLabel ? ` ${pLabel}` : ''} ${dates.content(node)}（剩餘 ${daysLeft} 天）\n`;
         }
         output += `\n`;
         console.log(`📌 [MemoryPalace] 便利貼置頂 ${pinnedNodes.length} 條`);
@@ -271,10 +278,33 @@ export async function expandAndFormat(
 
 // ─── 子渲染：單條獨立記憶 ──────────────────────────────
 
-function buildStandaloneItem(r: ScoredMemory, now: number, lineLabels?: MemoryLineLabels): RenderItem {
+/** 召回裡的日期怎麼寫：有故事的時鐘就照故事裡的時間（日期、約幾天前、內文〔〕），沒有照現實 */
+interface RecallDates {
+    day: (createdAt: number) => string;
+    span: (start: number, end: number) => string;
+    content: (node: MemoryNode, fallbackAt?: number) => string;
+}
+
+export function recallDates(realNow: number, storyTime?: StoryTimeMap): RecallDates {
+    if (!storyTime) {
+        return {
+            day: ts => formatMemoryDateWithDistance(ts, realNow),
+            span: (start, end) => formatMemorySpanWithDistance(start, end, realNow),
+            content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt),
+        };
+    }
+    const { now, at } = storyTime;
+    return {
+        day: ts => formatMemoryDateWithDistance(at(ts), now),
+        span: (start, end) => formatMemorySpanWithDistance(at(start), at(end), now),
+        content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, at),
+    };
+}
+
+function buildStandaloneItem(r: ScoredMemory, dates: RecallDates, lineLabels?: MemoryLineLabels): RenderItem {
     const node = r.node;
     const label = memoryLineLabel(node, lineLabels);
-    const { head, content } = sourcedDateAndContent(node, formatMemoryDateWithDistance(node.createdAt, now), memoryContentForRecall(node));
+    const { head, content } = sourcedDateAndContent(node, dates.day(node.createdAt), dates.content(node));
     const body = `(${head}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${content}`;
     return {
         guaranteed: r.recallGuarantee === 'explicit_entity',
@@ -307,7 +337,7 @@ async function buildBoxItem(
     box: EventBox,
     topScore: number,
     localNodeMap: Map<string, MemoryNode>,
-    now: number,
+    dates: RecallDates,
     guaranteed: boolean = false,
     lineLabels?: MemoryLineLabels,
 ): Promise<RenderItem | null> {
@@ -345,17 +375,17 @@ async function buildBoxItem(
     body += '\n';
 
     if (summary) {
-        const sDate = formatMemorySpanWithDistance(summarySpan!.start, summarySpan!.end, now);
+        const sDate = dates.span(summarySpan!.start, summarySpan!.end);
         const sLabel = memoryLineLabel(summary, lineLabels);
         body += `_整合回憶_ (${sDate}, 重要性 ${summary.importance}, 已壓縮 ${box.compressionCount} 次)${sLabel ? ` ${sLabel}` : ''}\n`;
-        body += `${memoryContentForRecall(summary, summarySpan!.end)}\n`;
+        body += `${dates.content(summary, summarySpan!.end)}\n`;
     }
 
     if (liveToShow.length > 0) {
         body += summary ? `_新增片段_：\n` : '';
         for (const n of liveToShow) {
             const nLabel = memoryLineLabel(n, lineLabels);
-            const { head, content } = sourcedDateAndContent(n, formatMemoryDateWithDistance(n.createdAt, now), memoryContentForRecall(n));
+            const { head, content } = sourcedDateAndContent(n, dates.day(n.createdAt), dates.content(n));
             body += `- [${head}]${nLabel ? ` ${nLabel}` : ''} ${content}\n`;
         }
         if (omitted > 0) body += `（另有 ${omitted} 條同盒活節點未展示）\n`;

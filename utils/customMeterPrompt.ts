@@ -12,6 +12,7 @@
  */
 import type { CharacterCustomMeter } from '../types';
 import { buildPreviousMeterNote, clampMeterValue, meterRange } from './customMeterContext';
+import type { StoryTimeMap } from './storyTimeMap';
 
 export type MeterKind = 'text' | 'number';
 
@@ -37,10 +38,7 @@ export type MeterResult =
  * 「上一次」那段的時間照聊天的時鐘算（自定義、靜止、跳轉都算進去）；沒給就是現實時間。
  * now 是故事裡的現在，at 把存的現實時間戳換成故事時間。
  */
-export interface MeterTime {
-    now: number;
-    at: (realMs: number) => number;
-}
+export type MeterTime = StoryTimeMap;
 
 const realTime = (): MeterTime => ({ now: Date.now(), at: ms => ms });
 

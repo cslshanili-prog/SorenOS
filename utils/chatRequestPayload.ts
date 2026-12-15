@@ -1,3 +1,4 @@
+import { chatMemoryTime } from './dateStoryTime';
 import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
 import { getMemoryPalaceHighWaterMarkForContext, selectCharacterContextMessages } from './chatContextRange';
 /**
@@ -345,7 +346,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             recentMsgsHint,
             input.recallQueryHint,
             userProfile?.name,
-            { entryPoint: input.recallEntryPoint ?? 'chat_payload' },
+            // 私聊設了自定義／靜止的時間：召回的日期、「約幾天前的事」照私聊的時鐘說（utils/storyTimeMap.ts）
+            { entryPoint: input.recallEntryPoint ?? 'chat_payload', storyTime: chatMemoryTime(char) },
         );
 
     // ── 2. 解析音樂共聽（如果 caller 沒顯式給，就從 snapshot 推） ──

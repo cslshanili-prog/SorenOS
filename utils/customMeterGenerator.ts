@@ -7,7 +7,7 @@
  * 請求怎麼組、回覆怎麼讀在 utils/customMeterPrompt.ts（資料放 system、任務放最後；好幾條到期併成一次）。
  */
 import { prepareMeetingHistory } from './meetingHistoryView';
-import { describeClockNote, makeChatClock } from './dateStoryTime';
+import { describeClockNote, makeChatClock, memoryTimeOf } from './dateStoryTime';
 import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
 import { CharacterProfile, CharacterCustomMeter, UserProfile } from '../types';
 import { ContextBuilder } from './context';
@@ -49,10 +49,11 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
     true,
     undefined,
     undefined,
-    { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}) },
+    { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}), memoryTime: memoryTimeOf(clock) },
   );
   const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis, historyTimeOpts);
-  const time: MeterTime = clock && !clock.off ? { now: clock.now, at: clock.map } : { now: realNow, at: ms => ms };
+  // 「上一次」那段照聊天的時鐘說（時間停著也照原本的間隔往回推，見 memoryTimeOf）
+  const time: MeterTime = memoryTimeOf(clock) ?? { now: realNow, at: ms => ms };
   return { block: `${baseContext}\n${chatHistoryBlock}`, time };
 }
 

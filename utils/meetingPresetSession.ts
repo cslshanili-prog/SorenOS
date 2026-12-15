@@ -21,7 +21,7 @@ import { emotionTimeOf } from './emotionDecay';
 import { resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { TIME_JUMP_RULE } from './timeJump';
-import { clockTurnNote, describeClockNote, formatStoryClock, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
+import { clockTurnNote, describeClockNote, formatStoryClock, isDateTimeOn, memoryTimeOf, storyClock, type DateClock } from './dateStoryTime';
 import type { CharacterProfile, Emoji, Message, UserProfile } from '../types';
 import { ContextBuilder, type CoreContextSections } from './context';
 import { buildDateHistory, DATE_VOICE_GUIDE, type ApiMessage } from './datePrompts';
@@ -90,13 +90,15 @@ export const buildMeetingPresetPayload = async (input: {
     const scan: WorldbookScanMessage[] = [...history, { role: 'user', content: userText }];
 
     if (input.inspect) await prepareInspectRecall(char, userName);
-    else await injectMemoryPalace(char, allMsgs, undefined, userName);
+    else await injectMemoryPalace(char, allMsgs, undefined, userName, { storyTime: memoryTimeOf(rawClock) });
     const sections = ContextBuilder.buildCoreSections(char, userProfile, true, undefined, undefined, {
         skipTimeAwareness: !timeOn || !!clock,
         conversational: true,
         worldbookMessages: scan,
         // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
         emotionTime: emotionTimeOf(rawClock),
+        // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
+        memoryTime: memoryTimeOf(rawClock),
     });
 
     const lengthGlobals = presetLengthGlobals(preset.globalVars, char);

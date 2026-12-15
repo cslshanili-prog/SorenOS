@@ -54,6 +54,7 @@ import { bondLedgerOf } from './bond/ledgerRegistry';
 import { giftOrdersOfLine } from './bond/giftOrderRegistry';
 import { lineFor, lineKey } from './chatLine';
 import { getLocalDateKey } from './localDate';
+import { storyDateLabel, type StoryTimeMap } from './storyTimeMap';
 import { basicsLines } from './birthday';
 import { bondEntriesOf } from './bond/entryRegistry';
 import { bondIdForChar } from './bond/model';
@@ -263,6 +264,8 @@ export const ContextBuilder = {
             userHolidays?: UserHolidayConfig;
             /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
             emotionTime?: EmotionTime;
+            /** 月度總結、詳細回憶的日期照哪個時鐘寫（utils/storyTimeMap.ts）：不傳照現實日期，一字不差 */
+            memoryTime?: StoryTimeMap;
         },
         layout?: {
             /**
@@ -420,7 +423,7 @@ export const ContextBuilder = {
         if (char.refinedMemories && Object.keys(char.refinedMemories).length > 0) {
             memoryContent += `**長期核心記憶 (Key Memories)**:\n`;
             Object.entries(char.refinedMemories).sort().forEach(([date, summary]) => { 
-                memoryContent += `- [${date}]: ${summary}\n`; 
+                memoryContent += `- [${storyDateLabel(date, timeOptions?.memoryTime)}]: ${summary}\n`; 
             });
         }
 
@@ -450,10 +453,10 @@ export const ContextBuilder = {
                 });
                 
                 if (logs.length > 0) {
-                    details += `\n> 詳細回憶 [${monthKey}]:\n`;
+                    details += `\n> 詳細回憶 [${storyDateLabel(monthKey, timeOptions?.memoryTime)}]:\n`;
                     logs.forEach(m => {
                         const label = fragmentLineLabel(char, m, user);
-                        details += `  - ${m.date} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
+                        details += `  - ${storyDateLabel(m.date, timeOptions?.memoryTime)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
                     });
                 }
             });
@@ -564,6 +567,8 @@ export const ContextBuilder = {
             userHolidays?: UserHolidayConfig;
             /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
             emotionTime?: EmotionTime;
+            /** 月度總結、詳細回憶的日期照哪個時鐘寫（utils/storyTimeMap.ts）：不傳照現實日期，一字不差 */
+            memoryTime?: StoryTimeMap;
         },
         layout?: {
             /**
@@ -614,6 +619,8 @@ export const ContextBuilder = {
             userHolidays?: UserHolidayConfig;
             /** 情緒照哪把尺褪（utils/emotionDecay.ts）：不傳照私聊這條線的時鐘；見面傳那場的時鐘 */
             emotionTime?: EmotionTime;
+            /** 月度總結、詳細回憶的日期照哪個時鐘寫（utils/storyTimeMap.ts）：不傳照現實日期，一字不差 */
+            memoryTime?: StoryTimeMap;
         },
         layout?: {
             /**

@@ -45,7 +45,7 @@ import { getElevenLabsVoiceActingGuide } from './elevenLabsTts';
 import { resolveCharTimeZone, nowInTimeZone } from './timezone';
 import { resolveWeatherPlaces } from './location';
 import { coarseGapDays, dateStamp, hasTimeAwareness, resolveTimeAwareness } from './timeAwareness';
-import { chatHistoryTimeOptions, describeClockNote, makeChatClock } from './dateStoryTime';
+import { chatHistoryTimeOptions, chatMemoryTime, describeClockNote, makeChatClock, memoryTimeOf } from './dateStoryTime';
 import { calendarStamp, resolveCharCalendar } from './worldCalendar';
 import { buildLifeRecordInjection } from './lifeRecords';
 import { buildAnniversaryInjection } from './anniversary';
@@ -454,7 +454,8 @@ export const ChatPrompts = {
             true,
             undefined,
             undefined,
-            { worldbookMessages: currentMsgs, totalMessages, skipUserHoliday, userHolidays: holidayConfig },
+            // 月度總結、詳細回憶的日期照私聊時鐘換算（雲端的「現在」也照 pack.clock，所以交給 worker 的也換）
+            { worldbookMessages: currentMsgs, totalMessages, skipUserHoliday, userHolidays: holidayConfig, memoryTime: chatMemoryTime(char) },
             { deferVolatile: true },
         );
         let baseSystemPrompt = core.text;
@@ -918,7 +919,7 @@ ${groupLogStr}\n`;
         // 私聊設了自定義／靜止的時間：「約幾小時前」照聊天的時鐘說
         volatileState += buildInnerStateBlock(char.innerVoices, char.affinities, {
             withAge: !forFirePack,
-            ...(chatClock && !chatClock.off ? { now: chatClock.now, at: chatClock.map } : {}),
+            ...memoryTimeOf(chatClock),
         });
         volatileState += anniversaryText;
         // 相識天數每天在變，放易變段；主動消息模板到點才渲染，天數會過期，只給起點日期

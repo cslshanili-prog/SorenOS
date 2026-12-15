@@ -25,7 +25,7 @@ import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { buildDateLanguageRule } from './chatLanguage';
 import { TIME_JUMP_RULE } from './timeJump';
 import { emotionTimeOf } from './emotionDecay';
-import { applyClockToHistory, clockTurnNote, describeClockNote, historyTimeOptions, isDateTimeOn, storyClock, type DateClock } from './dateStoryTime';
+import { applyClockToHistory, clockTurnNote, describeClockNote, historyTimeOptions, isDateTimeOn, memoryTimeOf, storyClock, type DateClock } from './dateStoryTime';
 import { buildDateInputPerceptionRule, formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
 import { buildLengthLine, buildScenarioBlock } from './dateExtras';
 import { buildObserveBlock, isObserveOn } from './dateObserve';
@@ -551,6 +551,8 @@ export const DatePrompts = {
             worldbookMessages: apiMessages,
             // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
             emotionTime: emotionTimeOf(rawClock),
+            // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
+            memoryTime: memoryTimeOf(rawClock),
         });
 
         // 文風預設也作用於開場感知；人稱（pov）刻意不作用——peek 的設計就是
@@ -637,7 +639,7 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
 
         // 向量召回掛到 char.memoryPalaceInjection，buildCoreContext 會讀取（只看不送時不召回、門牌照讀）
         if (input.inspect) await prepareInspectRecall(char, userProfile?.name);
-        else await injectMemoryPalace(char, allMsgs, undefined, userProfile?.name);
+        else await injectMemoryPalace(char, allMsgs, undefined, userProfile?.name, { storyTime: memoryTimeOf(rawClock) });
         // 故事時鐘不是現實的話，核心上下文那段現實時間不帶，改由下面散文塊的 Time 那行說
         const core = ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, {
             skipTimeAwareness: !isDateTimeAwarenessOn(char, rawClock) || !!clock,
@@ -645,6 +647,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
             worldbookMessages: worldbookScan,
             // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
             emotionTime: emotionTimeOf(rawClock),
+            // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
+            memoryTime: memoryTimeOf(rawClock),
         });
         const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock) + (input.joinRule ? `\n${input.joinRule}\n` : '');
         const sar = ContextBuilder.buildSARModuleContext(char, userProfile, 'date');
