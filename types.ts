@@ -3219,6 +3219,14 @@ export interface DateStory {
   palaceExtractedAt?: number;
   /** 上次自動整理失敗的時間（隔一小時再試） */
   palaceTriedAt?: number;
+  /** 合併過的故事：每一段原本是哪一場、從哪一則開始（閱讀時畫成篇章；utils/dateStoryList.ts） */
+  chapters?: DateStoryChapter[];
+}
+
+/** 合併故事後的一章：原本那場的名字、從哪一則開始 */
+export interface DateStoryChapter {
+  title: string;
+  fromMessageId: number;
 }
 
 /** 見面線下故事的時間設定：真實／自定義 × 流動／靜止 */

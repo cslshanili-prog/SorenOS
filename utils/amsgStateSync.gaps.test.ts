@@ -168,9 +168,12 @@ describe('其餘打髒入口接線', () => {
       ['const handleReroll = async', '// --- Editing & Deletion ---'],
       ['const handleDeleteMessage = async', 'const handleDeleteMessages'],
       ['const handleDeleteMessages = async', 'const confirmEditMessage'],
-      ['const confirmEditMessage = async', '// --- History Long Press ---'],
-      ['const handleHistoryDelete = async', 'const handleHistoryEditOpen'],
-      ['const handleHistoryEditConfirm = async', 'const onExitSession'],
+      ['const confirmEditMessage = async', '// --- 見面記錄的閱讀頁'],
+      // 見面記錄（plans/date-story-list.md）：閱讀頁刪訊息、整場合併、刪除也打髒
+      ['const readerDeleteMessage = async', 'const readerDeleteMessages'],
+      ['const readerDeleteMessages = async', '// 拍下這一刻'],
+      ['const mergeStoryItems = async', 'const deleteStoryItems'],
+      ['const deleteStoryItems = async', 'const exportStoryItems'],
     ] as const) {
       expect(sliceBetween(src, start, end), `${start} 裡少了打髒調用`).toContain('markDateTurnDirty(');
     }

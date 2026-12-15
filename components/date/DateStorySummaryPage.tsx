@@ -1,0 +1,69 @@
+import React from 'react';
+import { CaretLeft } from '@phosphor-icons/react';
+import type { DateStory } from '../../types';
+import { formatDateHistoryTime } from '../../utils/dateHistory';
+import { dateStoryLabel } from '../../utils/dateStory';
+
+/**
+ * 見面記錄閱讀頁的「整場總結」（plans/date-story-list.md）：整場總結、送進記憶宮殿、這場的段落總結。
+ * 全螢幕，蓋在閱讀頁上面。
+ */
+const DateStorySummaryPage: React.FC<{
+    story: DateStory;
+    busy: boolean;
+    onBack: () => void;
+    onWrite: () => void;
+    onSend: () => void;
+}> = ({ story, busy, onBack, onWrite, onSend }) => {
+    const final = story.finalSummary;
+    const segments = [...(story.summaries || [])].sort((a, b) => a.fromMessageId - b.fromMessageId);
+    return (
+        <div className="absolute inset-0 z-[300] bg-slate-50 flex flex-col animate-slide-up" data-testid="date-story-summary">
+            <div className="shrink-0 bg-white border-b border-slate-200" style={{ paddingTop: 'var(--safe-top)' }}>
+                <div className="h-14 flex items-center gap-2 px-3">
+                    <button onClick={onBack} aria-label="返回" className="p-2 rounded-full text-slate-600 hover:bg-slate-100"><CaretLeft size={22} /></button>
+                    <div className="min-w-0">
+                        <div className="font-bold text-slate-700 leading-tight">整場總結</div>
+                        <div className="text-[11px] text-slate-400 truncate">{dateStoryLabel(story)}</div>
+                    </div>
+                </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4" style={{ paddingBottom: 'calc(var(--safe-bottom) + 1.5rem)' }}>
+                <section className="rounded-2xl bg-white border border-slate-100 p-4">
+                    {final ? (
+                        <>
+                            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">{final.text}</p>
+                            <div className="mt-3 flex items-center justify-between gap-3">
+                                <span className="text-[10px] text-slate-400">{formatDateHistoryTime(final.createdAt, true)} 寫的</span>
+                                {final.palaceAt
+                                    ? <span className="text-[11px] font-bold text-emerald-500">✓ 已在記憶宮殿</span>
+                                    : <button onClick={onSend} disabled={busy} className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{busy ? '送出中…' : '送進記憶宮殿'}</button>}
+                            </div>
+                        </>
+                    ) : story.status === 'completed' ? (
+                        <div className="text-center py-4 space-y-3">
+                            <p className="text-xs text-slate-400">這場是直接結束的，還沒有整場總結。</p>
+                            <button onClick={onWrite} disabled={busy} className="px-4 py-2 rounded-full bg-amber-50 text-amber-700 text-xs font-bold disabled:opacity-40">{busy ? '正在寫…' : '寫整場總結'}</button>
+                        </div>
+                    ) : (
+                        <p className="text-center py-4 text-xs text-slate-400">這場還沒完結，完結的時候可以寫一份整場總結。</p>
+                    )}
+                </section>
+
+                {segments.length > 0 && (
+                    <section className="space-y-2">
+                        <h3 className="px-1 text-[11px] font-bold text-slate-400 tracking-wider">段落總結 · {segments.length} 段</h3>
+                        {segments.map(seg => (
+                            <div key={seg.id} className="rounded-2xl bg-white border border-slate-100 p-4">
+                                <div className="text-[10px] text-slate-400 mb-1.5">{formatDateHistoryTime(seg.createdAt, true)} · {seg.messageCount} 則{seg.palaceAt ? ' · 已在記憶宮殿' : ''}</div>
+                                <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">{seg.text}</p>
+                            </div>
+                        ))}
+                    </section>
+                )}
+            </div>
+        </div>
+    );
+};
+
+export default DateStorySummaryPage;

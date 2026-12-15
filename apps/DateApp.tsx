@@ -78,17 +78,12 @@ import {
     getSARModuleRuntimePlan,
     parseSARModuleReply,
 } from '../utils/vrWorld/sarModuleRuntime';
-import {
-    buildDateHistoryGroups,
-    formatDateHistoryDate,
-    formatDateHistoryExport,
-    formatDateHistoryTime,
-    makeDateHistoryFileName,
-    type DateHistoryGroup,
-    type DateHistorySortOrder,
-    type DateHistoryView,
-    DATE_HISTORY_VIEW_LABEL,
-} from '../utils/dateHistory';
+import { makeDateHistoryFileName } from '../utils/dateHistory';
+import { buildDateStoryList, chapterBreaks, formatStoryListExport, itemOfMessage, storyStatusText, type DateStoryListItem, type DateStoryListStatus } from '../utils/dateStoryList';
+import DateStoryListPage, { StoryExportModal, StoryRenameModal, type StoryExportFormat } from '../components/date/DateStoryListPage';
+import { deleteListItems, mergeListItems, renameListItem } from '../components/date/dateStoryListRun';
+import DateStorySummaryPage from '../components/date/DateStorySummaryPage';
+import { listDateLabel } from '../utils/dateStoryList';
 import { BUILTIN_PRESET, sceneDefault } from '../utils/presetBinding';
 
 import { bondById, bondForChar } from '../utils/bond/registry';
@@ -167,7 +162,6 @@ const DateApp: React.FC = () => {
     // 選擇頁分頁（6 個角色一頁，橫向翻頁）
     const SELECT_PAGE_SIZE = 6;
     const DATE_SESSION_MESSAGE_LIMIT = 220;
-    const DATE_HISTORY_MESSAGE_LIMIT = 500;
     const pagerRef = useRef<HTMLDivElement>(null);
     const [selectPage, setSelectPage] = useState(0);
     const [selectGroupId, setSelectGroupId] = useState(GROUP_FILTER_ALL); // 選擇頁的分組篩選
@@ -188,24 +182,17 @@ const DateApp: React.FC = () => {
     const [peekMeta, setPeekMeta] = useState<Record<string, string> | undefined>(undefined);
     const [peekLoading, setPeekLoading] = useState(false);
     
-    // History State
-    const [historyMessages, setHistoryMessages] = useState<Message[]>([]);
-    const [historyView, setHistoryView] = useState<DateHistoryView>('encounter');
-    /** 從羈絆的拾光跳回來要捲到的那則（plans/bond-batch2.md 6.1） */
-    const [historyFocusId, setHistoryFocusId] = useState<number | null>(null);
-    const [historyStories, setHistoryStories] = useState<DateStory[]>([]);
+    // 見面記錄（plans/date-story-list.md）：整條線的見面訊息＋故事，一場一列；點一場用見面畫面讀
+    const [listMessages, setListMessages] = useState<Message[]>([]);
+    const [listStories, setListStories] = useState<DateStory[]>([]);
+    const [listLoading, setListLoading] = useState(false);
+    const [listOrder, setListOrder] = useState<'newest' | 'oldest'>('newest');
     const stChatImportRef = useRef<StChatImportHandle>(null);
-    const [historySortOrder, setHistorySortOrder] = useState<DateHistorySortOrder>('newest');
-    const [historyLoadLimit, setHistoryLoadLimit] = useState(DATE_HISTORY_MESSAGE_LIMIT);
-    const [historyReachedEnd, setHistoryReachedEnd] = useState(false);
     const [historyBusy, setHistoryBusy] = useState(false);
-    // History long-press context menu
-    const [historyMenuMsg, setHistoryMenuMsg] = useState<Message | null>(null);
-    const [historyMenuPos, setHistoryMenuPos] = useState<{x: number, y: number}>({x: 0, y: 0});
-    const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    // History edit modal
-    const [historyEditMsg, setHistoryEditMsg] = useState<Message | null>(null);
-    const [historyEditContent, setHistoryEditContent] = useState('');
+    /** 正在讀的那一場（清單上的 key）；從羈絆、記憶宮殿跳回來時帶要捲到的那則 */
+    const [readerKey, setReaderKey] = useState<string | null>(null);
+    const [readerFocusId, setReaderFocusId] = useState<number | null>(null);
+    const [readerPanel, setReaderPanel] = useState<null | 'summary' | 'rename' | 'export'>(null);
     
     // Resume Logic State
     const [pendingSessionChar, setPendingSessionChar] = useState<CharacterProfile | null>(null);
@@ -315,9 +302,16 @@ const DateApp: React.FC = () => {
         () => char ? resolveUserProfileForChar(userProfileBase, char) : userProfile,
         [char, userProfileBase, userProfile],
     );
-    const historyGroups = useMemo(
-        () => buildDateHistoryGroups(historyMessages, historyView, historySortOrder, historyStories),
-        [historyMessages, historyView, historySortOrder, historyStories],
+    const storyItems = useMemo(
+        () => buildDateStoryList(listMessages, listStories, char?.activeDateStoryId, listOrder),
+        [listMessages, listStories, char?.activeDateStoryId, listOrder],
+    );
+    const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
+    const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
+    const readerJumps = useMemo(
+        () => (char && readerItem?.story ? meetingJumps(char, readerItem.story).filter(j => !j.storyId || j.storyId === readerItem.story!.id) : []),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [char?.chatTime, readerItem?.story],
     );
 
     // 見面消息和普通聊天共用同一份歷史，也就是主動消息 2.0 雲端快照（fire_pack）的素材。
@@ -601,20 +595,25 @@ const DateApp: React.FC = () => {
         return migrated.story;
     };
 
-    const handleResumeSession = async () => {
-        if (!pendingSessionChar) return;
-        const story = await ensureStoryFor(pendingSessionChar);
+    /** 接著進行中的那場見面（「繼續上次」、見面記錄裡點進行中的那場） */
+    const resumeSessionFor = async (target: CharacterProfile) => {
+        const story = await ensureStoryFor(target);
         setActiveStory(story);
         // 每天定時總結：頁面關著時錯過的那次，進來補
-        void maybeAutoSummarize(pendingSessionChar);
+        void maybeAutoSummarize(target);
         // 恢復嘗試開始前先武裝崩潰哨兵：若這份重快照在 iOS 上把內容進程撐崩，
         // 哨兵會殘留到下次進見面被檢出並清理（見掛載時的自愈 effect）。
-        armDateResumeAttempt(pendingSessionChar.id);
-        setActiveCharacterId(pendingSessionChar.id);
+        armDateResumeAttempt(target.id);
+        setActiveCharacterId(target.id);
         suppressSessionSaveRef.current = false;
         setMode('session');
-        dateSuspend.clear(pendingSessionChar.id);
-        watchInflightReply(pendingSessionChar.id);
+        dateSuspend.clear(target.id);
+        watchInflightReply(target.id);
+    };
+
+    const handleResumeSession = async () => {
+        if (!pendingSessionChar) return;
+        await resumeSessionFor(pendingSessionChar);
         setPendingSessionChar(null);
         addToast('已恢復上次進度', 'success');
         trackEvent('选择见面存档处理方式', { choice: 'resume' });
@@ -671,12 +670,12 @@ const DateApp: React.FC = () => {
      * 收存到羈絆（plans/bond-batch2.md 3.1）：掛起這場見面、帶著選到的那幾則去羈絆的收存頁，
      * 存好或取消都回到見面（重開時照掛起接回）。
      */
-    const handleCollectToBond = (messageIds: number[]) => {
-        if (!char || !activeStory || !messageIds.length) return;
+    const handleCollectToBond = (messageIds: number[], storyId: string | undefined = activeStory?.id) => {
+        if (!char || !storyId || !messageIds.length) return;
         const bondId = bondIdForChar(char);
         bondLaunch.request({
             bondId, page: 'collect',
-            collect: { kind: 'date', bondId, lineId: lineKey(lineOf(char)), charId: char.id, storyId: activeStory.id, messageIds: [...messageIds].sort((x, y) => x - y) },
+            collect: { kind: 'date', bondId, lineId: lineKey(lineOf(char)), charId: char.id, storyId, messageIds: [...messageIds].sort((x, y) => x - y) },
         });
         appReturn.set(AppID.Bond, () => { setActiveCharacterId(char.id); openApp(AppID.Date); });
         openApp(AppID.Bond);
@@ -1278,10 +1277,14 @@ const DateApp: React.FC = () => {
             const content = contentFromDateRaw(editContent, preset?.doc.regexScripts, env);
             await DB.updateMessage(editTargetMsg.id, content);
             await DB.updateMessageMetadata(editTargetMsg.id, prev => ({ ...(prev || {}), dateRaw: editContent }));
-            setDateMessages(prev => prev.map(m => m.id === editTargetMsg.id ? { ...m, content, metadata: { ...(m.metadata || {}), dateRaw: editContent } } : m));
+            const patchOne = (m: Message) => (m.id === editTargetMsg.id ? { ...m, content, metadata: { ...(m.metadata || {}), dateRaw: editContent } } : m);
+            setDateMessages(prev => prev.map(patchOne));
+            setListMessages(prev => prev.map(patchOne));
         } else {
             await DB.updateMessage(editTargetMsg.id, editContent);
-            setDateMessages(prev => prev.map(m => m.id === editTargetMsg.id ? { ...m, content: editContent } : m));
+            const patchOne = (m: Message) => (m.id === editTargetMsg.id ? { ...m, content: editContent } : m);
+            setDateMessages(prev => prev.map(patchOne));
+            setListMessages(prev => prev.map(patchOne));
         }
         markDateTurnDirty();
         setIsEditModalOpen(false);
@@ -1290,50 +1293,29 @@ const DateApp: React.FC = () => {
         trackEvent('编辑一条见面消息');
     };
 
-    // --- History Long Press ---
-    const handleHistoryLongPressStart = useCallback((msg: Message, e: React.TouchEvent | React.MouseEvent) => {
-        const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-        const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
-        longPressTimer.current = setTimeout(() => {
-            setHistoryMenuMsg(msg);
-            setHistoryMenuPos({ x: clientX, y: clientY });
-        }, 500);
-    }, []);
-
-    const handleHistoryLongPressEnd = useCallback(() => {
-        if (longPressTimer.current) {
-            clearTimeout(longPressTimer.current);
-            longPressTimer.current = null;
-        }
-    }, []);
-
-    const handleHistoryDelete = async (msg: Message) => {
+    // --- 見面記錄的閱讀頁：刪訊息（照那則所屬的故事撤回跳轉） ---
+    const readerDeleteMessage = async (msg: Message) => {
+        if (!char) return;
         await DB.deleteMessage(msg.id);
-        if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
-        if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
-        setHistoryMessages(prev => prev.filter(m => m.id !== msg.id));
+        void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
+        void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
+        setListMessages(prev => prev.filter(m => m.id !== msg.id));
+        setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
-        setHistoryMenuMsg(null);
         addToast('已刪除', 'success');
         trackEvent('删除见面记录里的一条消息');
     };
 
-    const handleHistoryEditOpen = (msg: Message) => {
-        setHistoryEditMsg(msg);
-        setHistoryEditContent(msg.content);
-        setHistoryMenuMsg(null);
-    };
-
-    const handleHistoryEditConfirm = async () => {
-        if (!historyEditMsg) return;
-        await DB.updateMessage(historyEditMsg.id, historyEditContent);
-        setHistoryMessages(prev => prev.map(m => (
-            m.id === historyEditMsg.id ? { ...m, content: historyEditContent } : m
-        )));
+    const readerDeleteMessages = async (ids: number[]) => {
+        if (!char || ids.length === 0) return;
+        await DB.deleteMessages(ids);
+        void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+        void undoMeetingJumpsForMessages({ char, storyId: readerItem?.story?.id, messageIds: ids, updateCharacter }).catch(() => {});
+        setListMessages(prev => prev.filter(m => !ids.includes(m.id)));
+        setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
-        setHistoryEditMsg(null);
-        addToast('已修改', 'success');
-        trackEvent('编辑见面记录里的一条消息');
+        addToast(`已刪除 ${ids.length} 條記錄`, 'success');
+        trackEvent('批量删除见面消息');
     };
 
     // 拍下這一刻（utils/dateMoment.ts）：只有用戶自己按
@@ -1509,7 +1491,7 @@ const DateApp: React.FC = () => {
     const [historyStoryBusy, setHistoryStoryBusy] = useState<string | null>(null);
     const refreshHistoryStory = async (id: string) => {
         const fresh = await DB.getDateStory(id);
-        if (fresh) setHistoryStories(list => list.map(item => (item.id === id ? fresh : item)));
+        if (fresh) setListStories(list => list.map(item => (item.id === id ? fresh : item)));
         return fresh;
     };
     const sendFinalForHistory = async (story: DateStory, quietIfUnset = false) => {
@@ -1545,30 +1527,37 @@ const DateApp: React.FC = () => {
         if (written?.finalSummary && resolveDateSummaryConfig(char).palaceMode === 'final') await sendFinalForHistory(written, true);
     };
 
-    const renameHistoryStory = async (story: DateStory) => {
-        const next = window.prompt('故事名字（留空就用開始日期）', story.title || '');
-        if (next === null) return;
-        const saved = await patchDateStory(story.id, { title: next.trim() || undefined });
-        if (saved) setHistoryStories(list => list.map(item => (item.id === saved.id ? saved : item)));
+    // ── 見面記錄（plans/date-story-list.md） ──
+    const STATUS_ANALYTICS: Record<DateStoryListStatus, string> = { active: '进行中', ongoing: '未完结', completed: '已完结', legacy: '旧见面' };
+
+    /** 重讀清單：整條線的見面訊息都讀（要算每場幾條，合併、刪除要拿整場） */
+    const reloadStoryList = async (c: CharacterProfile) => {
+        const [msgs, stories] = await Promise.all([
+            DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', Number.MAX_SAFE_INTEGER).catch(() => [] as Message[]),
+            DB.getDateStories(lineArgOf(c)).catch(() => [] as DateStory[]),
+        ]);
+        setListMessages(msgs);
+        setListStories(stories);
+        return { msgs, stories };
     };
 
     const openHistory = async (c: CharacterProfile) => {
         setActiveCharacterId(c.id);
-        // 見面歷史按 source=date 獨立讀取，不受聊天側記憶宮殿高水位影響。
-        const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', DATE_HISTORY_MESSAGE_LIMIT);
-        setHistoryMessages(msgs);
-        const stories = await DB.getDateStories(lineArgOf(c)).catch(() => [] as DateStory[]);
-        setHistoryStories(stories);
-        // 有故事就先看故事
-        setHistoryView(stories.length ? 'story' : 'encounter');
-        setHistorySortOrder('newest');
-        setHistoryLoadLimit(DATE_HISTORY_MESSAGE_LIMIT);
-        setHistoryReachedEnd(msgs.length < DATE_HISTORY_MESSAGE_LIMIT);
+        setReaderKey(null);
+        setReaderFocusId(null);
+        setReaderPanel(null);
+        setListOrder('newest');
+        setListLoading(true);
         setMode('history');
         trackEvent('打开见面记录');
+        try {
+            return await reloadStoryList(c);
+        } finally {
+            setListLoading(false);
+        }
     };
 
-    // 從羈絆的拾光跳回見面記錄的那則：見面沒有掛起中的才跳（掛起中的照舊接回那場見面）
+    // 從羈絆的拾光、記憶宮殿跳回見面記錄的那則：見面沒有掛起中的才跳（掛起中的照舊接回那場見面）
     useEffect(() => {
         const jump = dateJumpLaunch.peek();
         if (!jump) return;
@@ -1577,120 +1566,138 @@ const DateApp: React.FC = () => {
         const target = characters.find(c => c.id === jump.charId);
         if (!target) return;
         void (async () => {
-            await openHistory(target);
-            // 那則比較舊的話，往前多讀幾批直到讀到它（最多 20 批）
-            let limit = DATE_HISTORY_MESSAGE_LIMIT;
-            for (let i = 0; i < 20; i++) {
-                const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(target), 'date', limit);
-                if (msgs.some(m => m.id === jump.messageId) || msgs.length < limit) {
-                    setHistoryMessages(msgs);
-                    setHistoryLoadLimit(limit);
-                    setHistoryReachedEnd(msgs.length < limit);
-                    break;
-                }
-                limit += DATE_HISTORY_MESSAGE_LIMIT;
-            }
-            setHistoryView('story');
-            setHistoryFocusId(jump.messageId);
+            const { msgs, stories } = await openHistory(target);
+            const item = itemOfMessage(buildDateStoryList(msgs, stories, target.activeDateStoryId), jump.messageId);
+            if (!item) { addToast('那則見面訊息已經不在了', 'info'); return; }
+            setReaderFocusId(jump.messageId);
+            setReaderKey(item.key);
+            trackEvent('打开见面故事', { 状态: STATUS_ANALYTICS[item.status], 来源: '跳回原文' });
         })();
         // 只在打開那一刻讀一次字條
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    useEffect(() => {
-        if (historyFocusId === null || mode !== 'history') return;
-        const t = window.setTimeout(() => {
-            document.getElementById(`date-hist-${historyFocusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 200);
-        const clear = window.setTimeout(() => setHistoryFocusId(null), 3200);
-        return () => { window.clearTimeout(t); window.clearTimeout(clear); };
-    }, [historyFocusId, mode, historyMessages]);
 
-    const handleLoadMoreHistory = async () => {
-        if (!char || historyBusy || historyReachedEnd) return;
-        const nextLimit = historyLoadLimit + DATE_HISTORY_MESSAGE_LIMIT;
+    /** 點一場：進行中的那場直接接著見面，其他的用見面畫面讀（唯讀） */
+    const openStoryItem = (item: DateStoryListItem) => {
+        if (!char) return;
+        if (item.status === 'active') {
+            trackEvent('打开见面故事', { 状态: STATUS_ANALYTICS[item.status], 来源: '清单' });
+            void resumeSessionFor(char);
+            return;
+        }
+        setReaderFocusId(null);
+        setReaderPanel(null);
+        setReaderKey(item.key);
+        trackEvent('打开见面故事', { 状态: STATUS_ANALYTICS[item.status], 来源: '清单' });
+    };
+
+    /** 閱讀頁裡「接著見面」：還沒完結的那場設成進行中，接著演 */
+    const continueStoryItem = (item: DateStoryListItem) => {
+        if (!char || !item.story || item.story.status !== 'ongoing') return;
+        const target = item.story.id === char.activeDateStoryId ? char : { ...char, activeDateStoryId: item.story.id, savedDateState: undefined };
+        if (target !== char) updateCharacter(char.id, { activeDateStoryId: item.story.id, savedDateState: undefined });
+        setReaderKey(null);
+        trackEvent('接着见面故事', { 原本进行中: item.status === 'active' ? '是' : '否' });
+        void resumeSessionFor(target);
+    };
+
+    const renameStoryItem = async (item: DateStoryListItem, title: string) => {
+        if (!char) return;
+        const key = await renameListItem(char, item, title);
+        await reloadStoryList(char);
+        setReaderKey(current => (current === item.key ? key : current));
+        trackEvent('改见面故事名', { 旧见面: item.story ? '否' : '是', 留空: title.trim() ? '否' : '是' });
+    };
+
+    const mergeStoryItems = async (items: DateStoryListItem[]): Promise<string | null> => {
+        if (!char || items.length < 2) return null;
         setHistoryBusy(true);
         try {
-            const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', nextLimit);
-            setHistoryMessages(msgs);
-            setHistoryLoadLimit(nextLimit);
-            setHistoryReachedEnd(msgs.length < nextLimit);
-        } catch (error) {
-            console.error('Load Earlier Date History Error', error);
-            addToast('更早的見面記錄加載失敗', 'error');
+            const story = await mergeListItems(char, items, updateCharacter);
+            if (!story) return null;
+            if (activeStory && items.some(i => i.story?.id === activeStory.id)) setActiveStory(story.status === 'ongoing' ? story : null);
+            await reloadStoryList(char);
+            markDateTurnDirty();
+            addToast(`合併好了，共 ${items.length} 章`, 'success');
+            trackEvent('合并见面故事', {
+                场数: items.length === 2 ? '两场' : items.length === 3 ? '三场' : '四场以上',
+                含进行中: items.some(i => i.status === 'active') ? '是' : '否',
+                含旧见面: items.some(i => i.status === 'legacy') ? '是' : '否',
+            });
+            return `story:${story.id}`;
+        } catch (e: any) {
+            addToast(`合併失敗（${e?.message || '未知錯誤'}）`, 'error');
+            return null;
         } finally {
             setHistoryBusy(false);
         }
     };
 
-    const exportHistoryGroups = async (groups: DateHistoryGroup[], scope: string) => {
-        if (!char || groups.length === 0 || historyBusy) return;
+    const deleteStoryItems = async (items: DateStoryListItem[]) => {
+        if (!char || !items.length) return;
         setHistoryBusy(true);
         try {
+            const result = await deleteListItems(char, items, updateCharacter);
+            if (activeStory && items.some(i => i.story?.id === activeStory.id)) setActiveStory(null);
+            await reloadStoryList(char);
+            markDateTurnDirty();
+            setReaderKey(current => (current && items.some(i => i.key === current) ? null : current));
+            addToast(`刪掉 ${items.length} 場（${result.messages} 則）`, 'success');
+            trackEvent('删除见面故事', { 数量: items.length === 1 ? '一场' : '多场', 含进行中: items.some(i => i.status === 'active') ? '是' : '否' });
+        } catch (e: any) {
+            addToast(`刪除失敗（${e?.message || '未知錯誤'}）`, 'error');
+        } finally {
+            setHistoryBusy(false);
+        }
+    };
+
+    /** 導出：一場可以選 SillyTavern 聊天檔；好幾場（或全部）照時間接成一份文字 */
+    const exportStoryItems = async (items: DateStoryListItem[], format: StoryExportFormat, scope: 'selected' | 'all' = 'selected') => {
+        if (!char || !items.length || historyBusy) return;
+        setHistoryBusy(true);
+        try {
+            const ordered = [...items].sort((a, b) => a.startAt - b.startAt);
+            const single = ordered.length === 1 ? ordered[0] : null;
+            if (format === 'st' && single) {
+                const result = await shareOrDownloadFile({
+                    content: buildStChatJsonl({ charName: char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
+                    fileName: exportFileName(`${char.name}_${single.title}`, 'SillyTavern', 'jsonl'),
+                    mimeType: 'application/jsonl',
+                    shareTitle: `${char.name}的見面故事`,
+                });
+                addToast(result === 'shared' ? '已打開分享面板' : '已匯出成 SillyTavern 聊天檔', 'success');
+                trackEvent('导出聊天记录', { 类型: '见面故事', 格式: 'ST jsonl', 范围: '全部', 含记忆: '否' });
+                return;
+            }
             const result = await shareOrDownloadFile({
-                content: formatDateHistoryExport(char.name, groups, historyView),
-                fileName: makeDateHistoryFileName(char.name, scope),
+                content: formatStoryListExport(char.name, ordered),
+                fileName: makeDateHistoryFileName(char.name, scope === 'all' ? '全部' : single ? single.title : `${ordered.length}場`),
                 mimeType: 'text/plain;charset=utf-8',
                 shareTitle: `${char.name}的見面記錄`,
             });
             addToast(result === 'shared' ? '已打開分享面板' : '見面記錄已導出', 'success');
-            trackEvent('导出见面记录', { 范围: scope, 整理方式: DATE_HISTORY_VIEW_LABEL[historyView] });
+            if (scope === 'all') trackEvent('导出全部见面记录', { 整理方式: '按故事' });
+            else trackEvent('导出见面记录', { 范围: single ? '一场' : '多场', 整理方式: '按故事' });
         } catch (error) {
-            console.error('Export Date History Error', error);
+            console.error('Export Date Story Error', error);
             addToast('見面記錄導出失敗', 'error');
         } finally {
             setHistoryBusy(false);
         }
     };
 
-    /** 一場故事匯出成 SillyTavern 的 .jsonl（plans/chat-import-export.md 第 6 節） */
-    const exportStoryAsSt = async (group: DateHistoryGroup) => {
-        if (!char || !group.story || historyBusy) return;
-        setHistoryBusy(true);
-        try {
-            const result = await shareOrDownloadFile({
-                content: buildStChatJsonl({ charName: char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: group.messages }),
-                fileName: exportFileName(`${char.name}_${dateStoryLabel(group.story)}`, 'SillyTavern', 'jsonl'),
-                mimeType: 'application/jsonl',
-                shareTitle: `${char.name}的見面故事`,
-            });
-            addToast(result === 'shared' ? '已打開分享面板' : '已匯出成 SillyTavern 聊天檔', 'success');
-            trackEvent('导出聊天记录', { 类型: '见面故事', 格式: 'ST jsonl', 范围: '全部', 含记忆: '否' });
-        } catch (error) {
-            console.error('Export Date Story ST Error', error);
-            addToast('匯出失敗', 'error');
-        } finally {
-            setHistoryBusy(false);
-        }
-    };
-
-    const handleExportAllHistory = async () => {
-        if (!char || historyBusy) return;
-        setHistoryBusy(true);
-        try {
-            // 導出屬於用戶主動操作，可以完整掃描該角色消息索引；只收集 source=date，避免把圖片聊天讀進內存。
-            const allDateMessages = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', Number.MAX_SAFE_INTEGER);
-            const allGroups = buildDateHistoryGroups(allDateMessages, historyView, historySortOrder, historyStories);
-            if (allGroups.length === 0) {
-                addToast('暫無可導出的見面記錄', 'info');
-                return;
-            }
-            const result = await shareOrDownloadFile({
-                content: formatDateHistoryExport(char.name, allGroups, historyView),
-                fileName: makeDateHistoryFileName(char.name, `全部_${DATE_HISTORY_VIEW_LABEL[historyView]}`),
-                mimeType: 'text/plain;charset=utf-8',
-                shareTitle: `${char.name}的全部見面記錄`,
-            });
-            addToast(result === 'shared' ? '已打開分享面板' : '全部見面記錄已導出', 'success');
-            trackEvent('导出全部见面记录', { 整理方式: historyView === 'encounter' ? '按次' : '按日期' });
-        } catch (error) {
-            console.error('Export All Date History Error', error);
-            addToast('全部見面記錄導出失敗', 'error');
-        } finally {
-            setHistoryBusy(false);
-        }
-    };
-
     // --- Render ---
+
+    // 改一則見面訊息（見面中、見面記錄的閱讀頁共用）
+    const editMessageModal = (
+        <Modal isOpen={isEditModalOpen} title="編輯內容" onClose={() => setIsEditModalOpen(false)} footer={<><button onClick={() => setIsEditModalOpen(false)} className="flex-1 py-3 bg-slate-100 rounded-2xl">取消</button><button onClick={confirmEditMessage} className="flex-1 py-3 bg-primary text-white font-bold rounded-2xl">保存</button></>}>
+            {typeof editTargetMsg?.metadata?.dateRaw === 'string' && (
+                <p className="mb-2 text-[11px] leading-relaxed text-slate-400">這是模型回來的完整原文（思考過程、結構標籤都在）。存檔後照目前的預設重新整理顯示。</p>
+            )}
+            <ExpandableTextarea title="編輯內容" value={editContent} onChange={setEditContent} className={`w-full ${typeof editTargetMsg?.metadata?.dateRaw === 'string' ? 'h-[46vh]' : 'h-[50vh]'} min-h-[12rem] bg-slate-100 rounded-2xl p-4 resize-none focus:ring-1 focus:ring-primary/20 transition-all text-sm leading-relaxed`} />
+        </Modal>
+    );
+
 
     // 正在接回掛著的那場：先黑一下，不閃選角色頁
     if (resuming) return <div className="h-full w-full bg-black" />;
@@ -1875,200 +1882,81 @@ const DateApp: React.FC = () => {
     }
 
     if (mode === 'history') {
-        return (
-            <div className="h-full w-full bg-slate-50 flex flex-col font-light" onClick={() => historyMenuMsg && setHistoryMenuMsg(null)}>
-                <div className="border-b border-slate-200 bg-white sticky top-0 z-10" style={{ paddingTop: 'var(--safe-top)' }}>
-                    <div className="h-16 flex items-center justify-between px-4">
-                        <button onClick={handleBack} className="p-2 -ml-2 rounded-full hover:bg-slate-100"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg></button>
-                        <div className="text-center min-w-0">
-                            <div className="font-bold text-slate-700">見面記錄</div>
-                            <div className="text-[10px] text-slate-400 truncate max-w-36">{char.name}</div>
-                        </div>
-                        <button
-                            onClick={(event) => { event.stopPropagation(); handleExportAllHistory(); }}
-                            disabled={historyBusy || historyMessages.length === 0}
-                            className="text-xs font-bold text-blue-500 px-2 py-2 -mr-2 rounded-lg hover:bg-blue-50 disabled:opacity-40"
-                        >
-                            導出全部
-                        </button>
-                    </div>
-                    <div className="px-4 pb-3 flex items-center gap-2">
-                        <div className="flex-1 p-1 rounded-xl bg-slate-100 flex">
-                            {historyStories.length > 0 && (
-                                <button
-                                    onClick={() => setHistoryView('story')}
-                                    className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${historyView === 'story' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-400'}`}
-                                >按故事</button>
-                            )}
-                            <button
-                                onClick={() => setHistoryView('encounter')}
-                                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${historyView === 'encounter' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-400'}`}
-                            >按次</button>
-                            <button
-                                onClick={() => setHistoryView('date')}
-                                className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all ${historyView === 'date' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-400'}`}
-                            >按日期</button>
-                        </div>
-                        <button
-                            onClick={() => setHistorySortOrder(order => order === 'newest' ? 'oldest' : 'newest')}
-                            className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-500 whitespace-nowrap"
-                            title="切換排序方向"
-                        >
-                            {historySortOrder === 'newest' ? '新 → 舊' : '舊 → 新'}
-                        </button>
-                    </div>
-                    <div className="px-4 pb-3 -mt-1">
-                        <button type="button" onClick={() => stChatImportRef.current?.open()}
-                            className="w-full rounded-xl border border-dashed border-slate-200 py-2 text-[11px] font-bold text-slate-500 hover:bg-slate-50">
-                            匯入 SillyTavern 聊天（.jsonl）
-                        </button>
-                    </div>
-                    <StChatImport ref={stChatImportRef} char={char}
-                        onSetActive={storyId => updateCharacter(char.id, { activeDateStoryId: storyId })}
-                        onDone={() => { void openHistory(char).then(() => setHistoryView('story')); }} />
-                </div>
-                <div className="flex-1 overflow-y-auto p-4 space-y-6 pb-20">
-                    {historyGroups.length === 0 ? <div className="flex flex-col items-center justify-center h-64 text-slate-400 gap-2"><BookOpen size={48} className="opacity-50" /><span className="text-xs">暫無見面記錄</span></div> : historyGroups.map((group) => (
-                        <div key={group.id} className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                            <div className="bg-slate-50 px-4 py-3 border-b border-slate-100 flex gap-3 justify-between items-center">
-                                <div className="min-w-0">
-                                    <div className="text-xs font-bold text-slate-600 tracking-wide truncate flex items-center gap-2">
-                                        {group.story && historyView === 'story' ? (
-                                            <>
-                                                <span className="truncate">{dateStoryLabel(group.story)}</span>
-                                                <span className={`shrink-0 text-[9px] px-1.5 py-0.5 rounded-full ${group.story.status === 'ongoing' ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-200 text-slate-500'}`}>{group.story.status === 'ongoing' ? '進行中' : '已完結'}</span>
-                                            </>
-                                        ) : historyView === 'date' ? formatDateHistoryDate(group.startAt) : formatDateHistoryTime(group.startAt, true)}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400 mt-1">
-                                        {historyView === 'story'
-                                            ? (group.story
-                                                ? `${formatDateHistoryTime(group.startAt, true)} 起${group.story.completedAt ? ` · ${formatDateHistoryTime(group.story.completedAt, true)} 完結` : ''}`
-                                                : (group.hasOpeningAnchor ? '故事功能之前的見面' : '舊記錄 · 按日期兼容整理'))
-                                            : historyView === 'encounter'
-                                            ? (group.hasOpeningAnchor ? '一次完整見面' : '舊記錄 · 按日期兼容整理')
-                                            : (group.encounterCount > 0 ? `${group.encounterCount} 次開場` : '舊記錄')}
-                                        {' · '}{group.messages.length} 句
-                                        {group.story && historyView === 'story' && (
-                                            <button onClick={(event) => { event.stopPropagation(); void renameHistoryStory(group.story!); }} className="ml-2 text-blue-500 font-bold">改名</button>
-                                        )}
-                                    </div>
-                                </div>
-                                <button
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        exportHistoryGroups([group], `${historyView === 'date' ? '當天' : historyView === 'story' ? '這場' : '本次'}_${group.dateKey}`);
-                                    }}
-                                    disabled={historyBusy}
-                                    className="shrink-0 text-[11px] font-bold text-blue-500 bg-blue-50 px-3 py-1.5 rounded-full disabled:opacity-40"
-                                >導出{historyView === 'date' ? '當天' : historyView === 'story' ? '這場' : '本次'}</button>
-                                {historyView === 'story' && group.story && (
-                                    <button
-                                        onClick={(event) => { event.stopPropagation(); void exportStoryAsSt(group); }}
-                                        disabled={historyBusy}
-                                        title="匯出成 SillyTavern 聊天檔（.jsonl）"
-                                        className="shrink-0 text-[11px] font-bold text-violet-500 bg-violet-50 px-3 py-1.5 rounded-full disabled:opacity-40"
-                                    >ST 檔</button>
-                                )}
-                            </div>
-                            {historyView === 'story' && group.story && (group.story.finalSummary || group.story.status === 'completed') && (
-                                <div className="px-4 py-3 border-b border-slate-100 bg-amber-50/40" data-date-final-summary>
-                                    {group.story.finalSummary ? (
-                                        <details>
-                                            <summary className="cursor-pointer text-[11px] font-bold text-amber-700 select-none">整場總結</summary>
-                                            <p className="mt-2 text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">{group.story.finalSummary.text}</p>
-                                        </details>
-                                    ) : (
-                                        <div className="text-[11px] text-slate-400">這場是直接結束的，還沒有整場總結。</div>
-                                    )}
-                                    <div className="flex justify-end gap-3 mt-2">
-                                        {!group.story.finalSummary && (
-                                            <button onClick={(event) => { event.stopPropagation(); void writeFinalForHistory(group.story!); }} disabled={!!historyStoryBusy}
-                                                className="text-[11px] font-bold text-amber-700 disabled:opacity-40">{historyStoryBusy === group.story.id ? '正在寫…' : '寫整場總結'}</button>
-                                        )}
-                                        {group.story.finalSummary && (group.story.finalSummary.palaceAt
-                                            ? <span className="text-[10px] font-bold text-emerald-500">✓ 已在記憶宮殿</span>
-                                            : <button onClick={(event) => { event.stopPropagation(); void sendFinalForHistory(group.story!); }} disabled={!!historyStoryBusy}
-                                                className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{historyStoryBusy === group.story.id ? '送出中…' : '送進記憶宮殿'}</button>)}
-                                    </div>
-                                </div>
-                            )}
-                            <div className="p-4 space-y-4">
-                                {group.messages.map(m => {
-                                    const text = (m.content || '').replace(/\[.*?\]/g, '').trim();
-                                    return (
-                                        <div
-                                            key={m.id}
-                                            id={`date-hist-${m.id}`}
-                                            className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'} select-none rounded-xl transition-colors ${historyFocusId === m.id ? 'bg-rose-50' : ''}`}
-                                            onTouchStart={(e) => handleHistoryLongPressStart(m, e)}
-                                            onTouchEnd={handleHistoryLongPressEnd}
-                                            onTouchMove={handleHistoryLongPressEnd}
-                                            onMouseDown={(e) => handleHistoryLongPressStart(m, e)}
-                                            onMouseUp={handleHistoryLongPressEnd}
-                                            onMouseLeave={handleHistoryLongPressEnd}
-                                            onContextMenu={(e) => { e.preventDefault(); setHistoryMenuMsg(m); setHistoryMenuPos({ x: e.clientX, y: e.clientY }); }}
-                                        >
-                                            <div className={`max-w-[90%] text-sm leading-relaxed whitespace-pre-wrap ${m.role === 'user' ? 'text-slate-500 text-right italic' : 'text-slate-800'}`}>
-                                                {m.role === 'user' ? <span className="bg-slate-100 px-3 py-2 rounded-xl rounded-tr-none inline-block">{text}</span> : <span>{text || '(無內容)'}</span>}
-                                            </div>
-                                            <div className="text-[9px] text-slate-300 mt-1 px-1">{formatDateHistoryTime(m.timestamp)}</div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    ))}
-                    {!historyReachedEnd && historyMessages.length > 0 && (
-                        <button
-                            onClick={handleLoadMoreHistory}
-                            disabled={historyBusy}
-                            className="w-full py-3 rounded-2xl border border-slate-200 bg-white text-xs font-bold text-slate-500 disabled:opacity-50"
-                        >
-                            {historyBusy ? '正在加載…' : '加載更早的見面記錄'}
-                        </button>
-                    )}
-                </div>
-
-                {/* Long-press context menu */}
-                {historyMenuMsg && (
-                    <div
-                        className="fixed z-50 bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden animate-fade-in"
-                        style={{ top: Math.min(historyMenuPos.y, window.innerHeight - 120), left: Math.min(historyMenuPos.x, window.innerWidth - 140) }}
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <button
-                            onClick={() => handleHistoryEditOpen(historyMenuMsg)}
-                            className="w-full px-5 py-3 text-sm text-left text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2"
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L6.832 19.82a4.5 4.5 0 0 1-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 0 1 1.13-1.897L16.863 4.487Z" /></svg>
-                            編輯
-                        </button>
-                        <div className="border-t border-slate-100" />
-                        <button
-                            onClick={() => handleHistoryDelete(historyMenuMsg)}
-                            className="w-full px-5 py-3 text-sm text-left text-red-500 hover:bg-red-50 active:bg-red-100 flex items-center gap-2"
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
-                            刪除
-                        </button>
-                    </div>
-                )}
-
-                {/* History edit modal */}
-                <Modal isOpen={!!historyEditMsg} title="編輯消息" onClose={() => setHistoryEditMsg(null)} footer={
-                    <div className="flex gap-3 w-full">
-                        <button onClick={() => setHistoryEditMsg(null)} className="flex-1 py-3 bg-slate-100 rounded-2xl text-slate-600 font-bold">取消</button>
-                        <button onClick={handleHistoryEditConfirm} className="flex-1 py-3 bg-blue-500 text-white rounded-2xl font-bold shadow-lg shadow-blue-200">保存</button>
-                    </div>
-                }>
-                    <ExpandableTextarea title="編輯消息"
-                        value={historyEditContent}
-                        onChange={setHistoryEditContent}
-                        className="w-full h-48 p-3 border border-slate-200 rounded-xl text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-300"
+        if (readerItem) {
+            const story = readerItem.story;
+            const chapterCount = story?.chapters?.length || 0;
+            const menu: Array<{ key: string; label: string; onClick: () => void }> = [];
+            if (story?.status === 'ongoing') menu.push({ key: 'continue', label: '接著見面', onClick: () => continueStoryItem(readerItem) });
+            if (story) menu.push({ key: 'summary', label: '整場總結', onClick: () => setReaderPanel('summary') });
+            menu.push({ key: 'rename', label: '改名', onClick: () => setReaderPanel('rename') });
+            menu.push({ key: 'export', label: '導出', onClick: () => setReaderPanel('export') });
+            const closeReader = () => { setReaderKey(null); setReaderFocusId(null); setReaderPanel(null); };
+            return (
+                <>
+                    <DateSession
+                        key={readerItem.key}
+                        char={char}
+                        userProfile={dateUserProfile}
+                        messages={readerItem.messages}
+                        peekStatus=""
+                        presetRegex={activePreset?.doc.regexScripts}
+                        presetName={activePreset?.doc.name}
+                        onSendMessage={async () => ''}
+                        onReroll={async () => ''}
+                        onExit={closeReader}
+                        onEditMessage={(msg) => { setEditTargetMsg(msg); setEditContent(typeof msg.metadata?.dateRaw === 'string' ? msg.metadata.dateRaw : msg.content); setIsEditModalOpen(true); }}
+                        onDeleteMessage={readerDeleteMessage}
+                        onDeleteMessages={readerDeleteMessages}
+                        onSettings={() => {}}
+                        timeJumps={readerJumps}
+                        onCollectToBond={story ? (ids => handleCollectToBond(ids, story.id)) : undefined}
+                        reader={{
+                            title: readerItem.title,
+                            subtitle: `${readerItem.messages.length} 條 · ${listDateLabel(readerItem.startAt)} · ${storyStatusText(readerItem.status)}${chapterCount > 1 ? ` · ${chapterCount} 章` : ''}`,
+                            chapters: readerChapters,
+                            focusMessageId: readerFocusId,
+                            endNote: readerItem.status === 'completed' ? '— 全文完 —' : readerItem.status === 'legacy' ? '— 這次見面到這裡 —' : '— 未完待續 —',
+                            onClose: closeReader,
+                            menu,
+                        }}
                     />
-                </Modal>
-            </div>
+                    {readerPanel === 'summary' && story && (
+                        <DateStorySummaryPage
+                            story={story}
+                            busy={historyStoryBusy === story.id}
+                            onBack={() => setReaderPanel(null)}
+                            onWrite={() => void writeFinalForHistory(story)}
+                            onSend={() => void sendFinalForHistory(story)}
+                        />
+                    )}
+                    <StoryRenameModal item={readerPanel === 'rename' ? readerItem : null} onClose={() => setReaderPanel(null)} onSave={renameStoryItem} />
+                    <StoryExportModal item={readerPanel === 'export' ? readerItem : null} onClose={() => setReaderPanel(null)} onExport={(items, format) => void exportStoryItems(items, format)} />
+                    {editMessageModal}
+                </>
+            );
+        }
+        return (
+            <>
+                <DateStoryListPage
+                    charName={char.name}
+                    items={storyItems}
+                    loading={listLoading}
+                    busy={historyBusy}
+                    order={listOrder}
+                    onToggleOrder={() => setListOrder(order => (order === 'newest' ? 'oldest' : 'newest'))}
+                    onBack={handleBack}
+                    onOpen={openStoryItem}
+                    onRename={renameStoryItem}
+                    onExport={(items, format) => void exportStoryItems(items, format)}
+                    onExportAll={() => void exportStoryItems(storyItems, 'txt', 'all')}
+                    onMerge={mergeStoryItems}
+                    onDelete={deleteStoryItems}
+                    onImportSt={() => stChatImportRef.current?.open()}
+                />
+                <StChatImport ref={stChatImportRef} char={char}
+                    onSetActive={storyId => updateCharacter(char.id, { activeDateStoryId: storyId })}
+                    onDone={() => { void reloadStoryList(char); }} />
+            </>
         );
     }
 
@@ -2358,13 +2246,7 @@ const DateApp: React.FC = () => {
                     </div>
                 )}
 
-                {/* Global Message Edit Modal for Session Mode */}
-                <Modal isOpen={isEditModalOpen} title="編輯內容" onClose={() => setIsEditModalOpen(false)} footer={<><button onClick={() => setIsEditModalOpen(false)} className="flex-1 py-3 bg-slate-100 rounded-2xl">取消</button><button onClick={confirmEditMessage} className="flex-1 py-3 bg-primary text-white font-bold rounded-2xl">保存</button></>}>
-                    {typeof editTargetMsg?.metadata?.dateRaw === 'string' && (
-                        <p className="mb-2 text-[11px] leading-relaxed text-slate-400">這是模型回來的完整原文（思考過程、結構標籤都在）。存檔後照目前的預設重新整理顯示。</p>
-                    )}
-                    <ExpandableTextarea title="編輯內容" value={editContent} onChange={setEditContent} className={`w-full ${typeof editTargetMsg?.metadata?.dateRaw === 'string' ? 'h-[46vh]' : 'h-[50vh]'} min-h-[12rem] bg-slate-100 rounded-2xl p-4 resize-none focus:ring-1 focus:ring-primary/20 transition-all text-sm leading-relaxed`} />
-                </Modal>
+                {editMessageModal}
             </>
         );
     }

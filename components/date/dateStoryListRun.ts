@@ -1,0 +1,108 @@
+import type { CharacterProfile, DateStory } from '../../types';
+import { DB } from '../../utils/db';
+import { buildNewDateStory, DATE_STORY_UPDATED_EVENT, patchDateStory } from '../../utils/dateStory';
+import { planStoryMerge, storyFromLegacy, type DateStoryListItem } from '../../utils/dateStoryList';
+import { rollbackAffinityForMessages } from '../../utils/affinity/store';
+import { undoMeetingJumpsForMessages } from '../../utils/timeJumpRun';
+import { jumpsOf } from '../../utils/timeJump';
+import { dateSuspend } from '../../utils/dateSuspend';
+
+/**
+ * 見面記錄清單的寫庫那一半（plans/date-story-list.md）：改名、合併、刪除。
+ * 怎麼分項、怎麼合是 utils/dateStoryList.ts 的純邏輯；這裡只照計畫寫進去。
+ */
+
+type UpdateCharacter = (id: string, patch: Partial<CharacterProfile>) => void;
+
+const notifyStories = () => {
+    try { window.dispatchEvent(new Event(DATE_STORY_UPDATED_EVENT)); } catch { /* 測試環境沒有 window */ }
+};
+
+/**
+ * 收舊見面用的空白故事：只帶 id、角色、哪條線。
+ * buildNewDateStory 會帶上角色「下一場」的大綱和時間，那是還沒開始的那場的，不能掛到舊的見面上。
+ */
+const blankStory = (char: CharacterProfile): DateStory => {
+    const { scenario: _scenario, time: _time, ...rest } = buildNewDateStory(char);
+    return rest;
+};
+
+/** 把這些訊息標到某一場故事上（一個交易寫完） */
+const retagMessages = async (item: DateStoryListItem | DateStoryListItem[], storyId: string, onlyIds?: Set<number>) => {
+    const list = (Array.isArray(item) ? item : [item]).flatMap(i => i.messages);
+    const patches = list
+        .filter(m => !onlyIds || onlyIds.has(m.id))
+        .map(m => ({ id: m.id, fields: { metadata: { ...(m.metadata || {}), dateStoryId: storyId } } }));
+    await DB.patchMessages(patches);
+};
+
+/**
+ * 改名。故事改 title（留空就用開始日期）；舊見面第一次改名時變成一場已完結的故事（記成整理過，不會再進一次宮殿）。
+ * 回傳改完那項的新 key（舊見面會從 legacy: 變成 story:）。
+ */
+export async function renameListItem(char: CharacterProfile, item: DateStoryListItem, title: string): Promise<string> {
+    if (item.story) {
+        await patchDateStory(item.story.id, { title: title.trim() || undefined });
+        return item.key;
+    }
+    const story = storyFromLegacy(item, blankStory(char), title);
+    await DB.saveDateStory(story);
+    await retagMessages(item, story.id);
+    notifyStories();
+    return `story:${story.id}`;
+}
+
+/**
+ * 合併：照時間從舊到新接成一場（每一項變成一章），回傳合完的那場。
+ * 勾到進行中的那場，合完還是進行中，角色的 activeDateStoryId 指到合完那場；
+ * 私聊時鐘上記著「在哪場跳的」跳轉，跟著改指合完那場。
+ */
+export async function mergeListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<DateStory | null> {
+    const plan = planStoryMerge(items, char.activeDateStoryId, { ...blankStory(char), status: 'completed' });
+    if (!plan) return null;
+    await DB.saveDateStory(plan.story);
+    await retagMessages(items, plan.story.id, new Set(plan.retagIds));
+    for (const id of plan.removeStoryIds) await DB.deleteDateStory(id);
+
+    const removed = new Set(plan.removeStoryIds);
+    const patch: Partial<CharacterProfile> = {};
+    if (plan.movesActive) patch.activeDateStoryId = plan.story.id;
+    const chatJumps = jumpsOf(char.chatTime);
+    if (char.chatTime && chatJumps.some(j => j.storyId && removed.has(j.storyId))) {
+        patch.chatTime = { ...char.chatTime, jumps: chatJumps.map(j => (j.storyId && removed.has(j.storyId) ? { ...j, storyId: plan.story.id } : j)) };
+    }
+    if (Object.keys(patch).length) updateCharacter(char.id, patch);
+    notifyStories();
+    return plan.story;
+}
+
+/**
+ * 刪除：訊息、故事一起刪，好感度照訊息撤回、這幾場裡跳過的時間撤回。
+ * 刪到進行中的那場：角色回到沒有進行中的故事（存檔清掉、掛著的見面放掉），下次見面就是新的一場。
+ * 已經整理進記憶宮殿的記憶不動（要刪去宮殿刪）。
+ */
+export async function deleteListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<{ messages: number; stories: number }> {
+    let messages = 0;
+    let stories = 0;
+    let working = char;
+    const localUpdate: UpdateCharacter = (id, patch) => { working = { ...working, ...patch }; updateCharacter(id, patch); };
+    for (const item of items) {
+        const ids = item.messages.map(m => m.id);
+        if (ids.length) {
+            await undoMeetingJumpsForMessages({ char: working, storyId: item.story?.id, messageIds: ids, updateCharacter: localUpdate }).catch(() => 0);
+            await DB.deleteMessages(ids);
+            void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+            messages += ids.length;
+        }
+        if (item.story) {
+            await DB.deleteDateStory(item.story.id);
+            stories++;
+            if (item.story.id === working.activeDateStoryId) {
+                localUpdate(char.id, { activeDateStoryId: undefined, savedDateState: undefined });
+                dateSuspend.clear(char.id);
+            }
+        }
+    }
+    notifyStories();
+    return { messages, stories };
+}
