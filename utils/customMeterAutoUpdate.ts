@@ -1,6 +1,6 @@
 /**
  * 「心聲 / 好感度」自動更新節奏的純判定邏輯——不碰網絡/DB，方便單測。
- * 實際調 API 重新生成的編排邏輯在 utils/customMeterGenerator.ts（checkCustomMeterAutoUpdate）。
+ * 實際調 API 重新生成的編排邏輯在 utils/customMeterGenerator.ts（checkCustomMetersAutoUpdate，心聲、好感度到期的併成一次請求）。
  */
 import { CharacterCustomMeter } from '../types';
 

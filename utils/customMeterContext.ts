@@ -34,7 +34,7 @@ export function convertMeterValue(value: number | undefined, from: CharacterCust
 export const formatMeterValue = (value: number, entry: Pick<CharacterCustomMeter, 'range'>): string =>
     entry.range === 'bipolar' && value > 0 ? `+${value}` : String(value);
 
-const ageOf = (ts: number | undefined, now: number) => (ts ? `（${formatRelativeAge(ts, now)}）` : '');
+const ageLabel = (ts: number | undefined, now: number) => (ts ? `（${formatRelativeAge(ts, now)}）` : '');
 
 /** 生成提示詞裡「上一次」那段；還沒生成過就是空字串。 */
 export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnapshot, now: number = Date.now()): string {
@@ -42,7 +42,7 @@ export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnap
         const prev = entry.content?.trim();
         if (!prev) return '';
         return [
-            `上一次的心聲${ageOf(entry.updatedAt, now)}：`,
+            `上一次的心聲${ageLabel(entry.updatedAt, now)}：`,
             prev,
             '',
             '這次是接著寫，不是重新開始：心情可以變、可以推翻上一次，但要接得上這之後發生的事；不要重複上一次的句子。',
@@ -51,7 +51,7 @@ export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnap
     if (typeof entry.value !== 'number') return '';
     const note = entry.statusNote?.trim();
     return [
-        `上一次的評估${ageOf(entry.updatedAt, now)}：${entry.value} 分（範圍 ${meterRange(entry).min}～${meterRange(entry).max}）${note ? `，那時的心聲是「${note}」` : ''}。`,
+        `上一次的評估${ageLabel(entry.updatedAt, now)}：${entry.value} 分（範圍 ${meterRange(entry).min}～${meterRange(entry).max}）${note ? `，那時的心聲是「${note}」` : ''}。`,
         '這次是延續，不是重新打分：以上一次為基礎，按這之後的對話調整。',
         '分數可以往上也可以往下，不是只能加：方向照這個條目的意思和最近發生的事來判斷（拿好感來說，聊得開心、被在乎就加；吵架、被冷落、失望就減）。',
         '沒發生什麼特別的事就維持或只小幅變動（幾分以內），有明確的大事才大幅升降。',
@@ -61,14 +61,18 @@ export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnap
 /**
  * 私聊易變段「你此刻的心裡話」：只收勾了 shareWithChar、而且已經生成過內容的條目。
  * withAge=false 給主動消息模板（fire_pack）用：到點才渲染，「約 2 小時前」會過期，乾脆不寫。
+ * 私聊設了自定義／靜止的時間：now 給故事裡的現在、at 把存的現實時間戳換成故事時間（聊天時鐘的 map），
+ * 「約幾小時前」照故事時間說；沒給就是現實時間。
  */
 export function buildInnerStateBlock(
     innerVoices: CharacterCustomMeter[] | undefined,
     affinities: CharacterCustomMeter[] | undefined,
-    options: { now?: number; withAge?: boolean } = {},
+    options: { now?: number; withAge?: boolean; at?: (realMs: number) => number } = {},
 ): string {
     const now = options.now ?? Date.now();
     const withAge = options.withAge ?? true;
+    const at = options.at;
+    const ageOf = (ts: number | undefined, nowMs: number) => ageLabel(ts && at ? at(ts) : ts, nowMs);
     const lines: string[] = [];
     for (const e of innerVoices || []) {
         const text = e.shareWithChar ? e.content?.trim() : '';
