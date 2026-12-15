@@ -3,6 +3,7 @@ import type { RemoteVectorConfig } from './memoryPalace/types';
 import { DB } from './db';
 import { storyTheaterMemoryRecipientIds, storyTheaterThreadId } from './storyTheater';
 import { deleteStoryVectorMemory, listStoryVectorMemories } from './storyTheaterVectorMemory';
+import { fromCompanionOf } from './companionToStory';
 
 export interface DeleteStoryTheaterResult {
     deletedMessageCount: number;
@@ -46,6 +47,15 @@ export async function deleteStoryTheaterData(
 
     if (messageIds.size > 0) await DB.deleteMessages([...messageIds]);
     await DB.deleteStoryTheater(entry.id);
+    // 從陪伴轉過來的：見面那頭「轉到劇情」的分隔線跟著拿掉（plans/companion-to-story.md）
+    const from = fromCompanionOf(entry);
+    if (from?.markerMessageId) {
+        await DB.updateMessageMetadata(from.markerMessageId, prev => {
+            if (prev?.dateToStory?.theaterId !== entry.id) return prev;
+            const { dateToStory: _drop, ...rest } = prev;
+            return rest;
+        }).catch(() => undefined);
+    }
     try { localStorage.removeItem(`mp_lastMsgId_${threadId}`); } catch { /* storage unavailable */ }
 
     return {

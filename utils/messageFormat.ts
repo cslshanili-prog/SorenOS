@@ -14,6 +14,7 @@
 import { formatUserVoiceContent, isUserVoiceMessage } from './userVoice';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
 import { bridgeOf, formatBridgeContent } from './storyBridgeMeta';
+import { dateToStoryOf, formatToStoryContent } from './companionToStoryMeta';
 import { formatLibraryFileRecord } from './libraryShare';
 import { formatDateInviteRecord } from './dateInvite';
 import { formatPersonaRevealRecord } from './personaReveal';
@@ -142,6 +143,12 @@ export function normalizeMessageContent(
     charName: string,
     userName: string,
 ): string {
+    // 陪伴轉成劇情（plans/companion-to-story.md）：見面最後那則後面接上「之後誰加進來、轉到哪齣劇情」
+    const toStory = dateToStoryOf(msg);
+    if (toStory) {
+        const { dateToStory: _drop, ...rest } = msg.metadata || {};
+        return formatToStoryContent(normalizeMessageContent({ ...msg, metadata: rest }, charName, userName), toStory);
+    }
     const type = msg.type as string;
 
     // 純視覺類給佔位；語音優先使用配套轉寫，避免把音頻資源地址送進上下文。

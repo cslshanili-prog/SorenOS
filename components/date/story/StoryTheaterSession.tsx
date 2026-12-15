@@ -89,6 +89,7 @@ import {
 } from '../../../utils/meetingContinue';
 import { equalsAnyScript, scriptKey } from '../../../utils/scriptKey';
 import { withGlobalWorldbooks } from '../../../utils/globalWorldbooks';
+import { buildCompanionOpeningTask, companionScenarioNote, fromCompanionOf } from '../../../utils/companionToStory';
 
 interface Props {
     entry: StoryTheaterEntry;
@@ -346,6 +347,14 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const lurking = present.length === 0;
     const youLabel = storyYouLabel(present);
     const promptIdentityName = storyPromptIdentityName(present);
+    // 從陪伴轉過來的（plans/companion-to-story.md）：第一幕接著見面那一刻、每輪前提多一段
+    const fromCompanion = useMemo(() => fromCompanionOf(entry), [entry]);
+    const companionNames = useMemo(() => fromCompanion ? {
+        char: castNames.get(fromCompanion.charId) || 'TA',
+        user: promptIdentityName,
+        joiners: fromCompanion.joinerIds.flatMap(id => { const name = castNames.get(id); return name ? [name] : []; }),
+        title: entry.title,
+    } : null, [castNames, entry.title, fromCompanion, promptIdentityName]);
     // 記憶信封、歸檔、匯出這些只要一個稱呼的地方：一位照他的名字（跟以前一樣），好幾位用頓號接，旁觀是「作者」
     const identityLabel = present.length === 1 ? present[0].name : promptIdentityName;
     const identityNames = useMemo(() => present.map(item => item.name), [present]);
@@ -372,6 +381,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const affinityEnabled = useMemo(() => !lurking && effectivePreset.document.prompts.some(prompt => prompt.id === 'nmj-v65-affinity-control' && prompt.enabled), [effectivePreset.document, lurking]);
     const selectedBooks = useMemo(() => dedupeTheaterWorldbooks(actors).filter(book => entry.selectedWorldbookIds.includes(book.id)), [actors, entry.selectedWorldbookIds]);
     const [messages, setMessages] = useState<Message[]>([]);
+    const [messagesLoaded, setMessagesLoaded] = useState(false);
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
     const [memoryStatus, setMemoryStatus] = useState('');
@@ -404,6 +414,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const loadMessages = useCallback(async () => {
         const rows = await DB.getMessagesByCharId(threadId, true);
         setMessages(rows.filter(message => message.metadata?.source === 'story_theater').sort((a, b) => a.id - b.id));
+        setMessagesLoaded(true);
     }, [threadId]);
 
     useEffect(() => { void loadMessages(); }, [loadMessages]);
@@ -885,7 +896,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const latest = before[before.length - 1];
             const isReroll = Boolean(rerollTarget && latest?.id === rerollTarget.id && latest.role === 'assistant' && !mirrorArchived(latest, entry));
             if (rerollTarget && !isReroll) return;
-            const openingPrompt = `請直接寫出「${entry.title}」的第一幕。${entry.premise ? `劇情介紹：${entry.premise}` : '沒有額外劇情介紹，請根據角色、世界與預設自然建立場景。'}直接開始，不要求補充信息，也不要替當前由你執筆的身份做重大決定。`;
+            const openingPrompt = fromCompanion && companionNames
+                ? buildCompanionOpeningTask(fromCompanion, companionNames)
+                : `請直接寫出「${entry.title}」的第一幕。${entry.premise ? `劇情介紹：${entry.premise}` : '沒有額外劇情介紹，請根據角色、世界與預設自然建立場景。'}直接開始，不要求補充信息，也不要替當前由你執筆的身份做重大決定。`;
             const typedText = input.trim();
             const rerollIndex = isReroll ? before.findIndex(message => message.id === rerollTarget?.id) : -1;
             const previousUser = rerollIndex > 0 ? [...before.slice(0, rerollIndex)].reverse().find(message => message.role === 'user') : undefined;
@@ -963,6 +976,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const summaries = promptEntry.archives.filter(archive => archive.summary).map((archive, index) => `事件盒 ${index + 1}：${archive.summary}`).join('\n\n');
             const scenario = [
                 `### 當前劇情\n標題：${entry.title}\n前提：${entry.premise || '沿用已經發生的正文自然繼續。'}`,
+                fromCompanion && companionNames ? companionScenarioNote(fromCompanion, companionNames) : '',
                 summaries ? `### 常駐事件盒\n${summaries}` : '',
                 vectorRecall ? buildStoryArchiveMemoryEnvelope(vectorRecall) : '',
             ].filter(Boolean).join('\n\n');
@@ -1142,7 +1156,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             setSending(false);
             setRerollingId(null);
         }
-    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, apiConfig, lurking, relatedMessageIds, userProfileBase, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castActors, castNames, timeZoneInfo, effectivePreset, entry, independentRecall, input, loadMessages, persistOnStage, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, selectedBooks, stageActorsFor, threadId, writeHearsay]);
+    }, [actors, addToast, affinityDrafts, affinityEnabled, affinityUsers, multiAffinity, apiConfig, lurking, relatedMessageIds, userProfileBase, applyActorMemoryPipeline, archiveIfNeeded, buildActorContexts, buildMaskMemoryContext, callCompletion, castActors, castNames, companionNames, fromCompanion, timeZoneInfo, effectivePreset, entry, independentRecall, input, loadMessages, persistOnStage, present, writerKeys, identityNames, promptIdentityName, saveCentralAndMirrors, selectedBooks, stageActorsFor, threadId, writeHearsay]);
+
+    // 從陪伴轉過來、還一段都沒有：進來就接著見面那一刻寫第一幕（只自動一次；失敗了照舊按推進）
+    const companionAutoOpened = useRef(false);
+    useEffect(() => {
+        if (!fromCompanion || !messagesLoaded || messages.length > 0 || companionAutoOpened.current || entry.openingMode !== 'assistant' || actors.length === 0) return;
+        companionAutoOpened.current = true;
+        void send();
+    }, [actors.length, entry.openingMode, fromCompanion, messages.length, messagesLoaded, send]);
 
     // 「這段是誰」現在亮著的：點過的照點的（濾掉已經不在場的），沒點過照上一段
     const activeWriterKeys = useMemo(() => resolveWriters(present, writerKeys ?? defaultWriterKeys(present, messages)).map(item => item.key), [messages, present, writerKeys]);
@@ -1239,7 +1261,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             messages={messages}
             callCompletion={payload => callCompletion(payload, { temperature: 0.4, max_tokens: 800 }, undefined, [])}
             onCancel={() => setShowBridge(false)}
-            onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场' }); autoPlayMemory(1); onBringToCompanion(request); }}
+            onBring={request => { setShowBridge(false); const bridgeTime = bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo); if (bridgeTime) request = { ...request, time: bridgeTime }; trackEvent('剧情带去陪伴', { 剧情: entry.writesToCharacterMemory ? '真实时间陪伴' : '虚构剧场', 接回原本那场: request.rejoinStoryId ? '是' : '否' }); autoPlayMemory(1); onBringToCompanion(request); }}
         />}
 
         <main className='story-page-scroll flex-1 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere] px-5 py-7'>

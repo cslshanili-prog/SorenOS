@@ -613,6 +613,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         clock?: DateClock | null;
         /** 只看不送（角色頁「上下文」統計）：不做記憶宮殿召回，另外交出各段原文。char 會被改寫，給副本 */
         inspect?: boolean;
+        /** 有人加進來（plans/companion-to-story.md 的 buildJoinRule）；空的不帶 */
+        joinRule?: string;
     }): Promise<{ messages: ApiMessage[]; inspection?: DateSessionInspection }> => {
         const { char, userProfile, allMsgs, emojis, userText, variant } = input;
 
@@ -639,7 +641,7 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
             conversational: true,
             worldbookMessages: worldbookScan,
         });
-        const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock);
+        const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock) + (input.joinRule ? `\n${input.joinRule}\n` : '');
         const sar = ContextBuilder.buildSARModuleContext(char, userProfile, 'date');
         const systemPrompt = core.text + prose + sar;
 

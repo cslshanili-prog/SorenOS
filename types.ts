@@ -2673,6 +2673,8 @@ export interface StoryTheaterEntry {
     returnKnowledge?: 'told' | 'gist';
     /** 故事裡的時間（plans/story-time.md，跟陪伴同一套）；沒有＝關閉。讀一律走 utils/storyTheaterTime.ts */
     time?: DateStoryTime;
+    /** 從一場陪伴轉過來的（plans/companion-to-story.md）：第一幕接著那一刻、每輪前提多一段「從陪伴接過來」 */
+    fromCompanion?: StoryFromCompanion;
     /**
      * 舊資料：客串的 NPC（NPCProfile.id）。NPC 搬成配角時會併進 characterIds（utils/npcMigration.ts 的
      * migrateTheater），之後就只剩還沒搬的；劇情不再讀它，配角直接當演員選。
@@ -2705,6 +2707,30 @@ export interface StoryTheaterEntry {
     omitSamplingParams?: boolean;
     createdAt: number;
     updatedAt: number;
+}
+
+/** 劇情是從哪場陪伴轉過來的（plans/companion-to-story.md）；讀一律走 utils/companionToStory.ts 的 fromCompanionOf */
+export interface StoryFromCompanion {
+    /** 陪伴的那位角色 */
+    charId: string;
+    /** 陪伴裡的你（身份鍵） */
+    personaKey: string;
+    /** 那場見面故事；舊存檔沒有故事時沒有 */
+    dateStoryId?: string;
+    dateTitle: string;
+    /** 眼前的場景：剛到的人也看得到的 */
+    scene: string;
+    /** 只有陪伴的兩個人知道的：剛到的人不知道 */
+    privateNote: string;
+    /** 怎麼加進來的（一句，可能是空的） */
+    how: string;
+    /** 附上的最後幾段見面原文（只給第一幕） */
+    tail?: string;
+    /** 加進來的人 */
+    joinerIds: string[];
+    /** 見面那頭分隔線掛在哪一則（metadata.dateToStory）；劇情刪掉時跟著拿掉 */
+    markerMessageId?: number;
+    at: number;
 }
 
 export interface StoryTheaterPresetPrompt {
@@ -3662,6 +3688,8 @@ export interface CharacterProfile {
   dateStyleConfig?: DateStyleConfig; // 見面模式文風（寫作風格 / 敘事人稱 / 自定義補充）
   /** 觀測協議 OBSERVE：開啟後每條回覆注入「時間/地點/狀態/細節」結構化觀測，渲染成觀測卡片（樣式/字段可自定義）；只在內建規則下生效，見 docs/date-observe.md */
   dateObserve?: DateObserveConfig;
+  /** 見面裡 AI 可以提議有人加進來（`[[加入|名字]]` → 小卡，按了才轉成劇情）；沒設＝開。見 plans/companion-to-story.md */
+  dateJoinSuggest?: boolean;
   /**
    * 這個角色見面用哪份預設（meeting_presets 表的 id）；'builtin'＝內建規則；不設＝跟預設 App 的「見面」場景預設（那裡也沒設才是內建）。
    * 解析一律走 utils/presetBinding.ts。見 plans/offline-date-redesign.md、plans/preset-library.md

@@ -9,6 +9,8 @@ import {
 } from '../../../utils/storyBridge';
 import type { StoryPresent } from '../../../utils/storyPresence';
 import { personaNameForKey } from '../../../utils/userPersona';
+import { fromCompanionOf } from '../../../utils/companionToStory';
+import { lineFor, lineView } from '../../../utils/chatLine';
 
 /** 帶去陪伴（plans/story-to-companion.md）：見面那頭收到這個就切卡、切到陪伴、帶著走感知 */
 export interface StoryBridgeRequest {
@@ -17,6 +19,8 @@ export interface StoryBridgeRequest {
     bridge: DateBridgeMeta;
     /** 劇情的時間帶過去（plans/story-time.md）：陪伴那場從同一刻接著走；劇情時間關著就沒有 */
     time?: DateStoryTime;
+    /** 接回原本那場（plans/companion-to-story.md 第 5 節）：這齣是從那場陪伴轉過來的、那場還在進行，就接著它走，不開新的 */
+    rejoinStoryId?: string;
 }
 
 interface Props {
@@ -46,6 +50,12 @@ const StoryBridgePage: React.FC<Props> = ({ entry, actors, onStage, present, pro
     const [tailCount, setTailCount] = useState(BRIDGE_TAIL_DEFAULT);
     const [writing, setWriting] = useState(false);
     const [error, setError] = useState('');
+    // 這齣是從陪伴轉過來的：帶原本那位、同一張卡回去，那場又還在進行，就能接回去（預設接回）
+    const from = fromCompanionOf(entry);
+    const canRejoin = !!(from?.dateStoryId && actor && actor.id === from.charId && personaKey === from.personaKey
+        && lineView(actor, lineFor(actor, personaKey)).activeDateStoryId === from.dateStoryId);
+    const [rejoinPick, setRejoinPick] = useState(true);
+    const rejoin = canRejoin && rejoinPick;
 
     const seen = useMemo(() => actor ? segmentsActorSaw(messages, actor.id) : [], [actor, messages]);
     const tail = useMemo(() => fiction && actor ? bridgeTail(messages, actor.id, tailCount, userName) : '', [actor, fiction, messages, tailCount, userName]);
@@ -81,6 +91,7 @@ const StoryBridgePage: React.FC<Props> = ({ entry, actors, onStage, present, pro
             charId: actor.id,
             personaKey,
             bridge: { theaterId: entry.id, title: entry.title, recap: clampRecap(recap), ...(tail ? { tail } : {}) },
+            ...(rejoin && from?.dateStoryId ? { rejoinStoryId: from.dateStoryId } : {}),
         });
     };
 
@@ -118,6 +129,19 @@ const StoryBridgePage: React.FC<Props> = ({ entry, actors, onStage, present, pro
                             className={`h-8 px-3 rounded-full border text-[11px] font-bold ${key === personaKey ? 'bg-violet-600 border-violet-600 text-white' : 'bg-white border-slate-200 text-slate-500'}`}>{personaNameForKey(profileBase, key)}</button>)}</div>
                     </section>}
 
+                    {canRejoin && <section data-testid='story-bridge-rejoin'>
+                        <div className='text-sm font-semibold'>回到哪一場</div>
+                        <p className='mt-1 text-[10px] text-slate-500'>這齣是從你們的陪伴《{from?.dateTitle}》轉過來的，那場還沒結束。</p>
+                        <div className='mt-3 grid grid-cols-2 gap-2'>
+                            {([[true, '接回原本那場', '接著那場往下走，前面的都還在'], [false, '開一場新的', '原本那場先收起來（會問你要不要完結）']] as const).map(([value, label, hint]) =>
+                                <button key={label} type='button' onClick={() => setRejoinPick(value)} aria-pressed={rejoinPick === value}
+                                    className={`p-3 rounded-2xl border text-left ${rejoinPick === value ? 'bg-violet-50 border-violet-300' : 'bg-white border-slate-200'}`}>
+                                    <span className='block text-[12px] font-bold'>{label}</span>
+                                    <span className='block mt-1 text-[10px] leading-4 text-slate-500'>{hint}</span>
+                                </button>)}
+                        </div>
+                    </section>}
+
                     <section>
                         <div className='flex items-center justify-between gap-3'>
                             <div><div className='text-sm font-semibold'>前情</div><p className='mt-1 text-[10px] text-slate-500'>開場和整場陪伴都會帶著它；可以留空。</p></div>
@@ -148,7 +172,7 @@ const StoryBridgePage: React.FC<Props> = ({ entry, actors, onStage, present, pro
         <footer className='story-safe-footer shrink-0 px-4 pt-3 border-t border-slate-200'>
             <div className='max-w-2xl mx-auto'>
                 <button type='button' onClick={bring} disabled={!check.ok || writing} className='w-full py-4 rounded-2xl bg-slate-900 text-white text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-30' data-testid='story-bridge-go'>
-                    <ArrowSquareOut size={17} />帶{actor?.name || ''}過去
+                    <ArrowSquareOut size={17} />{rejoin ? `帶${actor?.name || ''}回原本那場` : `帶${actor?.name || ''}過去`}
                 </button>
             </div>
         </footer>
