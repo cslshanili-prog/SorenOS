@@ -153,11 +153,19 @@ interface AffinityEvent {
 - 角色卡上寫明了起始關係或分數的，以它為準（規劃書 5.2）。
 - **異常值檢查**：陌生人六維全高、或沒前史卻填⑤以上，退回重估一次。還是一樣就照①的上限收，並標記待確認。
 - **2026-12-14 改成照相處的量檢查**（Liora：Julian 人設寫了感情迴避、才聊一個晚上，卻被估成④、六維五六十；她指定了③之後，以前的檢查整個跳過）：
-  - 先算「實際相處了多少」（`engine.ts` 的 `estimateEvidence`）：訊息照 3 小時空檔切成幾段（不到 4 則不算一段；只載入最近一截、更早還有的多算一段），記憶照日子算，兩邊取大的。角色之間：他們的故事一章算一段；角色卡寫了對方的關係描述＝有前史（`backstory`），不照量限制。
+  - 先算「實際相處了多少」（`engine.ts` 的 `estimateEvidence`）：訊息照 3 小時空檔切成幾段（不到 4 則不算一段；只載入最近一截、更早還有的多算一段），記憶照日子算，兩邊取大的。角色之間：他們的故事一章算一段；角色卡寫了對方的關係描述＝有前史（`backstory`），不照量限制（2026-12-15 起人設提到對方的名字也算，見下）。
   - 這個量寫進建檔提示詞（`estimateEvidenceLines`）：幾則、幾段、幾條記憶；沒指定階段時說「只相處過一段的最多②、六維多半 -10～30、不要從人設想像沒發生過的經歷」；指定了說「那段前史當真，六維照依據估」；人設慢熱、迴避的從更低的地方起算。不給量時提示詞一字不差。
   - 檢查（`anomalyReason`，本機算、不打 API）照量給上限（`evidenceLimits`）：0 段＝最多①、平均 15、單項 40；1 段＝②、30、50；2 段＝③、45、65；3～4 段＝④、60、80；更多不限，只擋六維全滿。相處 ≤ 1 段時吸引力／性慾／戀愛意願兩項 ≥ 80 或戀愛意願 ≥ 70 也擋。
   - 用戶指定的階段：階段照用、不檢查，六維照「那一階代表的相處量」檢查（③＝兩段、④＝三段，⑤以上不限）。
   - 擋下來才多問一次（帶上原因）；還是一樣就照量往下收（`fitEstimateToEvidence`：階段收到撐得起的最高、指定的不動；單項收到上限、平均超過就把正的等比例往下壓；相處太少時吸引力 ≤70、性慾 ≤60、戀愛意願 ≤50），標待確認，紀錄頁寫「跟你們相處的量對不上，先往下收了」。
+- **2026-12-15 寫明的前史也算**（Liora：B 是 A 的大學好友、A 的卡寫「難得信任、無條件投資他開公司」，只因為角色私聊沒聊過就估成①、六維個位數；A 和父親沒互動過、卡上寫「父親只給物質」，結果六維全負、連情感牽掛都是負的）：
+  - 相處的量只是聊天和記憶的量。提示詞改成：人設、角色卡、關係欄、世界設定裡寫明的兩人之間的前史（家人、認識多年、一起經歷過什麼、把什麼交給過對方）也是真的共同經歷，照它判階段和六維，並把寫明前史的那句**照抄**在 `backstory`；只寫個性、沒寫到跟對方發生過什麼的不算。階段那行改成「聊天、記憶、材料裡寫明的前史都算；什麼都沒有才是①」。
+  - **本機驗證**（`engine.ts` 的 `backstoryQuoteHolds`，不打 API）：那句要真的在材料裡（去掉空白標點比對，或其中一截 ≥ 8 字對得上），而且要提到對方的名字／別名或關係字眼（父母、兄弟、同學、室友、好友、從小、多年…；單字的「女」「夫」不算，免得「獨立的女性」過關）。驗過了才當有前史、不照量限制；Julian 那種只寫個性的照舊照量擋。擋下來重問時會說「backstory 寫的那句不算」。
+  - 角色之間：A 的人設或簡介提到 B 的名字／別名（≥ 2 字）也當有前史（`pairHasBackstory`），不只看關係欄；角色私聊建檔的人設材料從 4000 字放寬到 8000 字（`pairMaterials.ts`），長人設後面寫的前史才讀得到。
+  - **六維分開判**：提示詞多三行——在乎不等於喜歡、負的只放在有反向依據的那一面；情感牽掛（care）很少是負的，家人、認識多年的人被冷落、渴望對方認可的那一方 care 反而偏高，不滿寫在 ease、understood、trust，只有材料寫明不在乎、斷絕、恨對方才給負；寫明前史的家人、多年好友 trust 就高。
+  - **第二眼**（`mixedFeelingsReason`，本機算）：有前史、六維判了三項以上全是負的、連 care 都是負的，帶著原因再問一次；第二次沒被照量擋就收下（不收就留第一次的）。
+  - 驗過的那句存在紀錄的 `start.backstory`，紀錄頁起點那張卡寫「照角色卡寫的前史估：「…」」。用戶指定了階段時，提示詞改成「那段前史當真，六維照那種關係該有的樣子判，跟這一階相稱」（以前是「不要因為階段就往高寫」）。
+  - **重估本來就是六維一起重估**（`applyAffinityBuild` 整個換起點：階段＋六維＋指標，之前記的事留著不重放）；以前看起來沒變，是因為同一套照量的限制又把它壓下去。
 
 ## 5. 給角色看的（提示詞）
 
@@ -239,7 +247,7 @@ interface AffinityEvent {
 - 結算：開了情緒評估就在同一次評估多帶一段（`evalRun.ts` 的 `affinityEvalSectionFor`，本機和雲端即時對話的模板都帶），落地在 `applyEmotionEvalRaw` → `landAffinityFromEval`；沒開情緒評估時 `runAffinityOnlyEval` 另外叫一次角色的情緒 API（私聊、即時對話送出後、主動消息收件）。`messageIds` 記的是這一來一回（尾端的回覆＋前面 15 分鐘內你說的話），重新生成退掉碰到這些 id 的事件、刪訊息只退全部 id 都沒了的。
 - 建檔：`components/affinity/buildRun.ts`。沒建檔的線第一次要結算時發 `AFFINITY_BUILD_REQUEST_EVENT`，OSContext 接到才跑（用私聊只看不送組出來的系統提示詞＋最近 40 則＋這條線的記憶）；估出來不合理重試一次，還是不合理退回第一階並標待確認；建好就把那條線的舊好感度條目拿掉。失敗 30 分鐘內不自動再試。
 - 提示詞：核心上下文多一段 `affinity`（緊跟 `bond`），私聊、電話、見面、群聊、劇情的分段接回去都帶它。那幾處共用核心上下文，所以私聊建了檔的線在電話、見面裡也會帶到分寸（照那時的線讀），只是還不結算（第 2、4 批）；沒建檔時一字不差。改了就打髒主動消息的狀態。
-- 畫面：名片「關係」分頁 `components/affinity/AffinityPanel.tsx`（六邊形 `AffinityRadar.tsx`），全螢幕頁 `AffinityRecordsPage.tsx`（全部紀錄／調整），角色頁「關係」分頁 `CharacterRelationTab.tsx`（權重在這裡設，不在全螢幕頁；已經建檔的線改起始關係走 `rebaseAffinityStart`：同一個時間點換掉起點、原本估的六維留著、之後的事件照新起點重放，跟「調整」的改階段不同——那個是寫一筆手動事件、實際好感不動）；聊天設定「日程／情緒」的數值那區改叫「心裡的溫度」，上面一行說明連去角色頁「關係」分頁。
+- 畫面：名片「關係」分頁 `components/affinity/AffinityPanel.tsx`（六邊形 `AffinityRadar.tsx`），全螢幕頁 `AffinityRecordsPage.tsx`（全部紀錄／調整），角色頁「關係」分頁 `CharacterRelationTab.tsx`（權重在這裡設，不在全螢幕頁；每條線的「設定」是共用的 `LineSetup`，身份卡那條和「對其他角色」都有（2026-12-15 起角色之間也能設難度、起始關係）；已經建檔的線改起始關係預設「存下並重估」：存設定再 `force` 跑一次建檔，階段照指定的、六維照前史重估；另一顆「只換階段」走 `rebaseAffinityStart`：同一個時間點換掉起點、原本估的六維留著、之後的事件照新起點重放，跟「調整」的改階段不同——那個是寫一筆手動事件、實際好感不動）；聊天設定「日程／情緒」的數值那區改叫「心裡的溫度」，上面一行說明連去角色頁「關係」分頁。
 
 規劃書裡兩處對不上，照這樣做：案例裡的階段上限（① 25／20／17／15、② 35／25／22／20）跟 4.2 那張表不同，引擎照 4.2 的表，案例測試用案例自己的上限；Julian 的權重原本加起來 95，測試裡信任算 20。
 
@@ -297,7 +305,7 @@ interface AffinityEvent {
 
 ### 13.4 第 4 批落地（2026-12-14）
 - **核心**：`AffinityTarget`／`pairTarget`／`affinityIdForPair`（`registry.ts`），store 的建檔、設定、落地都帶 `target`（沒給＝身份卡那條線），落地的 `onLanded` 回寫下的事件 id，`undoAffinityEventIds` 照 id 撤回，`rollbackAffinityForMessages(null, …)` 不限角色。刪角色時別人對它的看法一起刪。`lineHasOpenHurt` 對 `pair~A~B` 看兩個方向。
-- **建檔**：角色之間跟你的私聊一樣，第一次有事要記時才建（`components/affinity/pairSettleRun.ts` 的 `ensurePairBuilt` 發 `{ charId, toCharId }`，OSContext 跑 `buildRun.ts` 的 `runPairAffinityBuild`）；角色頁「關係」分頁的「對其他角色」也能按「開始記」。
+- **建檔**：角色之間跟你的私聊一樣，第一次有事要記時才建（`components/affinity/pairSettleRun.ts` 的 `ensurePairBuilt` 發 `{ charId, toCharId }`，OSContext 跑 `buildRun.ts` 的 `runPairAffinityBuild`）；角色頁「關係」分頁的「對其他角色」也能按「開始記」，也能設這個方向的難度與起始關係（`saveAffinitySetup(char, setup, pairTarget(...))`，建檔時照它；建好了存下去就重估）。
 - **群聊**：`utils/affinity/groupSettle.ts`（純邏輯：誰算、哪幾則）＋`components/affinity/groupSettleRun.ts`，`GroupChat` 一輪結束叫；刪、多選刪、重新生成撤回。
 - **劇情**：`components/affinity/storySettleRun.ts`（在場且認識的你、結算、面板改寫），面板換算 `utils/storyTheater.ts` 的 `storyPanelScoreOf`／`overrideStoryCToUScores`，送出前加 `buildStorySystemScoreNote` 叫模型照抄；那段記 `metadata.theaterAffinityLanded`，回覆下方一行小字。
 - **角色之間**：`settlePairRound`（兩個方向，背景 `components/affinity/pairMaterials.ts`）接在角色私聊頁（你代說的那幾句算同一輪，`trailingImpersonatedIds`）、私訊來回（`deliverSideDm` 整段結束一次）、雲端私訊落地（`landCloudSideDm` 帶 `apiConfig`）、查手機的雙向對話；結算完 `mirrorPairContact` 把聯絡人的好感改成實際好感。建了檔的方向：提示詞（`pairSpeakerCore.ts` 的 `pairAffinityText`／`pairDeltaAsk`，本機與 worker 同一份；雲端名片 `SideEdge.affinityLines`）給分寸、不要 `[[Δ]]`，`commitPairToPhones`／查手機不加 Δ；查手機聯絡人的好感滑桿換成唯讀。刪、從這裡重來在 `applyPairEdit` 撤回。

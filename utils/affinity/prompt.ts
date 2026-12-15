@@ -278,16 +278,20 @@ export interface EstimateInput {
     evidence?: EstimateEvidence;
 }
 
-/** 「你們實際相處了多少」那段：有寫明的前史（角色之間的關係描述）就不照量限制 */
+/**
+ * 「你們實際相處了多少」那段。聊天和記憶只是在這裡留下的量；材料裡寫明的前史（家人、多年好友、
+ * 交付過什麼）也是真的共同經歷（2026-12-15）。已經知道有前史（角色之間的關係欄、人設提到對方）就不照量限制。
+ */
 export function estimateEvidenceLines(ev: EstimateEvidence, me: string, other: string, fixed: boolean): string {
     const amount = ev.occasions <= 0
-        ? `幾乎沒有共同經歷（${ev.messages} 則訊息）`
+        ? `幾乎沒有（${ev.messages} 則訊息）`
         : `${ev.messages} 則訊息、大約 ${ev.occasions} 段不同時間的相處${ev.memories ? `、${ev.memories} 條記憶／摘要` : ''}`;
-    const lines = [`${me}和${other}實際的相處：${amount}。`];
-    if (!ev.backstory) {
-        lines.push(fixed
-            ? '階段是用戶給的，那段前史當成真的；六維仍照這些依據估，不要因為階段就往高寫。'
-            : '階段和六維都要撐得起這個量：只相處過一段的最多②、六維多半落在 -10～30；不要從人設想像出沒發生過的經歷。');
+    const lines = [`${me}和${other}在這裡留下的相處紀錄：${amount}。`];
+    lines.push(`這只是聊天和記憶的量。人設、角色卡、關係欄、世界設定裡寫明的${me}跟${other}之間的前史——是家人、認識多年、一起經歷過什麼、把什麼交給過對方——也是真的共同經歷，照它判階段和六維，並把寫明前史的那句原文照抄在 backstory。只寫了個性、沒寫到跟${other}之間發生過什麼的，不算前史。`);
+    if (fixed) {
+        lines.push('階段是用戶給的：那段前史當成真的經歷，六維照那種關係該有的樣子判，跟這一階相稱。');
+    } else if (!ev.backstory) {
+        lines.push('材料沒寫明前史的話，階段和六維都要撐得起上面那個量：只相處過一段的最多②、六維多半落在 -10～30；不要想像出沒寫的經歷。');
     }
     lines.push(`人設寫了慢熱、感情迴避、戒心重、不輕易動心的，六個面向和四項指標都從更低的地方起算；好感要靠之後的相處慢慢長出來。`);
     return lines.join('\n');
@@ -307,20 +311,25 @@ ${input.history || '（沒有）'}
 ## 任務：替「${me}對${other}的看法」建檔
 這是一份有方向的關係紀錄：只寫${me}怎麼看${other}，不替${other}決定任何心意。
 ${input.otherIsChar ? `${other}是另一個角色、不是用戶；${me}跟用戶之間的事不算在${other}頭上。\n` : ''}${input.evidence ? `${estimateEvidenceLines(input.evidence, me, other, !!input.setupStart)}\n` : ''}${input.setupStart ? `用戶已經指定起始關係：${STAGE_MARK[input.setupStart.stage]}${STAGE_NAMES[input.setupStart.stage]}，理由：「${input.setupStart.reason}」。階段照這個，其他照依據估。\n` : ''}${input.oldHints.length ? `舊的數字只當參考（以前是模型直接打分，容易偏高，不要照抄）：${input.oldHints.join('；')}\n` : ''}${input.retryReason ? `上一次估得不合理：${input.retryReason}。這次每一項都要有事實依據。\n` : ''}
-共同經歷階段（只選有充分依據的那一階；沒有共同前史就是①）：
+共同經歷階段（只選有充分依據的那一階：聊天、記憶、材料裡寫明的前史都算；什麼都沒有才是①）：
 ${stages}
 
 六個面向，各取 -100～100（正＝有正向經驗支持，負＝已經形成反向判斷；沒依據就寫 null＝未判定，確實無感寫 0）：
 ${DIM_KEYS.map(k => `- ${k}（${DIM_LABEL[k]}）：${DIM_QUESTION[k]}`).join('\n')}
 一般的第一印象落在 -10～10；明顯欣賞才更高。舊愛、家人、宿敵照實際關係判。新識的人還沒被驗證，信任通常是 0。
+六個面向各自分開判：在乎不等於喜歡，一個人可以很牽掛對方、在對方面前卻不自在、也不信任。負的意思是「已經形成反向判斷」，只放在真的有反向依據的那一面，不要因為關係不好就六項一起負。
+care（情感牽掛）很少是負的：家人、認識多年的人，就算冷淡、有怨，通常還是記掛；被冷落、渴望對方認可的那一方，care 反而偏高，不滿寫在 ease、understood、trust。只有材料寫明真的不在乎、斷絕往來、恨對方，care 才給負。
+寫明前史的家人、多年好友不是剛認識的人，照那種關係該有的分量判：願意把錢、把要緊的事交給對方的，trust 就高。
 
 四項獨立指標（0～100，沒依據就省略）：attraction（吸引力）、desire（性慾）、curiosity（好奇心）、romance（戀愛意願：此刻願不願意嘗試戀愛並承擔關係責任）。它們不影響六個面向。
 
 只輸出一個 JSON 物件：
-{"stage": 1～8, "stageFact": "支持這一階的一句事實", "dims": {"admire": 數字或 null, "ease": …, "values": …, "understood": …, "trust": …, "care": …}, "indicators": {"attraction": …}, "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在", "why": "一兩句總結"}`;
+{"backstory": "材料裡寫明${me}和${other}前史的那句原文，照抄；沒有就空字串", "stage": 1～8, "stageFact": "支持這一階的一句事實", "dims": {"admire": 數字或 null, "ease": …, "values": …, "understood": …, "trust": …, "care": …}, "indicators": {"attraction": …}, "conduct": "一兩句：${me}現在願意對${other}做什麼、哪些界線還在", "why": "一兩句總結"}`;
 }
 
 export interface ParsedEstimate {
+    /** 模型照抄的前史原文（本機用 backstoryQuoteHolds 驗證真的在材料裡才算） */
+    backstory?: string;
     stage: number;
     stageFact: string;
     dims: Partial<Record<AffinityDimKey, number | null>>;
@@ -342,8 +351,10 @@ export function parseAffinityEstimate(obj: unknown): ParsedEstimate | null {
         else dims[k] = null;
     }
     const indicators = cleanIndicators(o.indicators);
+    const backstory = str(o.backstory, 300);
     return {
         stage, dims,
+        ...(backstory ? { backstory } : {}),
         stageFact: str(o.stageFact, 200),
         conduct: sanitizeConduct(str(o.conduct, 200)),
         why: str(o.why, 300),

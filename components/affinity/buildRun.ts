@@ -6,6 +6,8 @@
  * 估的時候告訴模型你們實際相處了多少（幾則、幾段、幾條記憶）；估得跟這個量對不上（才聊一段就④、
  * 六維平均太高、指標太高，用戶指定的階段也照樣檢查六維）退回重估一次——檢查是本機算的，只有對不上
  * 才多問一次；還是一樣就照量往下收（fitEstimateToEvidence），標成待確認。
+ * 材料裡寫明的前史也算共同經歷（2026-12-15）：模型照抄那句原文，本機確認真的在材料裡（backstoryQuoteHolds）
+ * 就不照相處的量設上限；有前史卻六維全負、連牽掛也負的，再看一眼（mixedFeelingsReason，第二次照收）。
  *
  * OSContext 聽 AFFINITY_BUILD_REQUEST_EVENT 叫 runAffinityBuild；同一條線同時只跑一份。
  */
@@ -23,7 +25,8 @@ import { pairBondId } from '../../utils/bond/model';
 import { lineArgOf, linePatchForChar, lineView } from '../../utils/chatLine';
 import type { ChatLine } from '../../types';
 import { lineViewPersonaKey } from '../../utils/userPersona';
-import { anomalyReason, estimateEvidence, fitEstimateToEvidence, type EstimateEvidence } from '../../utils/affinity/engine';
+import { normalizeAliases } from '../../utils/charIdentity';
+import { anomalyReason, backstoryQuoteHolds, estimateEvidence, fitEstimateToEvidence, mixedFeelingsReason, pairHasBackstory, type EstimateEvidence } from '../../utils/affinity/engine';
 import { buildAffinityEstimatePrompt, parseAffinityEstimate, type EstimateInput, type ParsedEstimate } from '../../utils/affinity/prompt';
 import { affinityById, affinityForChar, affinityIdForChar, affinityOn, pairTarget, type AffinityTarget } from '../../utils/affinity/registry';
 import { applyAffinityBuild, markAffinityBuilding, personaTarget } from '../../utils/affinity/store';
@@ -118,15 +121,14 @@ export async function runAffinityBuild(char: CharacterProfile, deps: AffinityBui
             times: messages.map(m => m.timestamp), totalMessages: totalCount,
             memoryDates: lineMemories.map(m => m.date),
         });
-        const hasHistory = evidence.occasions > 0;
         const setupStart = existing?.setup?.start;
-        const { flagged } = await estimateAndApply(char, personaTarget(char), deps.apiConfig, {
+        const { flagged, hasHistory } = await estimateAndApply(char, personaTarget(char), deps.apiConfig, {
             charName: char.name, otherName, context,
             memories: summaries.join('\n'), history,
             ...(setupStart ? { setupStart } : {}),
             oldHints: oldHintsFor(char),
             evidence,
-        }, evidence);
+        }, evidence, [otherName, ...normalizeAliases(deps.userProfile.aliases, otherName)]);
         trackEvent('好感度建档', { 方式: setupStart ? '指定起始' : hasHistory ? '估算' : '第一印象', 待确认: flagged ? '是' : '否' });
         return true;
     } catch (e: any) {
@@ -143,29 +145,46 @@ export async function runAffinityBuild(char: CharacterProfile, deps: AffinityBui
  */
 async function estimateAndApply(
     char: CharacterProfile, target: AffinityTarget, apiConfig: APIConfig,
-    base: EstimateInput, evidence: EstimateEvidence,
-): Promise<{ flagged: boolean }> {
+    base: EstimateInput, evidence: EstimateEvidence, otherNames: string[],
+): Promise<{ flagged: boolean; hasHistory: boolean }> {
     const setupStart = base.setupStart;
-    const hasHistory = evidence.occasions > 0 || !!evidence.backstory;
-    let est = await ask(char, apiConfig, buildAffinityEstimatePrompt(base));
-    if (!est) est = await ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: '上一次輸出不是要求的 JSON' }));
+    const fixedStage = setupStart?.stage;
+    // 模型照抄的前史要真的在送出去的材料裡、講的是兩人之間，才當成有前史（不照相處的量限制）
+    const materials = `${base.context}\n${base.memories}`;
+    const quoted = (e: ParsedEstimate) => !!e.backstory && backstoryQuoteHolds(e.backstory, materials, otherNames);
+    const evFor = (e: ParsedEstimate): EstimateEvidence => (quoted(e) ? { ...evidence, backstory: true } : evidence);
+    const pin = (e: ParsedEstimate | null) => (e && setupStart ? { ...e, stage: setupStart.stage, stageFact: setupStart.reason } : e);
+    const again = (reason: string) => ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: reason })).catch(() => null).then(pin);
+
+    let est = pin(await ask(char, apiConfig, buildAffinityEstimatePrompt(base)));
+    if (!est) est = pin(await ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: '上一次輸出不是要求的 JSON' })));
     if (!est) throw new Error('這次沒估出來');
-    if (setupStart) est = { ...est, stage: setupStart.stage, stageFact: setupStart.reason };
 
     let flagged = false;
-    const fixedStage = setupStart?.stage;
+    let ev = evFor(est);
     // 檢查在本機算，不打 API；只有對不上才多問一次
-    const problem = anomalyReason(est, evidence, fixedStage);
+    const problem = anomalyReason(est, ev, fixedStage);
     if (problem) {
-        const again = await ask(char, apiConfig, buildAffinityEstimatePrompt({ ...base, retryReason: problem })).catch(() => null);
-        const next = again && setupStart ? { ...again, stage: setupStart.stage, stageFact: setupStart.reason } : again;
-        if (next && !anomalyReason(next, evidence, fixedStage)) est = next;
+        const lost = est.backstory && !quoted(est) ? '；backstory 寫的那句不算：要照抄材料裡寫明兩人之間發生過什麼的原文（只寫個性的不算），沒有就留空' : '';
+        const next = await again(problem + lost);
+        const nextEv = next ? evFor(next) : ev;
+        if (next && !anomalyReason(next, nextEv, fixedStage)) { est = next; ev = nextEv; }
         else {
             // 還是一樣：照相處的量往下收，標待確認
-            est = fitEstimateToEvidence(next || est, evidence, fixedStage);
+            est = fitEstimateToEvidence(next || est, next ? nextEv : ev, fixedStage);
+            ev = next ? nextEv : ev;
             flagged = true;
         }
+    } else {
+        // 第二眼：有前史卻六維全負、連牽掛也負，再問一次，第二次怎麼估就照收（只要量對得上）
+        const look = mixedFeelingsReason(est, ev);
+        if (look) {
+            const next = await again(look);
+            if (next && !anomalyReason(next, evFor(next), fixedStage)) { est = next; ev = evFor(next); }
+        }
     }
+    const hasHistory = evidence.occasions > 0 || !!ev.backstory;
+    const backstory = quoted(est) ? est.backstory : undefined;
 
     await applyAffinityBuild(char, {
         stage: est.stage, dims: est.dims,
@@ -175,9 +194,10 @@ async function estimateAndApply(
         how: hasHistory ? 'estimate' : 'fresh',
         ...(est.stageFact ? { stageFact: est.stageFact } : {}),
         ...(est.why ? { why: est.why } : {}),
+        ...(backstory ? { backstory } : {}),
         ...(flagged ? { flagged: true } : {}),
     }, target);
-    return { flagged };
+    return { flagged, hasHistory };
 }
 
 const pairRunning = new Set<string>();
@@ -201,16 +221,16 @@ export async function runPairAffinityBuild(from: CharacterProfile, to: Character
         const names = new Map([[from.id, from.name], [to.id, to.name]]);
         const history = pairHistoryText(msgs, names, undefined, 60);
         const stories = storySummariesOf(from.id, to.id);
-        const backstory = !!from.relationships?.some(r => r.targetId === to.id && r.description?.trim());
+        // 角色卡關係欄寫了對方、或人設直接提到對方（名字、別名）：有寫明的前史，不照聊天的量限制
+        const backstory = pairHasBackstory(from, to);
         const evidence = estimateEvidence({
             times: msgs.map(m => m.timestamp),
             // 他們的故事一章算一段相處（沒有日子，用 id 區分）
             memoryDates: stories.map((_, i) => `story-${i}`),
             backstory,
         });
-        const hasHistory = evidence.occasions > 0 || backstory;
         const setupStart = existing?.setup?.start;
-        const { flagged } = await estimateAndApply(from, target, deps.apiConfig, {
+        const { flagged, hasHistory } = await estimateAndApply(from, target, deps.apiConfig, {
             charName: from.name, otherName: to.name,
             context: pairAffinityContext(from, to),
             memories: stories.join('\n'),
@@ -221,7 +241,7 @@ export async function runPairAffinityBuild(from: CharacterProfile, to: Character
             ...(setupStart ? { setupStart } : {}),
             oldHints: await pairOldHints(from, to),
             evidence,
-        }, evidence);
+        }, evidence, [to.name, ...normalizeAliases(to.aliases, to.name)]);
         trackEvent('好感度建档', { 方式: setupStart ? '指定起始' : hasHistory ? '估算' : '第一印象', 待确认: flagged ? '是' : '否' });
         return true;
     } catch (e: any) {

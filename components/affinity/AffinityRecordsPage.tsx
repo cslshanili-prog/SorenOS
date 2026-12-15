@@ -208,6 +208,7 @@ export const AffinityRecordsPage: React.FC<{
                             <div className="mt-1">{stageLabel(record!.start.snapshot.stage)}，好感 {signed(record!.start.snapshot.actual)}</div>
                             {record!.start.stageFact && <div className="mt-0.5">「{record!.start.stageFact}」</div>}
                             {record!.start.why && <div className="mt-0.5 text-slate-500">{record!.start.why}</div>}
+                            {record!.start.backstory && <div className="mt-1 text-[11px] text-slate-500" data-affinity-backstory>照角色卡寫的前史估：「{record!.start.backstory}」</div>}
                             {record!.start.flagged && <div className="mt-1 text-amber-600">估出來的數字跟你們相處的量對不上，先往下收了。可以到「調整」改或重估；本來就有前史的，到角色頁「關係」指定起始階段再重估。</div>}
                         </div>
                     )}

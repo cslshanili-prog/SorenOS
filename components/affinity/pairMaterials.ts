@@ -15,13 +15,16 @@ import { messagePlainText } from '../../utils/bond/collect';
 
 const clip = (s: string | undefined, n: number) => (s || '').replace(/\s+\n/g, '\n').trim().slice(0, n);
 
+/** 人設放多長（寫到對方的那段常在後面，2026-12-15 從 4000 放寬） */
+const PERSONA_MAX = 8000;
+
 /** X 怎麼看 Y 的背景（評估、建檔的系統那段） */
 export function pairAffinityContext(x: CharacterProfile, y: CharacterProfile): string {
     const lines: string[] = [];
     lines.push(`你是「${x.name}」。`);
     const ident = charIdentityLines(x);
     if (ident.length) lines.push(ident.join('\n'));
-    const persona = clip(x.systemPrompt, 4000);
+    const persona = clip(x.systemPrompt, PERSONA_MAX);
     if (persona) lines.push(`### 你的人設\n${persona}`);
     const yLine = charOneLiner(y);
     lines.push(`### 「${y.name}」是誰\n${yLine || `${y.name}（另一個角色，不是用戶）`}`);

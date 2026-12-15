@@ -6888,6 +6888,8 @@ export interface AffinityRecord {
         /** 升到起始階段的那句依據 */
         stageFact?: string;
         why?: string;
+        /** 估的時候照的前史：材料裡寫明兩人前史的那句原文（模型照抄、本機驗證過在材料裡，2026-12-15） */
+        backstory?: string;
         /** 異常值檢查沒過、照上限收的：待確認 */
         flagged?: boolean;
     };

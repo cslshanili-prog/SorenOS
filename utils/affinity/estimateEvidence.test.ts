@@ -81,12 +81,12 @@ describe('建檔照相處的量檢查（2026-12-14）', () => {
         const ev = estimateEvidence({ times: oneEvening, memoryDates: ['2026-12-14'] });
         const input = { charName: 'Julian', otherName: 'Lily', context: '', memories: '', history: '', oldHints: [] };
         const p = buildAffinityEstimatePrompt({ ...input, evidence: ev });
-        expect(p).toContain('Julian和Lily實際的相處：20 則訊息、大約 1 段不同時間的相處、1 條記憶／摘要。');
+        expect(p).toContain('Julian和Lily在這裡留下的相處紀錄：20 則訊息、大約 1 段不同時間的相處、1 條記憶／摘要。');
         expect(p).toContain('只相處過一段的最多②');
         expect(p).toContain('感情迴避');
         const fixed = buildAffinityEstimatePrompt({ ...input, evidence: ev, setupStart: { stage: 3, reason: '派對上認識過' } });
         expect(fixed).toContain('階段是用戶給的');
         expect(fixed).not.toContain('只相處過一段的最多②');
-        expect(buildAffinityEstimatePrompt(input)).not.toContain('實際的相處');
+        expect(buildAffinityEstimatePrompt(input)).not.toContain('留下的相處紀錄');
     });
 });
