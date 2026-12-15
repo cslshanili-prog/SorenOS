@@ -75,6 +75,8 @@ export const buildMeetingPresetPayload = async (input: {
     clock?: DateClock | null;
     /** 只看不送：不做記憶宮殿召回、交出各段。char 會被改寫，給副本 */
     inspect?: boolean;
+    /** 有人加進來（plans/companion-to-story.md 的 buildJoinRule）；空的不帶 */
+    joinRule?: string;
 }): Promise<MeetingPresetPayload> => {
     const { preset, char, userProfile, allMsgs, emojis, userText } = input;
     const userName = userProfile?.name || '';
@@ -116,7 +118,7 @@ export const buildMeetingPresetPayload = async (input: {
         length: lengthGlobals.mapped ? '' : buildLengthLine(char),
         voice: char.dateVoiceEnabled ? (getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE) : '',
         // 聊天語言（plans/chat-language.md 第 4 批）：台詞用說話語言、括號附譯文；{{char}} 交給巨集展開
-        soren: join(sections.impression, sections.bond, sections.affinity, sections.relations, buildBlockedMeetingNote(char, userName), ContextBuilder.buildSARModuleContext(char, userProfile, 'date'), fixedLines, buildDateLanguageRule(char.chatLanguage, char.dateTranslation), timeOn ? TIME_JUMP_RULE : ''),
+        soren: join(sections.impression, sections.bond, sections.affinity, sections.relations, buildBlockedMeetingNote(char, userName), ContextBuilder.buildSARModuleContext(char, userProfile, 'date'), fixedLines, buildDateLanguageRule(char.chatLanguage, char.dateTranslation), timeOn ? TIME_JUMP_RULE : '', input.joinRule || ''),
     };
 
     // 世界書「聊天記錄指定深度」：跟內建模式一樣插進對話

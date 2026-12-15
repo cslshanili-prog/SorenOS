@@ -4,6 +4,7 @@
  * 電話走 utils/callRequest.ts，群聊走 utils/groupChat/requestBuild.ts（都 inspect）；都不叫模型、
  * 不做記憶宮殿召回、不連網抓天氣新聞。分類與計算在 utils/contextInsight.ts。
  */
+import { buildJoinRule, joinProposalPool } from './companionToStory';
 import { prepareMeetingHistory } from './meetingHistoryView';
 import type { APIConfig as ApiConfig, CharacterProfile, GroupProfile, UserProfile } from '../types';
 import { DB } from './db';
@@ -120,7 +121,7 @@ async function loadDatePreset(char: CharacterProfile, userProfile: UserProfile) 
 }
 
 /** 見面：跟 DateApp 送出去那份同一條路（這場進行中的故事、它的劇情大綱、前情提要、故事時鐘；你這句當成空的） */
-export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig }): Promise<ContextInsight> {
+export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig; characters?: CharacterProfile[] }): Promise<ContextInsight> {
     const c = copyOf(char);
     const loaded = await loadCharacterContextRange(c);
     const story = await loadActiveDateStory(c).catch(() => null);
@@ -133,11 +134,13 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     const preset = await loadDatePreset(c, userProfile);
     const books = withGlobalWorldbooks(c.mountedWorldbooks);
     const meta = historyMeta(range);
+    // 跟 DateApp 的 joinPlanFor 同一套：AI 能提議誰加進來（plans/companion-to-story.md）
+    const joinRule = c.dateJoinSuggest === false ? '' : buildJoinRule(joinProposalPool(c, deps.characters || []));
     if (preset) {
         const payload = await buildMeetingPresetPayload({
             preset: preset.doc, char: storyChar, userProfile, allMsgs: range.messages, emojis, userText: '',
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true,
-            model: resolveCharacterChatApi(c, deps.apiConfig).model, recap, clock, inspect: true,
+            model: resolveCharacterChatApi(c, deps.apiConfig).model, recap, clock, inspect: true, joinRule,
         });
         const ins = payload.inspection!;
         const parts: RawPart[] = [
@@ -156,7 +159,7 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     }
     const payload = await DatePrompts.buildSessionPayload({
         char: storyChar, userProfile, allMsgs: range.messages, emojis, userText: '', variant: 'send',
-        useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true,
+        useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true, joinRule,
     });
     const ins = payload.inspection!;
     const proseRest = Math.max(0, ins.prose.length - ins.scenario.length - ins.recap.length);

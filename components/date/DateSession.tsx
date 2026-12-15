@@ -1,5 +1,7 @@
 import DateMomentDeveloping from './DateMomentDeveloping';
 import { languageLabel, resolveChatLanguage, ttsLangCode } from '../../utils/chatLanguage';
+import type { CompanionToStoryInit } from './CompanionToStoryPage';
+import { dateToStoryOf, joinProposalOf, joinersText } from '../../utils/companionToStoryMeta';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { CharacterProfile, Message, DateState, UserProfile } from '../../types';
 import Modal from '../../components/os/Modal';
@@ -128,6 +130,14 @@ interface DateSessionProps {
     timeJumps?: TimeJumpRecord[];
     /** 給了就是見面記錄的閱讀頁（只讀） */
     reader?: DateReaderOptions;
+    /** 轉成劇情（plans/companion-to-story.md）：選單那顆、AI 提議小卡的「轉成劇情」 */
+    onToStory?: (init?: CompanionToStoryInit) => void;
+    /** AI 提議小卡的「先不用」 */
+    onDismissJoin?: (messageId: number) => void;
+    /** 點「轉到劇情」那條分隔線：打開那齣劇情 */
+    onOpenStoryTheater?: (theaterId: string) => void;
+    /** 上面蓋著別的全螢幕頁（轉成劇情）：返回鍵先給它，回 true 就算處理了 */
+    backOverride?: () => boolean;
 }
 
 // Long replies can expand into many DOM lines. Keeping a smaller reading window
@@ -212,6 +222,10 @@ const DateSession: React.FC<DateSessionProps> = ({
     externalTyping,
     timeJumps,
     reader,
+    onToStory,
+    onDismissJoin,
+    onOpenStoryTheater,
+    backOverride,
 }) => {
     const isReader = !!reader;
     const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
@@ -471,6 +485,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     // Back Handler
     useEffect(() => {
         const unregister = registerBackHandler(() => {
+            if (backOverride?.()) return true;
             if (voiceFavoriteTarget) {
                 if (!voiceFavoriteBusy) setVoiceFavoriteTarget(null);
                 return true;
@@ -508,7 +523,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             return true;
         });
         return unregister;
-    }, [reader, voiceFavoriteTarget, voiceFavoriteBusy, showTime, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
+    }, [backOverride, reader, voiceFavoriteTarget, voiceFavoriteBusy, showTime, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
 
     // Show only the current session: from the LAST message with `isOpening: true` onwards.
     const sessionMessages = React.useMemo(() => {
@@ -794,8 +809,10 @@ const DateSession: React.FC<DateSessionProps> = ({
     // 訊息列表另外記住：串流每冒一段字、輸入框每打一個字，整頁都會重畫，列表沒變就不用跟著重畫
     // （2026-12-11：套了美化正則的見面聊三十則就卡到滑不動）。用到的函式走 h.current 拿最新的，
     // 列表只在下面這些會改變畫面的值變了才重算。
-    const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment });
-    h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment };
+    const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onToStory, onDismissJoin, onOpenStoryTheater });
+    h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onToStory, onDismissJoin, onOpenStoryTheater };
+    // 陪伴轉成劇情（plans/companion-to-story.md）：AI 提議的小卡只在見面中給按、閱讀頁只看
+    const canToStory = !isReader && !!onToStory;
     const hasOpenMoment = !!onOpenMoment;
     // 時間跳轉的分隔線（plans/time-jump.md）：AI 跳的接在那段後面，你按的照跳的那一刻放在當時最後一則後面
     const jumpsAfter = useMemo(() => {
@@ -976,6 +993,19 @@ const DateSession: React.FC<DateSessionProps> = ({
                         </div>
                     )}
                 </div>
+                {(() => {
+                    // AI 寫到有人來了：那則底下一張小卡，你按了才轉
+                    const proposal = msg.role === 'assistant' ? joinProposalOf(msg) : null;
+                    if (!proposal || proposal.dismissed || (!proposal.theaterId && !canToStory)) return null;
+                    const who = joinersText(proposal.names);
+                    return proposal.theaterId ? null : (
+                        <div data-date-join-proposal className={`date-join-proposal my-2 flex items-center gap-3 rounded-2xl border px-3 py-2.5 ${light ? 'bg-violet-50 border-violet-200 text-stone-700' : 'bg-white/5 border-white/15 text-white/80'}`}>
+                            <span className="min-w-0 flex-1 text-[12px] leading-5">{who}加進來了{proposal.how ? `（${proposal.how}）` : ''}，要轉成劇情嗎？</span>
+                            <button type="button" onClick={(e) => { e.stopPropagation(); h.current.onDismissJoin?.(msg.id); }} className={`shrink-0 h-8 px-3 rounded-full text-[11px] font-bold ${light ? 'text-stone-500' : 'text-white/50'}`}>先不用</button>
+                            <button type="button" onClick={(e) => { e.stopPropagation(); h.current.onToStory?.({ ids: proposal.ids, how: proposal.how, proposalMessageId: msg.id }); }} className="shrink-0 h-8 px-3 rounded-full bg-violet-600 text-white text-[11px] font-bold">轉成劇情</button>
+                        </div>
+                    );
+                })()}
                 {(jumpsAfter.get(msg.id) || []).map(jump => (
                     <button key={jump.id} type="button" data-date-time-jump onClick={(e) => { e.stopPropagation(); if (!isReader) setShowTime(true); }}
                         className={`date-time-jump w-full flex items-center gap-3 py-2 text-[10px] tracking-wider ${light ? 'text-stone-400' : 'text-white/40'}`}>
@@ -984,10 +1014,23 @@ const DateSession: React.FC<DateSessionProps> = ({
                         <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
                     </button>
                 ))}
+                {(() => {
+                    // 這之後轉成了劇情：分隔線，點了打開那齣（閱讀頁只看）
+                    const toStory = dateToStoryOf(msg);
+                    if (!toStory) return null;
+                    return (
+                        <button type="button" data-date-to-story onClick={(e) => { e.stopPropagation(); if (!isReader) h.current.onOpenStoryTheater?.(toStory.theaterId); }}
+                            className={`date-to-story w-full flex items-center gap-3 py-3 text-[10px] tracking-wider ${light ? 'text-violet-500' : 'text-violet-300/70'}`}>
+                            <span className={`h-px flex-1 ${light ? 'bg-violet-200' : 'bg-violet-300/20'}`} />
+                            <span className="shrink-0 max-w-[80%] truncate">{joinersText(toStory.joinerNames)}加進來了 → 劇情《{toStory.title}》</span>
+                            <span className={`h-px flex-1 ${light ? 'bg-violet-200' : 'bg-violet-300/20'}`} />
+                        </button>
+                    );
+                })()}
                 </React.Fragment>
     )),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chapters, flashId, isReader, jumpsAfter, jumpTz, jumpTimeline, visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
+    [canToStory, chapters, flashId, isReader, jumpsAfter, jumpTz, jumpTimeline, visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
         voiceEnabled, novelPlayingId, novelVoiceLoading, messageOrdinal, hasOpenMoment, observeActive, observeCustomKey,
         char.id, char.name, char.avatar, char.dateReadingShowAvatars, char.dateObserve, userProfile.name, userProfile.avatar]);
 
@@ -1122,6 +1165,13 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 {entry.label}
                             </button>
                         ))}
+
+                        {canToStory && (
+                            <button onClick={() => { closeMenu(); onToStory?.(); }} className={menuButton} data-date-menu-to-story>
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 0 0 3.741-.479 3 3 0 0 0-4.682-2.72m.94 3.198.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0 1 12 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 0 1 6 18.719m12 0a5.971 5.971 0 0 0-.941-3.197m0 0A5.995 5.995 0 0 0 12 12.75a5.995 5.995 0 0 0-5.058 2.772m0 0a3 3 0 0 0-4.681 2.72 8.986 8.986 0 0 0 3.74.477m.94-3.197a5.971 5.971 0 0 0-.94 3.197M15 6.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 3a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-13.5 0a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z" /></svg>
+                                轉成劇情
+                            </button>
+                        )}
 
                         {!isReader && onCaptureMoment && (
                             <button onClick={() => { closeMenu(); onCaptureMoment(); }} disabled={capturingMoment} className={`${menuButton} disabled:opacity-50`}>

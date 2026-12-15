@@ -307,6 +307,22 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                             <p className="text-[10px] mt-2 text-amber-600">{char.name}的情緒系統還沒開（私聊設定 →「日程與情緒 Buff」），見面不會評估情緒。</p>
                         )}
                     </div>
+                    <div className="flex items-center justify-between gap-4 p-4" data-testid="date-join-suggest-setting">
+                        <div className="min-w-0">
+                            <h3 className="text-xs font-bold text-slate-400 uppercase">讓 AI 提議有人加進來</h3>
+                            <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">故事裡真的有人來到你們身邊（{char.name}的朋友、同一個世界的人）時，那則底下會跳一張小卡，你按「轉成劇情」才轉；關掉就只剩選單裡的「轉成劇情」。</p>
+                        </div>
+                        <button
+                            onClick={() => updateCharacter(char.id, { dateJoinSuggest: char.dateJoinSuggest === false ? undefined : false })}
+                            type="button"
+                            role="switch"
+                            aria-checked={char.dateJoinSuggest !== false}
+                            aria-label="切換讓 AI 提議有人加進來"
+                            className={`w-12 h-7 shrink-0 rounded-full transition-colors relative ${char.dateJoinSuggest !== false ? 'bg-primary' : 'bg-slate-200'}`}
+                        >
+                            <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${char.dateJoinSuggest !== false ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                        </button>
+                    </div>
                     <div className="p-4" data-testid="date-translation-setting">
                         <h3 className="text-xs font-bold text-slate-400 uppercase">台詞翻譯</h3>
                         <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{dateTranslationHint}</p>

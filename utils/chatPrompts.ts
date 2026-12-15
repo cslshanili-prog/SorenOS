@@ -2,6 +2,7 @@ import { isUserVoiceMessage, USER_VOICE_PREFIX } from './userVoice';
 import { actionLanguage, buildActionNote } from './chatAction';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
 import { bridgeOf, formatBridgeContent } from './storyBridgeMeta';
+import { dateToStoryOf, formatToStoryContent } from './companionToStoryMeta';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { buildGroupOthersKnownNote, membersKnownPeople } from './groupChat/knownPeople';
 import { isOnlinePaused } from './dateOffline';
@@ -1879,6 +1880,8 @@ ${voiceActingGuide()}`);
 
                 // 不帶時間戳時，上面各種 `${timeStr} …` 會留一個開頭的空格
                 if (!timeStr && typeof content === 'string') content = content.replace(/^ /, '');
+                // 陪伴轉成劇情（plans/companion-to-story.md）：見面最後那則後面接上「之後誰加進來、轉到哪齣劇情」
+                if (dateToStoryOf(m) && typeof content === 'string') content = formatToStoryContent(content, dateToStoryOf(m));
                 if (reactionNote && typeof content === 'string') {
                     // 最後一則帶了時間間隔提示的話，回應那行放在提示前面，跟著那則話
                     const gapTail = timeGapHint ? `\n\n${timeGapHint}` : '';

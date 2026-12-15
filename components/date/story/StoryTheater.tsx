@@ -34,13 +34,17 @@ interface Props {
     onClose: () => void;
     /** 帶去陪伴（plans/story-to-companion.md）：見面那頭切卡、切到陪伴、帶著走感知 */
     onBringToCompanion?: (request: StoryBridgeRequest) => void;
+    /** 進來就打開這齣（陪伴剛轉過來的、見面分隔線點進來的；plans/companion-to-story.md） */
+    openEntryId?: string | null;
+    onOpenedEntry?: () => void;
 }
 
 type View = 'list' | 'editor' | 'session' | 'preset' | 'masks' | 'vectors';
 
-const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose, onBringToCompanion }) => {
+const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose, onBringToCompanion, openEntryId, onOpenedEntry }) => {
     const { characters, userProfileBase, addToast, remoteVectorConfig } = useOS();
     const [view, setView] = useState<View>('list');
+    const [loaded, setLoaded] = useState(false);
     const [entries, setEntries] = useState<StoryTheaterEntry[]>([]);
     const [customPresets, setCustomPresets] = useState<StoryTheaterPreset[]>([]);
     const [masks, setMasks] = useState<StoryTheaterMask[]>([]);
@@ -55,6 +59,7 @@ const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose, onBr
     const reload = useCallback(async () => {
         const [storedEntries, storedPresets, storedMasks] = await Promise.all([DB.getStoryTheaters(), DB.getStoryTheaterPresets(), DB.getStoryTheaterMasks()]);
         setEntries(storedEntries.map(normalizeStoryTheater).sort((a, b) => b.updatedAt - a.updatedAt));
+        setLoaded(true);
         setStoryScenes(storedEntries);
         refreshMomentsGraph();
         setCustomPresets(storedPresets.filter(preset => !preset.builtIn).sort((a, b) => b.updatedAt - a.updatedAt));
@@ -62,6 +67,14 @@ const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose, onBr
     }, []);
 
     useEffect(() => { void reload(); }, [reload]);
+
+    // 指定要打開的那齣：載入後直接進劇情（找不到就留在列表）
+    useEffect(() => {
+        if (!openEntryId) return;
+        const target = entries.find(item => item.id === openEntryId);
+        if (target) { setActiveEntry(target); setView('session'); onOpenedEntry?.(); }
+        else if (loaded) onOpenedEntry?.();
+    }, [entries, loaded, onOpenedEntry, openEntryId]);
 
     const importPreset = useCallback(async (file: File): Promise<StoryTheaterPreset | null> => {
         try {
