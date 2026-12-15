@@ -1,4 +1,5 @@
 import { charAliases, charNameLine, charOneLiner } from '../utils/charIdentity';
+import { applySeedResult, cardRelationText, contactSeedPrompt, knownCharsForContacts, seedContacts } from '../utils/phoneContactSeed';
 import { dispatchPairAltTags, pairAltNote } from '../components/chat/altDecideRun';
 import { loadCharacterContextMessages } from '../utils/chatContextRange';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -890,6 +891,8 @@ const CheckPhone: React.FC = () => {
 
         // 提到函數級作用域：解析階段（構建 record.html）也要用到，不能只留在 if (customPrompt) 分支裡
         const customApp = customApps.find(a => a.id === type);
+        // 掃描通訊錄先放進去的認識的人（AI 那半失敗時提示用）
+        let seededEarly = 0;
 
         try {
             await injectMemoryPalace(targetChar);
@@ -909,20 +912,34 @@ const CheckPhone: React.FC = () => {
                 return `${roleName}: ${content}`;
             }).join('\n');
 
-            // 真假甄別用：神經鏈接裡真實存在的其他角色名單
-            const rosterChars = characters.filter(c => c.id !== targetChar.id);
+            // 真假甄別用：神經鏈接裡真實存在的其他角色名單（不含機主自己的小號、機主是小號時的本人）
+            const rosterChars = characters.filter(c => c.id !== targetChar.id && c.altOf !== targetChar.id && c.id !== targetChar.altOf);
             const roster = rosterChars.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) }));
+            // 機主確定認識的人（關係清單兩邊、人設點名，utils/phoneContactSeed.ts）：名單上照角色卡寫關係；
+            // 掃描通訊錄時不靠 AI 先放進通訊錄（2026-12-15 Liora：朋友角色怎麼都掃不出來）
+            const seeds = knownCharsForContacts(targetChar, rosterChars);
+            const seedById = new Map(seeds.map(x => [x.char.id, x]));
+            const seeded = type === 'contacts' ? seedContacts(targetChar.phoneState?.contacts || [], seeds) : null;
+            if (seeded && (seeded.added.length || seeded.linked.length)) {
+                // 先存：AI 那半失敗了，認識的人也已經在通訊錄裡
+                updateCharacter(targetChar.id, (cur) => ({
+                    phoneState: { ...cur.phoneState, records: cur.phoneState?.records || [], contacts: applySeedResult(cur.phoneState?.contacts || [], seeded) },
+                }));
+                seededEarly = seeded.added.length + seeded.linked.length;
+            }
             // 給每個真實角色附一段「掃一眼設定」+ 機主與 TA 的已知關係，讓關係判定有據可依、別瞎編
-            const myContacts = targetChar.phoneState?.contacts || [];
+            const myContacts = seeded ? seeded.contacts : (targetChar.phoneState?.contacts || []);
             // 有精簡人設就整段給（本來就只有 100～200 字），沒有才從簡介／設定開頭截一小段
             const briefOf = (ch: CharacterProfile) => resolveBriefPersona(ch)
                 || (ch.socialProfile?.bio || charOneLiner(ch) || ch.systemPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 90);
             const rosterInfo = rosterChars.length
                 ? rosterChars.map(c => {
                     const known = myContacts.find(k => k.linkedCharId === c.id);
+                    const seed = seedById.get(c.id);
+                    const card = seed ? cardRelationText(seed) : '';
                     const rel = known
-                        ? `；和機主的已知關係：${known.identity || '未標註'}${known.note ? `（備註：${known.note}）` : ''}`
-                        : '；機主通訊錄裡暫無 TA（未必認識）';
+                        ? `；和機主的已知關係：${known.identity || '未標註'}${known.note ? `（備註：${known.note}）` : ''}${card ? `；${card}` : ''}`
+                        : card ? `；${card}` : '；機主通訊錄裡暫無 TA（未必認識）';
                     return `- ${charNameLine(c)}：${briefOf(c) || '（無公開設定）'}${rel}`;
                 }).join('\n')
                 : '（無其他真實角色）';
@@ -974,10 +991,11 @@ ${realCharRule}
 格式JSON數組: [{ "title": "真實角色填原名/虛構填名字", "kind": "real|npc", "linkedName": "若 real 填真實角色原名否則留空", "identity": "機主對 TA 的稱呼/關係備註", "affinity": 30, "detail": "對方: 最近怎麼樣？\\n我: 還活著。\\n對方: 那就好。" }, ...]`;
                     logPrefix = "聊天軟件";
                 } else if (type === 'contacts') {
-                    promptInstruction = `掃描並生成**你（${targetChar.name}）自己**手機通訊錄裡的 4-6 個**聯繫人**（你自己的社交圈，第一人稱，不是用戶的人脈；不要對話，只要聯繫人本身）。
+                    const seedNote = seeded ? contactSeedPrompt(seeds, seeded.needsFill) : '';
+                    promptInstruction = `掃描並生成**你（${targetChar.name}）自己**手機通訊錄裡的${seedNote ? '聯繫人：下面那幾位確定認識的，加上另外' : ''} 4-6 個**聯繫人**（你自己的社交圈，第一人稱，不是用戶的人脈；不要對話，只要聯繫人本身）。
 
 ${realCharRule}
-
+${seedNote ? `\n${seedNote}\n` : ''}
 每個聯繫人給出：姓名、關係備註(identity)、機主對 TA 的好感度(-100~100)、一句機主視角的備註(detail)。真實角色要符合上面的設定與已知關係，別瞎安。
 格式JSON數組: [{ "title": "真實角色填原名/虛構填名字", "kind": "real|npc", "linkedName": "若 real 填真實角色原名否則留空", "identity": "機主對 TA 的稱呼/關係，如 學長/前任/彼方網友", "affinity": 20, "detail": "一句備註，比如：在彼方認識的，聊得來；或：欠我一頓飯，最近老已讀不回。" }, ...]`;
                     logPrefix = "通訊錄";
@@ -1025,7 +1043,7 @@ ${realCharRule}
             const pushToChat = targetChar.phoneState?.sendToChat !== false;
 
             // 人際關係：累積本輪甄別出的聯繫人（chat / contacts 兩種生成都會喂這裡）
-            let contactsAcc: PhoneContact[] = [...(targetChar.phoneState?.contacts || [])];
+            let contactsAcc: PhoneContact[] = [...(seeded ? seeded.contacts : (targetChar.phoneState?.contacts || []))];
             const isContactBearing = type === 'chat' || type === 'contacts';
 
             if (Array.isArray(json)) {
@@ -1136,7 +1154,7 @@ ${realCharRule}
 
         } catch (e: any) {
             console.error(e);
-            addToast('解析失敗，請重試', 'error');
+            addToast(seededEarly ? `已先放進 ${seededEarly} 位認識的人；其他的解析失敗，請重試` : '解析失敗，請重試', 'error');
         } finally {
             setIsLoading(false);
         }
