@@ -150,11 +150,21 @@ export function settleRelativeTime(node: MemoryNode, mode: 'replace' | 'annotate
  * 召回時給模型看的內文（plans/memory-palace-cleanup.md 2.1 第 4 點）：舊記憶裡還有「昨天」的，**不看開關**一律補上指哪天。
  * 有原訊息來源照來源；沒有照記憶日期（事件盒摘要傳成員最晚那天），標「左右」。底層正文不動。
  */
-export function memoryContentForRecall(node: MemoryNode, fallbackAt?: number): string {
+export function memoryContentForRecall(
+    node: MemoryNode,
+    fallbackAt?: number,
+    /** 故事的時鐘（utils/storyTimeMap.ts）：〔〕裡換算的日期照故事裡的那天；沒給照現實 */
+    at?: (realMs: number) => number,
+): string {
     if (!node.content || !hasRelativeTime(node.content)) return node.content || '';
     const anchorKey = node.relativeTimeAnchor?.dateKey;
-    if (anchorKey && parseLocalDateKey(anchorKey) && !node.isBoxSummary) return annotateRelativeTime(node.content, anchorKey);
-    const key = nodeDateKey(fallbackAt ?? node.createdAt);
+    const anchorDay = anchorKey ? parseLocalDateKey(anchorKey) : null;
+    if (anchorKey && anchorDay && !node.isBoxSummary) {
+        const storyKey = at ? nodeDateKey(at(anchorDay.getTime() + 12 * 3600_000)) : anchorKey;
+        return annotateRelativeTime(node.content, storyKey || anchorKey);
+    }
+    const realAt = fallbackAt ?? node.createdAt;
+    const key = nodeDateKey(at && Number.isFinite(realAt) && realAt > 0 ? at(realAt) : realAt);
     return key ? annotateRelativeTime(node.content, key, true) : node.content;
 }
 

@@ -1,3 +1,4 @@
+import type { StoryTimeMap } from '../storyTimeMap';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, type MemoryLineLabels } from './lineLabels';
 import { isSecondaryStoryMirror, mirrorWithKeys } from '../storyMirrorMeta';
@@ -393,6 +394,8 @@ export interface RecallRetrievalOptions {
      * 每兩個角色各召回一次，世界裡 15 個人就是兩百多次向量化，一秒一筆。
      */
     hintIsPerson?: boolean;
+    /** 故事的時鐘：召回的日期照故事裡的時間說（utils/storyTimeMap.ts）。只有「現在是」也照故事時鐘的地方給 */
+    storyTime?: StoryTimeMap;
 }
 
 export async function retrieveMemories(
@@ -1162,7 +1165,7 @@ export async function retrieveMemories(
         const anticipations = await tRetrieve('AnticipationDB.getByCharId', 'IDB', AnticipationDB.getByCharId(charId));
 
         // 10. 格式化
-        const formatted = await tRetrieve('expandAndFormat', 'IDB', expandAndFormat(results, charId, anticipations, userName, formatterCap, recallOptions?.lineLabels));
+        const formatted = await tRetrieve('expandAndFormat', 'IDB', expandAndFormat(results, charId, anticipations, userName, formatterCap, recallOptions?.lineLabels, recallOptions?.storyTime));
 
         // ── 彙總打印 ──
         const perfTotal = Math.round(performance.now() - perfRetrieveT0);
@@ -1230,7 +1233,16 @@ export async function injectMemoryPalace(
     recentMessages?: Message[],
     queryHint?: string,
     userName?: string,
-    traceContext?: { entryPoint?: RecallEntryPoint; formatterMaxOutputItems?: number; hintIsPerson?: boolean },
+    traceContext?: {
+        entryPoint?: RecallEntryPoint;
+        formatterMaxOutputItems?: number;
+        hintIsPerson?: boolean;
+        /**
+         * 故事的時鐘：召回的日期、「約幾天前的事」照故事裡的時間說（2026-12-16）。私聊給 chatMemoryTime(char)、
+         * 見面給 memoryTimeOf(那場的時鐘)；沒給照現實。
+         */
+        storyTime?: StoryTimeMap;
+    },
 ): Promise<RecallTrace> {
     // 小號（關係線第 7 批）：用本人的記憶宮殿召回（記憶只有一份），結果寫回小號身上
     const altOf = (char as { altOf?: string }).altOf;
@@ -1473,6 +1485,7 @@ export async function injectMemoryPalace(
                 explicitEntityAnalysis,
                 formatterMaxOutputItems: traceContext?.formatterMaxOutputItems,
                 ...(traceContext?.hintIsPerson ? { hintIsPerson: true } : {}),
+                ...(traceContext?.storyTime ? { storyTime: traceContext.storyTime } : {}),
                 // 關係線：char 可能是某條線的視圖；角色認識好幾張卡時，別條線的記憶標清楚是跟誰的
                 lineLabels: await buildMemoryLineLabels(char as { knownPersonaKeys?: string[]; primaryPersonaKey?: string }),
             },

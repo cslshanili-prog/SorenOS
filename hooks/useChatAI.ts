@@ -5,7 +5,7 @@ import { postTranslateRecentReplies } from '../utils/chatTranslateRun';
 import { isOnlinePaused } from '../utils/dateOffline';
 import { lineArgOf, lineMsgFields, lineOf, lineScheduleId } from '../utils/chatLine';
 import { cloudCharId } from '../utils/amsgCloudLine';
-import { buffsForEvaluation } from '../utils/emotionDecay';
+import { buffsForEvaluation, chatEmotionTime, type EmotionTime } from '../utils/emotionDecay';
 import { useState, useRef, useEffect, useSyncExternalStore, MutableRefObject } from 'react';
 import { CharacterProfile, UserProfile, Message, Emoji, EmojiCategory, GroupProfile, RealtimeConfig, ChatLanguageConfig, CharacterBuff, Amsg2ExpiredNoticeRecord } from '../types';
 import { DB } from '../utils/db';
@@ -116,12 +116,14 @@ function buildEmotionEvalPrompt(
     includeContext: boolean = true,
     // 小屋生活動態的可選輸出段（utils/roomAmbient.ts，雙閘通過時才非空）。
     // 即時對話的 prompt 也是這裡構建後傳給 worker 的，所以這一處覆蓋兩條路徑。
-    ambientSection: string = ''
+    ambientSection: string = '',
+    // 照哪把尺褪（utils/emotionDecay.ts）：沒給照私聊這條線的時鐘，見面照那場的時鐘傳進來
+    emotionTime: EmotionTime = chatEmotionTime(char),
 ): string {
     // 直接複用主 API 的完整 system prompt 和消息歷史，確保 100% 信息對齊
     // （包含：角色設定、印象檔案、世界書、記憶宮殿、實時信息、日程內心旁白、群聊、日記標題等）
     // 給評估模型看的是褪色後的樣子：強度換成此刻的、附上持續多久，已淡掉的不給（utils/emotionDecay.ts）
-    const currentBuffs = buffsForEvaluation(char.activeBuffs);
+    const currentBuffs = buffsForEvaluation(char.activeBuffs, emotionTime);
 
     // 將主 API 的消息數組展平成文本（保留時間戳、引用、特殊消息類型等格式）
     // 不截斷：與主 API 完全對齊（contextLimit 條），讓情緒 eval 能看到完整的情緒演變軌跡
@@ -376,7 +378,11 @@ export async function evaluateEmotionBackground(
      * 見面「線下情緒獨立」用（utils/dateEmotion.ts）：結果不落到角色身上、改由 applyRaw 落；
      * ambient=false 不要小屋動態（那會落進私聊）；appName 是 API 調用記錄裡的名字
      */
-    options: { applyRaw?: (raw: string) => Promise<string | null>; ambient?: boolean; appName?: string } = {},
+    options: {
+        applyRaw?: (raw: string) => Promise<string | null>; ambient?: boolean; appName?: string;
+        /** 見面照那場的時鐘算情緒褪了多少（utils/emotionDecay.ts）；沒給照私聊這條線的時鐘 */
+        emotionTime?: EmotionTime;
+    } = {},
 ): Promise<string | null> {
     // 全局橫幅「xx 正在感受…」（ChatBroadcast）。這裡是所有本地評估路徑的匯聚點
     // （主鏈路 fire & forget / OSContext 主動消息），在函數級
@@ -386,7 +392,7 @@ export async function evaluateEmotionBackground(
         const ambientSection = (options.ambient !== false && shouldRequestAmbient(charData.id) ? buildAmbientEvalSection(charData) : '')
             // 好感度（plans/affinity.md 第 4 節）：開著、建檔好了才加；見面那條（applyRaw）也帶，由 applyRaw 自己落（utils/dateEmotion.ts）
             + affinityEvalSectionFor(charData, userProfile.name);
-        const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection);
+        const prompt = buildEmotionEvalPrompt(charData, userProfile, mainSystemPrompt, apiMessages, true, ambientSection, options.emotionTime);
 
         const baseUrl = api.baseUrl.replace(/\/+$/, '');
         const headers = {

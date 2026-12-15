@@ -16,7 +16,7 @@
  * 緩存進 slot.theater，可反覆重看，不重複燒 token。
  */
 
-import { buildEmotionInjection } from './emotionDecay';
+import { buildEmotionInjection, chatEmotionTime } from './emotionDecay';
 import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, SlotTheater, TheaterLine } from '../types';
 import { ContextBuilder } from './context';
 import { DB } from './db';
@@ -61,7 +61,7 @@ function buildTheaterPrompt(
     const backdropBlock = backdrop
         ? `\n\n這個時段，「${char.name}」心裡盤旋的念頭大致是這樣（作為情緒底色，別照抄，要化進行為裡）：\n${backdrop}`
         : '';
-    const emotionInjection = buildEmotionInjection(char);
+    const emotionInjection = buildEmotionInjection(char, chatEmotionTime(char));
     const buffBlock = (isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection)
         ? `\n\n${emotionInjection}`
         : '';

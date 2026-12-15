@@ -24,6 +24,7 @@ import { patchDateStory } from './dateStory';
 import { resolveCharacterMeterApi } from './characterApi';
 import type { ApiLike } from './apiCenter';
 import { landAffinityFromEval, runAffinityOnlyEval } from './affinity/evalRun';
+import { dateEmotionTime } from './emotionDecay';
 
 export const isDateEmotionIndependent = (char: Pick<CharacterProfile, 'dateEmotionIndependent'>): boolean =>
     char.dateEmotionIndependent === true;
@@ -78,7 +79,8 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
     }
     const seed = chatEmotionState(char);
     await patchDateStory(storyId, prev => {
-        const next = settleEmotionEval(result, prev.emotion ?? seed);
+        // 哪些已淡掉照這場見面的時鐘判斷（utils/emotionDecay.ts）
+        const next = settleEmotionEval(result, prev.emotion ?? seed, dateEmotionTime(char, prev));
         return next ? { emotion: next } : {};
     });
     return null;
@@ -88,7 +90,7 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
  * 沒開獨立：評估結果寫回角色身上那一份（跟私聊共用）。
  * 跟私聊的 applyEmotionEvalRaw 差在：不出小屋動態（那會落進私聊）、不結算親近與信任、心聲不記到私聊訊息上。
  */
-export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile): Promise<null> => {
+export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile, story?: DateStory | null): Promise<null> => {
     const result = parseEmotionEvalOutput(raw);
     if (!result) {
         announceEmotionFailed(char, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
@@ -101,7 +103,8 @@ export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProf
     }
     if (!settleEmotionEval(result, chatEmotionState(char))) return null;
     try {
-        await landEmotionOnCharacter(result, char);
+        // 見面裡寫回共用那份，淡掉沒有照這場見面的時鐘判斷
+        await landEmotionOnCharacter(result, char, dateEmotionTime(char, story));
     } catch (e: any) {
         announceEmotionFailed(char, `見面的情緒評估結果落庫失敗：${e?.message || '未知錯誤'}`);
     }
@@ -146,8 +149,10 @@ export const runDateEmotionEval = async (input: {
     await evaluateEmotionBackground(withStoryEmotion(char, story), input.userProfile, systemPrompt, history, api, {
         appName: '見面',
         ambient: false,
+        // 給評估模型看的「已持續多久」照這場見面的時鐘
+        emotionTime: dateEmotionTime(char, story),
         applyRaw: async raw => {
-            const out = independent && story ? await applyDateEmotionRaw(raw, char, story.id) : await applySharedDateEmotionRaw(raw, char);
+            const out = independent && story ? await applyDateEmotionRaw(raw, char, story.id) : await applySharedDateEmotionRaw(raw, char, story);
             await landAffinityFromEval(raw, char, { scene: 'date', messageIds });
             return out;
         },

@@ -2,7 +2,7 @@ import { DB } from './db';
 import type { CharacterProfile, CharacterBuff } from '../types';
 import { landAmbientEventFromEval } from './roomAmbient';
 import { CHAT_GEN_EVENTS } from './chatGenEvents';
-import { settleBuffs } from './emotionDecay';
+import { chatEmotionTime, settleBuffs, type EmotionNow, type EmotionTime } from './emotionDecay';
 import { lineArgOf, lineFor } from './chatLine';
 import { parseBondId } from './bond/model';
 import { landAffinityFromEval } from './affinity/evalRun';
@@ -380,7 +380,12 @@ const readLatestCharacter = async (charData: CharacterProfile): Promise<Characte
  * 私聊（applyEmotionEvalRaw）和見面共用情緒時（utils/dateEmotion.ts）都走這裡。
  * 呼叫前先確認 changed、而且 buffs／injection 至少有一樣。
  */
-export async function landEmotionOnCharacter(result: EmotionEvalResult, charData: CharacterProfile): Promise<CharacterBuff[]> {
+export async function landEmotionOnCharacter(
+    result: EmotionEvalResult,
+    charData: CharacterProfile,
+    /** 照哪把尺判斷哪些已淡掉（utils/emotionDecay.ts）；沒給照私聊這條線的時鐘（charData 是線的視圖），見面照那場的時鐘傳進來 */
+    time: EmotionTime = chatEmotionTime(charData),
+): Promise<CharacterBuff[]> {
     // buffs 數組在場 → 完整更新 (數組為空 = 模型主動清空, 尊重).
     // buffs 缺失但 injection 在場 (搶救場景) → 保留舊 buffs, 只換 injection.
     // 落庫前重讀一次最新的角色：charData 是這一輪開頭的快照，評估要跑幾十秒，
@@ -388,7 +393,7 @@ export async function landEmotionOnCharacter(result: EmotionEvalResult, charData
     // 拿舊快照整份存回去會把那些改動悄悄蓋掉——心聲「還差 N 輪」重開 App 就退回原數，
     // 就是這樣來的。這裡只該動 buff 兩個字段，其餘一律以庫裡現在的為準。
     const latest = await readLatestCharacter(charData);
-    const settled = settleEmotionEval(result, latest)!;
+    const settled = settleEmotionEval(result, latest, time)!;
     const { activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt } = settled;
     await DB.saveCharacter({ ...latest, activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt });
 
@@ -422,15 +427,17 @@ export interface EmotionState {
  * buffs 數組在場 → 完整更新（數組為空 = 模型主動清空，尊重）；buffs 缺失但 injection 在場（搶救場景）
  * → 保留舊 buffs，只換 injection。褪色見 utils/emotionDecay.ts：沿用沒變的情緒原本的時間、去掉已淡掉的、最多留 12 條。
  */
-export function settleEmotionEval(result: EmotionEvalResult, current: Partial<EmotionState>, now = Date.now()): EmotionState | null {
+export function settleEmotionEval(result: EmotionEvalResult, current: Partial<EmotionState>, now: EmotionNow = Date.now()): EmotionState | null {
     if (!result.changed) return null;
     const hasBuffArray = Array.isArray(result.buffs);
     const hasInjection = typeof result.injection === 'string' && !!result.injection.trim();
     if (!hasBuffArray && !hasInjection) return null;
+    // 時間戳一律存現實時刻；淡掉沒有照 now 的尺判斷（故事時鐘，見 utils/emotionDecay.ts）
+    const real = typeof now === 'number' ? now : now.real;
     return {
-        activeBuffs: hasBuffArray ? settleBuffs(current.activeBuffs, sanitizeBuffs(result.buffs)) : (current.activeBuffs || []),
+        activeBuffs: hasBuffArray ? settleBuffs(current.activeBuffs, sanitizeBuffs(result.buffs), now) : (current.activeBuffs || []),
         buffInjection: hasInjection ? result.injection! : (hasBuffArray ? '' : (current.buffInjection || '')),
-        buffInjectionAt: hasInjection ? now : current.buffInjectionAt,
+        buffInjectionAt: hasInjection ? real : current.buffInjectionAt,
     };
 }
 

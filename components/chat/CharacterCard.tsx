@@ -20,7 +20,7 @@ import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import { charSubtitle } from '../../utils/charIdentity';
 import { getLastInnerState, INNER_STATE_CACHED_EVENT } from '../../utils/emotionApply';
-import { buffRemaining, liveBuffs } from '../../utils/emotionDecay';
+import { buffRemaining, chatEmotionTime, liveBuffs } from '../../utils/emotionDecay';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { getDailyScheduleForChar } from '../../utils/dailySchedule';
 import { getCurrentScheduleSlotIndex } from '../../utils/scheduleTime';
@@ -145,7 +145,9 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     const current = slots.length ? getCurrentScheduleSlotIndex(slots, char, new Date(now)) : -1;
     const currentSlot = current >= 0 ? slots[current] : undefined;
     const timeZone = resolveCharTimeZone(char);
-    const buffs = liveBuffs(char.activeBuffs, now);
+    // 情緒照這條線的故事時鐘褪（utils/emotionDecay.ts）
+    const emotionTime = chatEmotionTime(char, now);
+    const buffs = liveBuffs(char.activeBuffs, emotionTime);
     const emotionOn = !!char.emotionConfig?.enabled;
     const shownThought = thought || currentSlot?.innerThought || '';
     const todayIncidents = scheduleOn && schedule?.charId === char.id ? schedule.incidents || [] : [];
@@ -275,7 +277,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                                 <section className="sully-char-card-emotions space-y-1.5" aria-label="現在的情緒">
                                     <div className="px-1 text-[10px] font-bold tracking-widest text-slate-400">情緒</div>
                                     {buffs.map(b => {
-                                        const left = buffRemaining(b, now);
+                                        const left = buffRemaining(b, emotionTime);
                                         const open = openBuff === b.id;
                                         return (
                                             <button key={b.id} type="button" onClick={() => setOpenBuff(open ? null : b.id)} aria-expanded={open}

@@ -26,7 +26,7 @@ import { safeResponseJson, extractContent } from '../utils/safeApi';
 import { buildChatFineTuneCss, mergeChatFineTune } from '../utils/chatFineTuneCss';
 import TokenImg from '../components/os/TokenImg';
 import { generateDailyScheduleForChar, isScheduleFeatureOn } from '../utils/scheduleGenerator';
-import { generateInnerVoiceContent, generateAffinityValue, checkCustomMeterAutoUpdate } from '../utils/customMeterGenerator';
+import { generateInnerVoiceContent, generateAffinityValue, checkCustomMetersAutoUpdate } from '../utils/customMeterGenerator';
 import { resolveCharacterMeterApi } from '../utils/characterApi';
 import { getDailyScheduleForChar } from '../utils/dailySchedule';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
@@ -1357,16 +1357,13 @@ const Chat: React.FC = () => {
 
     // 心聲/好感度裡設了「每隔 N 小時」節奏的條目，進聊天時順手檢查一遍是否到期——
     // 跟日程同一個觸發時機；到期的在後台重新生成，不阻塞聊天。turns 節奏另外在每輪發消息時推進
-    // （見 useChatAI 裡 checkCustomMeterAutoUpdate 的調用點），這裡不傳 tickTurns。
+    // （見 useChatAI 裡 tickCustomMeterTurnsForChar 的調用點），這裡不傳 tickTurns。
     useEffect(() => {
         if (!char || !apiConfig.apiKey) return;
-        const meterApi = resolveCharacterMeterApi(char, apiConfig);
-        checkCustomMeterAutoUpdate('text', char, chatUserProfile, meterApi, char.innerVoices || [])
-            .then(next => { if (next) updateCharacter(char.id, { innerVoices: next }); })
-            .catch(e => console.warn('[CustomMeter] 心聲按小時自動更新失敗:', e));
-        checkCustomMeterAutoUpdate('number', char, chatUserProfile, meterApi, char.affinities || [])
-            .then(next => { if (next) updateCharacter(char.id, { affinities: next }); })
-            .catch(e => console.warn('[CustomMeter] 好感度按小時自動更新失敗:', e));
+        // 心聲、好感度兩組到期的併成一次請求（utils/customMeterGenerator.ts）
+        checkCustomMetersAutoUpdate(char, chatUserProfile, resolveCharacterMeterApi(char, apiConfig))
+            .then(patch => { if (patch) updateCharacter(char.id, patch); })
+            .catch(e => console.warn('[CustomMeter] 心聲／好感度按小時自動更新失敗:', e));
     }, [activeCharacterId]);
 
     // 每次真正打開聊天設置時從角色持久化值重新初始化；避免用戶在記憶宮殿頁
