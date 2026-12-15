@@ -87,6 +87,8 @@ import { trackEvent } from './analytics';
 import { bondForChar } from './bond/registry';
 import { bondEntriesOf } from './bond/entryRegistry';
 import { saveBondEntry } from './bond/entries';
+import { pickThinkingChain, stripThinkTags } from './thinkTags';
+import { messagesCarryPresetThinking } from './presetThinking';
 // ─── 模塊內輔助 ──────────────────────────────────────────────────────────────
 
 /**
@@ -112,8 +114,8 @@ export function buildReplySnapshotContent(msg: { type?: string; content: string 
 const normalizeAiContent = (raw: string): string => {
     let cleaned = normalizeAssistantActionFormatting(raw || '');
     // Strip hidden chain-of-thought blocks: <think> / <thinking> / <thought>
-    cleaned = cleaned.replace(/<(think|thinking|thought)>[\s\S]*?<\/\1>/gi, '');
-    cleaned = cleaned.replace(/<(?:think|thinking|thought)>[\s\S]*$/gi, '');
+    // （成對、只有開頭、只有結尾三種都認，見 utils/thinkTags.ts）
+    cleaned = stripThinkTags(cleaned);
     cleaned = cleaned.replace(/\[\d{4}[-/年]\d{1,2}[-/月]\d{1,2}.*?\]/g, '');
     cleaned = cleaned.replace(/^[\w一-龥]+:\s*/, '');
     // Strip source tags leaked from history context, including model-mutated forms such as [聊chat].
@@ -1011,27 +1013,23 @@ export async function applyAssistantPostProcessing(
     const REPLY_CLEAN_CN = /\[回[复覆]\s*[""“][^""”]*?[""”](?:\.{0,3})\]\s*[：:]?\s*/g;
     const QUOTE_CLEAN_NL = /\[[^\[\]\n「」]{0,24}引用了[^\[\]\n「」]{0,24}「[^」\n]*?」[^\[\]\n]{0,24}\]\s*/g;
 
-    // 抽取思考鏈 (showThinkingChain 開啟時): reasoning_content + 內聯 <think> 塊。
+    // 抽取思考鏈 (showThinkingChain 開啟時): reasoning_content + 內聯 <think> 塊（成對、只有開頭、只有結尾都認）。
+    // 預設自帶思考格式時（送出去的那串帶著 utils/presetThinking.ts 的格式行）卡片只放標籤裡的內容，
+    // 沒寫標籤才退回原生思考——原生那份沒被心象染過，是推理腔。雲端那份 worker 已經照同一套挑好了。
+    const presetOwnsThinking = messagesCarryPresetThinking(fullMessages);
     const extractThinkingChain = (dataObj: any, reasoningOverride?: string): string | null => {
         if (!(char as any).showThinkingChain) return null;
-        const lastRaw = dataObj?.choices?.[0]?.message?.content || '';
+        const lastRaw = dataObj?.choices?.[0]?.message?.content;
         const lastReasoning = (
             (reasoningOverride && reasoningOverride.trim())
             || dataObj?.choices?.[0]?.message?.reasoning_content
             || ''
-        ).trim();
-        const thinkBlocks: string[] = [];
-        const thinkPat = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-        let tm: RegExpExecArray | null;
-        while ((tm = thinkPat.exec(lastRaw)) !== null) {
-            const t = tm[2].trim();
-            if (t) thinkBlocks.push(t);
-        }
-        if (!/<\/(?:think|thinking|thought)>/i.test(lastRaw)) {
-            const openOnly = lastRaw.match(/<(?:think|thinking|thought)>([\s\S]*$)/i);
-            if (openOnly && openOnly[1].trim()) thinkBlocks.push(openOnly[1].trim());
-        }
-        const chain = [lastReasoning, ...thinkBlocks].filter(s => !!s).join('\n\n').trim();
+        );
+        const chain = pickThinkingChain({
+            native: typeof lastReasoning === 'string' ? lastReasoning : '',
+            rawText: typeof lastRaw === 'string' ? lastRaw : '',
+            presetOwned: presetOwnsThinking,
+        });
         return chain || null;
     };
 

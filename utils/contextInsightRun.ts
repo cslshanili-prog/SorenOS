@@ -82,6 +82,7 @@ export async function inspectChatContext(char: CharacterProfile, userProfile: Us
         modesBlock: ins.modesBlock,
         liveExtras: ins.liveExtras,
         bondLock: ins.bondLock,
+        thinkingLock: ins.thinkingLock,
         historyMessages: payload.cleanedApiMessages,
         worldbook,
         history: historyMeta(range),

@@ -49,6 +49,7 @@ import { assembleChatPreset, buildChatPresetSlots, loadChatPresetDoc } from './c
 
 import { bondForChar } from './bond/registry';
 import { bondFinalLock } from './bond/prompt';
+import { presetThinkingEntry, presetThinkingLock } from './presetThinking';
 import { prepareMeetingHistory } from './meetingHistoryView';
 export { cleanApiMessages, flattenImageContentParts } from './promptMessageCleanup';
 
@@ -142,6 +143,8 @@ export interface ChatPayloadInspection {
     liveExtras: string;
     /** 羈絆的關係底線（整串最後那條） */
     bondLock: string;
+    /** 預設自帶思考格式時鎖在最後的那一行（utils/presetThinking.ts）；沒有＝空字串 */
+    thinkingLock: string;
 }
 
 export interface BuildChatPayloadResult {
@@ -177,6 +180,8 @@ export interface BuildChatPayloadResult {
         promptBuildSkipped: boolean;
         /** 這輪照自訂的私聊預設組（plans/preset-library.md 第 2 批）；沒有＝內建 */
         chatPresetActive?: boolean;
+        /** 預設自帶思考格式（utils/presetThinking.ts）：心象卡片只放標籤裡的內容 */
+        presetThinking?: boolean;
     };
 }
 
@@ -413,9 +418,18 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         addMode(`\n\n${buildHtmlPrompt(htmlMode?.customPrompt)}`);
     }
 
+    // 自訂預設：角色選的 > 私聊場景預設 > 內建。即時對話（交給 worker 生成）也照這份：
+    // worker 只在最後補一則時效段，不碰前面的結構（plans/preset-library.md 第 2b 批）。
+    // 在這裡就讀：預設自帶思考格式時，下面的心象規則要讓路（utils/presetThinking.ts）。
+    const chatPreset = await loadChatPresetDoc(char, userProfile);
+    const presetThinking = chatPreset ? presetThinkingEntry(chatPreset.prompts) : null;
+
     // ── 6. 思考鏈提示詞 ───────────────────────────────────
+    // 預設自帶思考格式＝思考歸預設管：不送「腦內嘟囔」規則和追加的獨白要求（不然兩邊搶思考區，
+    // 預設要的東西只好寫進正式回覆、一行一則漏成氣泡）。格式行鎖在整串最後，見下面。
+    // thinkingActive 照舊＝心象開著（要不要開原生思考、串流時的即時卡片都看它），只是規則不送。
     const thinkingActive = !!thinkingChain?.enabled;
-    if (thinkingActive) {
+    if (thinkingActive && !presetThinking) {
         const userName = (userProfile?.name && userProfile.name.trim()) || '用戶';
         addMode(`\n\n${buildThinkingChainPrompt(char.name, userName)}`);
         const extra = (thinkingChain?.customPrompt || '').trim();
@@ -513,10 +527,6 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     volatileTail += parts.recencyTail;
     if (sarModuleBlock) volatileTail += sarModuleBlock;
 
-    // 自訂預設：角色選的 > 私聊場景預設 > 內建。即時對話（交給 worker 生成）也照這份：
-    // worker 只在最後補一則時效段，不碰前面的結構（plans/preset-library.md 第 2b 批）。
-    const chatPreset = await loadChatPresetDoc(char, userProfile);
-
     // 結構：[穩定 system] + [歷史消息] + [易變狀態 system] (+ 末尾 reminder)。
     // 穩定前綴不再包含分鐘級時間戳等易變內容 → 支持前綴緩存的中轉能跨輪命中；
     // 易變狀態貼著生成點注入，時間/情緒/日程反而拿到最強 recency 注意力。
@@ -562,6 +572,11 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         ) });
     }
 
+    // 預設自帶思考格式：鎖一行「那一條的內容寫在標籤裡、標籤外只放訊息」，心象開不開都送
+    // （utils/presetThinking.ts）。worker 照這一行認出思考歸預設管，心象卡片只放標籤裡的。
+    const thinkingLock = presetThinking ? presetThinkingLock(presetThinking, userProfile?.name || '用戶') : '';
+    if (thinkingLock) fullMessages.push({ role: 'system', content: thinkingLock });
+
     // 羈絆的關係底線（友情、親情）：放在整串最後，自訂預設蓋不掉（plans/bond-batch1.md 2.2）
     const bondLock = bondFinalLock(bondForChar(char), userProfile?.name || '用戶');
     if (bondLock) fullMessages.push({ role: 'system', content: bondLock });
@@ -584,8 +599,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             : chatPreset ? fullMessages.findIndex(m => typeof m.content === 'string' && m.content.includes('[System: 實時狀態 (Live Context)]'))
             : 1 + messagesWithWorldbookDepth.length,
         recallTrace,
-        ...(input.inspect ? { inspection: { parts, modesBlock, liveExtras, bondLock: bondLock || '' } } : {}),
-        flags: { bilingualActive, mcdActive, luckinActive, luckinChatActive, mcpChatActive, htmlActive, thinkingActive, sarModuleActive: !!sarModuleBlock, promptBuildSkipped: false, chatPresetActive: !!chatPreset },
+        ...(input.inspect ? { inspection: { parts, modesBlock, liveExtras, bondLock: bondLock || '', thinkingLock } } : {}),
+        flags: { bilingualActive, mcdActive, luckinActive, luckinChatActive, mcpChatActive, htmlActive, thinkingActive, sarModuleActive: !!sarModuleBlock, promptBuildSkipped: false, chatPresetActive: !!chatPreset, presetThinking: !!presetThinking },
     };
 }
 

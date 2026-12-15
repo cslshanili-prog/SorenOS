@@ -134,3 +134,15 @@ describe('findNewStreamPreviewHandoverIds', () => {
         )).toEqual([12]);
     });
 });
+
+// 只有結尾的思考（開頭被吃掉，2026-12-16）：結尾一到，前面預覽過的那段就收回去
+describe('串流預覽：只有結尾的思考標籤', () => {
+    it('結尾還沒來時照常預覽；來了之後只剩結尾後面的', () => {
+        expect(computeStreamPreviewBubbles('To Lily\n剛回到公寓')).toEqual(['To Lily', '剛回到公寓']);
+        expect(computeStreamPreviewBubbles('To Lily\n剛回到公寓\n爱来自情书</thinking>Just got back.\nProbably')).toEqual(['Just got back.', 'Probably']);
+    });
+
+    it('即時心象卡片拿得到那段', () => {
+        expect(extractStreamingEmbeddedThinking('To Lily\n爱来自情书</thinking>Just got back.')).toBe('To Lily\n爱来自情书');
+    });
+});

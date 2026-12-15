@@ -214,6 +214,17 @@ const ThinkingChainSettingsModal: React.FC<Props> = ({ isOpen, onClose, value, o
                                 <li>換一個跑得動官克的渠道</li>
                             </ul>
                         </div>
+                        <div className="mt-2.5 pt-2.5 border-t border-amber-200/60">
+                            <div className="font-bold text-amber-700 mb-1 text-[11.5px]">私聊套的預設自己帶思考格式？</div>
+                            <p>
+                                有些預設會把思考引導寫成一條用 <code>&lt;thinking&gt;</code> 或 <code>&lt;think&gt;</code> 包起來的條目（像「每輪寫兩封信」）。這條開著時，思考就照預設的寫：
+                            </p>
+                            <ul className="list-disc pl-4 space-y-0.5 mt-1">
+                                <li>不送心象「腦內嘟囔」的規則，下面的「追加提示詞」也不送</li>
+                                <li>會叫模型把那一條要的東西寫在標籤裡、放在回覆最前面，所以不會漏成聊天氣泡（心象關著也一樣）</li>
+                                <li>心象卡片顯示標籤裡的內容；模型沒寫標籤才顯示它自己的思考</li>
+                            </ul>
+                        </div>
                     </section>
 
                     {/* 1. 總開關 */}

@@ -19,6 +19,7 @@ import { stripLeakedReactionNotes } from './chatReactions';
 import { REACT_TAG_RE } from './reactTagParse';
 import { segmentTextWithProtectedBlocks } from '@rei-standard/amsg-instant';
 import { splitActionChunks } from './chatAction';
+import { stripThinkTags } from './thinkTags';
 
 // ─── 底層 helper (共享, 無歧義清理) ─────────────────────────────────────────
 
@@ -152,11 +153,8 @@ const collapseWhitespace = (t: string): string => t.replace(/\n{3,}/g, '\n\n').t
 
 // ─── notification 專用 helper ──────────────────────────────────────────────
 
-/** `<think|thinking|thought>...</...>` 整塊, 含未閉合兜底 */
-const stripThinkBlocks = (t: string): string =>
-  t
-    .replace(/<(think|thinking|thought)>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(?:think|thinking|thought)>[\s\S]*$/gi, '');
+/** `<think|thinking|thought>...</...>` 整塊, 含未閉合、只有結尾兩種兜底 (utils/thinkTags.ts, worker 也走這份) */
+const stripThinkBlocks = (t: string): string => stripThinkTags(t);
 
 /** `[[INNER_STATE:...]]` */
 const stripInnerState = (t: string): string => t.replace(/\[\[INNER_STATE:\s*[\s\S]*?\]\]/g, '');

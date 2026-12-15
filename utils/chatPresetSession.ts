@@ -25,6 +25,7 @@ import { assembleMeetingPreset, type PresetMessage } from './meetingPreset/assem
 import type { ChatSorenSlot, MeetingPresetDoc, MeetingPresetGroup, MeetingPresetPrompt, MeetingPresetSlot, MeetingPromptRole } from './meetingPreset/types';
 import { resolveCharTimeZone } from './timezone';
 import { affinityMacroValues, affinityStatusLine, withAffinityStatusLine } from './affinity/presetMacros';
+import { presetThinkingEntry, presetThinkingLock } from './presetThinking';
 
 export const CHAT_BUILTIN_PRESET_NAME = '私聊 · 內建';
 
@@ -232,8 +233,13 @@ export const renderChatPresetSystemText = (input: {
     userName: string;
 }): string => {
     const slots = buildChatPresetSlots({ segments: input.parts.segments, core: input.parts.coreSections, modes: '', liveExtras: '' });
-    return assembleChatPreset({ doc: input.doc, slots, history: [], char: input.char, userName: input.userName })
-        .map(message => flatten(message.content).trim())
+    // 預設自帶思考格式：主動消息也鎖那一行（utils/presetThinking.ts），不然那一條要的東西會寫進訊息裡發出去
+    const thinking = presetThinkingEntry(input.doc.prompts);
+    return [
+        ...assembleChatPreset({ doc: input.doc, slots, history: [], char: input.char, userName: input.userName })
+            .map(message => flatten(message.content).trim()),
+        thinking ? presetThinkingLock(thinking, input.userName) : '',
+    ]
         .filter(Boolean)
         .join('\n\n');
 };

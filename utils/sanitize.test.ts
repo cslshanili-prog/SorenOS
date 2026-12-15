@@ -603,3 +603,14 @@ describe('SEND_EMOJI 全角冒號容錯', () => {
     expect(sanitizeForNotification('[[SEND_EMOJI：抱抱]]')).toBe('[表情：抱抱]');
   });
 });
+
+// 只有結尾的思考標籤（2026-12-16）：雲端分段跟本機同一套（utils/thinkTags.ts）
+describe('sanitizeIntoSegments — 只有結尾的思考', () => {
+    it('結尾前面全當思考，不發成氣泡；通知也一樣', () => {
+        const raw = 'To Lily\n剛回到公寓……\n爱来自情书\n2026年12月4日 21:36</thinking>Just got back.\nProbably gonna grab a shower.';
+        const texts = sanitizeIntoSegments(raw).map(s => s.raw);
+        expect(texts.join('\n')).not.toContain('To Lily');
+        expect(texts.join('\n')).toContain('Just got back.');
+        expect(sanitizeForNotification(raw)).not.toContain('爱来自情书');
+    });
+});

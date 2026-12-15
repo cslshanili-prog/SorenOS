@@ -191,6 +191,8 @@ import type { ActiveMsg2TaskRecord } from '../../../types';
 import { createHybridPushTransport, isFcmConfigured, type NativeFcmEnv } from './nativeFcm';
 import { configureSkipDiagnostics, isDebugFlagOn, logSkipDiagnostic } from './skipDiagnostics';
 import { fetchNewsFeeds } from '../../../utils/newsFeeds';
+import { pickThinkingChain } from '../../../utils/thinkTags';
+import { messagesCarryPresetThinking } from '../../../utils/presetThinking';
 
 interface Env extends NativeFcmEnv {
   AMSG_MASTER_KEY: string;
@@ -473,6 +475,11 @@ interface FireStash {
   /** 這條任務是不是即時對話（用戶剛發完消息在等回覆）；決定要不要寫 outbox。 */
   instant: boolean;
   /**
+   * 客戶端那串 messages 帶著「預設的思考格式」那一行（utils/presetThinking.ts）：
+   * 思考歸預設管，回傳的心象只放正文標籤裡的內容，沒寫標籤才退回原生思考。
+   */
+  presetThinking?: boolean;
+  /**
    * Soren 的雲端延遲回覆（任務 metadata.amsgDelayedReply，見 utils/delayedReplyCloud.ts）。
    * 跟即時對話一樣是在回用戶的話，判斷用 isReplyLikeFire。
    */
@@ -564,26 +571,6 @@ const fireStateError = (reason: string, detail: Record<string, unknown>): Error 
   return error;
 };
 
-/** 內聯思考塊的成對標籤，跟 stripReasoningTags 認的是同一批。 */
-const INLINE_THINK_RE = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-
-/**
- * 把正文裡內聯的思考塊抄出來拼成一段（沒有就是空串）。
- *
- * 只認閉合的成對標籤：抄的範圍要跟正文剝掉的範圍對得上（stripReasoningTags 主判的就是
- * 成對標籤），也跟客戶端渲染那份同口徑——本地的 extractThinkingChain 只在**全文一個閉合
- * 標籤都沒有**時才走 open-only 兜底。沒閉合的那種照舊交給正文側兜：sanitize 有自己的
- * 未閉合兜底，整段只有一個沒閉合的思考塊時這一輪壓根不發 push。
- */
-const extractInlineThink = (text: string): string => {
-  if (!text.includes('<')) return '';
-  const blocks: string[] = [];
-  for (const match of text.matchAll(INLINE_THINK_RE)) {
-    const inner = match[2].trim();
-    if (inner) blocks.push(inner);
-  }
-  return blocks.join('\n\n');
-};
 
 /**
  * 思考鏈太長、一條 push 裝不下時的旁路存儲鍵（同 XHS / 情緒評估那套，見
@@ -2119,6 +2106,8 @@ export const amsgHooks = {
       sceneSong: resolveFireSceneSong(pack.scene, ctx.now.getTime(), tz),
       instant,
       delayedReply: replyLike && !instant,
+      // 預設自帶思考格式：送來的 messages 裡有那一行（utils/presetThinking.ts），心象卡片只放標籤裡的
+      presetThinking: instant && !!pack.chat && messagesCarryPresetThinking(pack.chat.messages),
       // 下面即時對話那一支起跑（要等請求消息拼完才知道給評估喂什麼）。
       emotionEvalPromise: null,
       emotionLatePending: false,
@@ -2384,11 +2373,16 @@ export const amsgHooks = {
     const llmMessage = (ctx.llmResponse as {
       choices?: Array<{ message?: Record<string, unknown> }>;
     })?.choices?.[0]?.message;
+    //
+    // 內聯塊跟正文剝掉的是同一套（utils/thinkTags.ts：成對、只有開頭、只有結尾都認；正文那邊
+    // 上游 stripReasoningTags 只剝成對的，剩下兩種由 sanitizeIntoSegments 的 stripThinkBlocks 接手）。
+    // 預設自帶思考格式時只放內聯塊（pickThinkingChain），跟客戶端本機那條路一樣。
     const nativeReasoning = llmMessage?.reasoning_content ?? llmMessage?.reasoning ?? llmMessage?.thinking;
-    const roundReasoning = [nativeReasoning, extractInlineThink(ctx.llmOutputText || '')]
-      .filter((s): s is string => typeof s === 'string' && !!s.trim())
-      .map((s) => s.trim())
-      .join('\n\n');
+    const roundReasoning = pickThinkingChain({
+      native: typeof nativeReasoning === 'string' ? nativeReasoning : '',
+      rawText: ctx.llmOutputText || '',
+      presetOwned: stash.presetThinking === true,
+    });
     session.finalReasoning = roundReasoning || null;
 
     // native tool_calls：只認聲明過的工具（fireToolNames 的管理工具 + mcpResolve 的

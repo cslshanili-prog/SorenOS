@@ -13,6 +13,7 @@
 import { appendDevDebugApiLog, makeDebugLogger } from './devDebug';
 import { getApiCallAmbientContext, recordApiCall, type ApiCallMeta } from './apiCallLog';
 import { resolveBlobRefsInRequestBody } from './apiBlobRefs';
+import { stripThinkTags } from './thinkTags';
 
 const log = makeDebugLogger('api', 'SafeAPI');
 
@@ -534,10 +535,8 @@ export function extractContent(data: any): string {
 
     let text = contentToText(msg?.content);
     if (!text.trim()) text = contentToText(msg?.reasoning_content);
-    // Strip hidden chain-of-thought blocks: <think> / <thinking> / <thought>
-    text = text.replace(/<(think|thinking|thought)>[\s\S]*?<\/\1>/gi, '');
-    text = text.replace(/<(?:think|thinking|thought)>[\s\S]*$/gi, '');
-    return text.trim();
+    // Strip hidden chain-of-thought blocks: <think> / <thinking> / <thought>（成對、只有開頭、只有結尾都認）
+    return stripThinkTags(text).trim();
 }
 
 /**
