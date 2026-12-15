@@ -1338,11 +1338,15 @@ export const useChatAI = ({
             let latestStreamPreviewBubbles: string[] = [];
             let latestNativeReasoning = '';
             let latestEmbeddedThinking = '';
+            // 預設自帶思考格式（utils/presetThinking.ts）：正文裡的思考塊一出現就只放它，跟落庫後的卡片一致
+            const presetOwnsThinking = !!payload.flags.presetThinking;
             const publishStreamingThinking = () => {
-                const combined = [latestNativeReasoning, latestEmbeddedThinking]
-                    .map(text => text.trim())
-                    .filter(Boolean)
-                    .join('\n\n');
+                const combined = presetOwnsThinking && latestEmbeddedThinking.trim()
+                    ? latestEmbeddedThinking.trim()
+                    : [latestNativeReasoning, latestEmbeddedThinking]
+                        .map(text => text.trim())
+                        .filter(Boolean)
+                        .join('\n\n');
                 if (combined) streamThinkingShown = true;
                 setStreamingThinking(prev => prev === combined ? prev : combined);
             };

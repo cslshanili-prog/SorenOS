@@ -17,6 +17,7 @@
 import { ChatParser } from './chatParser';
 import { splitActionChunks } from './chatAction';
 import type { Message } from '../types';
+import { stripThinkTags, thinkBlocksOf } from './thinkTags';
 
 /** 跨行塊規則：open 命中進入抑制態，直到 close 命中（含閉合行本身）。 */
 const BLOCK_RULES: Array<{ open: RegExp; close: RegExp }> = [
@@ -48,8 +49,12 @@ function isLinePreviewable(line: string): boolean {
  * 已完成行按既有規則過濾；未完成尾句也會持續增長，但在 `[`, `<`, `%%`
  * 這類控制標記前截斷，避免半截指令或標籤洩漏到聊天氣泡。
  */
-export function computeStreamPreviewBubbles(fullText: string): string[] {
-    if (!fullText) return [];
+export function computeStreamPreviewBubbles(rawText: string): string[] {
+    if (!rawText) return [];
+    // 思考標籤先照最終管線同一套拆掉（utils/thinkTags.ts）：成對的、還沒關的、只有結尾的
+    // （結尾一出現，前面已經預覽過的那段就收回去，跟落庫後一致）
+    const fullText = stripThinkTags(rawText);
+    if (!fullText.trim()) return [];
     const lastNl = fullText.lastIndexOf('\n');
     const completed = lastNl < 0 ? '' : fullText.slice(0, lastNl);
     const trailing = lastNl < 0 ? fullText : fullText.slice(lastNl + 1);
@@ -96,23 +101,10 @@ export function computeStreamPreviewBubbles(fullText: string): string[] {
     return bubbles;
 }
 
-/** 提取普通 content 通道里已閉合或仍在增長的內嵌思考塊。 */
+/** 提取普通 content 通道里已閉合、仍在增長、或只有結尾的內嵌思考塊（utils/thinkTags.ts 同一套）。 */
 export function extractStreamingEmbeddedThinking(fullText: string): string {
     if (!fullText) return '';
-    const blocks: string[] = [];
-    const closed = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-    let match: RegExpExecArray | null;
-    let lastClosedEnd = 0;
-    while ((match = closed.exec(fullText)) !== null) {
-        const text = match[2].trim();
-        if (text) blocks.push(text);
-        lastClosedEnd = closed.lastIndex;
-    }
-
-    const tail = fullText.slice(lastClosedEnd);
-    const open = tail.match(/<(?:think|thinking|thought)>([\s\S]*)$/i);
-    if (open?.[1].trim()) blocks.push(open[1].trim());
-    return blocks.join('\n\n').trim();
+    return thinkBlocksOf(fullText).join('\n\n').trim();
 }
 
 /**

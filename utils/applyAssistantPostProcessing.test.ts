@@ -861,3 +861,14 @@ describe('double-bracket sticker history output', () => {
         ]);
     });
 });
+
+// 預設自帶思考格式（2026-12-16，Liora 實測）：信件不能漏成氣泡
+describe('思考標籤：只有結尾也剝掉', () => {
+    const letters = 'To Lily\n剛回到公寓……\n爱来自Julian Sterling\n\nTo Lily\n本輪承接……\n爱来自情书\n2026年12月4日 21:36';
+
+    it('成對的、只有結尾的都不進氣泡', () => {
+        expect(splitSARChatSurfaceBubbles(`<thinking>\n${letters}\n</thinking>\nJust got back.\nProbably.`)).toEqual(['Just got back.', 'Probably.']);
+        expect(splitSARChatSurfaceBubbles(`${letters}</thinking>Just got back.\nProbably.`)).toEqual(['Just got back.', 'Probably.']);
+        expect(splitSARChatSurfaceBubbles(`${letters}\n</thinking>\nJust got back.`)).toEqual(['Just got back.']);
+    });
+});

@@ -194,3 +194,15 @@ Liora 定的：電話用「電話」場景預設，角色可以在聊天設定�
 
 - 箭頭一格一格點太累，改成按住把手（六個點）拖：通用預設的條目（可跨組、拖到收起的組名上就放進那組最後）、整組、正則；劇情專用預設專業版的整區和區裡的條目。拖的時候手指上方浮一張小卡、放的位置畫一條線，靠近捲動區上下緣自動捲。
 - 共用的拖拉在 `components/common/useDragSort.tsx`（`useDragSort`＋`DragHandle`＋`DropLine`，只有把手接手勢，清單照常能捲）；放到哪裡的純邏輯在 `utils/meetingPreset/edit.ts` 的 `movePromptTo`（某區某條前面，null＝那區最後）、`moveGroupTo`、`moveRegexScriptTo`；劇情預設在 `StoryPresetMaker` 自己的 `moveGroupTo`／`movePromptTo`（區內條目原本佔的位置照新的先後重填）。
+
+## 補：預設自帶的思考格式（2026-12-16，Liora 實測回報）
+
+- **症狀**：「情书·线上」預設的「Thinking / 雙信思考引導」是一條整條用 `<thinking>` 包起來的條目（每輪寫兩封信）。它的 `<thinking>` 其實只是條目的名字（那份預設每條都用 XML 標籤當名字），內文只說「本區域」、沒叫模型把標籤寫出來。在酒館裡思考模型會寫進自己的思考區、被收起來；在 Soren 心象開著時，我們送的「思考階段要寫成角色腦內嘟囔」把思考區搶走，信只好寫進正式回覆，「To Lily」、信文、落款、日期一行一則變成氣泡。心象關著也可能漏（看模型把信寫在哪）。
+- **偵測**（`utils/presetThinking.ts`，零依賴、worker 也用）：`presetThinkingEntry`＝第一條開著、不是資料佔位、裡面有一段 `<thinking>`／`<think>`／`<thought>` 成對標籤且中間至少 20 個字的條目（「不要輸出 `<think></think>`」這種空殼不算）。
+- **私聊**（`chatRequestPayload`）：預設提早到第 6 段之前讀；有這種條目時不送 `buildThinkingChainPrompt` 和「追加提示詞」，`flags.thinkingActive` 照舊＝心象開著（要不要開原生思考、串流即時卡片都看它）；整串最後（羈絆底線之前）鎖一行 `presetThinkingLock`：那一條要的東西寫在回覆正文最前面、用預設自己的標籤包好、標籤外只放要發的訊息。心象開不開都送。`flags.presetThinking`、只看不送的 `inspection.thinkingLock`（上下文統計的「預設的思考格式」）。
+- **主動消息**：`renderChatPresetSystemText` 在【角色系統設定】最後也接那一行。
+- **心象卡片**（`utils/thinkTags.ts` 的 `pickThinkingChain`）：思考歸預設管時，正文裡有思考塊就只放它（原生思考沒被心象染過，是推理腔），沒有才退回原生思考；平常照舊是原生＋正文思考塊接在一起。本機看送出去的那串有沒有格式行（`messagesCarryPresetThinking(fullMessages)`），串流卡片看 `flags.presetThinking`；雲端即時對話 worker 在 `onBeforeFire` 照 `pack.chat.messages` 認（`FireStash.presetThinking`），不另加契約欄位。
+- **拆標籤**（`utils/thinkTags.ts` 的 `splitThinkTags`）：成對的、只有開頭的（到最後都是思考）、**只有結尾的**（結尾前面全部是思考，跟 `reasoningLeak.ts` 的 `LONE_CLOSE_RE` 同一個口徑）、寫錯成對的（`<thinking>…</think>`）都認。私聊後處理 `normalizeAiContent`、心象抽取、串流預覽與即時卡片、`sanitize.ts` 的 `stripThinkBlocks`（雲端分段和通知）、`safeApi` 的文字抽取都改走它。
+- 心象設定頁的說明多一段「私聊套的預設自己帶思考格式？」。
+- Worker bundle `2026-12-16.2`。**還沒接**：電話、群聊、見面（見面能用預設自己的正則剝）。
+

@@ -1494,8 +1494,8 @@ describe('雲端思考鏈隨首條 push 回客戶端', () => {
    * 跑一次即時對話的 fire，可以連喂好幾輪（工具循環）；返回最後一輪的 decision。
    * 走即時對話是因為思考鏈只在這條路回傳——定時任務那條見下面單獨一條用例。
    */
-  const instantFire = async (rounds: Round[], extraMeta: Record<string, unknown> = {}) => {
-    const store = makeFireStore(CHAT_MESSAGES);
+  const instantFire = async (rounds: Round[], extraMeta: Record<string, unknown> = {}, chatMessages = CHAT_MESSAGES) => {
+    const store = makeFireStore(chatMessages);
     const scratch: Record<string, unknown> = {};
     const metadata = {
       charId: CHAR_ID,
@@ -1556,6 +1556,32 @@ describe('雲端思考鏈隨首條 push 回客戶端', () => {
       expect(JSON.stringify(payloads)).not.toContain('<think>');
     },
   );
+
+  // 預設自帶思考格式（utils/presetThinking.ts，2026-12-16）：送來的那串帶著格式行
+  it('預設自帶思考格式：心象只放標籤裡的；只有結尾的那種也剝乾淨', async () => {
+    const lettersMsgs = [
+      ...CHAT_MESSAGES,
+      { role: 'system', content: '[預設的思考格式] 預設的「雙信」要你寫的東西……' },
+    ];
+    const decision = await instantFire([{
+      output: 'To Lily\n剛回到公寓。\n爱来自情书</thinking>在的。\n怎麼啦？',
+      reasoning: 'The user asked if I am here.',
+    }], {}, lettersMsgs);
+
+    const payloads = decision.pushPayloads as Array<Record<string, any>>;
+    expect(payloads[0].metadata.amsgReasoning).toBe('To Lily\n剛回到公寓。\n爱来自情书');
+    expect(payloads.map((p) => p.message)).toEqual(['在的。', '怎麼啦？']);
+  });
+
+  it('沒帶格式行：原生思考＋只有結尾那段接在一起，正文一樣剝乾淨', async () => {
+    const decision = await instantFire([{
+      output: '想一想</think>在的。\n怎麼啦？',
+      reasoning: '他問得很輕。',
+    }]);
+    const payloads = decision.pushPayloads as Array<Record<string, any>>;
+    expect(payloads[0].metadata.amsgReasoning).toBe('他問得很輕。\n\n想一想');
+    expect(payloads.map((p) => p.message)).toEqual(['在的。', '怎麼啦？']);
+  });
 
   it('只有正文內聯 <think> 的模型也拿得到（正文照舊剝乾淨）', async () => {
     const decision = await instantFire([{ output: '<think>他好像有點累了。</think>在的。\n怎麼啦？' }]);

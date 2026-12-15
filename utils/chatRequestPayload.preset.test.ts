@@ -76,3 +76,57 @@ describe('私聊照預設組', () => {
         expect(payload.flags.chatPresetActive).toBe(false);
     });
 });
+
+// 預設自帶思考格式（utils/presetThinking.ts，2026-12-16）：思考歸預設管
+describe('預設自帶 <thinking> 條目', () => {
+    const thinkingDoc: any = {
+        ...doc,
+        prompts: [
+            ...doc.prompts,
+            { id: 'letters', name: 'Thinking / 雙信思考引導', enabled: true, role: 'system', content: '<thinking>\n每轮在本区域呈现两封信：角色信在前，情书信在后。以“To {{user}}”开头。\n</thinking>' },
+        ],
+    };
+
+    it('心象開著：不送腦內嘟囔規則，最後鎖一行格式；思考參數照舊開', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: thinkingDoc, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload({
+            ...input({ chatPresetId: 'p2' }),
+            thinkingChain: { enabled: true, customPrompt: '要用中文想' },
+        });
+        const all = payload.fullMessages.map(m => String(m.content)).join('\n');
+        expect(all).not.toContain('【以下規則僅適用於 THINKING 階段】');
+        expect(all).not.toContain('要用中文想');
+        expect(all).toContain('每轮在本区域呈现两封信');
+        const last = String(payload.fullMessages[payload.fullMessages.length - 1].content);
+        expect(last).toContain('[預設的思考格式]');
+        expect(last).toContain('「Thinking / 雙信思考引導」');
+        expect(last).toContain('<thinking>');
+        expect(last).toContain('發給小明');
+        expect(payload.flags.thinkingActive).toBe(true);
+        expect(payload.flags.presetThinking).toBe(true);
+    });
+
+    it('心象關著也鎖那一行（不然一樣漏成氣泡）', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: thinkingDoc, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload(input({ chatPresetId: 'p2' }));
+        expect(String(payload.fullMessages[payload.fullMessages.length - 1].content)).toContain('[預設的思考格式]');
+        expect(payload.flags.thinkingActive).toBe(false);
+    });
+
+    it('那一條關掉：照舊送心象規則、沒有格式行', async () => {
+        const off: any = { ...thinkingDoc, prompts: thinkingDoc.prompts.map((p: any) => p.id === 'letters' ? { ...p, enabled: false } : p) };
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: off, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload({ ...input({ chatPresetId: 'p2' }), thinkingChain: { enabled: true } });
+        const all = payload.fullMessages.map(m => String(m.content)).join('\n');
+        expect(all).toContain('【以下規則僅適用於 THINKING 階段】');
+        expect(all).not.toContain('[預設的思考格式]');
+        expect(payload.flags.presetThinking).toBe(false);
+    });
+
+    it('內建（沒選預設）一字不差：沒有格式行', async () => {
+        const payload = await buildChatRequestPayload({ ...input({}), thinkingChain: { enabled: true } });
+        const all = payload.fullMessages.map(m => String(m.content)).join('\n');
+        expect(all).toContain('【以下規則僅適用於 THINKING 階段】');
+        expect(all).not.toContain('[預設的思考格式]');
+    });
+});

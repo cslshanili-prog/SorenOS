@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { assembleChatPreset, buildBuiltinChatPresetDoc, buildChatPresetSlots, CHAT_AUTO_BEFORE } from './chatPresetSession';
+import { assembleChatPreset, buildBuiltinChatPresetDoc, buildChatPresetSlots, CHAT_AUTO_BEFORE, renderChatPresetSystemText } from './chatPresetSession';
+import { PRESET_THINKING_MARK } from './presetThinking';
 import { CHAT_STYLE_ANCHOR, CHAT_STYLE_TALK } from './chatPresetText';
 import type { MeetingPresetDoc } from './meetingPreset/types';
 
@@ -78,5 +79,18 @@ describe('私聊自訂預設組裝', () => {
         expect(tail.startsWith('【實時狀態】')).toBe(true);
         expect(tail.trim().endsWith(CHAT_STYLE_ANCHOR.trim().split('\n').pop()!.replace('{{char}}', '阿澈'))).toBe(true);
         expect(tail).toContain('你就是 阿澈。');
+    });
+
+    it('主動消息的系統設定：預設自帶 <thinking> 條目才在最後補一行格式鎖', () => {
+        const parts: any = { segments, coreSections: { ...emptyCore, identity: '【身份】', userProfile: '【用戶】' } };
+        const plain = renderChatPresetSystemText({ doc: stPreset(), parts, char, userName: '小星' });
+        expect(plain).not.toContain(PRESET_THINKING_MARK);
+
+        const doc = stPreset();
+        doc.prompts.splice(1, 0, { id: 'think', name: '<thinking>', enabled: true, role: 'system', content: '<thinking>\n先寫一封給{{user}}的信，核對人設、語氣與上一輪的情緒，再決定這一輪要說什麼。\n</thinking>' });
+        const locked = renderChatPresetSystemText({ doc, parts, char, userName: '小星' });
+        expect(locked.trim().split('\n\n').pop()!.startsWith(PRESET_THINKING_MARK)).toBe(true);
+        expect(locked).toContain('<thinking>');
+        expect(locked).toContain('小星');
     });
 });

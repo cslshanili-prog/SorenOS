@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-16.1";
+var AMSG_BUNDLE_VERSION = "2026-12-16.2";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -15393,6 +15393,56 @@ var splitActionChunks = (chunks) => {
   return out;
 };
 
+// utils/thinkTags.ts
+var TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\s*>/gi;
+function splitThinkTags(text) {
+  const source = String(text ?? "");
+  if (!source.includes("<")) return { visible: source, blocks: [] };
+  const blocks = [];
+  let visible = "";
+  let segStart = 0;
+  let blockStart = -1;
+  const push = (s) => {
+    const t = s.trim();
+    if (t) blocks.push(t);
+  };
+  TAG_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = TAG_TOKEN_RE.exec(source)) !== null) {
+    const isClose = match[1] === "/";
+    const start = match.index;
+    const end = start + match[0].length;
+    if (blockStart >= 0) {
+      if (isClose) {
+        push(source.slice(blockStart, end - match[0].length));
+        blockStart = -1;
+        segStart = end;
+      }
+      continue;
+    }
+    if (!isClose) {
+      visible += source.slice(segStart, start);
+      blockStart = end;
+      continue;
+    }
+    const before = (visible + source.slice(segStart, start)).trim();
+    if (before) blocks.unshift(before);
+    visible = "";
+    segStart = end;
+  }
+  if (blockStart >= 0) push(source.slice(blockStart));
+  else visible += source.slice(segStart);
+  return { visible, blocks };
+}
+var stripThinkTags = (text) => splitThinkTags(text).visible;
+var thinkBlocksOf = (text) => splitThinkTags(text).blocks;
+function pickThinkingChain(input) {
+  const native = typeof input.native === "string" ? input.native.trim() : "";
+  const blocks = thinkBlocksOf(input.rawText || "");
+  if (input.presetOwned && blocks.length) return blocks.join("\n\n");
+  return [native, ...blocks].filter(Boolean).join("\n\n").trim();
+}
+
 // utils/sanitize.ts
 var stripLiteralBackslashN = (t) => t.replace(/\\n/g, "\n");
 var stripLeakedSourceTags = (t) => stripLeakedReactionNotes(t).replace(
@@ -15414,7 +15464,7 @@ var stripMarkdownDividers = (t) => t.replace(/^\s*---\s*$/gm, "").replace(/^\s*[
 var stripBackticks = (t) => t.replace(/`(\[\[[\s\S]*?\]\])`/g, "$1").replace(/``+/g, "").replace(/(^|\s)`(\s|$)/gm, "$1$2");
 var stripLegacyTrans = (t) => t.replace(/%%TRANS%%[\s\S]*/gi, "");
 var collapseWhitespace = (t) => t.replace(/\n{3,}/g, "\n\n").trim();
-var stripThinkBlocks = (t) => t.replace(/<(think|thinking|thought)>[\s\S]*?<\/\1>/gi, "").replace(/<(?:think|thinking|thought)>[\s\S]*$/gi, "");
+var stripThinkBlocks = (t) => stripThinkTags(t);
 var stripInnerState = (t) => t.replace(/\[\[INNER_STATE:\s*[\s\S]*?\]\]/g, "");
 var replaceMarkdownLinks = (t) => t.replace(/\[([^\]]+)\]\([^)]+\)/g, "[\u93C8\u63A5\uFF1A$1]");
 var replaceSendEmoji = (t) => t.replace(/\[\[SEND_EMOJI[:：]\s*(.+?)\]\]/g, "[\u8868\u60C5\uFF1A$1]");
@@ -16840,6 +16890,23 @@ var isFcmConfigured = (env) => Boolean(
   env.FCM_PROJECT_ID?.trim() && env.FCM_SERVICE_ACCOUNT_EMAIL?.trim() && env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY?.trim()
 );
 
+// utils/presetThinking.ts
+var PRESET_THINKING_MARK = "[\u9810\u8A2D\u7684\u601D\u8003\u683C\u5F0F]";
+function messagesCarryPresetThinking(messages) {
+  for (const message of messages || []) {
+    const content = message?.content;
+    if (typeof content === "string") {
+      if (content.includes(PRESET_THINKING_MARK)) return true;
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        const text = part?.text;
+        if (typeof text === "string" && text.includes(PRESET_THINKING_MARK)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // worker/amsg/src/index.ts
 var getFireStash = (scratch) => scratch?.fire;
 var laterOf = (a, b) => a == null ? b : b == null ? a : Math.max(a, b);
@@ -16876,16 +16943,6 @@ var fireStateError = (reason, detail) => {
   const error = new Error(`AMSG2_FIRE_STATE_MISSING: ${reason}`);
   error.permanent = true;
   return error;
-};
-var INLINE_THINK_RE = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-var extractInlineThink = (text) => {
-  if (!text.includes("<")) return "";
-  const blocks = [];
-  for (const match of text.matchAll(INLINE_THINK_RE)) {
-    const inner = match[2].trim();
-    if (inner) blocks.push(inner);
-  }
-  return blocks.join("\n\n");
 };
 var amsgReasoningKey = (clientTaskId) => `reasoning:${clientTaskId}`;
 var pushFits = (payload) => measurePushPayload(JSON.stringify(payload), { reserveEnvelope: true }).withinLimit;
@@ -17719,6 +17776,8 @@ var amsgHooks = {
       sceneSong: resolveFireSceneSong(pack.scene, ctx.now.getTime(), tz),
       instant,
       delayedReply: replyLike && !instant,
+      // 預設自帶思考格式：送來的 messages 裡有那一行（utils/presetThinking.ts），心象卡片只放標籤裡的
+      presetThinking: instant && !!pack.chat && messagesCarryPresetThinking(pack.chat.messages),
       // 下面即時對話那一支起跑（要等請求消息拼完才知道給評估喂什麼）。
       emotionEvalPromise: null,
       emotionLatePending: false
@@ -17875,7 +17934,11 @@ ${userHoliday}` });
     const session = stash.session;
     const llmMessage = ctx.llmResponse?.choices?.[0]?.message;
     const nativeReasoning = llmMessage?.reasoning_content ?? llmMessage?.reasoning ?? llmMessage?.thinking;
-    const roundReasoning = [nativeReasoning, extractInlineThink(ctx.llmOutputText || "")].filter((s) => typeof s === "string" && !!s.trim()).map((s) => s.trim()).join("\n\n");
+    const roundReasoning = pickThinkingChain({
+      native: typeof nativeReasoning === "string" ? nativeReasoning : "",
+      rawText: ctx.llmOutputText || "",
+      presetOwned: stash.presetThinking === true
+    });
     session.finalReasoning = roundReasoning || null;
     const rawToolCalls = ctx.llmResponse?.choices?.[0]?.message?.tool_calls;
     const nativeCalls = classifyNativeToolCalls(rawToolCalls, stash.fireToolNames, stash.mcpResolve);

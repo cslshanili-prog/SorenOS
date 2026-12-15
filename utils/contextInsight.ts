@@ -269,6 +269,8 @@ export function summarizeChatInsight(args: {
     modesBlock: string;
     liveExtras: string;
     bondLock: string;
+    /** 預設自帶思考格式時鎖在最後的那一行（utils/presetThinking.ts） */
+    thinkingLock?: string;
     /** 送出去的聊天記錄（含插在對話裡的世界書深度條目） */
     historyMessages: Array<{ content: unknown }>;
     worldbook: WorldbookRow[];
@@ -285,6 +287,7 @@ export function summarizeChatInsight(args: {
         { group: 'rules', key: 'modes', label: '模式（聊天語言、HTML、思考鏈、MCP）', text: args.modesBlock },
         { group: 'live', key: 'liveExtras', label: '點單、語境分析、協同文件櫃', text: args.liveExtras },
         { group: 'you', key: 'bondLock', label: '羈絆的關係底線', text: args.bondLock },
+        { group: 'rules', key: 'thinkingLock', label: '預設的思考格式（寫在標籤裡）', text: args.thinkingLock || '' },
         { group: 'worldbook', key: 'worldbook.depth', label: '世界書 · 插在對話裡（指定深度）', text: '', chars: depthChars },
         { group: 'history', key: 'history', label: '聊天記錄', text: '', chars: historyChars },
     ];
