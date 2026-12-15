@@ -3230,6 +3230,32 @@ export interface DateStoryTime {
   customStart?: string;
   /** 從現實的哪一刻起算（流動用它算經過多久；真實＋靜止就定格在這一刻） */
   anchorAt?: number;
+  /**
+   * 時間跳轉（plans/time-jump.md）：從現實的 at 那一刻起，故事裡變成 to。之前的記錄照原本的時間，
+   * 之後的照跳過去的時間往下算。算法只在 utils/timeJump.ts。
+   */
+  jumps?: StoryTimeJump[];
+}
+
+/** 一次時間跳轉（utils/timeJump.ts） */
+export interface StoryTimeJump {
+  id: string;
+  /** 現實的哪一刻跳的 */
+  at: number;
+  /** 跳到故事裡的哪一刻（絕對時間戳，照角色時區格式化） */
+  to: number;
+  /** 跳之前故事裡是幾點（顯示用） */
+  from: number;
+  /** 跳的時候是不是靜止的（之後改流動或靜止，這一段照跳的時候算） */
+  frozen: boolean;
+  /** user：你按的；ai：AI 在那段寫了 [[時間|…]] */
+  by: 'user' | 'ai';
+  /** AI 跳的那段訊息（見面、劇情）；重新生成或刪掉那段時跟著撤回 */
+  messageId?: number;
+  /** 在哪一場見面跳的（存在私聊時鐘上時用來認） */
+  storyId?: string;
+  /** 在哪一齣劇情跳的 */
+  theaterId?: string;
 }
 
 /** 線下故事的一段總結（utils/dateSummary.ts） */

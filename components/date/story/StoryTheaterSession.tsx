@@ -6,6 +6,10 @@ import { loadStoryActorContext, replaceStoryTheaterReply, STORY_REROLL_INSTRUCTI
 import { bridgeStoryTime, storyTheaterClock, storyTimeNote, storyTimeOwner, storyTimeZoneOf } from '../../../utils/storyTheaterTime';
 import StoryBridgePage, { type StoryBridgeRequest } from './StoryBridgePage';
 import StoryPlayMemoryPage from './StoryPlayMemoryPage';
+import StoryTimePage from './StoryTimePage';
+import { aiJumpTarget, extractTimeJumpTags } from '../../../utils/timeJump';
+import { theaterJumpsForMessages, theaterWithJump, theaterWithoutJumps } from '../../../utils/timeJumpRun';
+import { formatCalendarClock } from '../../../utils/worldCalendar';
 import { subscribePlayMemory, writePlayMemory } from './playMemoryRun';
 import { PLAY_RECAP_AUTO_EVERY, playRecapApplies, playRecapAutoOn } from '../../../utils/storyPlayMemory';
 import { buildStoryKnownPeopleNote } from '../../../utils/storyActorView';
@@ -314,6 +318,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const { characters, userProfile, userProfileBase, apiConfig, memoryPalaceConfig, remoteVectorConfig, updateCharacter, addToast, personaLinesEnabled } = useOS();
     const [showBridge, setShowBridge] = useState(false);
     const [showPlayMemory, setShowPlayMemory] = useState(false);
+    const [showTime, setShowTime] = useState(false);
     const [playStatus, setPlayStatus] = useState('');
     const threadId = storyTheaterThreadId(entry.id);
     const actors = useMemo(() => characters.filter(char => entry.characterIds.includes(char.id)), [characters, entry.characterIds]);
@@ -479,6 +484,13 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
         try {
             await DB.deleteMessages(relatedMessageIds(deletingMessage));
             void rollbackAffinityForMessages(null, [deletingMessage.id], 'message');
+            // 這段帶來的時間跳轉一起撤回（plans/time-jump.md）
+            const deadJumps = theaterJumpsForMessages(entryRef.current, [deletingMessage.id]).map(j => j.id);
+            if (deadJumps.length) {
+                const next = { ...theaterWithoutJumps(entryRef.current, deadJumps), updatedAt: Date.now() };
+                entryRef.current = next;
+                await onEntryChange(next);
+            }
             await loadMessages();
             setDeletingMessage(null);
             addToast(entry.writesToCharacterMemory ? '這一層和角色側鏡像記憶已同步刪除' : '這一層已刪除', 'success');
@@ -936,7 +948,10 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 buildCastNote({ cast: castActors, onStage: turnOnStage, history, knowledge: returnKnowledgeOf(promptEntry), teachTags: castAutoOf(promptEntry) }),
             ].filter(Boolean).join('\n\n');
             // 故事裡的時間（plans/story-time.md）：關著時是空的，提示詞一字不差
-            const timeNote = storyTimeNote(storyTheaterClock(promptEntry, timeZoneInfo), timeZoneInfo);
+            // 重新生成：被換掉的那段帶來的時間跳轉不算（寫完撤回，plans/time-jump.md）
+            const staleJumpIds = isReroll && rerollTarget ? theaterJumpsForMessages(promptEntry, [rerollTarget.id]).map(j => j.id) : [];
+            const turnClock = storyTheaterClock(staleJumpIds.length ? theaterWithoutJumps(promptEntry, staleJumpIds) : promptEntry, timeZoneInfo);
+            const timeNote = storyTimeNote(turnClock, timeZoneInfo);
             // 你手動叫回來的人：照「回來後大概知道」記一筆（錯過的是這一輪之前那一串）
             const manualEntrants = !isReroll && rosterBefore ? turnOnStage.filter(id => !rosterBefore.includes(id)).map(id => ({ id, missed: trailingMissed(history, id) })) : [];
             const visibleHistory = history.filter(message => !mirrorArchived(message, promptEntry));
@@ -1009,7 +1024,9 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             const generatedFull = prefill && !generated.startsWith(prefill) ? `${prefill}${generated}` : generated;
             // [[離席|名字]]／[[入場|名字]]：一律剝掉；設定開著才套用，這一段寫完才生效
             const castTags = extractCastTags(generatedFull);
-            const rawContent = castTags.cleanedText;
+            // [[時間|…]]：一律剝掉；時間開著才跳（plans/time-jump.md）
+            const jumpTags = extractTimeJumpTags(castTags.cleanedText);
+            const rawContent = jumpTags.cleaned;
             const castChange = castAutoOf(promptEntry) && actors.length > 1 ? applyCastTags(castActors, turnOnStage, castTags) : null;
             const castChanged = !!castChange && (castChange.exits.length > 0 || castChange.enters.length > 0);
             const castRecord: CastChangeRecord | null = castChanged && castChange ? { before: turnOnStage, after: castChange.onStage, exits: castChange.exits, enters: castChange.enters } : null;
@@ -1054,6 +1071,29 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 trackEvent('剧情角色进出', { 方式: '故事', 动作: castRecord.exits.length > 0 ? '离席' : '到场' });
             } else if (rerollHadChange) {
                 await persistOnStage(turnOnStage);
+            }
+            // 時間跳轉：舊的那段跳過的撤回，這段寫了 [[時間|…]] 就跳（存在 entry.time）
+            {
+                let timeEntry = entryRef.current;
+                let changed = false;
+                if (staleJumpIds.length) { timeEntry = theaterWithoutJumps(timeEntry, staleJumpIds); changed = true; }
+                const jumpTo = turnClock && replyId ? aiJumpTarget(jumpTags.raws, turnClock.now, timeZoneInfo.tz, timeZoneInfo.timeline) : null;
+                if (jumpTo !== null && turnClock) {
+                    const jumped = theaterWithJump(timeEntry, { at: Date.now(), to: jumpTo, from: turnClock.now, by: 'ai', messageId: replyId });
+                    if (jumped) {
+                        timeEntry = jumped;
+                        changed = true;
+                        const jump = theaterJumpsForMessages(jumped, [replyId]).find(j => j.by === 'ai' && j.to === jumpTo)!;
+                        await DB.updateMessageMetadata(replyId, previous => ({ ...previous, timeJump: { id: jump.id, to: jumpTo, from: turnClock.now } }));
+                        trackEvent('时间跳转', { 场景: '剧情', 来源: 'AI', 私聊一起跳: '否' });
+                        addToast(`故事時間跳到 ${formatCalendarClock(jumpTo, timeZoneInfo.tz, timeZoneInfo.timeline)}（頂端時鐘能撤回）`, 'info');
+                    }
+                }
+                if (changed) {
+                    const next = { ...timeEntry, updatedAt: Date.now() };
+                    entryRef.current = next;
+                    await onEntryChange(next);
+                }
             }
             // 「你不在的時候」：手動叫回來的、這一段 AI 讓他到場的
             const aiEntrants = castRecord ? castRecord.enters.map(id => ({ id, missed: [...trailingMissed(history, id), { id: replyId, role: 'assistant', content, metadata: { theaterOnStage: turnOnStage } } as Message] })) : [];
@@ -1133,6 +1173,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 <button disabled={exporting || messages.length === 0} onClick={() => void exportStory()} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='導出全部劇情原文' aria-label='導出全部劇情原文'>{exporting ? <SpinnerGap size={18} className='animate-spin' /> : <DownloadSimple size={18} />}</button>
                 {playRecapApplies(entry) && actors.length > 0 && <button onClick={() => setShowPlayMemory(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600' title='寫進角色記憶' aria-label='寫進角色記憶' data-testid='story-play-memory-open'><Brain size={18} /></button>}
                 {onBringToCompanion && actors.length > 0 && <button disabled={sending} onClick={() => setShowBridge(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600 disabled:opacity-30' title='帶去陪伴' aria-label='帶去陪伴' data-testid='story-bridge-open'><ArrowSquareOut size={18} /></button>}
+                <button onClick={() => setShowTime(true)} className='w-9 h-9 rounded-full grid place-items-center text-violet-600' title='時間' aria-label='時間' data-testid='story-time-open'><Clock size={18} /></button>
                 <StoryAppearanceButton />
                 <button onClick={onEdit} className='w-9 h-9 rounded-full grid place-items-center'><GearSix size={19} /></button>
             </div>
@@ -1170,6 +1211,15 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
                 })}
             </div>}
         </header>
+        {showTime && <StoryTimePage
+            entry={entry}
+            zone={timeZoneInfo}
+            disabled={sending}
+            onEntryChange={onEntryChange}
+            onOpenSettings={() => { setShowTime(false); onEdit(); }}
+            onClose={() => setShowTime(false)}
+            toast={addToast}
+        />}
         {showPlayMemory && <StoryPlayMemoryPage
             entry={entry}
             actors={actors}

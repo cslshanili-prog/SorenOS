@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CharacterProfile, DateStory, DateStoryTime } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
-import { formatStoryClock, makeDateClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
+import { formatStoryClock, isDefaultStoryTime, makeDateClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -33,7 +33,8 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
 
     const save = (next: DateStoryTime) => {
-        const value: DateStoryTime | undefined = next.source === 'real' && next.flow === 'flowing' ? undefined : next;
+        // 跳過的（jumps）不算預設：照現實走但跳過時間的要留著那串跳轉
+        const value: DateStoryTime | undefined = isDefaultStoryTime(next) ? undefined : next;
         if (story) void patchDateStory(story.id, { time: value ? { ...value, anchorAt: Date.now() } : undefined });
         else updateCharacter(char.id, { dateNextStoryTime: value });
         // 舊的線下時間感知開關：改過一次來源就不再看它
@@ -50,7 +51,7 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
     };
 
     const previewChar = { ...char, dateTimeAwarenessEnabled: undefined, chatTime: undefined };
-    const preview = (off ? null : makeDateClock(previewChar, story ? { ...story, time: saved.source === 'real' && saved.flow === 'flowing' ? undefined : saved } : { id: 'preview', charId: char.id, status: 'ongoing', createdAt: 0, updatedAt: 0, time: saved.source === 'real' && saved.flow === 'flowing' ? undefined : saved }))
+    const preview = (off ? null : makeDateClock(previewChar, story ? { ...story, time: isDefaultStoryTime(saved) ? undefined : saved } : { id: 'preview', charId: char.id, status: 'ongoing', createdAt: 0, updatedAt: 0, time: isDefaultStoryTime(saved) ? undefined : saved }))
         ?? { now: Date.now() };
 
     return (

@@ -19,7 +19,10 @@ import { DATE_STORY_UPDATED_EVENT, loadActiveDateStory } from '../../utils/dateS
 import type { DateStory } from '../../types';
 import DateAppearanceSettings from './DateAppearanceSettings';
 import DateSummarySettings from './DateSummarySettings';
-import DateStoryTimeSettings from './DateStoryTimeSettings';
+import DateTimePage from './DateTimePage';
+import { effectiveStoryTime, formatStoryClock, isStoryTimeOff, makeDateClock, storyClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
+import { resolveCharTimeZone } from '../../utils/timezone';
+import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { BUILTIN_PRESET, charDateChoice, resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
 import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
 
@@ -102,6 +105,17 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
         return () => { cancelled = true; window.removeEventListener(DATE_STORY_UPDATED_EVENT, load); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [char.id, char.activeDateStoryId]);
+    // 「時間」那一列的摘要（點進去是全螢幕的時間頁）
+    const [showTime, setShowTime] = useState(false);
+    const timeSummary = (() => {
+        if (isStoryTimeOff(char, story)) return '關閉（不帶時間）';
+        const time = effectiveStoryTime(char, story);
+        const follow = storyTimeIsOwn(char, story) ? '' : '跟著私聊・';
+        const clock = storyClock(makeDateClock(char, story));
+        const mode = !time || (time.source === 'real' && time.flow === 'flowing' && !time.jumps?.length) ? '跟著現實'
+            : `${time.source === 'custom' || time.jumps?.length ? '故事裡的時間' : '現實'}${time.flow === 'frozen' ? '・靜止' : '・流動'}`;
+        return `${follow}${mode}${clock && story ? `：現在是 ${formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char))}` : ''}`;
+    })();
     // 這個角色現在用哪份（自己選的 > 預設 App 的見面場景預設 > 內建；utils/presetBinding.ts）
     const activePresetId = resolveDatePresetId(char, userProfileBase, id => presets.some(p => p.id === id));
     const choice = charDateChoice(char);
@@ -165,7 +179,12 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
     };
 
     return (
-        <div className="h-full w-full bg-slate-50 flex flex-col" data-date-settings>
+        <div className="relative h-full w-full bg-slate-50 flex flex-col" data-date-settings>
+            {showTime && (
+                <div className="absolute inset-0 z-50 animate-slide-up bg-slate-50">
+                    <DateTimePage char={char} onBack={() => setShowTime(false)} />
+                </div>
+            )}
             {/* 頁首讓出狀態列：全螢幕 PWA 下返回箭頭會跟時間疊在一起、點不到 */}
             <div className="min-h-16 flex items-center justify-between px-4 pb-2 border-b border-slate-200 bg-white shrink-0 z-20" style={{ paddingTop: 'max(0.5rem, var(--safe-top))' }}>
                 <button onClick={onBack} className="p-2 -ml-2 text-slate-600 active:scale-95 transition-transform">
@@ -399,7 +418,15 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
 
                 <DateStoryExtras char={char} updateCharacter={updateCharacter} addToast={addToast} Section={Section} story={story} />
 
-                <DateStoryTimeSettings char={char} story={story} updateCharacter={updateCharacter} addToast={addToast} Section={Section} />
+                {/* 時間搬到自己的全螢幕頁（plans/time-jump.md）：見面裡右上選單也有一顆 */}
+                <button type="button" onClick={() => setShowTime(true)} data-date-time-row
+                    className="w-full bg-white rounded-2xl border border-slate-100 shadow-sm px-4 py-3.5 flex items-center justify-between gap-3 text-left active:bg-slate-50">
+                    <div className="min-w-0">
+                        <h3 className="text-xs font-bold text-slate-400 uppercase">時間 (Time)</h3>
+                        <p className="mt-1 text-[11px] text-slate-500 truncate">{timeSummary}</p>
+                    </div>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 text-slate-300 shrink-0"><path fillRule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.168 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clipRule="evenodd" /></svg>
+                </button>
 
                 <DateSummarySettings char={char} story={story} Section={Section} />
 

@@ -23,7 +23,9 @@ import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
 import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
-import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock } from '../utils/dateStoryTime';
+import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, type DateClock } from '../utils/dateStoryTime';
+import { extractTimeJumpTags, stripTimeJumpTags } from '../utils/timeJump';
+import { applyAiMeetingJump, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
@@ -258,6 +260,12 @@ const DateApp: React.FC = () => {
     const [editContent, setEditContent] = useState('');
 
     const char = characters.find(c => c.id === activeCharacterId);
+    // 這場見面的時間跳轉（閱讀視圖的分隔線；列表有記住，別每次重畫都給新陣列）
+    const sessionTimeJumps = useMemo(
+        () => (char && activeStory ? meetingJumps(char, activeStory).filter(j => !j.storyId || j.storyId === activeStory.id) : []),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [char?.chatTime, activeStory?.id, activeStory?.time],
+    );
     const sessionCharRef = useRef<{ id: string; name: string } | null>(null);
     if (mode === 'session' && char) sessionCharRef.current = { id: char.id, name: char.name };
     const cameFromChatRef = useRef(cameFromChat);
@@ -976,6 +984,24 @@ const DateApp: React.FC = () => {
     };
 
     // --- Session API Logic ---
+    // AI 在這段寫了 [[時間|…]]：時鐘跟著跳（plans/time-jump.md），右上「時間」能撤回
+    const landReplyJump = async (replyId: number, raws: string[], clock: DateClock | null) => {
+        if (!char || raws.length === 0) return;
+        try {
+            const done = await applyAiMeetingJump({
+                char, story: activeStoryRef.current, raws, replyId,
+                storyNow: storyClock(clock)?.now ?? Date.now(),
+                updateCharacter,
+                saveMeta: async (id, meta) => { await DB.updateMessageMetadata(id, prev => ({ ...(prev || {}), ...meta })); },
+            });
+            if (!done) return;
+            trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' ? '是' : '否' });
+            addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, resolveCharTimeZone(char), resolveCharCalendar(char))}（右上「時間」能撤回）`, 'info');
+        } catch (e) {
+            console.warn('[時間跳轉] 見面落地失敗', e);
+        }
+    };
+
     const handleSendMessage = async (text: string, kind?: 'continue'): Promise<string> => {
         if (!char) throw new Error("No char");
         const sarModulePlan = getSARModuleRuntimePlan(char, dateUserProfile);
@@ -1052,10 +1078,13 @@ const DateApp: React.FC = () => {
             ? createSARModuleSurfaceMeta(sarModulePlan.character, parsed.assistantSurface)
             : undefined;
 
-        // 3. Save AI Response
-        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        // 3. Save AI Response（時間跳轉的標籤先剝掉，落庫後再跳）
+        const jumpTags = extractTimeJumpTags(parsed.canonical);
+        const replyContent = jumpTags.cleaned;
+        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        await landReplyJump(replyId, jumpTags.raws, clock);
         // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
+        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
         if (sarModulePlan.character) {
             updateCharacter(char.id, previous => ({
                 vrState: { ...(previous.vrState || { enabled: false, intervalMinutes: 120 }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.character) },
@@ -1075,7 +1104,7 @@ const DateApp: React.FC = () => {
         runMemoryPalacePostHook(char);
         void maybeAutoSummarize(char);
 
-        return parsed.assistantSurface || parsed.canonical;
+        return parsed.assistantSurface ? stripTimeJumpTags(parsed.assistantSurface) : replyContent;
     };
 
     const handleReroll = async (rerollNote?: string): Promise<string> => {
@@ -1158,8 +1187,9 @@ const DateApp: React.FC = () => {
         // 這場故事的劇情大綱（提示詞讀 char.dateScenario）
         const storyChar = withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current);
         const recap = buildDateRecap(activeStoryRef.current);
-        // 這場故事的時間（真實＋流動是 null，照原本走）
-        const clock = makeDateClock(char, activeStoryRef.current);
+        // 這場故事的時間（真實＋流動是 null，照原本走）；被換掉的那段帶來的時間跳轉不算（成功後撤回）
+        const rerollBase = meetingWithoutMessageJumps(char, activeStoryRef.current, [lastMsg.id]);
+        const clock = makeDateClock(rerollBase.char, rerollBase.story);
         const rerollMsgs = trimHistoryThrough(preparedValidMsgs, lastUserMsg.id);
         const rerollText = lastUserMsg.metadata?.meetingContinue === true
             ? buildInPersonContinueInstruction(dateUserProfile?.name, char.name)
@@ -1194,10 +1224,14 @@ const DateApp: React.FC = () => {
         // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
         // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
         await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
+        await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
         await DB.deleteMessage(lastMsg.id);
-        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: parsed.canonical, metadata: { source: 'date', ...dateReplyMeta(reply, parsed.canonical, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        const jumpTags = extractTimeJumpTags(parsed.canonical);
+        const replyContent = jumpTags.cleaned;
+        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current) } });
+        await landReplyJump(replyId, jumpTags.raws, clock);
         // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: parsed.canonical, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
+        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
         markDateTurnDirty(char);
         trackEvent('重掷见面回复', { 目标: '回复', 附说明: rerollNote?.trim() ? '有' : '没有' });
 
@@ -1208,7 +1242,7 @@ const DateApp: React.FC = () => {
         runMemoryPalacePostHook(char);
         void maybeAutoSummarize(char);
 
-        return parsed.assistantSurface || parsed.canonical;
+        return parsed.assistantSurface ? stripTimeJumpTags(parsed.assistantSurface) : replyContent;
     };
 
     // --- Editing & Deletion ---
@@ -1217,6 +1251,7 @@ const DateApp: React.FC = () => {
     const handleDeleteMessage = async (msg: Message) => {
         await DB.deleteMessage(msg.id);
         if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
+        if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
         trackEvent('删除一条见面消息');
@@ -1226,6 +1261,7 @@ const DateApp: React.FC = () => {
         if (ids.length === 0) return;
         await Promise.all(ids.map(id => DB.deleteMessage(id)));
         if (char) void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+        if (char) void undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: ids, updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
         addToast(`已刪除 ${ids.length} 條記錄`, 'success');
@@ -1274,6 +1310,7 @@ const DateApp: React.FC = () => {
     const handleHistoryDelete = async (msg: Message) => {
         await DB.deleteMessage(msg.id);
         if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
+        if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setHistoryMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
         setHistoryMenuMsg(null);
@@ -2139,6 +2176,7 @@ const DateApp: React.FC = () => {
                     presetName={activePreset?.doc.name}
                     onDeleteMessage={handleDeleteMessage}
                     onDeleteMessages={handleDeleteMessages}
+                    timeJumps={sessionTimeJumps}
                     onSettings={() => {}} // Removed parent state change, DateSession handles it internally now
                     onLoadMoreHistory={handleLoadMoreDateHistory}
                     historyLoadLimit={dateLoadLimit}
