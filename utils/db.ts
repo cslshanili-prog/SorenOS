@@ -3124,6 +3124,18 @@ export const DB = {
       });
   },
 
+  deleteDateStory: async (id: string): Promise<void> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_DATE_STORIES)) return;
+      const transaction = db.transaction(STORE_DATE_STORIES, 'readwrite');
+      transaction.objectStore(STORE_DATE_STORIES).delete(id);
+      return new Promise((resolve, reject) => {
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error || new Error('deleteDateStory aborted'));
+      });
+  },
+
   getDateSummaryPresets: async (): Promise<DateSummaryPreset[]> => {
       const db = await openDB();
       if (!db.objectStoreNames.contains(STORE_DATE_SUMMARY_PRESETS)) return [];

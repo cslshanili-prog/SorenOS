@@ -163,7 +163,7 @@ export function buildDateHistoryGroups(
     return sortOrder === 'newest' ? groups.reverse() : groups;
 }
 
-const exportedContent = (message: Message): string => {
+export const exportedContent = (message: Message): string => {
     if (message.type === 'image') {
         const description = typeof message.metadata?.visionDescription === 'string'
             ? message.metadata.visionDescription.trim()
