@@ -36,6 +36,12 @@ export const formatMeterValue = (value: number, entry: Pick<CharacterCustomMeter
 
 const ageLabel = (ts: number | undefined, now: number) => (ts ? `（${formatRelativeAge(ts, now)}）` : '');
 
+/**
+ * 上一次寫的「十天沒聯絡」「三天前那晚」會被接著寫的那次照抄下去（2026-12-16 Liora 回報：時間改照聊天的時鐘之後，
+ * 心聲還是一直說十天）。時間一律照這次的「現在」和聊天記錄重新算。
+ */
+const STALE_TIME_NOTE = '上一次裡講到的時間（過了幾天、多久沒聯絡、那晚是什麼時候）是那時候的說法，可能已經不準：這次一律照參考資料裡的「現在」和聊天記錄上的時間重新算，不要照抄。';
+
 /** 生成提示詞裡「上一次」那段；還沒生成過就是空字串。 */
 export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnapshot, now: number = Date.now()): string {
     if (kind === 'text') {
@@ -46,6 +52,7 @@ export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnap
             prev,
             '',
             '這次是接著寫，不是重新開始：心情可以變、可以推翻上一次，但要接得上這之後發生的事；不要重複上一次的句子。',
+            STALE_TIME_NOTE,
         ].join('\n');
     }
     if (typeof entry.value !== 'number') return '';
@@ -55,6 +62,7 @@ export function buildPreviousMeterNote(kind: 'text' | 'number', entry: MeterSnap
         '這次是延續，不是重新打分：以上一次為基礎，按這之後的對話調整。',
         '分數可以往上也可以往下，不是只能加：方向照這個條目的意思和最近發生的事來判斷（拿好感來說，聊得開心、被在乎就加；吵架、被冷落、失望就減）。',
         '沒發生什麼特別的事就維持或只小幅變動（幾分以內），有明確的大事才大幅升降。',
+        ...(note ? [STALE_TIME_NOTE] : []),
     ].join('\n');
 }
 

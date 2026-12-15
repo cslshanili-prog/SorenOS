@@ -46,6 +46,8 @@ describe('心聲請求的結構', () => {
         const task: MeterTask = { kind: 'text', entry: { ...core.entry, content: '上次的心裡話', updatedAt: real - 10 * 24 * HOUR } };
         expect(buildMeterTaskPrompt('Julian', task, frozen)).toContain('上一次的心聲（剛剛）');
         expect(buildMeterTaskPrompt('Julian', task, { now: real, at: ms => ms })).toContain('上一次的心聲（約 10 天前）');
+        // 上一次寫的「十天沒聯絡」不能被照抄下去
+        expect(buildMeterTaskPrompt('Julian', task, frozen)).toContain('不要照抄');
     });
 
     it('好幾條一次寫：編號、各自的提示詞、標籤格式', () => {
