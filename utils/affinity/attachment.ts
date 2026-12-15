@@ -4,7 +4,7 @@
  *
  * 難度管「多快」，依戀類型管「曲線長什麼樣子」：
  * - 安全型：什麼都不配（＝沒開）；
- * - 焦慮型：波動 1.5（誤會與澄清是第 2 批）；
+ * - 焦慮型：波動 1.5＋會想多（中性的事可能想歪、之後能澄清，第 2 批）；
  * - 恐懼迴避型：回撤開、相處自在 tiny、情感牽掛 +tiny。
  */
 import type {
@@ -18,7 +18,7 @@ export const ATTACHMENTS: AffinityAttachment[] = ['secure', 'anxious', 'fearful'
 export const ATTACHMENT_LABEL: Record<AffinityAttachment, string> = { secure: '安全型', anxious: '焦慮型', fearful: '恐懼迴避型' };
 export const ATTACHMENT_HINT: Record<AffinityAttachment, string> = {
     secure: '平穩地往上走，不另外加起伏（跟沒選一樣）',
-    anxious: '容易被哄開心、也容易炸：漲得快，掉得也快',
+    anxious: '容易被哄開心、也容易炸：漲得快，掉得也快；中性的小事也可能想多',
     fearful: '越靠近越想逃：關係往前走、被看穿的時候會自己退半步，給他空間才會回來',
 };
 export const RETREAT_FORM_LABEL: Record<AffinityRetreatForm, string> = { cold: '冷下來', excuse: '找理由退', named: '說得出口' };
@@ -39,6 +39,8 @@ export interface ResolvedAttachment {
     volatility: number;
     /** 沒開回撤＝null */
     retreat: ResolvedRetreat | null;
+    /** 會想多：中性的事可能想歪（評估段才教 misread） */
+    misread: boolean;
 }
 
 export function cleanVolatility(v: unknown, fallback = 1): number {
@@ -66,11 +68,12 @@ export function resolveAttachment(s?: CharacterAffinitySettings | null): Resolve
         care: r?.care ?? type === 'fearful',
         why: (r?.why || '').trim().slice(0, 60),
     } : null;
-    return { type, volatility, retreat };
+    const misread = s?.misread ?? type === 'anxious';
+    return { type, volatility, retreat, misread };
 }
 
 /** 這個角色有沒有開任何依戀的東西（畫面「進階」要不要預設展開、Sore 說明用） */
-export const attachmentActive = (a: ResolvedAttachment) => a.volatility !== 1 || !!a.retreat;
+export const attachmentActive = (a: ResolvedAttachment) => a.volatility !== 1 || !!a.retreat || a.misread;
 
 /** 新事件要記的規則 */
 export function rulesFor(a: Pick<ResolvedAttachment, 'volatility'>): NonNullable<AffinityEvent['rules']> {

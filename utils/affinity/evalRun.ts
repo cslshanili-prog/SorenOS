@@ -17,6 +17,7 @@ import { safeFetchJson } from '../safeApi';
 import { extractAssistantText } from '../emotionApply';
 import { buildAffinityEvalSection, buildAffinityOnlyPrompt, type EvalSectionInput } from './prompt';
 import { affinityById, affinityForChar, affinityOn, type AffinityTarget } from './registry';
+import { resolveAttachment } from './attachment';
 import { landAffinity, personaTarget, requestAffinityBuild, type LandOptions } from './store';
 
 /** 一輪評估往回看多久的訊息（評估跑得慢，回覆可能剛落庫） */
@@ -35,10 +36,12 @@ export function affinityCharFor(char: CharacterProfile, bondId?: string): Charac
     return copy;
 }
 
-function sectionInput(record: AffinityRecord, charName: string, otherName: string): EvalSectionInput | null {
+function sectionInput(record: AffinityRecord, char: Pick<CharacterProfile, 'name' | 'affinity'>, otherName: string): EvalSectionInput | null {
     if (!record.state) return null;
     const stageFact = [...(record.stageLog || [])].reverse().find(m => m.stage === record.state!.stage)?.fact;
-    return { state: record.state, charName, otherName, ...(stageFact ? { stageFact } : {}), recent: record.recent || [] };
+    // 會想多（依戀類型第 2 批）：開了才教 misread，沒開評估段一字不差
+    const misread = resolveAttachment(char.affinity).misread;
+    return { state: record.state, charName: char.name, otherName, ...(stageFact ? { stageFact } : {}), recent: record.recent || [], ...(misread ? { misread } : {}) };
 }
 
 /** 是不是要算這條線（開著、建檔好了）；沒建檔就發建檔請求。target 沒給＝char 這個線視圖對你 */
@@ -53,7 +56,7 @@ export function builtRecord(char: CharacterProfile, target?: AffinityTarget): Af
 /** 情緒評估要加的那段（沒開、沒建檔回空字串，提示詞一字不差） */
 export function affinityEvalSectionFor(char: CharacterProfile, otherName: string): string {
     const record = builtRecord(char);
-    const input = record && sectionInput(record, char.name, otherName);
+    const input = record && sectionInput(record, char, otherName);
     return input ? buildAffinityEvalSection(input) : '';
 }
 
@@ -157,7 +160,7 @@ export async function askAffinityOnly(
     opts: Parameters<typeof runAffinityOnlyEval>[5] = {},
 ): Promise<string | null> {
     const record = builtRecord(char, opts?.target);
-    const input = record && sectionInput(record, char.name, otherName);
+    const input = record && sectionInput(record, char, otherName);
     if (!input || !api.baseUrl) return null;
     try {
         const prompt = buildAffinityOnlyPrompt({

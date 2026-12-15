@@ -18,6 +18,7 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
     const limited = limitedText(ev);
     const legacy = legacyText(ev);
     const retreat = retreatEventLabel(ev);
+    const misread = ev.kind === 'fact' && ev.tag === 'misread' && !!ev.applied?.length;
     const undo = async () => {
         if (busy) return;
         setBusy(true);
@@ -42,7 +43,7 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
                 <span>· {formatRelativeAge(ev.at, now)}</span>
                 {gone && ev.deletedWhy && <span className="text-slate-500">· {WHY_GONE[ev.deletedWhy]}</span>}
             </div>
-            {(dims || manual || ev.stageTo || limited || legacy || ev.hurt || ev.repairs || retreat) && (
+            {(dims || manual || ev.stageTo || limited || legacy || ev.hurt || ev.repairs || retreat || misread || ev.clarifies) && (
                 <div className="mt-1 space-y-0.5 text-[11.5px] leading-relaxed text-slate-500">
                     {retreat && <div className={ev.voided ? 'text-slate-400' : 'text-violet-500'}>{retreat}</div>}
                     {legacy && <div>{legacy}</div>}
@@ -52,6 +53,8 @@ export const AffinityEventRow: React.FC<{ ev: AffinityEvent; now?: number; from:
                     {limited && <div className="text-amber-600">被擋住：{limited}</div>}
                     {ev.hurt && <div className="text-rose-400">記下一件還沒修好的事{ev.hurt === 'major' ? '（重大）' : ''}</div>}
                     {ev.repairs && <div className="text-emerald-600">修好了一件事</div>}
+                    {misread && <div className="text-amber-600">可能是 TA 想多了（說清楚了會照原量補回）</div>}
+                    {ev.clarifies && <div className="text-emerald-600">說清楚了，扣掉的補回來了</div>}
                 </div>
             )}
             {!gone && !ev.legacy && (

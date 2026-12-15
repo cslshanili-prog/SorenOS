@@ -2,7 +2,7 @@
  * 好感度畫面用的文字（頭像卡「關係」分頁、全螢幕紀錄頁、角色頁「關係」分頁共用）。純函式。
  */
 import type { AffinityEvent, AffinityIndicators, AffinityRecord, AffinitySnapshot } from '../../types';
-import { DIFFICULTY_LABEL, DIM_LABEL, STAGE_MARK, STAGE_NAMES, stageCap, validWeights, GENERAL_WEIGHTS, DIM_KEYS, AFFINITY_TAGS } from './engine';
+import { DIFFICULTY_LABEL, DIM_LABEL, STAGE_MARK, STAGE_NAMES, stageCap, validWeights, GENERAL_WEIGHTS, DIM_KEYS, affinityTagLabel } from './engine';
 
 export const INDICATOR_KEYS: Array<keyof AffinityIndicators> = ['attraction', 'desire', 'curiosity', 'romance'];
 export const INDICATOR_LABEL: Record<keyof AffinityIndicators, string> = {
@@ -45,6 +45,7 @@ export function limitedText(ev: Pick<AffinityEvent, 'limitedBy' | 'before'>): st
     if (ev.limitedBy === 'room') return '已到這一階的上限';
     if (ev.limitedBy === 'turnCap') return '一輪最多漲多少（總閘）';
     if (ev.limitedBy === 'dayCap') return '一天最多漲多少（總閘）';
+    if (ev.limitedBy === 'misreadDay') return '一天最多想多一次（這次不扣）';
     return ev.before ? `${DIFFICULTY_LABEL[ev.before.difficulty]}單次上限` : '單次上限';
 }
 
@@ -76,7 +77,7 @@ export function eventTitle(ev: AffinityEvent): string {
     return ev.conduct ? '更新了關係分寸' : '更新了此刻的感覺';
 }
 
-export const tagLabel = (tag?: string) => (tag && AFFINITY_TAGS[tag]) || '';
+export const tagLabel = (tag?: string) => affinityTagLabel(tag);
 
 /** 從羈絆「親近與信任」搬過來的那筆：原本動了多少（只留著看，第 3 批） */
 export function legacyText(ev: Pick<AffinityEvent, 'legacy'>): string {

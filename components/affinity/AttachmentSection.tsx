@@ -1,6 +1,6 @@
 /**
  * 角色頁「關係」分頁的「依戀類型」（plans/affinity-retreat.md 第 10 節）：安全／焦慮／恐懼迴避三選一，
- * 底下「進階」可以自己調波動係數、回撤的每一格。設定存在角色卡的 `affinity`（跟著角色頁表單存），
+ * 底下「進階」可以自己調波動係數、回撤的每一格、會不會想多（第 2 批）。設定存在角色卡的 `affinity`（跟著角色頁表單存），
  * 讀一律走 utils/affinity/attachment.ts 的 resolveAttachment。
  */
 import React, { useEffect, useState } from 'react';
@@ -42,7 +42,7 @@ export const AttachmentSection: React.FC<{
 }> = ({ charName, settings, set, suggesting, onSuggest, draft, onDraftDone }) => {
     const resolved = resolveAttachment(settings);
     const type = resolved.type || 'secure';
-    const [advanced, setAdvanced] = useState(() => !!settings.volatility || !!settings.retreat);
+    const [advanced, setAdvanced] = useState(() => !!settings.volatility || !!settings.retreat || settings.misread !== undefined);
     const [thresholds, setThresholds] = useState((resolved.retreat?.thresholds || []).join('、'));
     const [why, setWhy] = useState(settings.retreat?.why || '');
     useEffect(() => { setWhy(settings.retreat?.why || ''); }, [settings.retreat?.why]);
@@ -50,8 +50,9 @@ export const AttachmentSection: React.FC<{
 
     const volDefault = type === 'anxious' ? 1.5 : 1;
     const retreatDefaultOn = type === 'fearful';
+    const misreadDefaultOn = type === 'anxious';
 
-    /** 換類型＝波動和回撤回到那個類型的預設（「TA 怕什麼」留著）；點回同一種不動進階裡調過的 */
+    /** 換類型＝波動、回撤、會想多回到那個類型的預設（「TA 怕什麼」留著）；點回同一種不動進階裡調過的 */
     const choose = (t: AffinityAttachment, how: '手动' | '照人设', fear?: string) => {
         const same = t === type;
         if (same && how === '手动') return;
@@ -60,7 +61,7 @@ export const AttachmentSection: React.FC<{
             attachment: t === 'secure' ? undefined : t,
             ...(same
                 ? (keepWhy && !settings.retreat?.why ? { retreat: { ...(settings.retreat || {}), why: keepWhy } } : {})
-                : { volatility: undefined, retreat: keepWhy ? { why: keepWhy } : undefined }),
+                : { volatility: undefined, retreat: keepWhy ? { why: keepWhy } : undefined, misread: undefined }),
             attachmentWhy: how === '照人设' ? draft?.why || undefined : undefined,
         });
         trackEvent('设定依恋类型', { 类型: TYPE_EVENT[t], 方式: how });
@@ -122,6 +123,16 @@ export const AttachmentSection: React.FC<{
                             onChange={e => { const v = Math.round(Number(e.target.value) * 10) / 10; set({ volatility: v === volDefault ? undefined : v }); }}
                             className="mt-1 w-full accent-rose-500" />
                         <p className="text-[10.5px] leading-relaxed text-slate-400">每件事動多少都乘它，好的壞的都乘。1＝不放大；1.5＝容易被哄開心、也容易炸；0.7＝木頭。乘完照樣過單次上限和總閘。</p>
+                    </div>
+
+                    <div>
+                        <div className="flex items-center gap-2">
+                            <span className="min-w-0 flex-1 text-[12px] font-bold text-slate-600">會想多：中性的小事也可能想歪</span>
+                            <Switch on={resolved.misread} label="會想多" onChange={v => set({ misread: v === misreadDefaultOn ? undefined : v })} />
+                        </div>
+                        <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-400">
+                            你隔很久才回、回得很短、臨時改期，TA 可能往壞處想：只扣一點點，一天最多一次，紀錄頁會列在「可能想多了的事」。你解釋清楚了（或在紀錄頁按「說清楚了」），扣掉的照原量補回來。
+                        </p>
                     </div>
 
                     <div>
