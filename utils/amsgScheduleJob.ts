@@ -13,6 +13,7 @@
 
 import { buildCharSchedulePrompt } from './schedulePromptCore';
 import { weekdayOf } from './scheduleGenParts';
+import { stripThinkTags } from './thinkTags';
 
 export const SCHEDULE_GENERATE_KIND = 'schedule-generate';
 export const SCHEDULE_GENERATE_RESULT_KIND = 'schedule-generate';
@@ -147,7 +148,7 @@ export function parseScheduleGenerateResult(raw: unknown): ScheduleGenerateResul
  */
 export function extractScheduleJson(text: string): Record<string, unknown> | null {
     if (!text) return null;
-    let t = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    let t = stripThinkTags(text).trim();
     const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t);
     if (fence) t = fence[1].trim();
     const start = t.indexOf('{');

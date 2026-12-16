@@ -28,6 +28,7 @@ describe('見面回覆 · 原文與思考', () => {
         ];
         expect(contentFromDateRaw('<think>想</think><electric>鏈</electric>\n正文', scripts)).toBe('正文');
         expect(contentFromDateRaw('<think>沒收尾', [])).toBe('');
+        expect(contentFromDateRaw('兩封信</thinking>\n正文', [])).toBe('正文');
     });
 
     it('字數不算空白', () => {

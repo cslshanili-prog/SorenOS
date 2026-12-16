@@ -8,6 +8,7 @@ import { safeFetchJson } from '../safeApi';
 import { getSARModuleById, readSARGachaState, type SARModuleDefinition } from './sarGacha';
 import { getVRApi, logVRApiCall } from './vrApi';
 import { latestSARDirectorState, normalizeSARDirectorState, SAR_NARRATIVE_RULES, type SARDirectorState } from './sarNarrative';
+import { stripThinkTags } from '../thinkTags';
 
 export const SAR_SIMULATION_STORAGE_KEY = 'vr_sar_simulations_v1';
 export const SAR_SIMULATION_MAX_INTERACTIONS = 50;
@@ -114,7 +115,7 @@ const cleanText = (value: unknown, max: number) => typeof value === 'string'
     : '';
 
 const parseJsonCandidates = (raw: string) => {
-    const withoutThinking = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const withoutThinking = stripThinkTags(raw || '').trim();
     const candidates = [withoutThinking];
     const fenced = withoutThinking.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
     if (fenced) candidates.push(fenced.trim());
@@ -152,7 +153,7 @@ export const parseSARSimulationReply = (raw: string): SARSimulationReply | null 
             if (parsed && typeof parsed === 'object') return null;
         } catch { /* 嘗試下一個候選 JSON */ }
     }
-    const withoutThinking = cleanText((raw || '').replace(/<think>[\s\S]*?<\/think>/gi, ''), 12000);
+    const withoutThinking = cleanText(stripThinkTags(raw || ''), 12000);
     // Broken structured output must never expose internal director records as prose.
     if (/^[\[{]|^```/.test(withoutThinking) || /"(?:directorState|worldNarration|character)"\s*:/.test(withoutThinking)) return null;
     return withoutThinking ? { worldNarration: '', character: withoutThinking } : null;
@@ -869,7 +870,7 @@ const extractSARAssistantRaw = (data: any) => {
         : Array.isArray(content)
             ? content.map(part => typeof part === 'string' ? part : (part?.text || '')).join('')
             : '';
-    return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 16000);
+    return stripThinkTags(text).trim().slice(0, 16000);
 };
 
 const generatingRuns = new Set<string>();

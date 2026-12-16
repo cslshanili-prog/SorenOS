@@ -16,6 +16,7 @@ import {
 import { unpackStateValue } from '../../../utils/amsgFirePack';
 import type { FireKindHandler, KindWriteState } from './fireKinds';
 import { logSkipDiagnostic } from './skipDiagnostics';
+import { stripThinkTags } from '../../../utils/thinkTags';
 
 const readValue = async (rows: Array<{ key: string; value: string }>, key: string): Promise<string | null> => {
   const row = rows.find((r) => r.key === key);
@@ -23,7 +24,7 @@ const readValue = async (rows: Array<{ key: string; value: string }>, key: strin
   return unpackStateValue(row.value);
 };
 
-const stripThink = (text: string): string => (text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+const stripThink = (text: string): string => stripThinkTags(text || '').trim();
 
 // ─── 小號的判斷 ─────────────────────────────────────
 

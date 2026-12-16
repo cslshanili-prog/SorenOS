@@ -22,6 +22,7 @@ import {
     buildActorsBatchTurn, parseActorsBatch,
     buildDirectorTurn, parseDirectorOutput, type ParsedDirector,
 } from './prompts';
+import { stripThinkTags } from '../thinkTags';
 
 export interface TheaterApi { baseUrl: string; apiKey: string; model: string; }
 
@@ -40,7 +41,7 @@ async function chat(api: TheaterApi, messages: Array<{ role: string; content: an
         body: JSON.stringify({ model: api.model, messages, temperature, stream: false }),
     }, 2, 0, { appName: '彼方·劇院' });
     const c: string = data.choices?.[0]?.message?.content || '';
-    return c.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    return stripThinkTags(c).trim();
 }
 
 /** 角色無關上下文（UI 注入一次）。 */

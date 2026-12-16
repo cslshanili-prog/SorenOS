@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-16.3";
+var AMSG_BUNDLE_VERSION = "2026-12-16.4";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -9224,6 +9224,70 @@ ${OUTPUT_DONE_TODOS}
 \u50C5\u8F38\u51FAJSON\uFF0C\u4E0D\u8981\u5176\u4ED6\u5167\u5BB9\u3002`;
 }
 
+// utils/thinkTags.ts
+var TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\b[^<>]*>/gi;
+function splitThinkTags(text) {
+  const source = String(text ?? "");
+  if (!source.includes("<")) return { visible: source, blocks: [] };
+  const blocks = [];
+  let visible = "";
+  let segStart = 0;
+  let blockStart = -1;
+  let sawBlock = false;
+  const push = (s) => {
+    const t = s.trim();
+    if (t) blocks.push(t);
+  };
+  TAG_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = TAG_TOKEN_RE.exec(source)) !== null) {
+    const isClose = match[1] === "/";
+    const start = match.index;
+    const end = start + match[0].length;
+    if (!isClose && /\/\s*>$/.test(match[0])) {
+      if (blockStart < 0) {
+        visible += source.slice(segStart, start);
+        segStart = end;
+      }
+      continue;
+    }
+    if (blockStart >= 0) {
+      if (isClose) {
+        push(source.slice(blockStart, end - match[0].length));
+        blockStart = -1;
+        segStart = end;
+        sawBlock = true;
+      }
+      continue;
+    }
+    if (!isClose) {
+      visible += source.slice(segStart, start);
+      blockStart = end;
+      continue;
+    }
+    if (sawBlock && !source.slice(end).trim()) {
+      visible += source.slice(segStart, start);
+      segStart = end;
+      continue;
+    }
+    const before = (visible + source.slice(segStart, start)).trim();
+    if (before) blocks.unshift(before);
+    visible = "";
+    segStart = end;
+  }
+  if (blockStart >= 0) push(source.slice(blockStart));
+  else visible += source.slice(segStart);
+  return { visible, blocks };
+}
+var stripThinkTags = (text) => splitThinkTags(text).visible;
+var thinkBlocksOf = (text) => splitThinkTags(text).blocks;
+function pickThinkingChain(input) {
+  const native = typeof input.native === "string" ? input.native.trim() : "";
+  const blocks = thinkBlocksOf(input.rawText || "");
+  if (input.presetOwned && blocks.length) return blocks.join("\n\n");
+  return [native, ...blocks].filter(Boolean).join("\n\n").trim();
+}
+
 // utils/amsgScheduleJob.ts
 var SCHEDULE_GENERATE_KIND = "schedule-generate";
 var SCHEDULE_GENERATE_RESULT_KIND = "schedule-generate";
@@ -9302,7 +9366,7 @@ function buildScheduleGenerateResult(args) {
 }
 function extractScheduleJson(text) {
   if (!text) return null;
-  let t = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  let t = stripThinkTags(text).trim();
   const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t);
   if (fence) t = fence[1].trim();
   const start = t.indexOf("{");
@@ -9649,7 +9713,7 @@ var bondOutputHandler = {
   },
   async llmOutput({ ctx, state }) {
     const { job, kind, day, dateKey, log } = state;
-    const raw = (ctx.llmOutputText || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    const raw = stripThinkTags(ctx.llmOutputText || "").trim();
     const k = job.kinds[kind];
     if (!bondOutputLooksValid(kind, raw, k?.tags || [])) {
       console.warn("[amsg:bond-output] LLM \u6C92\u5BEB\u51FA\u80FD\u7528\u7684\u5167\u5BB9\uFF0C\u9019\u6B21\u4E0D\u9001", job.bondId, kind);
@@ -9986,7 +10050,7 @@ var readValue2 = async (rows, key) => {
   if (!row?.value) return null;
   return unpackStateValue(row.value);
 };
-var stripThink = (text) => (text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+var stripThink = (text) => stripThinkTags(text || "").trim();
 var discardAltJob = async (writeState, jobId) => {
   if (!writeState) return;
   try {
@@ -10674,7 +10738,7 @@ async function runSideCloudChain(args) {
 }
 
 // worker/amsg/src/sideThinkFire.ts
-var stripThink2 = (text) => (text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+var stripThink2 = (text) => stripThinkTags(text || "").trim();
 var sideJobLineKey = (jobId) => {
   const at = jobId.lastIndexOf("#");
   return at > 0 ? jobId.slice(0, at) : null;
@@ -15393,56 +15457,6 @@ var splitActionChunks = (chunks) => {
   }
   return out;
 };
-
-// utils/thinkTags.ts
-var TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\s*>/gi;
-function splitThinkTags(text) {
-  const source = String(text ?? "");
-  if (!source.includes("<")) return { visible: source, blocks: [] };
-  const blocks = [];
-  let visible = "";
-  let segStart = 0;
-  let blockStart = -1;
-  const push = (s) => {
-    const t = s.trim();
-    if (t) blocks.push(t);
-  };
-  TAG_TOKEN_RE.lastIndex = 0;
-  let match;
-  while ((match = TAG_TOKEN_RE.exec(source)) !== null) {
-    const isClose = match[1] === "/";
-    const start = match.index;
-    const end = start + match[0].length;
-    if (blockStart >= 0) {
-      if (isClose) {
-        push(source.slice(blockStart, end - match[0].length));
-        blockStart = -1;
-        segStart = end;
-      }
-      continue;
-    }
-    if (!isClose) {
-      visible += source.slice(segStart, start);
-      blockStart = end;
-      continue;
-    }
-    const before = (visible + source.slice(segStart, start)).trim();
-    if (before) blocks.unshift(before);
-    visible = "";
-    segStart = end;
-  }
-  if (blockStart >= 0) push(source.slice(blockStart));
-  else visible += source.slice(segStart);
-  return { visible, blocks };
-}
-var stripThinkTags = (text) => splitThinkTags(text).visible;
-var thinkBlocksOf = (text) => splitThinkTags(text).blocks;
-function pickThinkingChain(input) {
-  const native = typeof input.native === "string" ? input.native.trim() : "";
-  const blocks = thinkBlocksOf(input.rawText || "");
-  if (input.presetOwned && blocks.length) return blocks.join("\n\n");
-  return [native, ...blocks].filter(Boolean).join("\n\n").trim();
-}
 
 // utils/sanitize.ts
 var stripLiteralBackslashN = (t) => t.replace(/\\n/g, "\n");

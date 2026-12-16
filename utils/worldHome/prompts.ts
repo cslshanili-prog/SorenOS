@@ -13,6 +13,7 @@ import type { CharacterProfile, WorldProfile, WorldHouse, WorldCharBeat, WorldHo
 import { dmThreadsOf, groupThreadOf, formatThreadForPrompt } from './threads';
 import { nowInTimeZone, tzLabel } from '../timezone';
 import { pairAffinityLines } from '../affinity/promptBlock';
+import { stripThinkTags } from '../thinkTags';
 
 /** 大段正文的文風預設（世界編輯器裡選）。 */
 export const NARRATIVE_STYLES: Record<Exclude<WorldNarrativeStyle, 'custom'>, { name: string; guide: string }> = {
@@ -525,7 +526,7 @@ export function parseRolledNpcs(raw: string, existingNames: string[] = []): { na
     let arr: any[] = Array.isArray(j?.npcs) ? j.npcs : Array.isArray(j) ? j : [];
     if (arr.length === 0) {
         // 兜底：模型直接吐了個裸數組 [ ... ]（extractJson 只認對象）
-        const m = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\[[\s\S]*\]/);
+        const m = stripThinkTags(raw || '').match(/\[[\s\S]*\]/);
         if (m) { try { const a = JSON.parse(m[0]); if (Array.isArray(a)) arr = a; } catch { /* ignore */ } }
     }
     const seen = new Set(existingNames.map(n => n.trim()));
@@ -598,7 +599,7 @@ ${chapterAtmosphere ? `\n## 這段日子的氛圍基調\n${chapterAtmosphere}` :
 
 /** 從 LLM 輸出裡撈出第一個 JSON 對象（支持 ```json 圍欄 / 裸 JSON / 夾雜正文）。 */
 export function extractJson(raw: string): any | null {
-    const text = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const text = stripThinkTags(raw || '').trim();
     // 1) 圍欄代碼塊優先
     const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
     const candidates: string[] = [];
@@ -624,7 +625,7 @@ const clampNum = (v: any, lo: number, hi: number, fallback: number): number => {
 /** 解析單角色演繹輸出 → WorldCharBeat（解析失敗時整段原文兜底進 narrative，絕不丟內容）。 */
 export function parseCharBeat(raw: string, char: CharacterProfile, memberNames: string[], npcNames: string[] = []): WorldCharBeat {
     const j = extractJson(raw);
-    const fallbackNarrative = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?|```/g, '').trim().slice(0, 1400);
+    const fallbackNarrative = stripThinkTags(raw || '').replace(/```(?:json)?|```/g, '').trim().slice(0, 1400);
     if (!j || typeof j !== 'object') {
         return { charId: char.id, charName: char.name, location: '住處', narrative: fallbackNarrative || '安靜地度過了這半天。', mood: '平靜' };
     }
@@ -743,6 +744,6 @@ export function parseNpcScene(raw: string): { scene: string; hooks: string[]; gr
                 : [],
         };
     }
-    const fallback = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?|```/g, '').trim().slice(0, 500);
+    const fallback = stripThinkTags(raw || '').replace(/```(?:json)?|```/g, '').trim().slice(0, 500);
     return { scene: fallback, hooks: [], groupLines: [], dms: [], feedReactions: [] };
 }

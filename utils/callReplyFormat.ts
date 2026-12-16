@@ -1,4 +1,5 @@
 import { extractAvatarPerformanceTimeline, type AvatarPerformanceCue, type AvatarPerformanceDirection } from './avatarPerformance';
+import { splitThinkTags } from './thinkTags';
 
 export interface ParsedCallReply {
   text: string;
@@ -41,17 +42,9 @@ export const parseCallAssistantMessage = (message: any, keepThinking = false): P
   // 但不能把同一段既當思維鏈又當台詞重複展示。
   const raw = directContent || nativeReasoning;
   const nativeChain = directContent ? nativeReasoning : '';
-  const inlineChains: string[] = [];
-  const closedThinkRe = /<(think|thinking|thought)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
-  let cleaned = raw.replace(closedThinkRe, (_whole: string, _tag: string, body: string) => {
-    if (body.trim()) inlineChains.push(body.trim());
-    return '';
-  });
-  cleaned = cleaned.replace(/<(?:think|thinking|thought)\b[^>]*>([\s\S]*)$/i, (_whole: string, body: string) => {
-    if (body.trim()) inlineChains.push(body.trim());
-    return '';
-  });
-  cleaned = cleaned.replace(/<\/?(?:think|thinking|thought)\b[^>]*>/gi, '');
+  // 內聯思考（成對、只有開頭、只有結尾都認）一律照 utils/thinkTags.ts 拆：
+  // 只有結尾時它前面的全部都是思考（預設自帶思考條目時模型常吃掉開頭那個標籤）
+  const { visible: cleaned, blocks: inlineChains } = splitThinkTags(raw);
 
   const { text, cues } = extractAvatarPerformanceTimeline(cleaned);
   const uniqueChains = [...new Set([nativeChain, ...inlineChains].map(item => item.trim()).filter(Boolean))];

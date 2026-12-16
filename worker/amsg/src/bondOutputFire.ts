@@ -20,6 +20,7 @@ import type { BondOutputKind } from '../../../types';
 import { unpackStateValue } from '../../../utils/amsgFirePack';
 import type { FireKindHandler } from './fireKinds';
 import { logSkipDiagnostic } from './skipDiagnostics';
+import { stripThinkTags } from '../../../utils/thinkTags';
 
 export interface BondOutputFireState {
   job: BondOutputJob;
@@ -73,7 +74,7 @@ export const bondOutputHandler: FireKindHandler = {
 
   async llmOutput({ ctx, state }) {
     const { job, kind, day, dateKey, log } = state as BondOutputFireState;
-    const raw = (ctx.llmOutputText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const raw = stripThinkTags(ctx.llmOutputText || '').trim();
     const k = job.kinds[kind];
     if (!bondOutputLooksValid(kind, raw, k?.tags || [])) {
       console.warn('[amsg:bond-output] LLM 沒寫出能用的內容，這次不送', job.bondId, kind);

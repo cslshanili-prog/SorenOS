@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { pickThinkingChain, splitThinkTags, stripThinkTags, thinkBlocksOf } from './thinkTags';
 
@@ -36,6 +38,27 @@ describe('splitThinkTags', () => {
         expect(out.blocks).toEqual(['甲乙', '一', '二']);
     });
 
+    it('標籤帶屬性也認；自己關上的只拿掉標籤本身', () => {
+        const out = splitThinkTags('<thinking type="letters">兩封信</thinking >好啊');
+        expect(out.visible).toBe('好啊');
+        expect(out.blocks).toEqual(['兩封信']);
+        expect(stripThinkTags('前<thinking/>後')).toBe('前後');
+        expect(stripThinkTags('<think>想<thinking />想</think>好')).toBe('好');
+    });
+
+    it('像 thinkpad、thoughtful 這種開頭相同的字不算標籤', () => {
+        expect(stripThinkTags('<thinkpad>筆電</thinkpad>')).toBe('<thinkpad>筆電</thinkpad>');
+        expect(stripThinkTags('<thoughtful>嗯</thoughtful>')).toBe('<thoughtful>嗯</thoughtful>');
+    });
+
+    it('前面已經有一塊成對的、最後又多一個結尾：只拿掉那個多的標籤', () => {
+        expect(stripThinkTags('<think>想</think>我去看看。\n</think>')).toBe('我去看看。\n');
+        // 結尾後面還有字：照舊算前面都是思考（兩封信只開了一次頭、關了兩次）
+        const out = splitThinkTags('<thinking>信一</thinking>信二</thinking>回覆');
+        expect(out.visible).toBe('回覆');
+        expect(out.blocks).toEqual(['信二', '信一']);
+    });
+
     it('沒有標籤：原樣', () => {
         expect(splitThinkTags('普通的一句話 <b>粗體</b>')).toEqual({ visible: '普通的一句話 <b>粗體</b>', blocks: [] });
         expect(stripThinkTags('')).toBe('');
@@ -56,5 +79,29 @@ describe('pickThinkingChain（心象卡片放什麼）', () => {
     it('預設自帶思考格式但模型沒寫標籤：退回原生思考', () => {
         expect(pickThinkingChain({ native: '原生', rawText: '直接回覆', presetOwned: true })).toBe('原生');
         expect(pickThinkingChain({ native: null, rawText: '直接回覆', presetOwned: true })).toBe('');
+    });
+});
+
+// 2026-12-16：延遲自動回覆那條背景路徑只剝 <think>，<thinking> 整段原樣變成氣泡。
+// 思考標籤一律照 utils/thinkTags.ts 拆（AGENTS.md），這裡擋住又有人寫只認 <think> 的正則。
+describe('不再自己寫只認 <think> 的正則', () => {
+    const ROOTS = ['apps', 'components', 'context', 'features', 'hooks', 'utils', 'worker/amsg/src'];
+    const THINK_ONLY = /<think>\[\\s\\S\]/;
+    const walk = (dir: string, out: string[]) => {
+        let names: string[] = [];
+        try { names = readdirSync(dir); } catch { return; }
+        for (const name of names) {
+            if (name === 'node_modules') continue;
+            const full = join(dir, name);
+            if (statSync(full).isDirectory()) walk(full, out);
+            else if (/\.(ts|tsx)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(full);
+        }
+    };
+    it('原始碼裡沒有 /<think>[\s\S]…/ 這種只認一種名字的剝法', () => {
+        const files: string[] = [];
+        ROOTS.forEach(root => walk(root, files));
+        expect(files.length).toBeGreaterThan(100);
+        const offenders = files.filter(f => THINK_ONLY.test(readFileSync(f, 'latin1')));
+        expect(offenders).toEqual([]);
     });
 });

@@ -13,6 +13,7 @@ import type { MeetingRegexScript } from './meetingPreset/types';
 import { applyRegexScripts, REGEX_PLACEMENT } from './meetingPreset/regex';
 import type { MacroEnv } from './meetingPreset/macros';
 import { extractContent } from './safeApi';
+import { stripThinkTags } from './thinkTags';
 
 export interface DateReply {
     /** 給 content 用的正文（拿掉 <think> 這類） */
@@ -47,12 +48,9 @@ export const dateReplyMeta = (reply: Pick<DateReply, 'raw' | 'reasoning'>, conte
     ...(presetName ? { datePresetName: presetName } : {}),
 });
 
-const THINK_BLOCK_RE = /<(think|thinking|thought)>[\s\S]*?<\/\1>/gi;
-const THINK_OPEN_RE = /<(?:think|thinking|thought)>[\s\S]*$/gi;
-
-/** 原文 → content：跟收到回覆時同一套（拿掉 <think>、跑「存檔」正則） */
+/** 原文 → content：跟收到回覆時同一套（拿掉思考標籤——跟 extractContent 同一份 utils/thinkTags.ts——再跑「存檔」正則） */
 export const contentFromDateRaw = (raw: string, regexScripts?: MeetingRegexScript[], env?: MacroEnv): string => {
-    const stripped = raw.replace(THINK_BLOCK_RE, '').replace(THINK_OPEN_RE, '').trim();
+    const stripped = stripThinkTags(raw).trim();
     return regexScripts?.length
         ? applyRegexScripts(stripped, regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env }).trim()
         : stripped;

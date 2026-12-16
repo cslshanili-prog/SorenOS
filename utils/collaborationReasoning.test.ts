@@ -11,6 +11,15 @@ describe('collaboration reasoning output', () => {
     });
   });
 
+  it('a lone closing tag means everything before it was thinking', () => {
+    expect(parseCollaborationReply({
+      choices: [{ message: { content: '先檢查格式。</thinking>\n文件已經整理好了。' } }],
+    })).toEqual({
+      content: '文件已經整理好了。',
+      thinkingChain: '先檢查格式。',
+    });
+  });
+
   it('extracts inline think blocks without leaking tags into the deliverable', () => {
     expect(parseCollaborationReply({
       choices: [{ message: { content: '<think>先檢查格式。</think>\n文件已經整理好了。' } }],

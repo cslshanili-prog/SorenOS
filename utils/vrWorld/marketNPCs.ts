@@ -5,6 +5,7 @@ import {
  type FishingCatch, type FishingMarketState, type MarketActor,
 } from './fishingMarket';
 import { validMarketEncounter, validMarketPersona, type MarketNPCPersona, type MarketEncounter } from './marketEncounters';
+import { stripThinkTags } from '../thinkTags';
 
 // Four finite settlement wallets, not four permanent NPC personalities. Never refill on a rename.
 export const MARKET_PASSERSBY: MarketActor[] = ['戴草帽的路人','匿名交易員7號','水邊觀察員','不願透露姓名的魚販']
@@ -69,7 +70,7 @@ export interface MarketNPCAction {actorId:string;action:ActionKind;ref?:string;t
 const isObject=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 export function parseMarketNPCs(text:string,snapshot:MarketNPCSnapshot):MarketNPCAction[]{
  const fail=()=>{throw Error('路人回覆格式不完整，這輪沒有寫入便箋。可以再試一次。');};
- let data:any;try{data=JSON.parse(text.replace(/<think>[\s\S]*?<\/think>/gi,'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{return fail();}
+ let data:any;try{data=JSON.parse(stripThinkTags(text).trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{return fail();}
  if(!isObject(data)||!Array.isArray(data.actions)||data.actions.length<3||data.actions.length>8)return fail();
  const actors=new Set(snapshot.visitors.map(v=>v.id)),targets=new Set(snapshot.posts),refs=new Set<string>(),nonComments=new Set<string>(),seen=new Set<string>();
  const personas=new Map(snapshot.visitors.filter(v=>v.persona).map(v=>[v.id,v.persona!]));

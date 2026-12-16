@@ -10,6 +10,7 @@ import type { MemoryFragment, Message, MessageType } from '../types';
 import { fingerprintOf, SOREN_JSON_SOURCE, type ImportedMemory, type ImportedMessage, type PhoneImport, type PhonePrivateImport, isPhoneExport, parsePhoneExport } from './chatImportPhone';
 import { isVisibleChatMessage } from './chatMessageVisibility';
 import { isBlobRef } from './blobRef';
+import { stripThinkTags } from './thinkTags';
 
 export const SOREN_CHAT_FORMAT = 'soren-chat';
 export const SOREN_CHAT_VERSION = 1;
@@ -133,8 +134,6 @@ export function formatChatTxt(input: {
 
 // ─── ST .jsonl（見面故事） ───
 
-const THINK_RE = /<(think|thinking|thought)>[\s\S]*?<\/\1>/gi;
-
 export function buildStChatJsonl(input: { charName: string; userName: string; messages: Message[]; now?: number }): string {
     const created = new Date(input.now ?? Date.now()).toISOString();
     const rows: any[] = [{ user_name: input.userName, character_name: input.charName, create_date: created, chat_metadata: {} }];
@@ -142,7 +141,7 @@ export function buildStChatJsonl(input: { charName: string; userName: string; me
         if (m.type !== 'text' || (m.role !== 'user' && m.role !== 'assistant')) continue;
         const fromUser = m.role === 'user';
         const raw = typeof m.metadata?.dateRaw === 'string' ? m.metadata.dateRaw : m.content;
-        const mes = String(raw || '').replace(THINK_RE, '').trim();
+        const mes = stripThinkTags(String(raw || '')).trim();
         if (!mes) continue;
         const reasoning = typeof m.metadata?.dateReasoning === 'string' ? m.metadata.dateReasoning : '';
         const sendDate = new Date(m.timestamp).toISOString();
