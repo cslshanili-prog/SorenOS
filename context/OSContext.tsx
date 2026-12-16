@@ -196,6 +196,9 @@ import { assertSupportedSullyBackup } from '../utils/backupImportPolicy';
 import { createBuiltinSullyLive2DConfig, isBuiltinSullyLive2D, upgradeBuiltinSullyLive2DDefaults } from '../utils/builtinSullyLive2D';
 import { normalizeCharacterRoomAssetsInPlace } from '../utils/roomTemplateAssets';
 import { pickThinkingChain, stripThinkTags } from '../utils/thinkTags';
+import { proactiveHintTime } from '../utils/proactiveHintTime';
+import { loadLineStoryTime } from '../utils/lineStoryTimeLoad';
+import { resolveCharCalendar } from '../utils/worldCalendar';
 
 interface ProactiveQueueEntry {
   charId: string;
@@ -3253,21 +3256,6 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               // 1. Calculate time gap
               const recentMsgs = await DB.getRecentMessagesByCharId(lineReadArg, 200);
 
-              const lastRealUserMsg = [...recentMsgs].reverse().find(
-                  m => m.role === 'user' && !m.metadata?.proactiveHint
-              );
-
-              const now = new Date();
-              const timeStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
-
-              let timeSinceUser = '';
-              if (lastRealUserMsg) {
-                  const gapMin = Math.floor((now.getTime() - lastRealUserMsg.timestamp) / 60000);
-                  if (gapMin < 60) timeSinceUser = `${gapMin}分鐘`;
-                  else if (gapMin < 1440) timeSinceUser = `${Math.floor(gapMin / 60)}小時${gapMin % 60 > 0 ? gapMin % 60 + '分鐘' : ''}`;
-                  else timeSinceUser = `${Math.floor(gapMin / 1440)}天${Math.floor((gapMin % 1440) / 60)}小時`;
-              }
-
               // 2. Save hidden system hint
               const userName = userForChar(char).name || '對方';
 
@@ -3277,9 +3265,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const lastRealMsgRaw = (await DB.getRecentMessagesByCharId(lineReadArg, 10, true))
                   .filter(m => !m.metadata?.proactiveHint)
                   .pop();
-              const DATE_AFTERGLOW_MS = 3 * 60 * 60 * 1000;
-              const justMetOffline = lastRealMsgRaw?.metadata?.source === 'date'
-                  && (now.getTime() - lastRealMsgRaw.timestamp) < DATE_AFTERGLOW_MS;
+
+              // 現在幾點、多久沒找你、剛見完面：私聊設了時間就照這條線的故事時間（utils/proactiveHintTime.ts），
+              // 跟系統提示裡的「現在是」同一把尺；沒設時間照現實，一字不差
+              const { timeStr, timeSinceUser, justMetOffline } = proactiveHintTime({
+                  realNow: Date.now(),
+                  line: await loadLineStoryTime(char).catch(() => null),
+                  recentMessages: recentMsgs,
+                  lastRealMessage: lastRealMsgRaw,
+                  tz: resolveCharTimeZone(char),
+                  timeline: resolveCharCalendar(char),
+              });
 
               const hintContent = isReply
                       ? `[系統提示（非${userName}發言）: 現在是 ${timeStr}。${timeSinceUser ? `${userName}在 ${timeSinceUser}前傳了訊息給你，` : ''}你現在才拿起手機看到。像平常一樣回覆${userName}就好；要不要提自己晚回、為什麼晚回，看你的性格和當下的狀況。]`

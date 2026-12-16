@@ -303,9 +303,11 @@ describe.skipIf(!sqlite)('定時任務細帳（真 SQLite）', () => {
 
     it('配了共享密鑰就必須帶對：不帶 401，帶錯 401，帶對才回細帳', async () => {
       const d1 = await createSchemaDb();
+      // 同一個時刻只取一次：細帳照毫秒比 occurrence 跟 nextSendAt，分兩次取會差 1ms 就不算這一次的錯
+      const due = new Date(Date.now() - 40 * 60_000).toISOString();
       await insertTask(d1, {
-        nextSendAt: new Date(Date.now() - 40 * 60_000).toISOString(),
-        lastError: { at: new Date().toISOString(), occurrence: new Date(Date.now() - 40 * 60_000).toISOString(), reason: '模型不存在' },
+        nextSendAt: due,
+        lastError: { at: new Date().toISOString(), occurrence: due, reason: '模型不存在' },
       });
       const env = envWith(d1);
 
