@@ -41,12 +41,6 @@ export interface DateClock {
     map: (realMs: number) => number;
     /** 時間關著（來源「關閉」，取代舊的線下時間感知開關）：提示詞不帶時間、記錄不標時間戳。此時 now 就是現實、map 是原樣 */
     off?: boolean;
-    /**
-     * 回頭看以前的事（記憶的日期、心聲的「上一次」）用的換算：設定時間之前的事照原本的間隔、從設定那一刻的故事時間往回推，
-     * 之後照 map。跟 map 只差在時間停著的時候——map 把以前的事全擠在停住那一刻，記憶會全部變成「今天」。
-     * 沒有＝跟 map 一樣。讀一律走 memoryTimeOf。
-     */
-    past?: (realMs: number) => number;
 }
 
 /** 有在走的故事時鐘（關著的不算）：提示詞裡「故事裡的時間」那幾句用這個判斷 */
@@ -94,17 +88,16 @@ export const clockFromTime = (time: DateStoryTime | undefined, tz: string | unde
     const now = map(realNow);
     const lastJump = jumps.filter(j => j.at <= realNow).pop();
     const segmentFrozen = lastJump && !(time!.anchorAt !== undefined && time!.anchorAt > lastJump.at) ? lastJump.frozen : frozen;
-    // 設定那一刻的故事時間；在那之前（也還沒跳過）的事照原本的間隔往回推
-    const anchorStory = baseMap(anchor);
-    const past = (realMs: number) => (realMs < anchor && !jumps.some(j => j.at <= realMs) ? anchorStory - (anchor - realMs) : map(realMs));
-    return { now, frozen: segmentFrozen, custom: time!.source === 'custom' || jumps.length > 0, storyId, map, past };
+    return { now, frozen: segmentFrozen, custom: time!.source === 'custom' || jumps.length > 0, storyId, map };
 };
 
 /**
- * 記憶的日期、心聲的「上一次」照這個時鐘說（utils/storyTimeMap.ts）。沒有時鐘或時間關著回 undefined＝照現實、一字不差。
+ * 記憶的日期、心聲的「上一次」照這個時鐘說（utils/storyTimeMap.ts）：跟聊天記錄的時間戳同一個 map，
+ * 時間停著時以前的事都在停住的那一刻（2026-12-16 Liora：照現實間隔往回推會把十幾個小時前的事說成十天前）。
+ * 沒有時鐘或時間關著回 undefined＝照現實、一字不差。
  */
 export const memoryTimeOf = (clock: DateClock | null | undefined): StoryTimeMap | undefined =>
-    clock && !clock.off ? { now: clock.now, at: clock.past ?? clock.map } : undefined;
+    clock && !clock.off ? { now: clock.now, at: clock.map } : undefined;
 
 /** 私聊這條線的時鐘換算記憶的日期（char 給線上的樣子） */
 export const chatMemoryTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): StoryTimeMap | undefined =>

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DateStoryTime } from '../types';
 import { clockFromTime, memoryTimeOf } from './dateStoryTime';
-import { storyDateLabel, type StoryTimeMap } from './storyTimeMap';
+import { storyAtFor, storyDateLabel, type StoryTimeMap } from './storyTimeMap';
 import { recallDates } from './memoryPalace/formatter';
 import { memoryContentForRecall } from './memoryPalace/relativeTime';
 import type { MemoryNode } from './memoryPalace/types';
@@ -50,36 +50,37 @@ describe('storyDateLabel：每日／月度總結的日期', () => {
     });
 });
 
-describe('時鐘的 past：記憶往回推', () => {
+describe('記憶跟聊天記錄同一把尺（2026-12-16 Liora：私聊停在 12/4，心聲卻說十天沒聯絡）', () => {
     const real0 = wall('2026-12-15T12:00');
 
-    it('時間停著：設定之前的事照原本的間隔往回推，之後的都是那一刻', () => {
+    it('時間停著：以前的事都在停住那一刻，不照現實間隔往回推', () => {
         const frozen = { source: 'custom', flow: 'frozen', customStart: '2026-12-04T18:00', anchorAt: real0 } as DateStoryTime;
         const clock = clockFromTime(frozen, TZ, real0 + 5 * DAY)!;
         const time = memoryTimeOf(clock)!;
         expect(time.now).toBe(wall('2026-12-04T18:00'));
-        // 現實十天前那件事＝故事裡十天前，不是「今天」
-        expect(time.at(real0 - 10 * DAY)).toBe(wall('2026-11-24T18:00'));
-        // 設定之後（時間停著）發生的都落在那一刻
+        // 現實十天前那件事：故事裡也是 12/4，不是「十天前」
+        expect(time.at(real0 - 10 * DAY)).toBe(wall('2026-12-04T18:00'));
         expect(time.at(real0 + 3 * DAY)).toBe(wall('2026-12-04T18:00'));
-        // 原本的 map 不變（歷史和「現在」照舊）
-        expect(clock.map(real0 - 10 * DAY)).toBe(wall('2026-12-04T18:00'));
+        // 跟聊天記錄的時間戳一樣
+        expect(time.at(real0 - 10 * DAY)).toBe(clock.map(real0 - 10 * DAY));
     });
 
-    it('自定義＋流動：往回推跟 map 一樣', () => {
+    it('自定義＋流動：照時鐘的間隔', () => {
         const flowing = { source: 'custom', flow: 'flowing', customStart: '2026-12-04T18:00', anchorAt: real0 } as DateStoryTime;
-        const clock = clockFromTime(flowing, TZ, real0 + 2 * H)!;
-        for (const t of [real0 - 10 * DAY, real0 - H, real0 + H]) expect(clock.past!(t)).toBe(clock.map(t));
+        const time = memoryTimeOf(clockFromTime(flowing, TZ, real0 + 2 * H))!;
+        expect(time.at(real0 - DAY)).toBe(wall('2026-12-03T18:00'));
     });
 
-    it('跳過之後照跳轉後的時鐘', () => {
-        const t = {
-            source: 'custom', flow: 'frozen', customStart: '2026-12-04T18:00', anchorAt: real0,
-            jumps: [{ id: 'j1', at: real0 + H, from: 0, to: wall('2026-12-10T09:00'), frozen: true, by: 'user' }],
-        } as DateStoryTime;
-        const clock = clockFromTime(t, TZ, real0 + 2 * H)!;
-        expect(clock.past!(real0 + 90 * 60_000)).toBe(wall('2026-12-10T09:00'));
-        expect(clock.past!(real0 - DAY)).toBe(wall('2026-12-03T18:00'));
+    it('見面來的記憶照那場見面的時鐘，而且不晚於現在', () => {
+        const time: StoryTimeMap = {
+            now: wall('2026-12-04T18:00'),
+            at: () => wall('2026-12-04T18:00'),
+            atStory: id => (id === 'date1' ? () => wall('2026-12-04T09:00') : id === 'late' ? () => wall('2026-12-06T09:00') : undefined),
+        };
+        expect(storyAtFor(time, { kind: 'date', refId: 'date1' })(real0 - 10 * DAY)).toBe(wall('2026-12-04T09:00'));
+        expect(storyAtFor(time, { kind: 'date', refId: 'late' })(real0)).toBe(wall('2026-12-04T18:00'));
+        expect(storyAtFor(time, { kind: 'chat' })(real0 - 10 * DAY)).toBe(wall('2026-12-04T18:00'));
+        expect(storyAtFor(time, { kind: 'date', refId: 'gone' })(real0)).toBe(wall('2026-12-04T18:00'));
     });
 
     it('沒有時鐘、時間關閉都是 undefined（照現實）', () => {
@@ -102,6 +103,19 @@ describe('記憶宮殿召回的日期', () => {
         expect(dates.day(noon(2026, 12, 5))).toBe('2026年12月5日（今天）');
         expect(dates.day(noon(2026, 12, 3))).toBe('2026年12月3日（約2天前的事）');
         expect(dates.span(noon(2026, 12, 1), noon(2026, 12, 4))).toBe('2026年12月1日～12月4日（約1天前的事）');
+    });
+
+    it('Liora 的情況：私聊停在 12/4 晚上，十天前（現實）見面裡的事是「今天」', () => {
+        const storyNow = new Date(2026, 11, 4, 18).getTime();
+        const dates = recallDates(realNow, {
+            now: storyNow,
+            at: () => storyNow,
+            atStory: id => (id === 'date1' ? () => new Date(2026, 11, 4, 9).getTime() : undefined),
+        });
+        const kiss = { source: { kind: 'date', refId: 'date1' } } as Pick<MemoryNode, 'source'>;
+        expect(dates.day(noon(2026, 12, 6), kiss)).toBe('2026年12月4日（今天）');
+        expect(dates.day(noon(2026, 12, 6))).toBe('2026年12月4日（今天）');
+        expect(dates.day(noon(2026, 12, 6))).not.toContain('天前');
     });
 
     it('內文的「昨天」補的日期照故事那天', () => {

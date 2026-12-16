@@ -1,5 +1,4 @@
-import { chatMemoryTime } from './dateStoryTime';
-import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
+import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
 import { getMemoryPalaceHighWaterMarkForContext, selectCharacterContextMessages } from './chatContextRange';
 /**
  * 聊天請求載荷統一構造器
@@ -346,8 +345,8 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             recentMsgsHint,
             input.recallQueryHint,
             userProfile?.name,
-            // 私聊設了自定義／靜止的時間：召回的日期、「約幾天前的事」照私聊的時鐘說（utils/storyTimeMap.ts）
-            { entryPoint: input.recallEntryPoint ?? 'chat_payload', storyTime: chatMemoryTime(char) },
+            // 私聊設了自定義／靜止的時間：召回的日期、「約幾天前的事」照私聊的時鐘說、見面來的照那場見面（utils/storyTimeMap.ts）
+            { entryPoint: input.recallEntryPoint ?? 'chat_payload', storyTime: await chatMemoryTimeFor(char) },
         );
 
     // ── 2. 解析音樂共聽（如果 caller 沒顯式給，就從 snapshot 推） ──

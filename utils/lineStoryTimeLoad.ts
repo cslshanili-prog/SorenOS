@@ -2,8 +2,9 @@
  * 讀這條線的見面故事、組好故事時間線（純邏輯在 utils/lineStoryTime.ts）。
  * 私聊沒設時間就不讀資料庫、回 null。
  */
-import type { CharacterProfile } from '../types';
-import { chatHistoryTimeOptions, makeChatClock } from './dateStoryTime';
+import type { CharacterProfile, Message } from '../types';
+import { chatHistoryTimeOptions, chatMemoryTime, makeChatClock } from './dateStoryTime';
+import type { StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
 import { lineArgOf } from './chatLine';
 import { makeLineStoryTime, needsLineStories, type LineStoryTime } from './lineStoryTime';
@@ -20,4 +21,19 @@ export async function chatHistoryTimeOptionsFor(char: CharacterProfile, realNow 
     const clock = makeChatClock(char, realNow);
     if (!clock) return {};
     return chatHistoryTimeOptions(clock, await loadLineStoryTime(char, realNow));
+}
+
+/**
+ * 私聊組提示詞時記憶的日期照哪把尺（utils/storyTimeMap.ts）：私聊的時鐘，見面來的記憶照那場見面的時間，
+ * 跟私聊歷史的時間戳同一套。私聊沒設時間回 undefined＝照現實。
+ */
+export async function chatMemoryTimeFor(char: CharacterProfile, realNow = Date.now()): Promise<StoryTimeMap | undefined> {
+    const base = chatMemoryTime(char, realNow);
+    if (!base) return undefined;
+    const line = await loadLineStoryTime(char, realNow);
+    if (!line) return base;
+    return {
+        ...base,
+        atStory: (storyId) => (realMs) => line.at({ timestamp: realMs, metadata: { dateStoryId: storyId } as Message['metadata'] }),
+    };
 }

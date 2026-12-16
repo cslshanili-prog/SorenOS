@@ -1238,8 +1238,8 @@ export async function injectMemoryPalace(
         formatterMaxOutputItems?: number;
         hintIsPerson?: boolean;
         /**
-         * 故事的時鐘：召回的日期、「約幾天前的事」照故事裡的時間說（2026-12-16）。私聊給 chatMemoryTime(char)、
-         * 見面給 memoryTimeOf(那場的時鐘)；沒給照現實。
+         * 故事的時鐘：召回的日期、「約幾天前的事」照故事裡的時間說（2026-12-16），跟聊天記錄的時間戳同一把尺。
+         * 私聊給 chatMemoryTimeFor(char)（見面來的記憶照那場見面的時鐘）、見面給 memoryTimeOf(那場的時鐘)；沒給照現實。
          */
         storyTime?: StoryTimeMap;
     },
