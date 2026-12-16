@@ -19,6 +19,12 @@ describe('視頻通話回覆分流', () => {
     expect(parseCallAssistantMessage({ content: '<think>秘密</think>正文' }, false)).toEqual({ text: '正文' });
   });
 
+  it('只有結尾標籤（開頭被吃掉）：前面的全是思維鏈，不唸出來', () => {
+    const parsed = parseCallAssistantMessage({ content: 'To Lily\n剛接起電話……</thinking>喂？' }, true);
+    expect(parsed.text).toBe('喂？');
+    expect(parsed.thinkingChain).toBe('To Lily\n剛接起電話……');
+  });
+
   it('兼容 content 分塊與 reasoning-only 中轉', () => {
     expect(parseCallAssistantMessage({ content: [{ type: 'text', text: '分塊正文' }] }, true).text).toBe('分塊正文');
     expect(parseCallAssistantMessage({ content: '', reasoning_content: '代理塞錯位置的最終台詞' }, true)).toEqual({ text: '代理塞錯位置的最終台詞' });

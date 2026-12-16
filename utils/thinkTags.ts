@@ -10,11 +10,17 @@
  * - 開頭 … 結尾：中間是思考。結尾標籤認這三種名字的任何一個，`<thinking>…</think>` 這種寫錯的也算一塊
  * - 只有開頭沒有結尾：開頭之後到最後都是思考（回覆被截斷、或模型忘了關）
  * - 結尾前面沒有對應的開頭：**它前面的全部**都是思考（跟 utils/reasoningLeak.ts 的 LONE_CLOSE_RE 同一個口徑）
+ * - 例外：落單的結尾在全文最後、前面已經有一塊成對的思考——那是多打的一個結尾，只拿掉標籤
+ * - 標籤可以帶屬性（`<thinking type="letters">`）；自己關上的 `<thinking/>` 只拿掉標籤本身
+ *
+ * 2026-12-16：延遲自動回覆、本機主動消息那條背景路徑以前只剝 `<think>`，`<thinking>` 整段原樣
+ * 變成氣泡；群聊、電話、MCP 前置氣泡、協同、見面重算、Worker 幾條也各寫各的正則、
+ * 認不得只有結尾的那種。現在全部走這一份。
  */
 
 export type ThinkTagName = 'think' | 'thinking' | 'thought';
 
-const TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\s*>/gi;
+const TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\b[^<>]*>/gi;
 
 export interface ThinkSplit {
     /** 剝掉思考之後的正文（不 trim，跟舊的 replace 一樣只拿掉標籤和裡面的字） */
@@ -30,6 +36,7 @@ export function splitThinkTags(text: string): ThinkSplit {
     let visible = '';
     let segStart = 0;
     let blockStart = -1;
+    let sawBlock = false;
     const push = (s: string) => {
         const t = s.trim();
         if (t) blocks.push(t);
@@ -40,18 +47,33 @@ export function splitThinkTags(text: string): ThinkSplit {
         const isClose = match[1] === '/';
         const start = match.index;
         const end = start + match[0].length;
+        // 自己關上的 `<thinking/>`：不開也不關，只把標籤從正文拿掉
+        if (!isClose && /\/\s*>$/.test(match[0])) {
+            if (blockStart < 0) {
+                visible += source.slice(segStart, start);
+                segStart = end;
+            }
+            continue;
+        }
         if (blockStart >= 0) {
             // 在思考裡：遇到結尾就收；又遇到開頭（套娃）不管
             if (isClose) {
                 push(source.slice(blockStart, end - match[0].length));
                 blockStart = -1;
                 segStart = end;
+                sawBlock = true;
             }
             continue;
         }
         if (!isClose) {
             visible += source.slice(segStart, start);
             blockStart = end;
+            continue;
+        }
+        // 落單的結尾在最後面、前面已經有一塊完整的思考：多打的一個結尾（模型照抄歷史外殼常這樣），只拿掉標籤
+        if (sawBlock && !source.slice(end).trim()) {
+            visible += source.slice(segStart, start);
+            segStart = end;
             continue;
         }
         // 落單的結尾：前面的全部（包括已經當成正文的）都是思考，放在最前面（它在原文裡最早）

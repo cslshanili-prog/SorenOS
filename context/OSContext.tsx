@@ -195,6 +195,7 @@ import { exportDesktopSkinLocal } from '../utils/desktopSkinBackup';
 import { assertSupportedSullyBackup } from '../utils/backupImportPolicy';
 import { createBuiltinSullyLive2DConfig, isBuiltinSullyLive2D, upgradeBuiltinSullyLive2DDefaults } from '../utils/builtinSullyLive2D';
 import { normalizeCharacterRoomAssetsInPlace } from '../utils/roomTemplateAssets';
+import { pickThinkingChain, stripThinkTags } from '../utils/thinkTags';
 
 interface ProactiveQueueEntry {
   charId: string;
@@ -3381,26 +3382,20 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
               // 5. Process & save response
               let aiContent = data.choices?.[0]?.message?.content || '';
-              // 思考鏈抽取 — 與 useChatAI 保持一致:reasoning_content 字段 + 主 content 裡的 <think>/<thinking>/<thought> 塊,
-              // 拼接後掛到本回合首條 assistant 消息的 metadata.thinkingChain
+              // 思考鏈抽取 — 與 useChatAI 同一套（utils/thinkTags.ts）:reasoning_content 字段 + 主 content 裡的
+              // <think>/<thinking>/<thought> 塊（成對、只有開頭、只有結尾都認），掛到本回合首條 assistant 消息的
+              // metadata.thinkingChain；預設自帶思考格式時卡片只放標籤裡的內容（像兩封信）
               let pendingThinkingChain: string | null = null;
               if (payload.flags.thinkingActive) {
-                  const lastReasoning = (data?.choices?.[0]?.message?.reasoning_content || '').trim();
-                  const thinkBlocks: string[] = [];
-                  const thinkPat = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-                  let tm: RegExpExecArray | null;
-                  while ((tm = thinkPat.exec(aiContent)) !== null) {
-                      const t = tm[2].trim();
-                      if (t) thinkBlocks.push(t);
-                  }
-                  if (!/<\/(?:think|thinking|thought)>/i.test(aiContent)) {
-                      const openOnly = aiContent.match(/<(?:think|thinking|thought)>([\s\S]*$)/i);
-                      if (openOnly && openOnly[1].trim()) thinkBlocks.push(openOnly[1].trim());
-                  }
-                  const chain = [lastReasoning, ...thinkBlocks].filter(s => !!s).join('\n\n').trim();
+                  const chain = pickThinkingChain({
+                      native: data?.choices?.[0]?.message?.reasoning_content,
+                      rawText: aiContent,
+                      presetOwned: !!payload.flags.presetThinking,
+                  });
                   if (chain) pendingThinkingChain = chain;
               }
-              aiContent = aiContent.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/gi, '');
+              // 以前這裡只剝 <think>，<thinking> 整段原樣變成氣泡（2026-12-16 用戶回報，延遲自動回覆、本機主動消息）
+              aiContent = stripThinkTags(aiContent);
               aiContent = aiContent.replace(/\[\d{4}[-/年]\d{1,2}[-/月]\d{1,2}.*?\]/g, '');
               aiContent = aiContent.replace(/^[\w一-龥]+:\s*/, '');
               aiContent = aiContent.replace(/\s*\[(?:聊天|通[话話]|[约約][会會])\]\s*/g, '\n').trim();

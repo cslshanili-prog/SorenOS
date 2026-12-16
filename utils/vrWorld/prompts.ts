@@ -14,6 +14,7 @@ import { sarNpcContentEnabled } from './sarNpcPreference';
 import type { VRSARActivity } from '../../types';
 import { kanataTitleActivityPrompt } from './kanataTitle';
 import { anyScriptRegexSource, equalsAnyScript } from '../scriptKey';
+import { stripThinkTags } from '../thinkTags';
 
 /** 給一條已有批註生成一個穩定的短標籤，供"吐槽別人的吐槽"引用。 */
 function annLabel(a: VRNovelAnnotation): string {
@@ -688,8 +689,7 @@ export function parseSignalOutput(raw: string, mode: 'append' | 'start', cap: nu
 
     if (lines.length === 0) {
         // 兜底：剝掉所有已知標籤與 <think>，取前 1~2 非空行
-        const cleaned = raw
-            .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        const cleaned = stripThinkTags(raw)
             .replace(/<[动動][态態]>[\s\S]*?<\/[动動][态態]>/g, '')
             .replace(/<[标標][题題]>[\s\S]*?<\/[标標][题題]>/g, '')
             .replace(/<主[题題]>[\s\S]*?<\/主[题題]>/g, '')

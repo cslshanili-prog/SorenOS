@@ -70,6 +70,7 @@ import { readFishingMarketState } from './fishingMarket';
 import { allowsAutomaticVR, withLatestVRParticipation } from './participation';
 import { fishingTripCard, flushFishingDeliveries } from './fishingDelivery';
 import { prepareGardenVisit,parseGardenVisit,applyGardenVisit,gardenVisitAvailable,type GardenVisitSnapshot } from './dinosaurCharacter';
+import { stripThinkTags } from '../thinkTags';
 
 /** 記憶管線所需配置的最小形狀（避免從 OSContext 反向 import 造成循環依賴）。 */
 interface MemoryConfigLike {
@@ -638,7 +639,7 @@ async function runVRSessionUnlocked(deps: VRSessionDeps): Promise<VRSessionResul
             throw e;
         }
         let aiContent: string = data.choices?.[0]?.message?.content || '';
-        aiContent = aiContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        aiContent = stripThinkTags(aiContent).trim();
         const titleProposal = extractKanataTitle(aiContent, sarMode === 'fishing' || sarMode === 'garden');
         aiContent = titleProposal.content;
         if (!aiContent.trim()) return { ok: false, room: room.id, reason: 'empty' };

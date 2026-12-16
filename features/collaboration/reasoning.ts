@@ -1,3 +1,5 @@
+import { splitThinkTags } from '../../utils/thinkTags';
+
 export interface ParsedCollaborationReply {
   content: string;
   thinkingChain?: string;
@@ -56,17 +58,10 @@ export const parseCollaborationReply = (data: any): ParsedCollaborationReply => 
   ].map(item => item.trim()).filter(Boolean).join('\n\n');
   const raw = directContent || nativeReasoning;
   const nativeChain = directContent ? nativeReasoning : '';
-  const inlineChains: string[] = [];
-  const closedThinkRe = /<(think|thinking|thought)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
-  let content = raw.replace(closedThinkRe, (_whole: string, _tag: string, body: string) => {
-    if (body.trim()) inlineChains.push(body.trim());
-    return '';
-  });
-  content = content.replace(/<(?:think|thinking|thought)\b[^>]*>([\s\S]*)$/i, (_whole: string, body: string) => {
-    if (body.trim()) inlineChains.push(body.trim());
-    return '';
-  });
-  content = content.replace(/<\/?(?:think|thinking|thought)\b[^>]*>/gi, '').trim();
+  // 內聯思考照 utils/thinkTags.ts 拆（成對、只有開頭、只有結尾都認）
+  const split = splitThinkTags(raw);
+  const inlineChains = split.blocks;
+  const content = split.visible.trim();
   const uniqueChains = [...new Set([nativeChain, ...inlineChains].map(item => item.trim()).filter(Boolean))];
   return {
     content,

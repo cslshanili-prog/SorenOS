@@ -16,8 +16,9 @@ import {
 import { runSideCloudChain, sideThinkMessages, type SideLlmCall } from '../../../utils/sideCloudChain';
 import type { FireKindHandler, KindResolveLlmCredential } from './fireKinds';
 import { logSkipDiagnostic } from './skipDiagnostics';
+import { stripThinkTags } from '../../../utils/thinkTags';
 
-const stripThink = (text: string): string => (text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+const stripThink = (text: string): string => stripThinkTags(text || '').trim();
 
 /** jobId 是 `<lineKey>#<亂數>`：抽屜裡的鍵照線（同一條線後來的覆蓋前面的） */
 export const sideJobLineKey = (jobId: string): string | null => {

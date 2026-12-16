@@ -10,6 +10,7 @@
  * 轉出來是 ImportedMessage（跟另一家的同一個型別），寫進去走 chatImportPhoneWrite 的 planImportRows／runImport。
  */
 import type { ImportedMessage } from './chatImportPhone';
+import { splitThinkTags } from './thinkTags';
 
 export const ST_CHAT_SOURCE = 'st-jsonl';
 
@@ -23,9 +24,6 @@ export interface StChatImport {
     stats: { user: number; char: number; hidden: number; withThinking: number; droppedSwipes: number; images: number };
     range?: { from: number; to: number };
 }
-
-const THINK_RE = /<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi;
-const THINK_OPEN_RE = /<(?:think|thinking|thought)>[\s\S]*$/i;
 
 const s = (v: unknown) => (typeof v === 'string' ? v : '');
 const truthy = (v: unknown) => v === true || v === 'true' || v === 'True';
@@ -53,18 +51,10 @@ const toMs = (v: unknown): number | null => {
     return null;
 };
 
-/** 正文裡的思考拆出來：回傳拿掉之後的正文和思考 */
+/** 正文裡的思考拆出來：回傳拿掉之後的正文和思考（成對、沒收尾、只有結尾都認，utils/thinkTags.ts） */
 export function splitThinking(text: string): { body: string; thinking: string } {
-    const parts: string[] = [];
-    let body = text.replace(THINK_RE, (_m, _tag, inner: string) => { if (inner.trim()) parts.push(inner.trim()); return ''; });
-    // 沒收尾的 <thinking>（生成被截掉）：後面全算思考
-    const open = body.match(THINK_OPEN_RE);
-    if (open) {
-        const inner = open[0].replace(/^<(?:think|thinking|thought)>/i, '').trim();
-        if (inner) parts.push(inner);
-        body = body.slice(0, open.index);
-    }
-    return { body: body.trim(), thinking: parts.join('\n\n') };
+    const { visible, blocks } = splitThinkTags(text);
+    return { body: visible.trim(), thinking: blocks.join('\n\n') };
 }
 
 const parseLines = (text: string): any[] => {

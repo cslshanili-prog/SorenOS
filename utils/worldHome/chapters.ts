@@ -15,6 +15,7 @@
 import type { APIConfig, CharacterProfile, WorldProfile, WorldEpisode, WorldChapter, WorldCharBeat } from '../../types';
 import { safeFetchJson } from '../safeApi';
 import { extractJson, SEGMENTS_PER_DAY } from './prompts';
+import { stripThinkTags } from '../thinkTags';
 
 /** 一天四段（早/中/晚/凌晨，見 prompts.SEGMENTS_PER_DAY），20 天結一卷。 */
 export { SEGMENTS_PER_DAY };
@@ -101,7 +102,7 @@ export function parseChapterSummary(raw: string, members: CharacterProfile[]): {
     perspectives: { charId: string; charName: string; text: string }[];
 } {
     const j = extractJson(raw);
-    const fallback = (raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?|```/g, '').trim();
+    const fallback = stripThinkTags(raw || '').replace(/```(?:json)?|```/g, '').trim();
     const byName = new Map(members.map(m => [m.name, m]));
     const perspectives: { charId: string; charName: string; text: string }[] = [];
     if (j && Array.isArray(j.perspectives)) {

@@ -4,6 +4,7 @@ import { activeGardenMap, DINO_ACTIONS, type DinoAction } from './dinosaurTypes'
 import { PROP_LABELS, dinoDefinition } from './dinosaurCatalog';
 import { DINO_GRID, gridCell, snapDinoPose } from './dinosaurGrid';
 import { buildGardenActivities, gardenActivityAt } from './dinosaurActivities';
+import { stripThinkTags } from '../thinkTags';
 
 export interface GardenVisitPlan { action:'comment'|'move'|'stage'; toyId?:string; slotId?:string; anchorId?:string; movement?:'near'|'face'; stage?:DinoAction; words:string }
 export interface GardenVisitSnapshot { revision:number; mapId:string; toys:Record<string,number>; prompt:string }
@@ -31,7 +32,7 @@ stage 動作只需要在 words 裡續寫一句話，例如“守著最後一塊�
 {"action":"comment/move/stage","toyId":"恐龍id，整桌便籤可留空","slotId":"move可選的固定空格，如B3","anchorId":"move時的對象id，與slotId二選一","movement":"near/face","stage":"stage時的行為","words":"你的便籤或行動理由，1～120字"}`};
 }
 export function parseGardenVisit(text:string):GardenVisitPlan|null {
-  try{const raw=text.replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/```(?:json)?/g,'').trim();const p=JSON.parse(raw.slice(raw.indexOf('{'),raw.lastIndexOf('}')+1));
+  try{const raw=stripThinkTags(text).replace(/```(?:json)?/g,'').trim();const p=JSON.parse(raw.slice(raw.indexOf('{'),raw.lastIndexOf('}')+1));
     if(!['comment','move','stage'].includes(p.action)||typeof p.words!=='string'||!p.words.trim())return null;
     if(p.action!=='comment'&&(typeof p.toyId!=='string'||!p.toyId))return null;
     if(p.action==='move'&&!(typeof p.slotId==='string'&&gridCell(p.slotId))&&(!['near','face'].includes(p.movement)||typeof p.anchorId!=='string'||!p.anchorId))return null;

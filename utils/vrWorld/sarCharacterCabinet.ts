@@ -1,5 +1,6 @@
 import type { CharacterProfile, SARCharacterCabinetNoteMeta, UserProfile } from '../../types';
 import { getSARModules, type SARModuleDefinition } from './sarGacha';
+import { stripThinkTags } from '../thinkTags';
 
 export type SARCharacterCabinetTarget = {
     id: string;
@@ -87,7 +88,7 @@ const clean = (value: unknown, max: number) => typeof value === 'string'
     : '';
 
 const jsonCandidates = (raw: string) => {
-    const withoutThinking = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const withoutThinking = stripThinkTags(raw).trim();
     const candidates = [withoutThinking];
     const fenced = withoutThinking.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
     if (fenced) candidates.unshift(fenced.trim());
@@ -114,7 +115,7 @@ export function parseSARCharacterCabinetOutput(raw: string): SARCharacterCabinet
             };
         } catch { /* 嘗試下一個候選 */ }
     }
-    const fallback = clean(raw.replace(/<think>[\s\S]*?<\/think>/gi, ''), 5000);
+    const fallback = clean(stripThinkTags(raw), 5000);
     return fallback ? {
         title: '一次沒有按格式歸檔的實驗',
         activity: '在 SAR 活動空間留下了一篇臨時芯片隨筆。',

@@ -1,6 +1,8 @@
 // 群聊 LLM 輸出解析 —— 兩層容錯（家規：嚴格層失敗後進寬鬆層，絕不靜默丟整輪輸出）。
 // 純函數、無副作用，便於 vitest 直測。
 
+import { stripThinkTags } from '../thinkTags';
+
 export interface DirectorAction {
     charId: string;
     content: string;
@@ -8,14 +10,13 @@ export interface DirectorAction {
 
 /**
  * 剝掉模型輸出外面的包裝：
- * - 思考塊 <think> / <thinking> / <thought>（含沒寫完就斷掉的）：推理模型和用戶世界書裡的
- *   CoT 都會讓模型先想一段，不剝的話會被當成群聊發言，或者裡面打的草稿被當成正式輸出。
+ * - 思考塊 <think> / <thinking> / <thought>（成對、沒寫完就斷掉的、只有結尾的，utils/thinkTags.ts）：
+ *   推理模型、用戶世界書裡的 CoT、預設自帶的思考條目都會讓模型先寫一段，不剝的話會被當成群聊發言，
+ *   或者裡面打的草稿被當成正式輸出。
  * - markdown 代碼圍欄（```json / ```yaml / ``` 等），LLM 很愛裹這個。
  */
 const stripFences = (raw: string): string =>
-    String(raw ?? '')
-        .replace(/<(think|thinking|thought)>[\s\S]*?<\/\1>/gi, '')
-        .replace(/<(?:think|thinking|thought)>[\s\S]*$/gi, '')
+    stripThinkTags(String(raw ?? ''))
         .replace(/```[a-zA-Z]*\r?\n?/g, '')
         .replace(/```/g, '')
         .trim();

@@ -11,6 +11,7 @@
 
 import { getEnabledMcpServers, type McpServerConfig, type McpToolDef } from './mcpClient';
 import { buildMcpNameMap, type FakedMcpCall as FakedMcpCallCore, type McpResolvedToolCore } from './mcpFireCore';
+import { stripThinkTags } from './thinkTags';
 
 // 結果格式化和正文假調用解析都是純邏輯，住在 mcpFireCore 裡給瀏覽器和 amsg
 // worker 共用；這裡按原名轉出來，調用方的引用路徑不用動。
@@ -117,10 +118,8 @@ export const MCP_TAIL_REMINDER = `[MCP 工具 ON · 永遠用角色語氣回覆�
  * 復刻的歷史外殼和思考標籤；不能把“用戶發送了表情包”反向變成角色消息。
  */
 export const sanitizeMcpLeadInText = (raw: string): string => {
-    let cleaned = raw || '';
-    cleaned = cleaned.replace(/<(think|thinking|thought)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-    cleaned = cleaned.replace(/<(?:think|thinking|thought)\b[^>]*>[\s\S]*$/gi, '');
-    cleaned = cleaned.replace(/<\/?(?:think|thinking|thought)\b[^>]*>/gi, '');
+    // 思考標籤照 utils/thinkTags.ts 拆（成對、只有開頭、只有結尾都認）
+    let cleaned = stripThinkTags(raw || '');
     cleaned = cleaned.replace(/\[(?:你|User|用[户戶]|System)\s*[发發]送了表情包[:：]\s*.*?\]/gi, '');
     cleaned = cleaned.replace(/\[\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[^\]]*\]/g, '');
     cleaned = cleaned.replace(/\s*\[(?:聊天|通[话話]|[约約][会會])\]\s*/g, '\n');

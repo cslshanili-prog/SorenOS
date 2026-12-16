@@ -6,6 +6,7 @@
 import type { APIConfig, ApiPreset, GalleryImage } from '../types';
 import { safeFetchJson, extractContent } from './safeApi';
 import { isLibraryFile, LIBRARY_DESCRIPTION_MAX } from './library';
+import { stripThinkTags } from './thinkTags';
 
 export const LIBRARY_DESCRIBE_PROMPT = `替這張照片寫一段簡短的描述，會存進照片資料庫；之後角色只能靠這段文字知道照片拍了什麼。
 要求：
@@ -36,8 +37,7 @@ export const libraryDescribeOptions = (mainApi: Partial<APIConfig> | null | unde
 
 /** 模型有時會自己加引號、「描述：」之類的開頭，拿掉 */
 export const cleanLibraryDescription = (text: string): string =>
-    text
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    stripThinkTags(text)
         .trim()
         .replace(/^(?:描述|照片描述|圖片描述)\s*[：:]\s*/, '')
         .replace(/^[「『"“]([\s\S]*)[」』"”]$/, '$1')

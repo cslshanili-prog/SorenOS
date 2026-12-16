@@ -203,6 +203,7 @@ Liora 定的：電話用「電話」場景預設，角色可以在聊天設定�
 - **主動消息**：`renderChatPresetSystemText` 在【角色系統設定】最後也接那一行。
 - **心象卡片**（`utils/thinkTags.ts` 的 `pickThinkingChain`）：思考歸預設管時，正文裡有思考塊就只放它（原生思考沒被心象染過，是推理腔），沒有才退回原生思考；平常照舊是原生＋正文思考塊接在一起。本機看送出去的那串有沒有格式行（`messagesCarryPresetThinking(fullMessages)`），串流卡片看 `flags.presetThinking`；雲端即時對話 worker 在 `onBeforeFire` 照 `pack.chat.messages` 認（`FireStash.presetThinking`），不另加契約欄位。
 - **拆標籤**（`utils/thinkTags.ts` 的 `splitThinkTags`）：成對的、只有開頭的（到最後都是思考）、**只有結尾的**（結尾前面全部是思考，跟 `reasoningLeak.ts` 的 `LONE_CLOSE_RE` 同一個口徑）、寫錯成對的（`<thinking>…</think>`）都認。私聊後處理 `normalizeAiContent`、心象抽取、串流預覽與即時卡片、`sanitize.ts` 的 `stripThinkBlocks`（雲端分段和通知）、`safeApi` 的文字抽取都改走它。
+- **第二輪（2026-12-16 用戶回報 `<thinking>` 還是露出來）**：延遲自動回覆、本機主動消息那條背景路徑（OSContext 的 `runProactive`）以前只剝 `<think>`，`<thinking>` 整段變成氣泡——改走 `stripThinkTags`，心象卡片照 `pickThinkingChain`（`presetOwned` 看 `flags.presetThinking`）。其餘各寫各的也一起收：群聊 `groupChat/parse.ts`、電話 `callReplyFormat.ts`、MCP 前置氣泡 `sanitizeMcpLeadInText`、協同 `features/collaboration/reasoning.ts`、見面改原文重算 `contentFromDateRaw`、ST 匯入 `splitThinking`／匯出、Worker 的想一想／新的朋友／羈絆產出、日程解析，還有家園、彼方、資料庫描述那些只認 `<think>` 的。標籤可以帶屬性（`<thinking type="…">`），自己關上的 `<thinking/>` 只拿掉標籤；落單的結尾在全文最後、前面已經有一塊成對的，當成多打的標籤（只拿掉它）。`thinkTags.test.ts` 掃原始碼，擋又有人寫只認 `<think>` 的正則。Worker 2026-12-16.4。
 - 心象設定頁的說明多一段「私聊套的預設自己帶思考格式？」。
 - Worker bundle `2026-12-16.2`。**還沒接**：電話、群聊、見面（見面能用預設自己的正則剝）。
 

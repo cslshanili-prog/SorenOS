@@ -42,6 +42,7 @@ describe('SillyTavern 聊天檔', () => {
 
     it('沒收尾的 <thinking> 後面全算思考', () => {
         expect(splitThinking('正文<thinking>想到一半')).toEqual({ body: '正文', thinking: '想到一半' });
+        expect(splitThinking('想好了</thinking>正文')).toEqual({ body: '正文', thinking: '想好了' });
     });
 
     it('檔名當標題，拿掉 ST 的時間戳', () => {

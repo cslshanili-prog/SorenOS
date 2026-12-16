@@ -60,6 +60,11 @@ describe('stripSkipMarker（輪流發言模式的輸出）', () => {
         expect(stripSkipMarker('<thinking>還是算了</thinking>[[SKIP]]')).toEqual({ skipped: true, content: '' });
         expect(stripSkipMarker('<thinking>想到一半被截斷')).toEqual({ skipped: true, content: '' });
     });
+
+    it('預設自帶思考、模型吃掉開頭標籤：結尾前面的全是思考，不當發言', () => {
+        expect(stripSkipMarker('To Lily\n剛回到公寓……\n爱来自情书</thinking>\n早安', '')).toEqual({ skipped: false, content: '早安' });
+        expect(parseDirectorActions('想一想誰先說 [甲]</thinking>[{"charId":"c1","content":"嗨"}]')).toEqual([{ charId: 'c1', content: '嗨' }]);
+    });
 });
 
 describe('parseSummaryYaml', () => {
