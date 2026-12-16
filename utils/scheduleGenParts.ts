@@ -52,10 +52,11 @@ export const buildAgreementsBlock = (events: CalendarEvent[], who: Participant, 
 };
 
 /** 沒做完的待辦那段：挑幾條排進時段 */
-export const buildTodosBlock = (events: CalendarEvent[], who: Participant, dayKey: string, limit = 8): string => {
+export const buildTodosBlock = (events: CalendarEvent[], who: Participant, dayKey: string, limit = 8, label: (dayKey: string) => string = k => k): string => {
     const list = openTodosOf(events, who).slice(0, limit);
     if (!list.length) return '';
-    const lines = list.map(e => `- ${e.title}${e.start ? `（截止 ${e.start.slice(0, 10)}${e.start.slice(0, 10) < dayKey ? '，已經過期' : e.start.slice(0, 10) === dayKey ? '，就是這天' : ''}）` : ''}`);
+    // label：私聊設了時鐘時把截止日換成故事裡的日子寫（utils/scheduleStoryDay.ts）；過期與否照真實日子比
+    const lines = list.map(e => `- ${e.title}${e.start ? `（截止 ${label(e.start.slice(0, 10))}${e.start.slice(0, 10) < dayKey ? '，已經過期' : e.start.slice(0, 10) === dayKey ? '，就是這天' : ''}）` : ''}`);
     return `\n## 沒做完的待辦（挑合理的幾條排進某個時段，截止近的優先；排了的時段把 todo 欄寫成那條的標題；不用全排）\n${lines.join('\n')}\n`;
 };
 
@@ -223,13 +224,16 @@ export interface ParsedMultiDay {
 /** 多天一次排的結果：days 照日期對；日期寫錯就照順序對 */
 export const parseMultiDayResult = (
     parsed: unknown, dates: string[], people: NamedParticipant[], self: Participant, todos: CalendarEvent[], withIncidents: boolean,
+    /** 提示詞裡這天寫成哪個日期（私聊設了時鐘時是故事裡的日子，utils/scheduleStoryDay.ts）；模型回的照它對回真實日子 */
+    labelOf: (dateKey: string) => string = k => k,
 ): ParsedMultiDay => {
     const days = new Map<string, ParsedScheduleDay>();
     const o = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
     const list = Array.isArray(o.days) ? o.days : [];
+    const realOf = new Map(dates.map(d => [labelOf(d), d]));
     const dateOf = (d: unknown) => {
         const raw = d && typeof d === 'object' ? (d as Record<string, unknown>).date : undefined;
-        return typeof raw === 'string' ? raw.slice(0, 10) : '';
+        return typeof raw === 'string' ? (realOf.get(raw.slice(0, 10)) ?? '') : '';
     };
     // 日期寫錯的那幾個：照順序補給沒被點名的日子
     const named = new Set(list.map(dateOf).filter(d => dates.includes(d)));

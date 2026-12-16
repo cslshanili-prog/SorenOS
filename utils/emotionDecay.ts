@@ -108,6 +108,45 @@ export const settleBuffs = (previous: CharacterBuff[] | undefined, next: Charact
     return liveBuffs(stamped, t).slice(0, BUFF_STORE_MAX);
 };
 
+/**
+ * 情緒評估提示詞裡接在「當前Buff狀態」後面的一句（2026-12-16 Liora：私聊時間停在 12/4，舊的情緒寫著「十天空白」，
+ * 時間停著不褪，評估又照著現有的 buff「維護」，十天就一直被抄下去）。只在有情緒或情緒總結時帶。
+ */
+export const EMOTION_STALE_TIME_NOTE = '（上面這些情緒的說明、上下文裡的情緒總結都是之前寫的。裡面講到的時間——隔了幾天、多久沒聯絡、那件事是哪天——一律照上下文的「現在是」和對話歷史上的時間重新核對：對不上就照實改寫，不要照抄，這種情況算有變化（changed: true）；對得上就照舊。）';
+
+export type BuffEdit = Partial<Pick<CharacterBuff, 'label' | 'description' | 'emoji' | 'intensity'>>;
+
+/**
+ * 用戶在情緒面板手動改一條情緒（2026-12-16 Liora：時間停著時情緒不褪，評估寫錯的「十天」只能刪不能改）。
+ * 名稱、說明、表情照改（名稱清空不算、說明和表情清空就拿掉）；強度改到另一檔就從現在重新算（蓋現實時刻，跟評估定下新強度一樣），
+ * 沒換檔沿用原本的時間繼續褪。找不到這條就原樣回。
+ */
+export const editBuff = (buffs: CharacterBuff[] | undefined, id: string, patch: BuffEdit, realNow = Date.now()): CharacterBuff[] =>
+    (buffs || []).map(buff => {
+        if (buff.id !== id) return buff;
+        const next: CharacterBuff = { ...buff };
+        const label = patch.label?.trim();
+        if (label) next.label = label;
+        if (patch.description !== undefined) {
+            const description = patch.description.trim();
+            if (description) next.description = description;
+            else delete next.description;
+        }
+        if (patch.emoji !== undefined) {
+            const emoji = patch.emoji.trim();
+            if (emoji) next.emoji = emoji;
+            else delete next.emoji;
+        }
+        if (patch.intensity !== undefined) {
+            const wanted = level({ ...buff, intensity: patch.intensity });
+            if (wanted !== level(buff)) {
+                next.intensity = wanted;
+                next.since = realNow;
+            }
+        }
+        return next;
+    });
+
 const describeAge = (ms: number): string => {
     // 刻度粗一點：提示詞裡這行每分鐘都變的話，每輪送出的系統提示詞都不一樣，提示詞快取就沒用了
     if (ms < HOUR) return '不到 1 小時';

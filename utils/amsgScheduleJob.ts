@@ -23,6 +23,11 @@ export const scheduleJobKey = (charId: string): string => `schedule:${charId}`;
 export interface ScheduleJobDay {
     /** 'YYYY-MM-DD' */
     date: string;
+    /**
+     * 給模型看的「這天」：私聊設了時鐘（自定義、靜止、跳過）時是故事裡的日子（utils/scheduleStoryDay.ts），
+     * 沒設時不帶、照 date。存回來的 key 照舊是 date。舊 worker 不認這欄就照 date 寫，不會壞。
+     */
+    storyDate?: string;
     /** 這天要帶的段（行程提示詞、出行、約定、待辦；scheduleGenParts 渲染好的字串） */
     extra: string;
 }
@@ -74,7 +79,7 @@ export function parseScheduleJobInput(raw: unknown): ScheduleJobInput | null {
         if (!d || typeof d !== 'object') return null;
         const row = d as Record<string, unknown>;
         if (!isDay(row.date) || typeof row.extra !== 'string') return null;
-        days.push({ date: row.date, extra: row.extra });
+        days.push({ date: row.date, ...(isDay(row.storyDate) && row.storyDate !== row.date ? { storyDate: row.storyDate } : {}), extra: row.extra });
     }
     return {
         v: 1, charId: o.charId, charName: o.charName, userName: o.userName, style: o.style, tzId: o.tzId, ahead: o.ahead,
@@ -103,9 +108,10 @@ export const scheduleJobTargetDay = (job: Pick<ScheduleJobInput, 'tzId' | 'ahead
 export function buildScheduleJobMessages(job: ScheduleJobInput, dateKey: string): Array<{ role: 'user'; content: string }> | null {
     const day = job.days.find(d => d.date === dateKey);
     if (!day) return null;
+    const shown = day.storyDate || dateKey;
     const content = buildCharSchedulePrompt({
         style: job.style, baseContext: job.baseContext, charName: job.charName, userName: job.userName,
-        today: dateKey, dayOfWeek: weekdayOf(dateKey), chatHistoryBlock: job.chatHistoryBlock, extra: day.extra,
+        today: shown, dayOfWeek: weekdayOf(shown), chatHistoryBlock: job.chatHistoryBlock, extra: day.extra,
     });
     return [{ role: 'user', content }];
 }

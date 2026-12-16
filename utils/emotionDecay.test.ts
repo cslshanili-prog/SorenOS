@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUFF_STORE_MAX, buffAge, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, chatEmotionTime, dateEmotionTime, liveBuffs, settleBuffs } from './emotionDecay';
+import { BUFF_STORE_MAX, buffAge, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, chatEmotionTime, dateEmotionTime, editBuff, liveBuffs, settleBuffs } from './emotionDecay';
 import type { CharacterBuff } from '../types';
 
 const H = 3_600_000;
@@ -116,5 +116,34 @@ describe('照故事時鐘褪（2026-12-16，Liora：設了自定義時間，情�
         expect(dateEmotionTime(c, story, NOW).story).toBeFalsy();
         // 見面沒設就跟著私聊
         expect(dateEmotionTime(c, { ...story, time: undefined }, NOW).frozen).toBe(true);
+    });
+});
+
+describe('手動改一條情緒（2026-12-16 Liora：時間停著，評估寫錯的「十天」只能刪不能改）', () => {
+    const list = [
+        buff('blur', 3, 2, { label: '關係模糊感', emoji: '❓', description: '之後的十天空白，讓他摸不準自己的位置' }),
+        buff('miss', 2, 5, { label: '壓抑的思念', description: '十天沒說話' }),
+    ];
+
+    it('名稱、說明、表情照改，別條不動；強度沒換檔就沿用原本的時間', () => {
+        const next = editBuff(list, 'miss', { label: '剛分開的想念', description: '早上才在玄關分開，現在就有點想她', emoji: '🌙', intensity: 2 }, NOW);
+        expect(next[0]).toBe(list[0]);
+        expect(next[1]).toEqual({ ...list[1], label: '剛分開的想念', description: '早上才在玄關分開，現在就有點想她', emoji: '🌙' });
+        expect(next[1].since).toBe(list[1].since);
+    });
+
+    it('強度換一檔就從現在重新算；名稱清空不算、說明和表情清空就拿掉', () => {
+        const [blur] = editBuff(list, 'blur', { label: '  ', description: '', emoji: '', intensity: 1 }, NOW);
+        expect(blur.label).toBe('關係模糊感');
+        expect(blur.intensity).toBe(1);
+        expect(blur.since).toBe(NOW);
+        expect('description' in blur).toBe(false);
+        expect('emoji' in blur).toBe(false);
+        expect(buffStrength(blur, NOW)).toBe(1);
+    });
+
+    it('找不到這條就原樣回', () => {
+        expect(editBuff(list, 'nope', { label: 'x' }, NOW)).toEqual(list);
+        expect(editBuff(undefined, 'blur', { label: 'x' }, NOW)).toEqual([]);
     });
 });

@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-16.2";
+var AMSG_BUNDLE_VERSION = "2026-12-16.3";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -9253,7 +9253,7 @@ function parseScheduleJobInput(raw) {
     if (!d || typeof d !== "object") return null;
     const row = d;
     if (!isDay(row.date) || typeof row.extra !== "string") return null;
-    days.push({ date: row.date, extra: row.extra });
+    days.push({ date: row.date, ...isDay(row.storyDate) && row.storyDate !== row.date ? { storyDate: row.storyDate } : {}, extra: row.extra });
   }
   return {
     v: 1,
@@ -9284,13 +9284,14 @@ var scheduleJobTargetDay = (job, nowMs) => {
 function buildScheduleJobMessages(job, dateKey) {
   const day = job.days.find((d) => d.date === dateKey);
   if (!day) return null;
+  const shown = day.storyDate || dateKey;
   const content = buildCharSchedulePrompt({
     style: job.style,
     baseContext: job.baseContext,
     charName: job.charName,
     userName: job.userName,
-    today: dateKey,
-    dayOfWeek: weekdayOf(dateKey),
+    today: shown,
+    dayOfWeek: weekdayOf(shown),
     chatHistoryBlock: job.chatHistoryBlock,
     extra: day.extra
   });
