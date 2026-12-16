@@ -18,6 +18,7 @@ import { loadCalendarEvents } from './calendarEvents';
 import { ownBirthdayEvents } from './calendarBirthdays';
 import { buildAgreementsBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, type NamedParticipant } from './scheduleGenParts';
 import { buildCharContext, loadNamedParticipants, personTodayKey } from './scheduleGenerator';
+import { scheduleStoryShift, storyDayLabels } from './scheduleStoryDay';
 import { charSchedulePerson } from './schedulePerson';
 import { SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE } from './schedulePromptCore';
 import { isScheduleFeatureOn } from './scheduleFeature';
@@ -69,15 +70,21 @@ export const buildScheduleJobForChar = async (
     const nameOf = (p: { kind: string; id: string }) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
     const today = personTodayKey(person);
     const incidentPlan = resolveIncidentPlan(scope.userProfileBase.scheduleIncidents, char.scheduleIncident);
-    const days = Array.from({ length: JOB_DAYS }, (_, i) => addDaysKey(today, i)).map(date => ({
-        date,
-        extra: buildSchedulePromptBlock(person.schedulePrompt)
-            + buildTripBlock(tripOn(trips, person.participant, date), date)
-            + buildAgreementsBlock(events, person.participant, date, nameOf)
-            + buildTodosBlock(events, person.participant, date)
-            // 突發事件（plans/schedule-incidents.md）：段跟本機同一份，雲端回的 incidents 落地時解析
-            + buildIncidentDayBlock(incidentPlan),
-    }));
+    const days = Array.from({ length: JOB_DAYS }, (_, i) => addDaysKey(today, i)).map(date => {
+        // 私聊設了時鐘：給模型看的「這天」換成故事裡的日子（utils/scheduleStoryDay.ts）；沒設時不帶 storyDate
+        const { toStory } = storyDayLabels(scheduleStoryShift(ctx.clock, person.timezone, date, ctx.realNow));
+        const storyDate = toStory(date);
+        return {
+            date,
+            ...(storyDate !== date ? { storyDate } : {}),
+            extra: buildSchedulePromptBlock(person.schedulePrompt)
+                + buildTripBlock(tripOn(trips, person.participant, date), date)
+                + buildAgreementsBlock(events, person.participant, date, nameOf)
+                + buildTodosBlock(events, person.participant, date, undefined, toStory)
+                // 突發事件（plans/schedule-incidents.md）：段跟本機同一份，雲端回的 incidents 落地時解析
+                + buildIncidentDayBlock(incidentPlan),
+        };
+    });
     return buildScheduleJobInput({
         charId: char.id, charName: char.name, userName: userProfile.name || '',
         style: person.style, tzId: resolveCharTimeZone(char) ?? Intl.DateTimeFormat().resolvedOptions().timeZone,

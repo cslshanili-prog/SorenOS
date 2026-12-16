@@ -5,7 +5,7 @@ import { postTranslateRecentReplies } from '../utils/chatTranslateRun';
 import { isOnlinePaused } from '../utils/dateOffline';
 import { lineArgOf, lineMsgFields, lineOf, lineScheduleId } from '../utils/chatLine';
 import { cloudCharId } from '../utils/amsgCloudLine';
-import { buffsForEvaluation, chatEmotionTime, type EmotionTime } from '../utils/emotionDecay';
+import { buffsForEvaluation, chatEmotionTime, EMOTION_STALE_TIME_NOTE, type EmotionTime } from '../utils/emotionDecay';
 import { useState, useRef, useEffect, useSyncExternalStore, MutableRefObject } from 'react';
 import { CharacterProfile, UserProfile, Message, Emoji, EmojiCategory, GroupProfile, RealtimeConfig, ChatLanguageConfig, CharacterBuff, Amsg2ExpiredNoticeRecord } from '../types';
 import { DB } from '../utils/db';
@@ -170,7 +170,7 @@ __EMOTION_EVAL_HISTORY__`;
     return `你是一個角色情緒分析系統。請分析角色「${char.name}」當前的情緒底色狀態。${contextSection}
 
 ## 當前Buff狀態（結構化數據，便於你維護演化）
-${buffStr}
+${buffStr}${currentBuffs.length > 0 || (char.buffInjection || '').trim() ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}
 
 ## 任務
 基於以上對話，完成三件事：

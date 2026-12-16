@@ -44,6 +44,9 @@ const personaLines = (person: SchedulePerson): string => {
     ].filter(Boolean).join('\n');
 };
 import { tripOn } from './trips';
+import { describeClockNote, makeChatClock, memoryTimeOf, type DateClock } from './dateStoryTime';
+import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
+import { scheduleStoryShift, storyDayLabels } from './scheduleStoryDay';
 
 export { getFlowNarrativeKey, isScheduleFeatureOn } from './scheduleFeature';
 
@@ -187,6 +190,10 @@ export interface CharScheduleContext {
     sections: CoreContextSections;
     /** 讀到的聊天範圍 */
     historyMessages: Message[];
+    /** 私聊的時鐘（沒設時間是 null）：給模型看的「這天」照它換成故事裡的日子（utils/scheduleStoryDay.ts） */
+    clock: DateClock | null;
+    /** 組上下文那一刻的現實時間，算 shift 用 */
+    realNow: number;
 }
 
 /**
@@ -202,16 +209,28 @@ export async function buildCharContext(char: CharacterProfile, userProfile: User
             return [] as Message[];
         });
     const emojis = await DB.getEmojis().catch(() => [] as Emoji[]);
-    // 記憶宮殿：結果掛到 char.memoryPalaceInjection 上，由 buildCoreContext 自動讀取注入
+    // 私聊設了時間（自定義、靜止、跳過）：「現在是」、聊天記錄的時間、記憶的日期都照私聊的時鐘，
+    // 跟私聊回覆同一把尺（2026-12-16 Liora：私聊停在 12/4，日程照現實寫出「十天沒說話」，意識流每輪都帶進私聊）。
+    // 沒設時間 clock 是 null，提示詞一字不差
+    const realNow = Date.now();
+    const clock = makeChatClock(char, realNow);
+    // 記憶宮殿：召回在副本上（不改動傳進來的角色卡），由 buildCoreContext 讀副本上的結果
+    const view: CharacterProfile = { ...char };
     try {
-        if (opts.inspect) await prepareInspectRecall(char, userProfile?.name);
-        else await injectMemoryPalace(char as any, historyMessages, undefined, userProfile?.name);
+        if (opts.inspect) await prepareInspectRecall(view, userProfile?.name);
+        else await injectMemoryPalace(view, historyMessages, undefined, userProfile?.name, { storyTime: clock ? await chatMemoryTimeFor(char, realNow) : undefined });
     } catch (e) {
         console.warn('[Schedule] memory palace inject failed (non-fatal):', e);
+        if (clock) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
     }
-    const core = ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, { worldbookMessages: historyMessages });
-    const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, userProfile?.name), char, userProfile, emojis);
-    return { baseContext: core.text, chatHistoryBlock, sections: core.sections, historyMessages };
+    const core = ContextBuilder.buildCoreContextWithSections(view, userProfile, true, undefined, undefined, {
+        worldbookMessages: historyMessages,
+        ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}),
+        memoryTime: memoryTimeOf(clock),
+    });
+    const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
+    const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, userProfile?.name), char, userProfile, emojis, historyTimeOpts);
+    return { baseContext: core.text, chatHistoryBlock, sections: core.sections, historyMessages, clock, realNow };
 }
 
 export interface SchedulePromptBuild {
@@ -244,20 +263,23 @@ export async function buildSchedulePrompt(
     // 突發事件（plans/schedule-incidents.md）：只有角色；沒開時提示詞一字不差
     const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
     const withIncidents = !!plan;
+    const charContext = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile, { inspect: build.inspect }) : undefined;
+    // 給模型看的「這天」：私聊設了時鐘就換成故事裡的日子（存的 key 照舊是 dateKey）
+    const { toStory } = storyDayLabels(charContext ? scheduleStoryShift(charContext.clock, person.timezone, dateKey, charContext.realNow) : 0);
     const extra = buildSchedulePromptBlock(person.schedulePrompt)
         + buildTripBlock(tripOn(trips, person.participant, dateKey), dateKey)
         + buildAgreementsBlock(events, person.participant, dateKey, nameOf)
-        + buildTodosBlock(events, person.participant, dateKey)
+        + buildTodosBlock(events, person.participant, dateKey, undefined, toStory)
         + buildOutlineBlock(opts.outline)
         + buildIncidentDayBlock(plan);
-    const dayOfWeek = weekdayOf(dateKey);
+    const shownDay = toStory(dateKey);
+    const dayOfWeek = weekdayOf(shownDay);
 
-    if (person.kind === 'char' && person.char) {
-        const charContext = await buildCharContext(person.char, userProfile, { inspect: build.inspect });
-        const prompt = buildCharSchedulePrompt({ style: person.style, baseContext: charContext.baseContext, charName: person.char.name, userName: userProfile.name, today: dateKey, dayOfWeek, chatHistoryBlock: charContext.chatHistoryBlock, extra });
+    if (charContext && person.char) {
+        const prompt = buildCharSchedulePrompt({ style: person.style, baseContext: charContext.baseContext, charName: person.char.name, userName: userProfile.name, today: shownDay, dayOfWeek, chatHistoryBlock: charContext.chatHistoryBlock, extra });
         return { prompt, dateKey, people, todos, extra, charContext, withIncidents };
     }
-    const prompt = buildPersonaSchedulePrompt({ name: person.name, lines: personaLines(person), today: dateKey, dayOfWeek, extra });
+    const prompt = buildPersonaSchedulePrompt({ name: person.name, lines: personaLines(person), today: shownDay, dayOfWeek, extra });
     return { prompt, dateKey, people, todos, extra, withIncidents };
 }
 
@@ -450,16 +472,18 @@ export async function generateWeekDraft(
     const todos = openTodosOf(events, person.participant);
     const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
     const withIncidents = !!plan;
+    const charCtx = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile) : null;
+    // 私聊設了時鐘：整批照第一天換成故事裡的日子寫（連續幾天），模型回的再換回真實日子（utils/scheduleStoryDay.ts）
+    const { toStory } = storyDayLabels(charCtx ? scheduleStoryShift(charCtx.clock, person.timezone, toGen[0], charCtx.realNow) : 0);
     const commonExtra = buildSchedulePromptBlock(person.schedulePrompt)
-        + buildTodosBlock(events, person.participant, start, 12)
+        + buildTodosBlock(events, person.participant, start, 12, toStory)
         + buildIncidentWeekBlock(plan);
     const dayOf = (d: string) => ({
-        date: d,
-        dayOfWeek: weekdayOf(d),
+        date: toStory(d),
+        dayOfWeek: weekdayOf(toStory(d)),
         extra: buildTripBlock(tripOn(trips, person.participant, d), d)
             + buildAgreementsBlock(events, person.participant, d, nameOf),
     });
-    const charCtx = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile) : null;
 
     const got = new Map<string, ParsedScheduleDay>();
     let newTodos: string[] = [];
@@ -471,9 +495,9 @@ export async function generateWeekDraft(
             .filter(d => !dates.includes(d))
             .map(d => {
                 const k = kept.get(d);
-                if (k) return summarizeScheduleDay(d, k.slots, k.incidents);
+                if (k) return summarizeScheduleDay(toStory(d), k.slots, k.incidents);
                 const g = got.get(d);
-                return g ? summarizeScheduleDay(d, g.slots, g.incidents) : '';
+                return g ? summarizeScheduleDay(toStory(d), g.slots, g.incidents) : '';
             })
             .filter(Boolean).join('\n');
         const promptArgs = { days: dates.map(dayOf), commonExtra, contextDays, askTodos: first, withIncidents };
@@ -487,7 +511,7 @@ export async function generateWeekDraft(
         } catch (e) {
             console.error('[Schedule] week batch failed:', e);
         }
-        const result = parseMultiDayResult(parsed, dates, people, person.participant, todos, withIncidents);
+        const result = parseMultiDayResult(parsed, dates, people, person.participant, todos, withIncidents, toStory);
         for (const [d, day] of result.days) got.set(d, day);
         if (first) newTodos = result.todos;
         for (const t of resolveDoneTodos(result.doneTodos, todos)) if (!doneTodos.includes(t)) doneTodos.push(t);

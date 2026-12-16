@@ -4,7 +4,7 @@ import ExpandableTextarea from '../common/ExpandableTextarea';
 import { CharacterProfile, CharacterBuff } from '../../types';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { useOS } from '../../context/OSContext';
-import { buffAge, buffRemaining, buffStrengthDots, chatEmotionTime, liveBuffs, type EmotionTime } from '../../utils/emotionDecay';
+import { buffAge, buffRemaining, buffStrength, buffStrengthDots, chatEmotionTime, editBuff, liveBuffs, type BuffEdit, type EmotionTime } from '../../utils/emotionDecay';
 
 interface EmotionStatusPanelProps {
     char: CharacterProfile;
@@ -22,8 +22,46 @@ const agoText = (ms: number) => ms < HOUR ? '剛剛' : ms < 48 * HOUR ? `${Math.
 
 /**
  * 「當前情緒狀態」：私聊設定和見面共用。情緒會褪色（utils/emotionDecay.ts），強度條是此刻還剩多少；
- * 每條可刪、當下情緒總結可改、可整個重置。
+ * 每條可改（名稱、強度、說明）、可刪，當下情緒總結可改，可整個重置。
  */
+
+const LEVELS: Array<{ value: 1 | 2 | 3; text: string }> = [
+    { value: 1, text: '淺' },
+    { value: 2, text: '中' },
+    { value: 3, text: '深' },
+];
+
+/** 一條情緒的編輯表單：名稱、表情、強度、說明 */
+const BuffEditor: React.FC<{ buff: CharacterBuff; currentLevel: 1 | 2 | 3; onSave: (patch: BuffEdit) => void; onCancel: () => void }> = ({ buff, currentLevel, onSave, onCancel }) => {
+    const [label, setLabel] = useState(buff.label);
+    const [emoji, setEmoji] = useState(buff.emoji || '');
+    const [intensity, setIntensity] = useState<1 | 2 | 3>(currentLevel);
+    const [description, setDescription] = useState(buff.description || '');
+    const inputCls = 'w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-600 focus:outline-none focus:ring-1 focus:ring-primary/30';
+    return (
+        <div className="space-y-2" data-emotion-edit>
+            <div className="flex gap-2">
+                <input value={emoji} onChange={e => setEmoji(e.target.value)} aria-label="表情" placeholder="表情" className={`${inputCls} w-14 text-center`} />
+                <input value={label} onChange={e => setLabel(e.target.value)} aria-label="情緒名稱" placeholder="情緒名稱" className={inputCls} />
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                <span className="shrink-0">強度</span>
+                {LEVELS.map(l => (
+                    <button key={l.value} type="button" onClick={() => setIntensity(l.value)}
+                        className={`px-3 py-1 rounded-full border transition-colors ${intensity === l.value ? 'border-primary/40 bg-primary/10 text-primary font-bold' : 'border-slate-200 text-slate-400'}`}>{l.text}</button>
+                ))}
+            </div>
+            <ExpandableTextarea title={`情緒說明：${label || buff.label}`} value={description} onChange={v => setDescription(v)} rows={3}
+                className={`${inputCls} leading-relaxed resize-y`} />
+            <p className="text-[10px] text-slate-300 leading-relaxed">說明會帶給情緒評估參考。強度換了一檔就從現在重新開始褪；沒換照原本的時間繼續。</p>
+            <div className="flex justify-end gap-2">
+                <button type="button" onClick={onCancel} className="px-3 py-1 text-[11px] text-slate-400">取消</button>
+                <button type="button" onClick={() => onSave({ label, emoji, intensity, description })} disabled={!label.trim()}
+                    className="px-3 py-1 rounded-full bg-primary text-white text-[11px] font-bold disabled:opacity-40">保存</button>
+            </div>
+        </div>
+    );
+};
 const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBuffs, alwaysShow, onUpdate, timeAt }) => {
     const { updateCharacter, addToast } = useOS();
     const apply = onUpdate ?? ((patch: Partial<CharacterProfile>) => updateCharacter(char.id, patch));
@@ -49,6 +87,13 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
         const next = stored.filter(buff => buff.id !== id);
         apply(next.length ? { activeBuffs: next } : { activeBuffs: [], buffInjection: '' });
     };
+    const [editingId, setEditingId] = useState<string | null>(null);
+    useEffect(() => { setEditingId(null); }, [char.id]);
+    const saveBuff = (id: string, patch: BuffEdit) => {
+        apply({ activeBuffs: editBuff(stored, id, patch, Date.now()) });
+        setEditingId(null);
+        addToast('情緒已修改', 'success');
+    };
 
     if (buffs.length === 0 && !scheduleOn && !alwaysShow && !char.buffInjection) return null;
 
@@ -67,17 +112,24 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
                         const age = buffAge(buff, time);
                         return (
                             <li key={buff.id} className="rounded-xl border border-slate-100 bg-white px-3 py-2">
+                                {editingId === buff.id ? (
+                                    <BuffEditor buff={buff}
+                                        currentLevel={(() => { const s = buffStrength(buff, time); return s >= 2.5 ? 3 : s >= 1.5 ? 2 : 1; })()}
+                                        onSave={patch => saveBuff(buff.id, patch)} onCancel={() => setEditingId(null)} />
+                                ) : (<>
                                 <div className="flex items-center gap-2 text-xs">
                                     {buff.emoji && <span>{buff.emoji}</span>}
                                     <span className="font-bold truncate" style={{ color }}>{buff.label}</span>
                                     <span className="text-[10px] tracking-tighter opacity-70" style={{ color }}>{buffStrengthDots(buff, time)}</span>
                                     {age !== null && <span className="text-[10px] text-slate-300 ml-auto shrink-0">{agoText(age)}</span>}
-                                    <button onClick={() => removeBuff(buff.id)} aria-label={`刪除 ${buff.label}`} className={`${age !== null ? '' : 'ml-auto'} shrink-0 px-1 text-slate-300 hover:text-red-400`}>×</button>
+                                    <button onClick={() => setEditingId(buff.id)} aria-label={`修改 ${buff.label}`} className={`${age !== null ? '' : 'ml-auto'} shrink-0 px-1 text-[11px] text-slate-300 hover:text-primary`}>改</button>
+                                    <button onClick={() => removeBuff(buff.id)} aria-label={`刪除 ${buff.label}`} className="shrink-0 px-1 text-slate-300 hover:text-red-400">×</button>
                                 </div>
                                 <div className="mt-1.5 h-1 rounded-full bg-slate-100 overflow-hidden" title="此刻還剩多少">
                                     <div className="h-full rounded-full" style={{ width: `${Math.round(buffRemaining(buff, time) * 100)}%`, backgroundColor: color }} />
                                 </div>
                                 {buff.description && <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">{buff.description}</p>}
+                                </>)}
                             </li>
                         );
                     })}
@@ -89,7 +141,7 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
             )}
             {faded > 0 && buffs.length > 0 && <p className="text-[10px] text-slate-300 mt-1.5">另有 {faded} 條已經淡掉，下次情緒評估時清掉。</p>}
             <p className="text-[10px] text-slate-300 mt-1.5 leading-relaxed">
-                情緒會隨時間褪色：淺的幾小時、中等的一天、深的三四天。最多記 12 條，提示詞只帶最強的 6 條。
+                情緒會隨時間褪色：淺的幾小時、中等的一天、深的三四天。最多記 12 條，提示詞只帶最強的 6 條。按「改」可以改名稱、強度和說明。
                 {time.story && (time.frozen ? '現在照故事裡的時間算，故事時間停著，情緒先不褪。' : '現在照故事裡的時間算（自定義時間、時間跳轉都算進去）。')}
             </p>
 

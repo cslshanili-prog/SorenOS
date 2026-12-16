@@ -3,12 +3,14 @@
  * 調用角色當前生效的 API 生成一段心聲短文，或刷新一個好感度數值（0～100 或雙向 -100～100）。
  *
  * 複用日程生成同一套"人設上下文 + 最近聊天記錄"拼 prompt 的方式（utils/scheduleGenerator.ts），
- * 只是任務更單一，不走完整的記憶宮殿注入。
+ * 只是任務更單一。記憶宮殿自己照私聊的時鐘召回一次（寫在副本上），不讀角色卡上別處留下的那份：
+ * 神經鏈接、日程等路徑召回時用現實日期，留在卡上的「約十天前」會被心聲照抄（2026-12-16 Liora 回報）。
  * 請求怎麼組、回覆怎麼讀在 utils/customMeterPrompt.ts（資料放 system、任務放最後；好幾條到期併成一次）。
  */
 import { prepareMeetingHistory } from './meetingHistoryView';
 import { describeClockNote, makeChatClock, memoryTimeOf } from './dateStoryTime';
-import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
+import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
+import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { CharacterProfile, CharacterCustomMeter, UserProfile } from '../types';
 import { ContextBuilder } from './context';
 import { safeResponseJson, extractContent } from './safeApi';
@@ -33,6 +35,29 @@ interface MeterContext {
   time: MeterTime;
 }
 
+/**
+ * 在角色卡的副本上照私聊的時鐘召回一次記憶宮殿（日期跟聊天記錄同一把尺，見面來的記憶照那場見面的時間）。
+ * 沒開宮殿就原樣回；召回失敗時，設了時鐘的線不用卡上留下的那份（可能是別處照現實日期召回的），沒設的照舊用。
+ */
+async function recallForMeter(
+  char: CharacterProfile,
+  historyMessages: Parameters<typeof injectMemoryPalace>[1],
+  user: UserProfile,
+  clockRealNow: number | undefined,
+): Promise<CharacterProfile> {
+  if (!char.memoryPalaceEnabled) return char;
+  const view: CharacterProfile = { ...char };
+  try {
+    const storyTime = clockRealNow !== undefined ? await chatMemoryTimeFor(char, clockRealNow) : undefined;
+    await injectMemoryPalace(view, historyMessages, undefined, user?.name, { storyTime });
+  } catch (e) {
+    console.warn('[CustomMeter] memory palace recall failed (non-fatal):', e);
+    if (clockRealNow !== undefined) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
+    else { view.memoryPalaceInjection = char.memoryPalaceInjection; view.roomPlatesInjection = char.roomPlatesInjection; }
+  }
+  return view;
+}
+
 async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserProfile): Promise<MeterContext> {
   const historyMessages = await loadCharacterContextRange(char)
     .then(snapshot => snapshot.messages)
@@ -43,8 +68,9 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
   const realNow = Date.now();
   const clock = makeChatClock(char, realNow);
   const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
+  const view = await recallForMeter(char, historyMessages, user, clock ? realNow : undefined);
   const baseContext = ContextBuilder.buildCoreContext(
-    char,
+    view,
     user,
     true,
     undefined,
