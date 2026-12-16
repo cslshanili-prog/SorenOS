@@ -52,7 +52,7 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
     { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}), memoryTime: memoryTimeOf(clock) },
   );
   const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis, historyTimeOpts);
-  // 「上一次」那段照聊天的時鐘說（時間停著也照原本的間隔往回推，見 memoryTimeOf）
+  // 「上一次」那段照聊天的時鐘說（跟聊天記錄同一套，時間停著就是「剛剛」，見 memoryTimeOf）
   const time: MeterTime = memoryTimeOf(clock) ?? { now: realNow, at: ms => ms };
   return { block: `${baseContext}\n${chatHistoryBlock}`, time };
 }

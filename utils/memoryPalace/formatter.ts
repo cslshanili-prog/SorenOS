@@ -18,7 +18,7 @@ import { ROOM_CONFIGS, getRoomLabel } from './types';
 import { MemoryNodeDB, EventBoxDB } from './db';
 import { recordRecallReceipt } from './recallReceipts';
 import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
-import type { StoryTimeMap } from '../storyTimeMap';
+import { storyAtFor, type StoryTimeMap } from '../storyTimeMap';
 import { memoryContentForRecall } from './relativeTime';
 import { memorySourceText, stripSourcePrefix } from './sourceLabel';
 import { getCharNameById } from '../charNameRegistry';
@@ -234,7 +234,7 @@ export async function expandAndFormat(
         for (const node of pinnedNodes) {
             const daysLeft = Math.ceil((node.pinnedUntil! - now) / (24 * 60 * 60 * 1000));
             const pLabel = memoryLineLabel(node, lineLabels);
-            output += `- [${dates.day(node.createdAt)}]${pLabel ? ` ${pLabel}` : ''} ${dates.content(node)}（剩餘 ${daysLeft} 天）\n`;
+            output += `- [${dates.day(node.createdAt, node)}]${pLabel ? ` ${pLabel}` : ''} ${dates.content(node)}（剩餘 ${daysLeft} 天）\n`;
         }
         output += `\n`;
         console.log(`📌 [MemoryPalace] 便利貼置頂 ${pinnedNodes.length} 條`);
@@ -280,8 +280,9 @@ export async function expandAndFormat(
 
 /** 召回裡的日期怎麼寫：有故事的時鐘就照故事裡的時間（日期、約幾天前、內文〔〕），沒有照現實 */
 interface RecallDates {
-    day: (createdAt: number) => string;
-    span: (start: number, end: number) => string;
+    /** node 給了就照它的來源挑尺（見面來的照那場見面的時鐘） */
+    day: (createdAt: number, node?: Pick<MemoryNode, 'source'>) => string;
+    span: (start: number, end: number, node?: Pick<MemoryNode, 'source'>) => string;
     content: (node: MemoryNode, fallbackAt?: number) => string;
 }
 
@@ -293,18 +294,21 @@ export function recallDates(realNow: number, storyTime?: StoryTimeMap): RecallDa
             content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt),
         };
     }
-    const { now, at } = storyTime;
+    const { now } = storyTime;
     return {
-        day: ts => formatMemoryDateWithDistance(at(ts), now),
-        span: (start, end) => formatMemorySpanWithDistance(at(start), at(end), now),
-        content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, at),
+        day: (ts, node) => formatMemoryDateWithDistance(storyAtFor(storyTime, node?.source)(ts), now),
+        span: (start, end, node) => {
+            const at = storyAtFor(storyTime, node?.source);
+            return formatMemorySpanWithDistance(at(start), at(end), now);
+        },
+        content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, storyAtFor(storyTime, node.source)),
     };
 }
 
 function buildStandaloneItem(r: ScoredMemory, dates: RecallDates, lineLabels?: MemoryLineLabels): RenderItem {
     const node = r.node;
     const label = memoryLineLabel(node, lineLabels);
-    const { head, content } = sourcedDateAndContent(node, dates.day(node.createdAt), dates.content(node));
+    const { head, content } = sourcedDateAndContent(node, dates.day(node.createdAt, node), dates.content(node));
     const body = `(${head}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${content}`;
     return {
         guaranteed: r.recallGuarantee === 'explicit_entity',
@@ -375,7 +379,7 @@ async function buildBoxItem(
     body += '\n';
 
     if (summary) {
-        const sDate = dates.span(summarySpan!.start, summarySpan!.end);
+        const sDate = dates.span(summarySpan!.start, summarySpan!.end, summary);
         const sLabel = memoryLineLabel(summary, lineLabels);
         body += `_整合回憶_ (${sDate}, 重要性 ${summary.importance}, 已壓縮 ${box.compressionCount} 次)${sLabel ? ` ${sLabel}` : ''}\n`;
         body += `${dates.content(summary, summarySpan!.end)}\n`;
@@ -385,7 +389,7 @@ async function buildBoxItem(
         body += summary ? `_新增片段_：\n` : '';
         for (const n of liveToShow) {
             const nLabel = memoryLineLabel(n, lineLabels);
-            const { head, content } = sourcedDateAndContent(n, dates.day(n.createdAt), dates.content(n));
+            const { head, content } = sourcedDateAndContent(n, dates.day(n.createdAt, n), dates.content(n));
             body += `- [${head}]${nLabel ? ` ${nLabel}` : ''} ${content}\n`;
         }
         if (omitted > 0) body += `（另有 ${omitted} 條同盒活節點未展示）\n`;
