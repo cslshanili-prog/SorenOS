@@ -30,7 +30,9 @@ import { generateInnerVoiceContent, generateAffinityValue, checkCustomMetersAuto
 import { resolveCharacterMeterApi } from '../utils/characterApi';
 import { getDailyScheduleForChar } from '../utils/dailySchedule';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
-import { resolveCharTimeZone } from '../utils/timezone';
+import { resolveCharTimeZone, nowInTimeZone } from '../utils/timezone';
+import { resolveTimeAwareness, coarseNowText } from '../utils/timeAwareness';
+import { resolveCharCalendar } from '../utils/worldCalendar';
 import { generateSlotTheater } from '../utils/theaterGenerator';
 import TheaterPlayer from '../components/schedule/TheaterPlayer';
 import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageWithTime, normalizeMessageContent } from '../utils/messageFormat';
@@ -2086,12 +2088,19 @@ const Chat: React.FC = () => {
         const frozen = !!lineTime?.chat.frozen;
         const { mode, lastCharMessageAt, lastUserMessageAt } = resolveManualTriggerMode(history, lineTime && !frozen ? lineTime.at : undefined);
         const now = lineTime && !frozen ? lineTime.chat.now : realNow;
+        // 「現在是」照角色的時間感知（2026-12-17）：精確照舊、粗略只有日期＋早中晚、不知道不寫
+        const level = resolveTimeAwareness(char);
+        const charTz = resolveCharTimeZone(char);
+        const shownNow = lineTime ? lineTime.chat.now : now;
+        const timeStr = level === 'none' ? ''
+            : level === 'coarse' ? coarseNowText(shownNow, charTz, resolveCharCalendar(char), nowInTimeZone(charTz, new Date(shownNow)).getHours())
+            : ChatPrompts.formatDate(shownNow, charTz);
         return {
             mode,
             content: buildManualNudgeHint({
                 userName: chatUserProfile.name || '對方',
-                timeStr: ChatPrompts.formatDate(lineTime ? lineTime.chat.now : now, resolveCharTimeZone(char)),
-                now, lastCharMessageAt, lastUserMessageAt, omitSinceUser: frozen,
+                timeStr,
+                now, lastCharMessageAt, lastUserMessageAt, omitSinceUser: frozen, level,
             }),
         };
     };

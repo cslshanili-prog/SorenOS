@@ -10,8 +10,10 @@
  */
 
 import { nowInTimeZone } from './timezone';
+import type { TimeAwarenessLevel } from './timeAwareness';
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 
 /**
  * 設置頁雙頭拉桿的刻度（2026-10-10，取代上游那排固定格子）：前密後疏，
@@ -114,6 +116,11 @@ export interface ManualNudgeInput {
     lastUserMessageAt?: number;
     /** 不提「多久沒找你」（聊天的時間靜止：故事裡時間不走） */
     omitSinceUser?: boolean;
+    /**
+     * 角色的時間感知（utils/timeAwareness.ts）；沒給當精確。粗略：隔多久只說滿幾天、剛說完不提幾分鐘；
+     * 不知道：不提隔多久（timeStr 也該傳空字串，「現在是」那句就不寫）
+     */
+    level?: TimeAwarenessLevel;
 }
 
 /**
@@ -122,17 +129,23 @@ export interface ManualNudgeInput {
  */
 export function buildManualNudgeHint(input: ManualNudgeInput): string {
     const { userName, timeStr, now, lastCharMessageAt, lastUserMessageAt, omitSinceUser } = input;
-    const head = `[系統提示（非${userName}發言）: 現在是 ${timeStr}。`;
+    const level = input.level ?? 'precise';
+    const head = `[系統提示（非${userName}發言）: ${timeStr ? `現在是 ${timeStr}。` : ''}`;
+    // 隔了多久的說法照時間感知：精確照舊；粗略只說滿幾天；不知道不說
+    const gapText = (ms: number): string =>
+        level === 'precise' ? formatGapZh(ms) : level === 'coarse' && ms >= DAY ? `${Math.floor(ms / DAY)}天` : '';
     const noRepeat = '不要重複、也不要換個說法重講你剛才已經說過的話。一兩句話就好。]';
     if (!lastCharMessageAt) {
         return `${head}你們還沒怎麼聊過，你想主動傳訊息給${userName}。像真人一樣自然地開個頭，看你的性格決定怎麼打招呼、聊什麼。一兩句話就好。]`;
     }
     const sinceChar = now - lastCharMessageAt;
     if (sinceChar < NUDGE_FOLLOW_UP_WINDOW_MS) {
-        return `${head}你上一則訊息是 ${formatGapZh(sinceChar)}前傳的，${userName}還沒回。你想再傳一句：可以追問、補上剛才沒說完的、分享突然想到的事，或者換個話題；要不要在意對方沒回、語氣怎麼拿捏，看你的性格和你們當下的狀況。${noRepeat}`;
+        const ago = gapText(sinceChar);
+        return `${head}${ago ? `你上一則訊息是 ${ago}前傳的，` : '你剛傳了訊息，'}${userName}還沒回。你想再傳一句：可以追問、補上剛才沒說完的、分享突然想到的事，或者換個話題；要不要在意對方沒回、語氣怎麼拿捏，看你的性格和你們當下的狀況。${noRepeat}`;
     }
     const sinceUser = !omitSinceUser && lastUserMessageAt && lastUserMessageAt <= now ? now - lastUserMessageAt : undefined;
-    return `${head}${sinceUser !== undefined ? `${userName}已經 ${formatGapZh(sinceUser)}沒有找你說話了，` : ''}你上一則訊息之後${userName}也沒回。你想主動找${userName}：可以分享剛發生的事、隨手拍到的東西、突然想到的話題，或者單純好奇${userName}在幹嘛。不要刻意，不要像在彙報近況。${noRepeat}`;
+    const sinceUserText = sinceUser !== undefined ? gapText(sinceUser) : '';
+    return `${head}${sinceUserText ? `${userName}已經 ${sinceUserText}沒有找你說話了，` : ''}你上一則訊息之後${userName}也沒回。你想主動找${userName}：可以分享剛發生的事、隨手拍到的東西、突然想到的話題，或者單純好奇${userName}在幹嘛。不要刻意，不要像在彙報近況。${noRepeat}`;
 }
 
 interface NudgeMessage {

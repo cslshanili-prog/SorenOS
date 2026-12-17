@@ -1316,7 +1316,10 @@ const DateSession: React.FC<DateSessionProps> = ({
                 )}
                 {(
                     <div className={`date-input-bar w-[calc(100%-1.5rem)] min-w-0 max-w-lg backdrop-blur-xl rounded-2xl p-2 flex items-end gap-2 shadow-2xl pointer-events-auto ${light ? 'bg-stone-100 border border-stone-300' : 'bg-white/10 border border-white/20'}`} style={{ marginBottom: 'calc(var(--safe-bottom, 0px) + 0.75rem)' }} onClick={(e) => e.stopPropagation()}>
-                        <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "輸入對話..."} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
+                        {/* iOS Safari 不理 autocomplete="off"，會照欄位的標籤、提示字猜這格是什麼；沒有標籤時拿提示字猜，「輸入對話」的「話」很可能被當成電話，
+                            鍵盤上方才會跳「自動填寫」、還建議手機號碼。給它一個看不見的中性標籤、提示字不帶「話」（2026-12-17） */}
+                        <label htmlFor="date-message-input" className="sr-only">Message</label>
+                        <textarea id="date-message-input" ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "想說些什麼…"} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
                         {(() => {
                             const retryText = pendingRetryText || getPendingReplyText(messages);
                             const canRetry = !input.trim() && !isTyping && !!retryText;
