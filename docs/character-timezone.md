@@ -74,9 +74,7 @@
 
 | 位置 | 現狀 |
 |------|------|
-| `context/OSContext.tsx` 主動消息觸發段 | 寫進隱藏系統提示的「現在是 X」取設備時間，而同一次請求裡 `buildSystemPrompt` 注入的是角色時區的時間。這條 hint 會落庫，之後幾輪上下文裡都留著 |
-
-改法：拿 `resolveCharTimeZone(char)` 折算；注意別把用來算時間差的 `now` 一起換掉，那個必須繼續用真實時刻。
+| ~~`context/OSContext.tsx` 主動消息觸發段~~ | **已修（2026-12-17）**：隱藏提示的「現在是 X」改走 `utils/proactiveHintTime.ts`，沒設私聊時間時照 `resolveCharTimeZone(char)` 的鐘寫，設了就照私聊時鐘；算時間差的照舊是真實時刻（或故事時間線）。也照時間感知三檔，不知道就不寫 |
 
 主動消息 2.0 那條鏈（`utils/activeMsgClient.ts` 的 `buildFirePack`）已經接好了：模板帶一個 `tzId`，worker 到點渲染的每個時間都以它為參照系（`utils/amsgFirePack.ts`）。凡是「打包這一刻」的狀態都不烤進模板，改由 `AMSG_SLOT_*` 槽位到點現算 —— 當前時間、日程當前時段、此刻在聽的歌、今日節日 / 天氣 / 熱搜都走這條路，見 `ChatPrompts.PromptBuildOptions` 上那張表。
 

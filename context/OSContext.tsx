@@ -197,6 +197,7 @@ import { createBuiltinSullyLive2DConfig, isBuiltinSullyLive2D, upgradeBuiltinSul
 import { normalizeCharacterRoomAssetsInPlace } from '../utils/roomTemplateAssets';
 import { pickThinkingChain, stripThinkTags } from '../utils/thinkTags';
 import { proactiveHintTime } from '../utils/proactiveHintTime';
+import { resolveTimeAwareness } from '../utils/timeAwareness';
 import { loadLineStoryTime } from '../utils/lineStoryTimeLoad';
 import { resolveCharCalendar } from '../utils/worldCalendar';
 
@@ -3266,22 +3267,24 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   .filter(m => !m.metadata?.proactiveHint)
                   .pop();
 
-              // 現在幾點、多久沒找你、剛見完面：私聊設了時間就照這條線的故事時間（utils/proactiveHintTime.ts），
-              // 跟系統提示裡的「現在是」同一把尺；沒設時間照現實，一字不差
-              const { timeStr, timeSinceUser, justMetOffline } = proactiveHintTime({
+              // 現在幾點、多久沒找你、剛見完面、挺久沒找你（utils/proactiveHintTime.ts）：私聊設了時間就照這條線的
+              // 故事時間，跟系統提示裡的「現在是」同一把尺；照角色的時間感知三檔，「不知道」的不報時也不提隔多久
+              const { timeStr, timeSinceUser, justMetOffline, longAway } = proactiveHintTime({
                   realNow: Date.now(),
                   line: await loadLineStoryTime(char).catch(() => null),
                   recentMessages: recentMsgs,
                   lastRealMessage: lastRealMsgRaw,
                   tz: resolveCharTimeZone(char),
                   timeline: resolveCharCalendar(char),
+                  level: resolveTimeAwareness(char),
               });
+              const nowLine = timeStr ? `現在是 ${timeStr}。` : '';
 
               const hintContent = isReply
-                      ? `[系統提示（非${userName}發言）: 現在是 ${timeStr}。${timeSinceUser ? `${userName}在 ${timeSinceUser}前傳了訊息給你，` : ''}你現在才拿起手機看到。像平常一樣回覆${userName}就好；要不要提自己晚回、為什麼晚回，看你的性格和當下的狀況。]`
+                      ? `[系統提示（非${userName}發言）: ${nowLine}${timeSinceUser ? `${userName}在 ${timeSinceUser}前傳了訊息給你，` : ''}你現在才拿起手機看到。像平常一樣回覆${userName}就好；要不要提自己晚回、為什麼晚回，看你的性格和當下的狀況。]`
                       : justMetOffline
-                      ? `[系統提示（非${userName}發言）: 現在是 ${timeStr}。你和${userName}剛剛在線下見過面（如果上下文裡有標著 [約會] 的內容，那就是你們見面時發生的事），現在你們暫時分開了，你拿起手機想給${userName}發條消息。請基於剛才的見面來發——可以回味見面裡的某個細節、補一句當時沒說出口的話、關心${userName}到家了沒，或者就是剛分開就有點想念。絕對不要表現得好像很久沒聯繫，更不要對剛才的見面毫不知情。一兩句話就好。]`
-                      : `[系統提示（非${userName}發言）: 現在是 ${timeStr}。${timeSinceUser ? `${userName}已經 ${timeSinceUser} 沒有找你說話了。` : ''}這是系統給你的一次主動發消息機會——${userName}並沒有在跟你說話，是你想主動找${userName}。像真人一樣隨意地發條消息吧，比如：隨手拍了張照片想分享、剛看到個有趣的事想說、突然想到個冷知識、吐槽今天的天氣/食物/見聞、或者就是單純想找${userName}聊幾句。不要刻意，不要像在"彙報近況"，就像你真的拿起手機隨手發了條消息。一兩句話就好。${timeSinceUser && parseInt(timeSinceUser) > 2 ? `（${userName}挺久沒找你了，你也可以表達想念、好奇${userName}在幹嘛、或者小小地抱怨一下。）` : ''}]`;
+                      ? `[系統提示（非${userName}發言）: ${nowLine}你和${userName}剛剛在線下見過面（如果上下文裡有標著 [約會] 的內容，那就是你們見面時發生的事），現在你們暫時分開了，你拿起手機想給${userName}發條消息。請基於剛才的見面來發——可以回味見面裡的某個細節、補一句當時沒說出口的話、關心${userName}到家了沒，或者就是剛分開就有點想念。絕對不要表現得好像很久沒聯繫，更不要對剛才的見面毫不知情。一兩句話就好。]`
+                      : `[系統提示（非${userName}發言）: ${nowLine}${timeSinceUser ? `${userName}已經 ${timeSinceUser} 沒有找你說話了。` : ''}這是系統給你的一次主動發消息機會——${userName}並沒有在跟你說話，是你想主動找${userName}。像真人一樣隨意地發條消息吧，比如：隨手拍了張照片想分享、剛看到個有趣的事想說、突然想到個冷知識、吐槽今天的天氣/食物/見聞、或者就是單純想找${userName}聊幾句。不要刻意，不要像在"彙報近況"，就像你真的拿起手機隨手發了條消息。一兩句話就好。${longAway ? `（${userName}挺久沒找你了，你也可以表達想念、好奇${userName}在幹嘛、或者小小地抱怨一下。）` : ''}]`;
 
               await DB.saveMessage({
                   ...lineFields,

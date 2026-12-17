@@ -54,10 +54,61 @@ describe('延遲自動回覆／本機主動消息的提示時間（Liora 2026-12
         ];
         for (const [name, recent, lastRaw] of cases) {
             it(name, () => {
-                expect(proactiveHintTime({ realNow: R, line: null, recentMessages: recent, lastRealMessage: lastRaw, tz: TZ }))
-                    .toEqual(oldHint(recent, lastRaw, R));
+                // 舊寫法照設備的鐘；角色沒設時區（tz 沒給）時兩邊同一個鐘
+                const { timeStr, timeSinceUser, justMetOffline } =
+                    proactiveHintTime({ realNow: R, line: null, recentMessages: recent, lastRealMessage: lastRaw });
+                expect({ timeStr, timeSinceUser, justMetOffline }).toEqual(oldHint(recent, lastRaw, R));
             });
         }
+    });
+
+    it('沒設時間但角色有時區：「現在是」寫角色那邊的鐘（以前拿設備時間，docs/character-timezone.md 列的缺口）', () => {
+        const out = proactiveHintTime({ realNow: R, line: null, recentMessages: [], tz: TZ });
+        expect(out.timeStr).toBe('2026-12-16 13:00');
+        expect(proactiveHintTime({ realNow: R, line: null, recentMessages: [], tz: 'America/New_York' }).timeStr).toBe('2026-12-16 00:00');
+    });
+
+    it('「挺久沒找你」照真的間隔：滿三小時才算（以前 parseInt 把 30 分鐘當久、2 天當不久）', () => {
+        const at = (gap: number) => proactiveHintTime({ realNow: R, line: null, recentMessages: [msg(1, 'user', R - gap)] }).longAway;
+        expect(at(30 * M)).toBe(false);
+        expect(at(2 * H + 59 * M)).toBe(false);
+        expect(at(3 * H)).toBe(true);
+        expect(at(2 * D)).toBe(true);
+        expect(proactiveHintTime({ realNow: R, line: null, recentMessages: [] }).longAway).toBe(false);
+    });
+
+    describe('照時間感知三檔（Liora 2026-12-17：設成「不知道」的角色提示還在寫幾月幾號幾點）', () => {
+        const recent = [msg(1, 'user', R - 2 * D - 3 * H)];
+        it('不知道：不寫現在幾點、不寫多久沒找你；剛見完面照舊', () => {
+            const out = proactiveHintTime({ realNow: R, line: null, recentMessages: recent, tz: TZ, level: 'none' });
+            expect(out).toEqual({ timeStr: '', timeSinceUser: '', justMetOffline: false, longAway: false });
+            const last = msg(2, 'user', R - H, { source: 'date' });
+            expect(proactiveHintTime({ realNow: R, line: null, recentMessages: [last], lastRealMessage: last, level: 'none' }).justMetOffline).toBe(true);
+        });
+        it('粗略：日期＋早中晚、沒有幾點幾分；隔多久只說滿幾天', () => {
+            const out = proactiveHintTime({ realNow: R, line: null, recentMessages: recent, tz: TZ, level: 'coarse' });
+            expect(out.timeStr).toBe(formatCalendarText(R, TZ, undefined, { time: false, timeOfDay: '中午' }));
+            expect(out.timeStr).not.toMatch(/\d{1,2}:\d{2}/);
+            expect(out.timeSinceUser).toBe('2天');
+            expect(out.longAway).toBe(true);
+            // 不滿一天就當沒隔
+            const near = proactiveHintTime({ realNow: R, line: null, recentMessages: [msg(1, 'user', R - 5 * H)], tz: TZ, level: 'coarse' });
+            expect(near.timeSinceUser).toBe('');
+            expect(near.longAway).toBe(false);
+        });
+        it('粗略＋時間停在 12/4 晚上：照私聊時鐘、不寫鐘點', () => {
+            const c = char({ source: 'custom', flow: 'frozen', customStart: '2026-12-04T20:00' });
+            const line = makeLineStoryTime(c, [], R)!;
+            const out = proactiveHintTime({ realNow: R, line, recentMessages: recent, tz: TZ, level: 'coarse' });
+            expect(out.timeStr).toBe('2026年12月4日 週五 晚上');
+            expect(out.timeSinceUser).toBe('');
+        });
+        it('精確（沒給 level 也是）：照舊', () => {
+            const a = proactiveHintTime({ realNow: R, line: null, recentMessages: recent, tz: TZ });
+            const b = proactiveHintTime({ realNow: R, line: null, recentMessages: recent, tz: TZ, level: 'precise' });
+            expect(a).toEqual(b);
+            expect(a.timeSinceUser).toBe('2天3小時');
+        });
     });
 
     it('時間停在 12/4 晚上：現在照私聊時鐘寫，不寫「多久沒找你」', () => {

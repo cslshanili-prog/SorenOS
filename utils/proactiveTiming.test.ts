@@ -103,6 +103,27 @@ describe('buildManualNudgeHint', () => {
     it('完全沒聊過：開個頭', () => {
         expect(buildManualNudgeHint(base)).toContain('自然地開個頭');
     });
+    it('時間感知「不知道」：沒有「現在是」，也不說隔了多久', () => {
+        const none = { ...base, timeStr: '', level: 'none' as const };
+        const follow = buildManualNudgeHint({ ...none, lastCharMessageAt: 10 * HOUR - 5 * MIN, lastUserMessageAt: 9 * HOUR });
+        expect(follow).not.toContain('現在是');
+        expect(follow).toContain('你剛傳了訊息，小莉還沒回');
+        expect(follow).not.toContain('分鐘');
+        const away = buildManualNudgeHint({ ...none, lastCharMessageAt: 5 * HOUR, lastUserMessageAt: 4 * HOUR });
+        expect(away).not.toContain('沒有找你說話');
+        expect(away).toContain('你想主動找小莉');
+        expect(away.startsWith('[系統提示（非小莉發言）: 你上一則訊息之後')).toBe(true);
+    });
+    it('時間感知「粗略」：不滿一天不說，滿一天只說幾天', () => {
+        const coarse = { ...base, timeStr: '2026年10月8日 週四 上午', level: 'coarse' as const };
+        const hours = buildManualNudgeHint({ ...coarse, lastCharMessageAt: 5 * HOUR, lastUserMessageAt: 4 * HOUR });
+        expect(hours).toContain('現在是 2026年10月8日 週四 上午。');
+        expect(hours).not.toContain('沒有找你說話');
+        const days = buildManualNudgeHint({ ...coarse, now: 80 * HOUR, lastCharMessageAt: 5 * HOUR, lastUserMessageAt: 4 * HOUR });
+        expect(days).toContain('小莉已經 3天沒有找你說話了');
+        const follow = buildManualNudgeHint({ ...coarse, lastCharMessageAt: 10 * HOUR - 5 * MIN });
+        expect(follow).toContain('你剛傳了訊息，小莉還沒回');
+    });
 });
 
 describe('proactiveDueLabel（下一次主動消息：你這邊＋TA 那邊）', () => {
