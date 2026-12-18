@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
-import { saveMeetingPresetDoc } from '../../utils/meetingPreset/store';
+import { notifyMeetingPresetUpdated, saveMeetingPresetDoc } from '../../utils/meetingPreset/store';
 import { addPrompt, canDeletePrompt, moveGroupTo, movePromptTo, moveRegexScriptTo, removePrompt, sectionOfPrompt, UNGROUPED_SECTION_ID } from '../../utils/meetingPreset/edit';
 import { DragHandle, DropLine, useDragSort, type DragSortItem } from '../common/useDragSort';
 import MeetingRegexEditor, { newMeetingRegexScript } from './MeetingRegexEditor';
@@ -13,7 +13,8 @@ import AskSoreButton from '../assistant/AskSoreButton';
 // 見面自訂預設的管理頁：條目開關（照預設自帶的分組）、條目內容、{{getglobalvar}} 變數、
 // 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序（按住把手拖：條目可跨組、整組也能拖）；正則能拖拉排序。
 // 條目和正則的編輯頁都是全螢幕（2026-12-06 用戶回報：半窗跳出鍵盤後推不上去，上面的欄位碰不到）。
-// 改了 600ms 後存一次，存了就發事件讓開著的見面畫面重讀。
+// 改了 600ms 後存一次（只存不廣播），關掉編輯頁時才發一次事件讓開著的見面畫面重讀——
+// 每存一次就廣播的話，見面畫面會整串重跑正則、重建裝飾卡片，打字一卡十幾秒（2026-12-18）。
 
 const SLOT_LABELS = PRESET_SLOT_LABELS;
 const FEATURE_OFF_WARNING = PRESET_FEATURE_OFF_WARNING;
@@ -109,14 +110,30 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
         });
     }, [presetId]);
 
-    const flush = async () => {
+    // 自動存檔只存不廣播；關掉編輯頁時（存過才）發一次事件，開著的見面畫面這時才重讀。
+    // 存檔排成一串，關掉時的那次和卸載時的那次不會重複存、重複發。
+    const saveChain = useRef<Promise<void>>(Promise.resolve());
+    const unsentChange = useRef(false);
+    const flush = (final = false): Promise<void> => {
         if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
-        const { record: r, doc: d } = latest.current;
-        if (r && d && r.doc !== d) setRecord(await saveMeetingPresetDoc(r, d));
+        saveChain.current = saveChain.current.then(async () => {
+            const { record: r, doc: d } = latest.current;
+            if (r && d && r.doc !== d) {
+                const saved = await saveMeetingPresetDoc(r, d, { silent: true });
+                latest.current = { record: saved, doc: latest.current.doc };
+                setRecord(saved);
+                unsentChange.current = true;
+            }
+            if (final && unsentChange.current) {
+                unsentChange.current = false;
+                notifyMeetingPresetUpdated();
+            }
+        }).catch(() => { addToast('預設沒存成功，再改一下試試', 'error'); });
+        return saveChain.current;
     };
-    useEffect(() => () => { void flush(); }, []);
+    useEffect(() => () => { void flush(true); }, []);
 
-    const close = () => { void flush(); onClose(); };
+    const close = () => { void flush(true); onClose(); };
     useEffect(() => registerBackHandler(() => {
         if (editing) { setEditing(null); return true; }
         if (editingRegexId) { setEditingRegexId(null); return true; }

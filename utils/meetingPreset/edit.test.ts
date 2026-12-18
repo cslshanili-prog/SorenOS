@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { addPrompt, duplicatePresetDoc, moveGroup, moveGroupTo, movePrompt, movePromptTo, moveRegexScript, moveRegexScriptTo, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
+import { addPrompt, duplicatePresetDoc, keepSameRegexScripts, moveGroup, moveGroupTo, movePrompt, movePromptTo, moveRegexScript, moveRegexScriptTo, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
 import { buildStPreset, stPresetFileName } from './stExport';
 import { parseStPreset } from './stImport';
-import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingRegexScript } from './types';
+import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingRegexScript } from './types';
 
 const prompt = (id: string, patch: Partial<MeetingPresetPrompt> = {}): MeetingPresetPrompt => ({ id, name: id, enabled: true, role: 'system', content: `${id} 的內容`, ...patch });
 const regex = (id: string): MeetingRegexScript => ({
@@ -163,6 +163,43 @@ describe('預設編輯 · 正則與複製', () => {
         expect(copy.name).toBe('測試預設（副本）');
         copy.prompts[0].content = '改掉';
         expect(doc.prompts[0].content).toBe('a 的內容');
+    });
+});
+
+describe('見面畫面重讀預設：正則沒變就沿用原本的陣列', () => {
+    const record = (doc: MeetingPresetDoc, updatedAt = 1): MeetingPresetRecord => ({ id: 'mp1', name: doc.name, doc, createdAt: 0, updatedAt });
+    // 從資料庫讀回來的是新物件：用 JSON 來回一次模擬
+    const reread = (r: MeetingPresetRecord, patch: Partial<MeetingPresetDoc> = {}, updatedAt = 2): MeetingPresetRecord => {
+        const doc = { ...JSON.parse(JSON.stringify(r.doc)), ...patch } as MeetingPresetDoc;
+        return { ...r, name: doc.name, doc, updatedAt };
+    };
+
+    it('只改了條目文字：拿到新內容，但正則陣列還是原本那個', () => {
+        const prev = record(makeDoc());
+        const next = reread(prev, { prompts: [prompt('a', { content: '改了' })] });
+        const kept = keepSameRegexScripts(prev, next)!;
+        expect(kept.doc.prompts[0].content).toBe('改了');
+        expect(kept.doc.regexScripts).toBe(prev.doc.regexScripts);
+        expect(kept.updatedAt).toBe(2);
+    });
+
+    it('整份沒變（別的預設被改了也會發事件）：直接沿用手上那份，畫面不用重畫', () => {
+        const prev = record(makeDoc());
+        expect(keepSameRegexScripts(prev, reread(prev, {}, 1))).toBe(prev);
+    });
+
+    it('正則改了：用新的陣列', () => {
+        const prev = record(makeDoc());
+        const next = reread(prev, { regexScripts: [regex('r1'), { ...regex('r2'), replaceString: 'c' }] });
+        expect(keepSameRegexScripts(prev, next)).toBe(next);
+    });
+
+    it('換了一份預設、或沒有預設：照新的', () => {
+        const prev = record(makeDoc());
+        const other = { ...reread(prev), id: 'mp2' };
+        expect(keepSameRegexScripts(prev, other)).toBe(other);
+        expect(keepSameRegexScripts(prev, null)).toBeNull();
+        expect(keepSameRegexScripts(null, prev)).toBe(prev);
     });
 });
 

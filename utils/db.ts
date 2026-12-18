@@ -47,7 +47,8 @@ const DB_NAME = 'AetherOS_Data';
 // v81：行事曆的約定層 calendar_events（待辦、紀念日、約好的事；時光契約的 tasks／anniversaries 搬進來，見 plans/calendar.md）。
 // v87：記憶宮殿的整理紀錄 memory_tidy_runs（整理舊記憶每次收下的帳，能撤回，見 plans/memory-palace-cleanup.md 3.2）。
 // v88：好感度系統 affinity_records（一條線一份）＋ affinity_events（事件帳，能撤回、能重放，見 plans/affinity.md）。
-const DB_VERSION = 88;
+// v89：messages 加 [charId, metadata.source] 複合索引 charId_source（見面記錄直取，不再掃整條私聊，見 plans/date-performance.md）。
+const DB_VERSION = 89;
 
 const STORE_CHARACTERS = 'characters';
 const STORE_CHAR_GROUPS = 'character_groups'; // 角色分組定義（角色通過 groupId 指向；與群聊 groups 無關）
@@ -314,6 +315,16 @@ export const openDB = (): Promise<IDBDatabase> => {
               msgStore.createIndex('charId_persona', ['charId', 'personaKey'], { unique: false });
           }
       } catch (e) { console.log('charId_persona index migration skipped', e); }
+
+      // v89：見面（plans/date-performance.md）。見面訊息標 metadata.source = 'date'，以前要從整條私聊
+      // 由新往舊一則一則掃、在 JS 裡篩，私聊多、見面少的人每次進見面都要掃完整條線（10～30 秒）。
+      // 這個索引讓 [charId, 'date'] 直取；沒有 metadata.source 的訊息不進索引。升級時瀏覽器自己把舊資料編進來。
+      try {
+          const msgStore = (event.target as IDBOpenDBRequest).transaction?.objectStore(STORE_MESSAGES);
+          if (msgStore && !msgStore.indexNames.contains('charId_source')) {
+              msgStore.createIndex('charId_source', ['charId', 'metadata.source'], { unique: false });
+          }
+      } catch (e) { console.log('charId_source index migration skipped', e); }
 
       createStore(STORE_EMOJIS, { keyPath: 'name' });
       createStore(STORE_EMOJI_CATEGORIES, { keyPath: 'id' });
@@ -974,7 +985,12 @@ export const DB = {
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORE_MESSAGES, 'readonly');
       const store = transaction.objectStore(STORE_MESSAGES);
-      const { index, range } = lineIndexRange(store, line);
+      // 有 charId_source 索引（v89）就直取這個角色這種來源的訊息，只需再篩是哪條線；
+      // 索引還沒建好（舊版本的庫）才照舊掃整條線。兩條路的順序一樣（同一個鍵裡照 id 排）。
+      const bySource = store.indexNames.contains('charId_source');
+      const { index, range } = bySource
+          ? { index: store.index('charId_source'), range: IDBKeyRange.only([line.charId, source]) }
+          : lineIndexRange(store, line);
       const collected: Message[] = [];
       const cursorReq = index.openCursor(range, 'prev');
       cursorReq.onsuccess = () => {
