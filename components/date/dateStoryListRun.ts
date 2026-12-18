@@ -6,6 +6,8 @@ import { rollbackAffinityForMessages } from '../../utils/affinity/store';
 import { undoMeetingJumpsForMessages } from '../../utils/timeJumpRun';
 import { jumpsOf } from '../../utils/timeJump';
 import { dateSuspend } from '../../utils/dateSuspend';
+import { deleteDateRows, loadStoryMirrors, retitleMeetingMirrors } from '../../utils/meetingMirrorRun';
+import { isMultiMeeting } from '../../utils/meetingCast';
 
 /**
  * 見面記錄清單的寫庫那一半（plans/date-story-list.md）：改名、合併、刪除。
@@ -42,7 +44,9 @@ const retagMessages = async (item: DateStoryListItem | DateStoryListItem[], stor
  */
 export async function renameListItem(char: CharacterProfile, item: DateStoryListItem, title: string): Promise<string> {
     if (item.story) {
-        await patchDateStory(item.story.id, { title: title.trim() || undefined });
+        const next = await patchDateStory(item.story.id, { title: title.trim() || undefined });
+        // 多人見面：副本記的名字跟著改
+        if (next) await retitleMeetingMirrors(next).catch(e => console.warn('[見面記錄] 副本的名字沒跟著改', e));
         return item.key;
     }
     const story = storyFromLegacy(item, blankStory(char), title);
@@ -62,6 +66,13 @@ export async function mergeListItems(char: CharacterProfile, items: DateStoryLis
     if (!plan) return null;
     await DB.saveDateStory(plan.story);
     await retagMessages(items, plan.story.id, new Set(plan.retagIds));
+    // 多人見面合進來：各角色線上的副本也改標到合完那場
+    for (const item of items) {
+        const story = item.story;
+        if (!story || story.id === plan.story.id || !isMultiMeeting(story)) continue;
+        const mirrors = await loadStoryMirrors(story).catch(() => []);
+        if (mirrors.length) await DB.patchMessages(mirrors.map(m => ({ id: m.id, fields: { metadata: { ...(m.metadata || {}), dateStoryId: plan.story.id } } })));
+    }
     for (const id of plan.removeStoryIds) await DB.deleteDateStory(id);
 
     const removed = new Set(plan.removeStoryIds);
@@ -90,11 +101,17 @@ export async function deleteListItems(char: CharacterProfile, items: DateStoryLi
         const ids = item.messages.map(m => m.id);
         if (ids.length) {
             await undoMeetingJumpsForMessages({ char: working, storyId: item.story?.id, messageIds: ids, updateCharacter: localUpdate }).catch(() => 0);
-            await DB.deleteMessages(ids);
+            // 多人見面的段落連各角色線上的副本一起刪
+            await deleteDateRows(item.messages);
             void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
             messages += ids.length;
         }
         if (item.story) {
+            // 多人見面：還留在別人線上、沒掛在正本上的副本也收掉
+            if (isMultiMeeting(item.story)) {
+                const left = await loadStoryMirrors(item.story).catch(() => []);
+                if (left.length) await DB.deleteMessages(left.map(m => m.id));
+            }
             await DB.deleteDateStory(item.story.id);
             stories++;
             if (item.story.id === working.activeDateStoryId) {

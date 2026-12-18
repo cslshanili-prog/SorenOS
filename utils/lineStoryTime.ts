@@ -26,12 +26,19 @@ export function makeLineStoryTime(
     char: CharacterProfile,
     stories: DateStory[] | null | undefined,
     realNow = Date.now(),
+    /** 被找去的多人見面（這條線上只有副本）：時鐘照主角那場算（plans/meeting-merge.md） */
+    joined?: Array<{ story: DateStory; host: CharacterProfile }>,
 ): LineStoryTime | null {
     const chat = makeChatClock(char, realNow);
     if (!chat) return null;
     const byStory = new Map<string, DateClock | null>();
     for (const story of stories || []) {
         const clock = makeDateClock(char, story, realNow);
+        byStory.set(story.id, clock?.off ? chat : clock);
+    }
+    for (const { story, host } of joined || []) {
+        if (byStory.has(story.id)) continue;
+        const clock = makeDateClock(host, story, realNow);
         byStory.set(story.id, clock?.off ? chat : clock);
     }
     return {

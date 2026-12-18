@@ -34,6 +34,9 @@ import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
+import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
+import { meetingWithLabel } from '../utils/meetingCast';
+import { dateOnStageOf } from '../utils/meetingCastMeta';
 import { completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
@@ -83,7 +86,7 @@ import {
     parseSARModuleReply,
 } from '../utils/vrWorld/sarModuleRuntime';
 import { makeDateHistoryFileName } from '../utils/dateHistory';
-import { buildDateStoryList, chapterBreaks, formatStoryListExport, itemOfMessage, storyStatusText, type DateStoryListItem, type DateStoryListStatus } from '../utils/dateStoryList';
+import { buildDateStoryList, chapterBreaks, formatStoryListExport, itemOfMessage, joinedHostOf, storyStatusText, type DateStoryListItem, type DateStoryListStatus } from '../utils/dateStoryList';
 import DateStoryListPage, { StoryExportModal, StoryRenameModal, type StoryExportFormat } from '../components/date/DateStoryListPage';
 import { deleteListItems, mergeListItems, renameListItem } from '../components/date/dateStoryListRun';
 import DateStorySummaryPage from '../components/date/DateStorySummaryPage';
@@ -337,17 +340,37 @@ const DateApp: React.FC = () => {
         () => char ? resolveUserProfileForChar(userProfileBase, char) : userProfile,
         [char, userProfileBase, userProfile],
     );
+    /** 見面記錄裡多人那場的頭像與名字 */
+    const listPeople = useMemo(
+        () => new Map(characters.map(c => [c.id, { name: c.name, avatar: c.avatar }] as const)),
+        [characters],
+    );
     const storyItems = useMemo(
         () => buildDateStoryList(listMessages, listStories, char?.activeDateStoryId, listOrder),
         [listMessages, listStories, char?.activeDateStoryId, listOrder],
     );
     const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
     const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
+    // 被找去的多人見面（plans/meeting-merge.md）：原文在主角線上，讀的時候照主角那場（角色、預設、時間）
+    const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id) : undefined;
+    const readerHost = readerHostId ? characters.find(c => c.id === readerHostId) : undefined;
     const readerJumps = useMemo(
-        () => (char && readerItem?.story ? meetingJumps(char, readerItem.story).filter(j => !j.storyId || j.storyId === readerItem.story!.id) : []),
+        () => {
+            const owner = readerHost || char;
+            return owner && readerItem?.story ? meetingJumps(owner, readerItem.story).filter(j => !j.storyId || j.storyId === readerItem.story!.id) : [];
+        },
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [char?.chatTime, readerItem?.story],
+        [char?.chatTime, readerHost?.chatTime, readerItem?.story],
     );
+    // 被找去的那場用主角的見面預設顯示（正則照主角那場跑）
+    const [readerHostPreset, setReaderHostPreset] = useState<MeetingPresetRecord | null>(null);
+    useEffect(() => {
+        if (!readerHost) { setReaderHostPreset(null); return; }
+        let cancelled = false;
+        loadPresetFor(readerHost).then(record => { if (!cancelled) setReaderHostPreset(record); }).catch(() => {});
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readerHost?.id, readerHost?.dateMeetingPresetId]);
 
     // 見面消息和普通聊天共用同一份歷史，也就是主動消息 2.0 雲端快照（fire_pack）的素材。
     // 每次落庫 / 刪改後打一次髒：中途殺 App 時這一場見面就不會在雲端整個丟掉，刪改過的
@@ -1006,13 +1029,13 @@ const DateApp: React.FC = () => {
                     story = started.story;
                     setActiveStory(story);
                 }
-                await DB.saveMessage({
+                await saveDateRow({
                     ...lineMsgFields(char),
                     role: 'assistant',
                     type: 'text',
                     content: peekStatus,
                     metadata: { source: 'date', ...(peekMeta || {}), ...(rejoin ? { dateRejoin: true } : { isOpening: true }), ...(openingMode === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(peekMeetup ? { dateMeetup: peekMeetup } : {}), ...(peekBridge ? { dateBridge: peekBridge } : {}), ...(peekGreetingId && !peekBridge ? { dateGreetingId: peekGreetingId } : {}), ...storyTag(story) } // Added Flag
-                });
+                }, story);
                 // 接回的那場時間照劇情那一刻接上：見面的鐘慢了就記一次跳轉（右上「時間」能撤回）
                 if (rejoin && story && peekBridgeTimeRef.current) {
                     const target = peekClockFor(char)?.now;
@@ -1344,13 +1367,13 @@ const DateApp: React.FC = () => {
         let userMessageId = isRetry ? recentCheck[0]?.id : undefined;
         if (!isRetry) {
             // 1. Save User Msg
-            userMessageId = await DB.saveMessage({
+            userMessageId = await saveDateRow({
                 ...lineMsgFields(char),
                 role: 'user',
                 type: 'text',
                 content: storedText,
                 metadata: { source: 'date', ...(isContinueTurn ? { meetingContinue: true } : {}), ...(directFirst ? DIRECT_OPENING_META : {}), ...storyTag(activeStoryRef.current) },
-            });
+            }, activeStoryRef.current);
             markDateTurnDirty(char);
         }
 
@@ -1404,7 +1427,7 @@ const DateApp: React.FC = () => {
             const jumpTags = extractTimeJumpTags(parsed.canonical);
             const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
             const replyContent = joinTags.cleaned;
-            const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
+            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current);
             if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
             await landReplyJump(replyId, jumpTags.raws, clock);
             // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
@@ -1462,8 +1485,8 @@ const DateApp: React.FC = () => {
             const nextGreeting = previousGreetingId ? pickGreeting(dateGreetingsOf(char), previousGreetingId) : undefined;
             if (nextGreeting) {
                 const content = expandGreeting(nextGreeting.text, char.name, dateUserProfile.name);
-                await DB.deleteMessage(lastMsg.id);
-                await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { ...lastMsg.metadata, dateGreetingId: nextGreeting.id } });
+                await deleteDateRow(lastMsg);
+                await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { ...lastMsg.metadata, dateGreetingId: nextGreeting.id } }, activeStoryRef.current);
                 markDateTurnDirty(char);
                 trackEvent('重掷见面回复', { 目标: '开场白' });
                 setPeekGreetingId(nextGreeting.id);
@@ -1498,8 +1521,8 @@ const DateApp: React.FC = () => {
                 const content = presetOpening ? presetOpening.content : builtinReply!.content;
                 const openingMeta = presetOpening ? presetOpening.meta : dateReplyMeta(builtinReply!, content);
                 // 生成成功後才動庫：先刪舊開場、再帶 isOpening 落新開場，請求失敗時原劇情不丟
-                await DB.deleteMessage(lastMsg.id);
-                await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...openingMeta, ...(lastMsg.metadata?.dateRejoin === true ? { dateRejoin: true } : { isOpening: true }), ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateBridge ? { dateBridge: lastMsg.metadata.dateBridge } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } });
+                await deleteDateRow(lastMsg);
+                await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...openingMeta, ...(lastMsg.metadata?.dateRejoin === true ? { dateRejoin: true } : { isOpening: true }), ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateBridge ? { dateBridge: lastMsg.metadata.dateBridge } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } }, activeStoryRef.current, { stage: dateOnStageOf(lastMsg) });
                 markDateTurnDirty(char);
                 trackEvent('重掷见面回复', { 目标: '开场白' });
                 // 閱讀模式空會話時頂部渲染的開場 & 退出快照裡的 peekStatus 同步成新開場
@@ -1573,11 +1596,11 @@ const DateApp: React.FC = () => {
             // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
             await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
             await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
-            await DB.deleteMessage(lastMsg.id);
+            await deleteDateRow(lastMsg);
             const jumpTags = extractTimeJumpTags(parsed.canonical);
             const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
             const replyContent = joinTags.cleaned;
-            const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
+            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current, { stage: dateOnStageOf(lastMsg) });
             if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
             await landReplyJump(replyId, jumpTags.raws, clock);
             // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
@@ -1602,7 +1625,7 @@ const DateApp: React.FC = () => {
     // 刪改同樣要打髒（對齊 Chat.tsx 的同款處理器）：雲端快照裡帶著最近對話原文，
     // 不刷的話角色到點還會提起這條已經被刪掉 / 已經改過的消息。
     const handleDeleteMessage = async (msg: Message) => {
-        await DB.deleteMessage(msg.id);
+        await deleteDateRow(msg);
         if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
         if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
@@ -1612,7 +1635,8 @@ const DateApp: React.FC = () => {
 
     const handleDeleteMessages = async (ids: number[]) => {
         if (ids.length === 0) return;
-        await Promise.all(ids.map(id => DB.deleteMessage(id)));
+        // 多人見面的段落連副本一起刪（utils/meetingMirrorRun.ts）；一對一就是照 id 刪
+        await deleteDateRows(ids.map(id => dateMessages.find(m => m.id === id) || { id, metadata: undefined }));
         if (char) void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
         if (char) void undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: ids, updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
@@ -1631,13 +1655,12 @@ const DateApp: React.FC = () => {
             const editSeed = displaySeedOf(editTargetMsg.metadata);
             const env = { charName: char?.name || '', userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), ...(editSeed !== undefined ? { randomSeed: editSeed } : {}) };
             const content = contentFromDateRaw(editContent, preset?.doc.regexScripts, env);
-            await DB.updateMessage(editTargetMsg.id, content);
-            await DB.updateMessageMetadata(editTargetMsg.id, prev => ({ ...(prev || {}), dateRaw: editContent }));
+            await editDateRowContent(editTargetMsg, content, { dateRaw: editContent });
             const patchOne = (m: Message) => (m.id === editTargetMsg.id ? { ...m, content, metadata: { ...(m.metadata || {}), dateRaw: editContent } } : m);
             setDateMessages(prev => prev.map(patchOne));
             setListMessages(prev => prev.map(patchOne));
         } else {
-            await DB.updateMessage(editTargetMsg.id, editContent);
+            await editDateRowContent(editTargetMsg, editContent);
             const patchOne = (m: Message) => (m.id === editTargetMsg.id ? { ...m, content: editContent } : m);
             setDateMessages(prev => prev.map(patchOne));
             setListMessages(prev => prev.map(patchOne));
@@ -1652,7 +1675,7 @@ const DateApp: React.FC = () => {
     // --- 見面記錄的閱讀頁：刪訊息（照那則所屬的故事撤回跳轉） ---
     const readerDeleteMessage = async (msg: Message) => {
         if (!char) return;
-        await DB.deleteMessage(msg.id);
+        await deleteDateRow(msg);
         void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
         void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setListMessages(prev => prev.filter(m => m.id !== msg.id));
@@ -1664,7 +1687,7 @@ const DateApp: React.FC = () => {
 
     const readerDeleteMessages = async (ids: number[]) => {
         if (!char || ids.length === 0) return;
-        await DB.deleteMessages(ids);
+        await deleteDateRows(ids.map(id => listMessages.find(m => m.id === id) || { id, metadata: undefined }));
         void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
         void undoMeetingJumpsForMessages({ char, storyId: readerItem?.story?.id, messageIds: ids, updateCharacter }).catch(() => {});
         setListMessages(prev => prev.filter(m => !ids.includes(m.id)));
@@ -1692,7 +1715,7 @@ const DateApp: React.FC = () => {
                 timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
             });
             const stored = await migrateDataUrlToRef(result.dataUrl);
-            const messageId = await DB.saveMessage({
+            const messageId = await saveDateRow({
                 ...lineMsgFields(char), role: 'assistant', type: 'image', content: stored,
                 metadata: {
                     source: 'date', dateMoment: true, aiGenerated: true,
@@ -1700,7 +1723,7 @@ const DateApp: React.FC = () => {
                     momentLock: result.lock, ...(result.lockError ? { momentLockError: result.lockError } : {}),
                     ...storyTag(story),
                 },
-            });
+            }, story);
             // 相簿是附帶記錄：存不進去不影響見面記錄裡那張
             try {
                 await DB.saveGalleryImage({
@@ -1733,7 +1756,7 @@ const DateApp: React.FC = () => {
         ...(msg.metadata?.momentLockError ? { lockError: msg.metadata.momentLockError } : {}),
     });
     const writeMomentShot = async (msg: Message, shot: MomentShot) => {
-        await DB.updateMessage(msg.id, shot.content);
+        await editDateRowContent(msg, shot.content);
         await DB.updateMessageMetadata(msg.id, prev => {
             const next = { ...(prev || {}), imagePrompt: shot.scene, visionDescription: shot.scene, momentEditedAt: Date.now() } as Record<string, any>;
             if (shot.lock) next.momentLock = shot.lock; else delete next.momentLock;
@@ -1970,10 +1993,14 @@ const DateApp: React.FC = () => {
 
     /** 重讀清單：整條線的見面訊息都讀（要算每場幾條，合併、刪除要拿整場） */
     const reloadStoryList = async (c: CharacterProfile) => {
-        const [msgs, stories] = await Promise.all([
+        const [ownMsgs, ownStories, joined] = await Promise.all([
             DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', Number.MAX_SAFE_INTEGER).catch(() => [] as Message[]),
             DB.getDateStories(lineArgOf(c)).catch(() => [] as DateStory[]),
+            // 被找去的多人見面：那場在主角線上，這裡也列出來（只能讀）
+            loadJoinedMeetings(c.id).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
         ]);
+        const msgs = joined.messages.length ? [...ownMsgs, ...joined.messages] : ownMsgs;
+        const stories = joined.stories.length ? [...ownStories, ...joined.stories] : ownStories;
         setListMessages(msgs);
         setListStories(stories);
         return { msgs, stories };
@@ -2040,7 +2067,7 @@ const DateApp: React.FC = () => {
     };
 
     const renameStoryItem = async (item: DateStoryListItem, title: string) => {
-        if (!char) return;
+        if (!char || joinedHostOf(item, char.id)) return;
         const key = await renameListItem(char, item, title);
         await reloadStoryList(char);
         setReaderKey(current => (current === item.key ? key : current));
@@ -2048,7 +2075,8 @@ const DateApp: React.FC = () => {
     };
 
     const mergeStoryItems = async (items: DateStoryListItem[]): Promise<string | null> => {
-        if (!char || items.length < 2) return null;
+        // 被找去的多人見面只在主角那邊合併、刪除
+        if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id))) return null;
         setHistoryBusy(true);
         try {
             const story = await mergeListItems(char, items, updateCharacter);
@@ -2072,7 +2100,9 @@ const DateApp: React.FC = () => {
     };
 
     const deleteStoryItems = async (items: DateStoryListItem[]) => {
-        if (!char || !items.length) return;
+        if (!char) return;
+        items = items.filter(i => !joinedHostOf(i, char.id));
+        if (!items.length) return;
         setHistoryBusy(true);
         try {
             const result = await deleteListItems(char, items, updateCharacter);
@@ -2098,7 +2128,7 @@ const DateApp: React.FC = () => {
             const single = ordered.length === 1 ? ordered[0] : null;
             if (format === 'st' && single) {
                 const result = await shareOrDownloadFile({
-                    content: buildStChatJsonl({ charName: char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
+                    content: buildStChatJsonl({ charName: (joinedHostOf(single, char.id) && characters.find(c => c.id === joinedHostOf(single, char.id))?.name) || char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
                     fileName: exportFileName(`${char.name}_${single.title}`, 'SillyTavern', 'jsonl'),
                     mimeType: 'application/jsonl',
                     shareTitle: `${char.name}的見面故事`,
@@ -2108,7 +2138,11 @@ const DateApp: React.FC = () => {
                 return;
             }
             const result = await shareOrDownloadFile({
-                content: formatStoryListExport(char.name, ordered),
+                // 被找去的那場：角色那段是主角那場寫的，標主角
+                content: formatStoryListExport(char.name, ordered, undefined, item => {
+                    const host = joinedHostOf(item, char.id);
+                    return host ? characters.find(c => c.id === host)?.name || char.name : char.name;
+                }),
                 fileName: makeDateHistoryFileName(char.name, scope === 'all' ? '全部' : single ? single.title : `${ordered.length}場`),
                 mimeType: 'text/plain;charset=utf-8',
                 shareTitle: `${char.name}的見面記錄`,
@@ -2323,22 +2357,35 @@ const DateApp: React.FC = () => {
         if (readerItem) {
             const story = readerItem.story;
             const chapterCount = story?.chapters?.length || 0;
+            // 被找去的多人見面：原文在主角那邊，這裡只能讀、導出、收存（plans/meeting-merge.md）
+            const joined = !!readerHostId;
+            const withLabel = story ? meetingWithLabel(story, char.id, id => characters.find(c => c.id === id)?.name) : '';
             const menu: Array<{ key: string; label: string; onClick: () => void }> = [];
-            if (story?.status === 'ongoing') menu.push({ key: 'continue', label: '接著見面', onClick: () => continueStoryItem(readerItem) });
-            if (story) menu.push({ key: 'summary', label: '整場總結', onClick: () => setReaderPanel('summary') });
-            menu.push({ key: 'rename', label: '改名', onClick: () => setReaderPanel('rename') });
+            if (!joined && story?.status === 'ongoing') menu.push({ key: 'continue', label: '接著見面', onClick: () => continueStoryItem(readerItem) });
+            if (!joined && story) menu.push({ key: 'summary', label: '整場總結', onClick: () => setReaderPanel('summary') });
+            if (!joined) menu.push({ key: 'rename', label: '改名', onClick: () => setReaderPanel('rename') });
             menu.push({ key: 'export', label: '導出', onClick: () => setReaderPanel('export') });
+            const readerPreset = joined ? readerHostPreset : activePreset;
+            const collect = story
+                ? (joined
+                    ? (ids: number[]) => void (async () => {
+                        const own = await mirrorIdsOnLine(ids, lineKey(lineOf(char)));
+                        if (!own.length) { addToast(`這幾段${char.name}不在場，收存不到${char.name}的羈絆裡`, 'info'); return; }
+                        handleCollectToBond(own, story.id);
+                    })()
+                    : (ids: number[]) => handleCollectToBond(ids, story.id))
+                : undefined;
             const closeReader = () => { setReaderKey(null); setReaderFocusId(null); setReaderPanel(null); };
             return (
                 <>
                     <DateSession
                         key={readerItem.key}
-                        char={char}
+                        char={readerHost || char}
                         userProfile={dateUserProfile}
                         messages={readerItem.messages}
                         peekStatus=""
-                        presetRegex={activePreset?.doc.regexScripts}
-                        presetName={activePreset?.doc.name}
+                        presetRegex={readerPreset?.doc.regexScripts}
+                        presetName={readerPreset?.doc.name}
                         onSendMessage={async () => ''}
                         onReroll={async () => ''}
                         onExit={closeReader}
@@ -2347,10 +2394,11 @@ const DateApp: React.FC = () => {
                         onDeleteMessages={readerDeleteMessages}
                         onSettings={() => {}}
                         timeJumps={readerJumps}
-                        onCollectToBond={story ? (ids => handleCollectToBond(ids, story.id)) : undefined}
+                        onCollectToBond={collect}
                         reader={{
                             title: readerItem.title,
-                            subtitle: `${readerItem.messages.length} 條 · ${listDateLabel(readerItem.startAt)} · ${storyStatusText(readerItem.status)}${chapterCount > 1 ? ` · ${chapterCount} 章` : ''}`,
+                            subtitle: `${readerItem.messages.length} 條 · ${listDateLabel(readerItem.startAt)} · ${storyStatusText(readerItem.status)}${chapterCount > 1 ? ` · ${chapterCount} 章` : ''}${withLabel ? ` · ${withLabel}` : ''}`,
+                            readOnly: joined,
                             chapters: readerChapters,
                             focusMessageId: readerFocusId,
                             endNote: readerItem.status === 'completed' ? '— 全文完 —' : readerItem.status === 'legacy' ? '— 這次見面到這裡 —' : '— 未完待續 —',
@@ -2358,7 +2406,7 @@ const DateApp: React.FC = () => {
                             menu,
                         }}
                     />
-                    {readerPanel === 'summary' && story && (
+                    {readerPanel === 'summary' && story && !joined && (
                         <DateStorySummaryPage
                             story={story}
                             busy={historyStoryBusy === story.id}
@@ -2367,7 +2415,7 @@ const DateApp: React.FC = () => {
                             onSend={() => void sendFinalForHistory(story)}
                         />
                     )}
-                    <StoryRenameModal item={readerPanel === 'rename' ? readerItem : null} onClose={() => setReaderPanel(null)} onSave={renameStoryItem} />
+                    <StoryRenameModal item={readerPanel === 'rename' && !joined ? readerItem : null} onClose={() => setReaderPanel(null)} onSave={renameStoryItem} />
                     <StoryExportModal item={readerPanel === 'export' ? readerItem : null} onClose={() => setReaderPanel(null)} onExport={(items, format) => void exportStoryItems(items, format)} />
                     {editMessageModal}
                 </>
@@ -2377,6 +2425,8 @@ const DateApp: React.FC = () => {
             <>
                 <DateStoryListPage
                     charName={char.name}
+                    viewerId={char.id}
+                    people={listPeople}
                     items={storyItems}
                     loading={listLoading}
                     busy={historyBusy}

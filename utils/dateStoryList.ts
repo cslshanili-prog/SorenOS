@@ -1,6 +1,7 @@
 import type { DateStory, DateStoryChapter, Message } from '../types';
 import { dateStoryLabel, isDateMessage } from './dateStory';
 import { exportedContent, formatDateHistoryTime, getLocalDateKey, splitDateEncounters, type DateHistoryGroup } from './dateHistory';
+import { meetingCast } from './meetingCast';
 
 /**
  * 見面記錄的故事清單（plans/date-story-list.md）：一場故事一項，故事功能之前的舊見面照每次見面各一項。
@@ -22,6 +23,13 @@ export interface DateStoryListItem {
 }
 
 const byTime = (a: Message, b: Message) => a.timestamp - b.timestamp || a.id - b.id;
+
+/**
+ * 被找去的多人見面（plans/meeting-merge.md）：那場掛在主角線上，這個角色的見面記錄裡也列出來，
+ * 回傳主角的 id；自己的（含自己當主角的多人見面）回 undefined。被找去的只能讀、導出，改名、合併、刪除都在主角那邊。
+ */
+export const joinedHostOf = (item: Pick<DateStoryListItem, 'story'>, viewerId: string): string | undefined =>
+    item.story && item.story.charId !== viewerId ? item.story.charId : undefined;
 
 export const legacyTitle = (startAt: number): string => {
     const d = new Date(startAt);
@@ -164,6 +172,9 @@ export function planStoryMerge(items: DateStoryListItem[], activeStoryId: string
         break;
     }
 
+    // 多人見面合進來：名單是每場名單的聯集（主角第一位）；誰不在場照設定那場的
+    const cast = [...new Set([base.charId, ...storyItems.flatMap(i => meetingCast(i.story!))])];
+
     const first = sorted[0];
     const title = first.story ? first.story.title : first.title;
     const createdAt = Math.min(...sorted.map(i => i.startAt));
@@ -185,7 +196,10 @@ export function planStoryMerge(items: DateStoryListItem[], activeStoryId: string
         palaceExtractedAt: palaceThrough !== undefined ? now : undefined,
         palaceTriedAt: undefined,
         chapters: chapters.length > 1 ? chapters : undefined,
+        cast: cast.length > 1 ? cast : undefined,
+        offstageIds: cast.length > 1 ? settings.offstageIds?.filter(id => cast.includes(id)) : undefined,
     };
+    if (story.offstageIds && story.offstageIds.length === 0) delete story.offstageIds;
     for (const key of Object.keys(story) as (keyof DateStory)[]) if (story[key] === undefined) delete story[key];
 
     const retagIds = sorted.filter(i => i.story?.id !== story.id).flatMap(i => i.messages.map(m => m.id));
@@ -216,7 +230,13 @@ const STATUS_TEXT: Record<DateStoryListStatus, string> = { active: '進行中', 
 export const storyStatusText = (status: DateStoryListStatus): string => STATUS_TEXT[status];
 
 /** 匯出成文字：一場一段，合併過的照篇章分段 */
-export function formatStoryListExport(characterName: string, items: DateStoryListItem[], now = Date.now()): string {
+export function formatStoryListExport(
+    characterName: string,
+    items: DateStoryListItem[],
+    now = Date.now(),
+    /** 這一場角色那段標誰（被找去的多人見面標主角，旁白是主角那場寫的）；不給＝都標 characterName */
+    speakerOf?: (item: DateStoryListItem) => string,
+): string {
     const lines: string[] = [
         `見面記錄 · ${characterName}`,
         `導出時間：${formatDateHistoryTime(now, true)}`,
@@ -225,10 +245,11 @@ export function formatStoryListExport(characterName: string, items: DateStoryLis
     items.forEach((item, index) => {
         lines.push(`===== ${item.title}（${STATUS_TEXT[item.status]}） · ${formatDateHistoryTime(item.startAt, true)} =====`);
         const breaks = chapterBreaks(item.story, item.messages);
+        const charLabel = speakerOf?.(item) || characterName;
         for (const message of item.messages) {
             const chapter = breaks.get(message.id);
             if (chapter) lines.push('', `—— ${chapter} ——`, '');
-            const speaker = message.role === 'user' ? '我' : message.role === 'assistant' ? characterName : '系統';
+            const speaker = message.role === 'user' ? '我' : message.role === 'assistant' ? charLabel : '系統';
             lines.push(`[${formatDateHistoryTime(message.timestamp, true)}] ${speaker}：${exportedContent(message)}`);
         }
         if (index < items.length - 1) lines.push('');

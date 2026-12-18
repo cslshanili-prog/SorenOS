@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowsDownUp, BookOpen, CaretLeft, Check, Export, ListChecks, PencilSimple, Stack, Trash } from '@phosphor-icons/react';
 import Modal from '../os/Modal';
-import { listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
+import { joinedHostOf, listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
+import { meetingCast, meetingWithLabel } from '../../utils/meetingCast';
 
 /**
  * 見面記錄（plans/date-story-list.md）：一場故事一列，點進去用見面畫面讀（唯讀）。
  * 管理模式勾好幾場：導出、合併（照時間從舊到新接成一場，每場一章）、刪除。
  * 寫庫在 components/date/dateStoryListRun.ts，這頁只管畫面和確認。
+ * 多人見面（plans/meeting-merge.md）：列上疊著其他人的頭像、寫「和A、B」；被找去的那場（掛在主角線上）
+ * 只能讀、導出，改名、合併、刪除都在主角的見面記錄裡做。
  */
+
+export interface StoryListPerson { name: string; avatar?: string }
 
 export type StoryExportFormat = 'txt' | 'st';
 
@@ -68,6 +73,10 @@ export const StoryExportModal: React.FC<{
 
 interface Props {
     charName: string;
+    /** 這份記錄是誰的（多人見面裡誰是「其他人」、哪幾場是被找去的） */
+    viewerId?: string;
+    /** 頭像與名字（多人見面那幾列用） */
+    people?: ReadonlyMap<string, StoryListPerson>;
     items: DateStoryListItem[];
     loading: boolean;
     busy: boolean;
@@ -85,8 +94,12 @@ interface Props {
 }
 
 const DateStoryListPage: React.FC<Props> = ({
-    charName, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
+    charName, viewerId, people, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
 }) => {
+    const hostOf = (item: DateStoryListItem) => (viewerId ? joinedHostOf(item, viewerId) : undefined);
+    const nameOf = (id: string) => people?.get(id)?.name;
+    /** 頭像疊起來：這場除了自己以外的人，最多三位 */
+    const othersOf = (item: DateStoryListItem) => (item.story && viewerId ? meetingCast(item.story).filter(id => id !== viewerId) : []);
     const [managing, setManaging] = useState(false);
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [renameKey, setRenameKey] = useState<string | null>(null);
@@ -112,6 +125,8 @@ const DateStoryListPage: React.FC<Props> = ({
     const confirmItems = confirm ? pick(confirm.keys).sort((a, b) => a.startAt - b.startAt) : [];
 
     const toggle = (key: string) => setSelected(prev => {
+        const item = byKey.get(key);
+        if (item && hostOf(item)) return prev;
         const next = new Set(prev);
         if (next.has(key)) next.delete(key); else next.add(key);
         return next;
@@ -196,21 +211,36 @@ const DateStoryListPage: React.FC<Props> = ({
                     const checked = selected.has(item.key);
                     const chapters = item.story?.chapters?.length || 0;
                     const summary = item.story?.finalSummary?.text;
+                    const host = hostOf(item);
+                    const others = othersOf(item);
+                    const withLabel = item.story && viewerId && others.length ? meetingWithLabel(item.story, viewerId, nameOf) : '';
+                    const locked = managing && !!host;
                     return (
                         <div key={item.key}
                             role="button"
                             tabIndex={0}
                             data-testid="date-story-item"
                             data-status={item.status}
+                            data-joined={host ? 'true' : undefined}
                             onClick={() => (managing ? toggle(item.key) : onOpen(item))}
                             className={`flex items-center gap-3 rounded-2xl border px-4 py-3 cursor-pointer transition active:scale-[0.99] ${
                                 active ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-100'
-                            } ${managing && checked ? 'ring-2 ring-indigo-300' : ''}`}
+                            } ${managing && checked ? 'ring-2 ring-indigo-300' : ''} ${locked ? 'opacity-50' : ''}`}
                         >
                             {managing && (
-                                <span className={`w-5 h-5 shrink-0 rounded-md border-2 flex items-center justify-center ${checked ? 'bg-indigo-500 border-indigo-500 text-white' : 'border-slate-300 bg-white'}`}>
+                                <span className={`w-5 h-5 shrink-0 rounded-md border-2 flex items-center justify-center ${checked ? 'bg-indigo-500 border-indigo-500 text-white' : locked ? 'border-slate-200 bg-slate-100' : 'border-slate-300 bg-white'}`}>
                                     {checked && <Check size={12} weight="bold" />}
                                 </span>
+                            )}
+                            {others.length > 0 && (
+                                <div className="flex -space-x-2 shrink-0" aria-hidden="true">
+                                    {others.slice(0, 3).map(id => {
+                                        const person = people?.get(id);
+                                        return person?.avatar
+                                            ? <img key={id} src={person.avatar} alt="" className="w-8 h-8 rounded-full object-cover ring-2 ring-white bg-slate-100" />
+                                            : <span key={id} className="w-8 h-8 rounded-full ring-2 ring-white bg-slate-200 text-slate-500 text-xs font-bold flex items-center justify-center">{(person?.name || '?').slice(0, 1)}</span>;
+                                    })}
+                                </div>
                             )}
                             <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 min-w-0">
@@ -220,17 +250,24 @@ const DateStoryListPage: React.FC<Props> = ({
                                             active ? 'bg-emerald-500 text-white' : item.status === 'ongoing' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500'
                                         }`}>{storyStatusText(item.status)}</span>
                                     )}
+                                    {host && (
+                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{nameOf(host) || '別人'}那場</span>
+                                    )}
                                 </div>
                                 <div className={`mt-0.5 text-[11px] ${active ? 'text-emerald-600/80' : 'text-slate-400'}`}>
-                                    {item.messages.length} 條 · {listDateLabel(item.startAt)}{chapters > 1 ? ` · ${chapters} 章` : ''}
+                                    {item.messages.length} 條 · {listDateLabel(item.startAt)}{chapters > 1 ? ` · ${chapters} 章` : ''}{withLabel ? ` · ${withLabel}` : ''}
                                 </div>
                                 {summary && <div className="mt-1 text-[11px] text-slate-400 line-clamp-1">{summary}</div>}
                             </div>
                             {!managing && (
                                 <div className="flex items-center -mr-2" onClick={e => e.stopPropagation()}>
                                     <button className={iconButton} aria-label="導出" disabled={busy} onClick={() => setExportKey(item.key)}><Export size={17} /></button>
-                                    <button className={iconButton} aria-label="改名" onClick={() => { setRenameAfterMerge(false); setRenameKey(item.key); }} data-testid="date-story-rename"><PencilSimple size={17} /></button>
-                                    <button className={`${iconButton} hover:text-red-500`} aria-label="刪除" disabled={busy} onClick={() => setConfirm({ kind: 'delete', keys: [item.key] })}><Trash size={17} /></button>
+                                    {!host && (
+                                        <>
+                                            <button className={iconButton} aria-label="改名" onClick={() => { setRenameAfterMerge(false); setRenameKey(item.key); }} data-testid="date-story-rename"><PencilSimple size={17} /></button>
+                                            <button className={`${iconButton} hover:text-red-500`} aria-label="刪除" disabled={busy} onClick={() => setConfirm({ kind: 'delete', keys: [item.key] })}><Trash size={17} /></button>
+                                        </>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -284,6 +321,9 @@ const DateStoryListPage: React.FC<Props> = ({
                         <p>{confirmItems.map(i => `「${i.title}」`).join('、')}，共 {confirmMessages} 則，刪了就找不回來。</p>
                         {confirmItems.some(i => i.status === 'active') && (
                             <p className="text-[11px] text-amber-600">其中有進行中的那場，刪掉後下次見面會是新的故事。</p>
+                        )}
+                        {confirmItems.some(i => othersOf(i).length > 0) && (
+                            <p className="text-[11px] text-slate-500">有幾場是好幾個人一起的：同場的人那邊的這幾段也會一起拿掉。</p>
                         )}
                         <p className="text-[11px] text-slate-400">已經整理進記憶宮殿的記憶不會跟著刪。</p>
                     </div>

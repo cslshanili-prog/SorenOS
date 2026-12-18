@@ -81,6 +81,8 @@ export interface DateReaderOptions {
     onClose: () => void;
     /** 選單裡多的按鈕（整場總結、改名、導出、接著見面…） */
     menu: Array<{ key: string; label: string; onClick: () => void }>;
+    /** 只能讀：沒有編輯、刪除（被找去的多人見面，原文在主角那邊，plans/meeting-merge.md） */
+    readOnly?: boolean;
 }
 
 interface DateSessionProps {
@@ -1283,11 +1285,13 @@ const DateSession: React.FC<DateSessionProps> = ({
                                             className="px-3 py-1 rounded-full bg-[#f6f1e9] text-[#8c4a52] border border-[#e3d9cc] disabled:opacity-40"
                                         >收存</button>
                                     )}
-                                    <button
-                                        onClick={(e) => { e.stopPropagation(); handleBatchDelete(); }}
-                                        disabled={selectedMsgIds.size === 0}
-                                        className="px-3 py-1 rounded-full bg-red-500 text-white disabled:opacity-40"
-                                    >刪除</button>
+                                    {!reader?.readOnly && (
+                                        <button
+                                            onClick={(e) => { e.stopPropagation(); handleBatchDelete(); }}
+                                            disabled={selectedMsgIds.size === 0}
+                                            className="px-3 py-1 rounded-full bg-red-500 text-white disabled:opacity-40"
+                                        >刪除</button>
+                                    )}
                                 </div>
                             </div>
                         )}
@@ -1551,8 +1555,12 @@ const DateSession: React.FC<DateSessionProps> = ({
                     {onCollectToBond && selectedMessage && (
                         <button onClick={() => { const id = selectedMessage.id; setModalType('none'); onCollectToBond([id]); }} className="w-full py-3 bg-[#f6f1e9] text-[#8c4a52] font-medium rounded-2xl">收存到羈絆</button>
                     )}
-                    <button onClick={() => { onEditMessage(selectedMessage!); setModalType('none'); }} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl">編輯內容</button>
-                    <button onClick={() => { onDeleteMessage(selectedMessage!); setModalType('none'); }} className="w-full py-3 bg-red-50 text-red-500 font-medium rounded-2xl">刪除記錄</button>
+                    {!reader?.readOnly && (
+                        <>
+                            <button onClick={() => { onEditMessage(selectedMessage!); setModalType('none'); }} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl">編輯內容</button>
+                            <button onClick={() => { onDeleteMessage(selectedMessage!); setModalType('none'); }} className="w-full py-3 bg-red-50 text-red-500 font-medium rounded-2xl">刪除記錄</button>
+                        </>
+                    )}
                 </div>
             </Modal>
         </div>

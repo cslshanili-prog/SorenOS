@@ -30,7 +30,7 @@ type Msg = Pick<Message, 'id' | 'role' | 'type' | 'content' | 'metadata'>;
 
 const sourceOf = (m: Msg): string => String(m.metadata?.source || '');
 const isSystem = (m: Msg) => m.role === 'system' || m.type === 'system';
-const isChatMsg = (m: Msg) => !isSystem(m) && !['call', 'date', 'bond-output'].includes(sourceOf(m)) && !m.metadata?.dateStoryId;
+const isChatMsg = (m: Msg) => !isSystem(m) && !['call', 'date', 'date_mirror', 'bond-output'].includes(sourceOf(m)) && !m.metadata?.dateStoryId;
 const textOf = (m: Msg): string => (typeof m.content === 'string' ? m.content : '');
 
 export interface DayFacts {
@@ -52,7 +52,7 @@ export function dayFacts(messages: Msg[]): DayFacts {
     const gnMine = chat.filter(m => m.role === 'user' && GOODNIGHT_RE.test(textOf(m)));
     const gnTheirs = chat.filter(m => m.role === 'assistant' && GOODNIGHT_RE.test(textOf(m)));
     if (gnMine.length && gnTheirs.length) hits.goodnight = ids([gnMine[gnMine.length - 1], gnTheirs[gnTheirs.length - 1]]);
-    const photos = messages.filter(m => !isSystem(m) && m.type === 'image' && sourceOf(m) !== 'date');
+    const photos = messages.filter(m => !isSystem(m) && m.type === 'image' && sourceOf(m) !== 'date' && sourceOf(m) !== 'date_mirror');
     if (photos.length) hits.photo = ids(photos.slice(0, 3));
     const callMine = messages.filter(m => sourceOf(m) === 'call' && m.role === 'user');
     if (callMine.length) hits.call = ids(callMine.slice(0, 1));

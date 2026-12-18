@@ -941,6 +941,7 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
     vi.spyOn(DB, 'getRecentMessagesByCharId').mockResolvedValue([] as any);
     // 聊天設了時間才讀這條線的見面（utils/lineStoryTimeLoad.ts）
     vi.spyOn(DB, 'getDateStories').mockResolvedValue([] as any);
+    vi.spyOn(DB, 'getDateStoriesJoinedBy').mockResolvedValue([] as any);
     systemPromptSpy = vi.spyOn(ChatPrompts, 'buildSystemPrompt').mockResolvedValue('SYS_PROMPT_MARKER');
     vi.spyOn(ChatPrompts, 'buildMessageHistory').mockReturnValue({ apiMessages: [] } as any);
     vi.spyOn(ChatPrompts, 'filterVisibleEmojis').mockReturnValue({ emojis: [], categories: [] } as any);

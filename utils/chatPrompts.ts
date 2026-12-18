@@ -89,6 +89,7 @@ import { buildGiftPlanPrompt } from './bond/giftTags';
 import { bondEntryById } from './bond/entryRegistry';
 import { bondForChar } from './bond/registry';
 import { appendReactionNote, reactionHistoryNote } from './chatReactions';
+import { dateMirrorTitle, dateSceneNote, isDateHearsay } from './meetingCastMeta';
 // 語音格式指導按當前 TTS 服務商二選一：用 MiniMax 才注入 MiniMax 那套（含 <#秒#> 停頓標記），
 // 用魚聲則注入魚聲版（去掉 MiniMax 專屬標記，改用標點 / 省略號控制停頓）。
 // 用戶在「設置 → 語音與寫歌 → 語音提示詞」裡自定義過該服務商的指南時，優先用用戶那份；留空則回退內置默認。
@@ -162,7 +163,7 @@ export type ChatModeTransition = 'call' | 'video' | 'date' | 'story';
 
 const getChatModeTransition = (message: Message): ChatModeTransition | null => {
     const source = message.metadata?.source;
-    if (source === 'date') return 'date';
+    if (source === 'date' || source === 'date_mirror') return 'date';
     if (source === 'story_theater' || source === 'story_theater_memory') return 'story';
     if (source === 'call' || source === 'call-end-popup') {
         return message.metadata?.callMode === 'video' ? 'video' : 'call';
@@ -1530,7 +1531,17 @@ ${voiceActingGuide()}`);
                 const sourceTag = (() => {
                     const source = m.metadata?.source;
                     if (source === 'call') return '[通話]';
-                    if (source === 'date') return '[約會]';
+                    // 多人見面（plans/meeting-merge.md）：正本帶上同場還有誰；別人的見面在這條線上的副本寫明是哪場、同場有誰
+                    if (source === 'date') {
+                        const note = dateSceneNote(m);
+                        return note ? `[約會｜${note}]` : '[約會]';
+                    }
+                    if (source === 'date_mirror') {
+                        const note = dateSceneNote(m);
+                        const title = dateMirrorTitle(m);
+                        const head = isDateHearsay(m) ? '見面（你不在場時的事，你只知道個大概）' : '見面';
+                        return `[${head}${title ? `：〈${title}〉` : ''}${note ? `｜${note}` : ''}]`;
+                    }
                     if (source === 'story_theater_memory' && m.metadata?.theaterPlayRecap === true) {
                         // 虛構劇場的演後筆記（utils/storyPlayMemory.ts）：演過的戲，不是真的發生過
                         return `[一起演過的戲：${m.metadata?.theaterTitle || '未命名'}｜這是你演完記下的筆記，戲裡的事都是演的]`;

@@ -1,4 +1,5 @@
 import { appReturn, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { resolveDateJump } from '../utils/meetingMirrorRun';
 import { characterLaunch } from '../utils/characterLaunch';
 import { MemorySourceChip, MemorySourceFilter, MemorySourcePanel, filterBySource, type MemorySourceFilterValue } from '../components/memoryPalace/MemorySourceBits';
 import { memoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
@@ -1547,17 +1548,20 @@ export default function MemoryPalaceApp() {
             return;
         }
         if (!(await DB.getMessageById(target.messageId).catch(() => null))) { addToast('原訊息已經刪掉了', 'info'); return; }
-        const raw = characters.find(c => c.id === target.charId);
+        // 多人見面在這個角色線上的副本：跳主角那場的正本，身份卡照那場（plans/meeting-merge.md）
+        const hop = target.kind === 'date' ? await resolveDateJump(target) : null;
+        const charId = hop?.charId ?? target.charId;
+        const raw = characters.find(c => c.id === charId);
         if (!raw) { addToast('這個角色已經不在了', 'info'); return; }
-        const linePersona = target.personaKey || raw.primaryPersonaKey;
+        const linePersona = hop?.personaKey || target.personaKey || raw.primaryPersonaKey;
         if (linePersona && linePersona !== globalPersonaKey(userProfileBase)) {
             await setActivePersonaId(linePersona === REAL_IDENTITY_PERSONA_ID ? undefined : linePersona);
             addToast(`切到「${personaNameForKey(userProfileBase, linePersona)}」這張身份卡`, 'info');
         }
-        setActiveCharacterId(target.charId);
+        setActiveCharacterId(charId);
         if (target.kind === 'date') {
             trackEvent('记忆看原文', { 来源: '见面' });
-            dateJumpLaunch.request({ charId: target.charId, storyId: target.storyId, messageId: target.messageId });
+            dateJumpLaunch.request({ charId, storyId: hop?.storyId || target.storyId, messageId: hop?.messageId ?? target.messageId });
             appReturn.set(AppID.Date, back);
             openApp(AppID.Date);
             return;
@@ -4381,7 +4385,7 @@ create table if not exists memory_vectors (
                                         const inRange = lo != null && hi != null && m.id >= lo && m.id <= hi;
                                         const isEndpoint = !!endpointLabel;
                                         const who = m.role === 'user' ? '我' : m.role === 'system' ? '系統' : char.name;
-                                        const isDate = (m.metadata as any)?.source === 'date';
+                                        const isDate = (m.metadata as any)?.source === 'date' || (m.metadata as any)?.source === 'date_mirror';
                                         const preview = (m.content || '').replace(/\s+/g, ' ').trim().slice(0, 48);
                                         return (
                                             <div

@@ -56,6 +56,9 @@ export function sceneSourceOf(message: Message): { kind: SceneKind; refId?: stri
     switch (meta.source) {
         case 'date':
             return { kind: 'date', refId: str(meta.dateStoryId) };
+        case 'date_mirror':
+            // 多人見面在這條線上的副本（plans/meeting-merge.md）：照那場見面算一場
+            return { kind: 'date', refId: str(meta.dateStoryId), label: str(meta.dateTitle) };
         case 'call':
             return { kind: 'call', refId: str(meta.callSessionId) };
         case 'story_theater':

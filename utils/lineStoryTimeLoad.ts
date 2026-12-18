@@ -13,7 +13,17 @@ export async function loadLineStoryTime(char: CharacterProfile, realNow = Date.n
     if (!needsLineStories(char)) return null;
     let stories: Awaited<ReturnType<typeof DB.getDateStories>> = [];
     try { stories = await DB.getDateStories(lineArgOf(char)); } catch { /* 讀不到就當沒有見面：照私聊的時鐘 */ }
-    return makeLineStoryTime(char, stories, realNow);
+    // 被找去的多人見面：這條線上的副本照主角那場的時間（plans/meeting-merge.md）
+    const joined: Array<{ story: (typeof stories)[number]; host: CharacterProfile }> = [];
+    try {
+        const hosts = new Map<string, CharacterProfile | undefined>();
+        for (const story of await DB.getDateStoriesJoinedBy(char.id)) {
+            if (!hosts.has(story.charId)) hosts.set(story.charId, await DB.getCharacter(story.charId).catch(() => undefined) || undefined);
+            const host = hosts.get(story.charId);
+            if (host) joined.push({ story, host });
+        }
+    } catch { /* 讀不到就照私聊的時鐘 */ }
+    return makeLineStoryTime(char, stories, realNow, joined);
 }
 
 /** 私聊歷史的時間選項（buildMessageHistory 用）：見面裡的話照那場見面的時間、其餘照私聊的時鐘 */

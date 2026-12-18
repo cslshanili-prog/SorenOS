@@ -1,0 +1,198 @@
+/**
+ * 見面訊息的寫庫（plans/meeting-merge.md 第 2 節）：存一段、改、刪、重擲。
+ *
+ * - **一對一照舊**：每個函式在一對一的那場（或不是多人的段落）都走原本那個 DB 呼叫，存的東西一字不差。
+ * - **多人**：正本記在場名單（`dateOnStage`）和主角那句，在場的其他角色各寫一份副本，跟正本同一個事務；
+ *   改內容、刪除時正本和副本一起動（一個事務）。
+ * - 正本被別的路改過（照片沖洗好、補譯文…）之後叫 syncMeetingMirrors 把副本補齊。
+ * - 清理主角的聊天紀錄只刪主角那份正本：別人線上的副本留著（他們記得），對不到正本也不收。
+ * 落哪、長什麼樣是 utils/meetingMirror.ts 的純邏輯。
+ */
+
+import type { CharacterProfile, DateStory, Message, UserProfile } from '../types';
+import { DB } from './db';
+import { withLineFields } from './chatLine';
+import { personaKeyForChar } from './userPersona';
+import { meetingCast, segmentStage } from './meetingCast';
+import { DATE_MIRROR_SOURCE, dateCentralIdOf, dateMirrorIdsOf, dateOnStageOf, isDateMirror, isMultiMeetingRow, meetingStoryIdOf } from './meetingCastMeta';
+import {
+    centralMeetingMeta, hostSceneNote, meetingMirrorTargets, meetingTitleOf, mirrorRow, planMirrorSync, stripMeetingMeta,
+    type MeetingActor,
+} from './meetingMirror';
+
+type NewRow = Omit<Message, 'id' | 'timestamp'> & { timestamp?: number };
+type StoryRef = Pick<DateStory, 'id' | 'charId' | 'personaKey' | 'title' | 'cast' | 'offstageIds'>;
+
+/** 這場的你（第 5 批之前：主角那條線的那張卡） */
+export const meetingPersonaKeys = (story: Pick<DateStory, 'personaKey'>, host: CharacterProfile | undefined, profileBase: UserProfile): string[] => {
+    const key = story.personaKey || host?.primaryPersonaKey || (host ? personaKeyForChar(profileBase, host) : undefined);
+    return key ? [key] : [];
+};
+
+/** 讀這場的角色檔案（補好關係線欄位） */
+async function loadActors(ids: string[], profileBase: UserProfile): Promise<Map<string, CharacterProfile>> {
+    const out = new Map<string, CharacterProfile>();
+    await Promise.all(ids.map(async id => {
+        const char = await DB.getCharacter(id).catch(() => undefined);
+        if (char) out.set(id, withLineFields(profileBase, char));
+    }));
+    return out;
+}
+
+/**
+ * 存一段見面訊息。row 是原本要交給 DB.saveMessage 的那列（帶 source 'date'、dateStoryId）。
+ * 一對一：就是 DB.saveMessage(row)。多人：正本記名單，在場的其他角色寫副本，一個事務。
+ * stage：重擲時照那段開始時的名單；沒給用 row 裡記的、再沒有就照這場現在的名單。
+ */
+export async function saveDateRow(row: NewRow, story: StoryRef | null | undefined, opts: { stage?: string[] } = {}): Promise<number> {
+    if (!story || meetingCast(story).length <= 1) return DB.saveMessage(row);
+    const carried = dateOnStageOf({ metadata: row.metadata });
+    const stage = opts.stage || carried || segmentStage(story);
+    if (!stage) return DB.saveMessage(row);
+    const profileBase = ((await DB.getUserProfile().catch(() => null)) || {}) as UserProfile;
+    const actors = await loadActors([...new Set([story.charId, ...stage])], profileBase);
+    const nameOf = (id: string) => actors.get(id)?.name;
+    const timestamp = typeof row.timestamp === 'number' ? row.timestamp : Date.now();
+    const central: NewRow = {
+        ...row,
+        timestamp,
+        metadata: { ...stripMeetingMeta(row.metadata), ...centralMeetingMeta(stage, hostSceneNote(stage, story.charId, nameOf)) },
+    };
+    const targets = meetingMirrorTargets({
+        stage,
+        hostId: story.charId,
+        actors: actors as ReadonlyMap<string, MeetingActor>,
+        profileBase,
+        presentPersonaKeys: meetingPersonaKeys(story, actors.get(story.charId), profileBase),
+        role: row.role,
+    });
+    const mirrors = targets.map(target => ({
+        key: target.key,
+        // centralId 由 DB 在同一個事務裡補上
+        row: mirrorRow({ ...central, timestamp } as Message, 0, target, story) as NewRow,
+    }));
+    const { id } = await DB.saveMessageWithMirrors(central, mirrors, { centralIdField: 'dateCentralId', mirrorIdsField: 'dateMirrorIds' });
+    return id;
+}
+
+/** 這幾則正本連同副本的 id（多人的段落才讀庫拿最新的副本清單） */
+async function withMirrorIds(messages: Array<Pick<Message, 'id' | 'metadata'>>): Promise<number[]> {
+    const ids = new Set<number>();
+    for (const message of messages) {
+        ids.add(message.id);
+        if (!isMultiMeetingRow(message)) continue;
+        const fresh = await DB.getMessageById(message.id).catch(() => null);
+        for (const mirrorId of dateMirrorIdsOf(fresh || message)) ids.add(mirrorId);
+    }
+    return [...ids];
+}
+
+/** 刪一則見面訊息：一對一就是 DB.deleteMessage；多人的段落連副本一起刪（一個事務） */
+export async function deleteDateRow(message: Pick<Message, 'id' | 'metadata'>): Promise<void> {
+    if (!isMultiMeetingRow(message)) return DB.deleteMessage(message.id);
+    return DB.deleteMessages(await withMirrorIds([message]));
+}
+
+/** 刪好幾則：一對一就是 DB.deleteMessages；有多人的段落就連副本 */
+export async function deleteDateRows(messages: Array<Pick<Message, 'id' | 'metadata'>>): Promise<void> {
+    if (!messages.some(isMultiMeetingRow)) return DB.deleteMessages(messages.map(m => m.id));
+    return DB.deleteMessages(await withMirrorIds(messages));
+}
+
+/**
+ * 改一則的內容（可以順便合併幾個 metadata 欄位到正本上）。
+ * 一對一：DB.updateMessage（＋DB.updateMessageMetadata）。多人：正本和副本同一個事務改內容。
+ */
+export async function editDateRowContent(message: Pick<Message, 'id' | 'metadata'>, content: string, metaPatch?: Record<string, unknown>): Promise<void> {
+    if (!isMultiMeetingRow(message)) {
+        await DB.updateMessage(message.id, content);
+        if (metaPatch) await DB.updateMessageMetadata(message.id, prev => ({ ...(prev || {}), ...metaPatch }));
+        return;
+    }
+    const current = await DB.getMessageById(message.id);
+    if (!current) throw new Error('Message not found');
+    await DB.patchMessages([
+        { id: current.id, fields: { content, ...(metaPatch ? { metadata: { ...(current.metadata || {}), ...metaPatch } } : {}) } },
+        ...dateMirrorIdsOf(current).map(id => ({ id, fields: { content } })),
+    ]);
+}
+
+/** 這場在各角色線上的副本 */
+export async function loadStoryMirrors(story: Pick<DateStory, 'id' | 'charId' | 'cast'>): Promise<Message[]> {
+    const ids = meetingCast(story).filter(id => id !== story.charId);
+    const lists = await Promise.all(ids.map(id => DB.getMessagesBySourceAllLines(id, DATE_MIRROR_SOURCE).catch(() => [] as Message[])));
+    return lists.flat().filter(m => m.metadata?.dateStoryId === story.id);
+}
+
+/**
+ * 正本被別的路改過之後補齊副本：內容對不上的改成正本的（一個事務）。正本不在了的副本留著
+ * （主角清了自己的紀錄，別人還記得）。一對一（名單只有主角）什麼都不做。
+ */
+export async function syncMeetingMirrors(storyId: string | undefined): Promise<void> {
+    if (!storyId) return;
+    const story = await DB.getDateStory(storyId).catch(() => undefined);
+    if (!story || meetingCast(story).length <= 1) return;
+    const mirrors = await loadStoryMirrors(story);
+    if (!mirrors.length) return;
+    const centrals = new Map<number, Message>();
+    await Promise.all([...new Set(mirrors.map(m => Number(m.metadata?.dateCentralId)).filter(Number.isFinite))].map(async id => {
+        const central = await DB.getMessageById(id).catch(() => null);
+        if (central && central.metadata?.dateStoryId === story.id) centrals.set(id, central);
+    }));
+    const plan = planMirrorSync(centrals, mirrors);
+    if (plan.updates.length) await DB.patchMessages(plan.updates.map(u => ({ id: u.id, fields: { content: u.content, type: u.type } })));
+}
+
+/** 改名：副本記的名字跟著改 */
+export async function retitleMeetingMirrors(story: Pick<DateStory, 'id' | 'charId' | 'cast' | 'title'>): Promise<void> {
+    if (meetingCast(story).length <= 1) return;
+    const mirrors = await loadStoryMirrors(story);
+    if (!mirrors.length) return;
+    const title = meetingTitleOf(story);
+    await DB.patchMessages(mirrors.map(m => {
+        const { dateTitle: _old, ...rest } = m.metadata || {};
+        return { id: m.id, fields: { metadata: { ...rest, ...(title ? { dateTitle: title } : {}) } } };
+    }));
+}
+
+/**
+ * 跳回見面原文（羈絆的拾光、記憶宮殿）：碰到多人見面在別人線上的副本，改跳主角線上那則正本；
+ * 身份卡照那場見面掛的那張（被找來的角色跟主角那場可能是不同的線）。找不到那場就照原樣跳。
+ */
+export async function resolveDateJump(target: { charId: string; messageId: number; storyId?: string }): Promise<{ charId: string; messageId: number; storyId?: string; personaKey?: string }> {
+    const msg = await DB.getMessageById(target.messageId).catch(() => null);
+    const storyId = (msg && meetingStoryIdOf(msg)) || target.storyId;
+    const story = storyId ? await DB.getDateStory(storyId).catch(() => undefined) : undefined;
+    if (!story) return target;
+    const central = msg && isDateMirror(msg) ? dateCentralIdOf(msg) : undefined;
+    return {
+        charId: story.charId,
+        messageId: central ?? target.messageId,
+        storyId: story.id,
+        ...(story.personaKey ? { personaKey: story.personaKey } : {}),
+    };
+}
+
+/**
+ * 這個角色被找去的多人見面（見面記錄裡也列出來）：那幾場和主角線上的正本。
+ * 讀主角所有線上的見面訊息再照那場挑（那場掛在哪條線上照 story 本身，不用另外對線）。
+ */
+export async function loadJoinedMeetings(charId: string): Promise<{ stories: DateStory[]; messages: Message[] }> {
+    const stories = await DB.getDateStoriesJoinedBy(charId).catch(() => [] as DateStory[]);
+    if (!stories.length) return { stories: [], messages: [] };
+    const ids = new Set(stories.map(s => s.id));
+    const hosts = [...new Set(stories.map(s => s.charId))];
+    const rows = (await Promise.all(hosts.map(h => DB.getMessagesBySourceAllLines(h, 'date').catch(() => [] as Message[])))).flat();
+    return { stories, messages: rows.filter(m => ids.has(meetingStoryIdOf(m) || '')) };
+}
+
+/** 被找去的那場：正本的 id 換成這個角色線上副本的 id（收存到羈絆用；沒在場的段落沒有副本，略過） */
+export async function mirrorIdsOnLine(centralIds: number[], key: string): Promise<number[]> {
+    const out: number[] = [];
+    for (const id of centralIds) {
+        const msg = await DB.getMessageById(id).catch(() => null);
+        const mirror = Number((msg?.metadata?.dateMirrorIds as Record<string, unknown> | undefined)?.[key]);
+        if (Number.isFinite(mirror) && mirror > 0) out.push(mirror);
+    }
+    return out;
+}

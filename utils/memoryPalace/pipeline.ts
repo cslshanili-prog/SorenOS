@@ -2,6 +2,7 @@ import type { StoryTimeMap } from '../storyTimeMap';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, type MemoryLineLabels } from './lineLabels';
 import { isSecondaryStoryMirror, mirrorWithKeys } from '../storyMirrorMeta';
+import { dateMirrorWithKeys, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy } from '../meetingCastMeta';
 import { loadCharacterContextMessages } from '../chatContextRange';
 /**
  * Memory Palace — 集成管線 (Pipeline)
@@ -1964,8 +1965,8 @@ async function extractAndStoreMemories(
         //    再把好幾場裝進一窗（~40,000 字），一窗一次請求，場景不拆到兩窗（plans/memory-palace-detail.md 2.1、2.2）
         const sceneLabels: Record<string, string> = {};
         const storyIds = new Set(toProcess
-            .filter(m => m.metadata?.source === 'date' && typeof m.metadata?.dateStoryId === 'string')
-            .map(m => m.metadata!.dateStoryId as string));
+            .map(m => meetingStoryIdOf(m))
+            .filter((id): id is string => !!id));
         for (const storyId of storyIds) {
             try {
                 const story = await DB.getDateStory(storyId);
@@ -2202,7 +2203,7 @@ export function groupMessagesByLine(messages: Message[]): { personaKey?: string;
     const groups = new Map<string, { personaKey: string; withKeys: string[]; messages: Message[] }>();
     for (const message of messages) {
         const personaKey = message.personaKey || '';
-        const withKeys = mirrorWithKeys(message).slice().sort();
+        const withKeys = [...mirrorWithKeys(message), ...dateMirrorWithKeys(message)].sort();
         const key = `${personaKey}\u0000${withKeys.join('\u0001')}`;
         if (!groups.has(key)) groups.set(key, { personaKey, withKeys, messages: [] });
         groups.get(key)!.messages.push(message);
@@ -2382,9 +2383,10 @@ export async function processNewMessages(
         const privateMessages = allMessages
             .filter(message => !message.groupId)
             .sort((a, b) => a.id - b.id);
-        // 劇情裡好幾個你同場時，同一段正文在角色認識的每條線各有一份鏡像；只從主看的那份抽，別的跳過
+        // 劇情裡好幾個你同場時，同一段正文在角色認識的每條線各有一份鏡像；只從主看的那份抽，別的跳過。
+        // 多人見面同一套（次要副本跳過）；主角線上主角沒在場的那幾段主角沒看到，不抽（plans/meeting-merge.md）
         const textMessages = privateMessages
-            .filter(m => isMessageSemanticallyRelevant(m) && !isSecondaryStoryMirror(m))
+            .filter(m => isMessageSemanticallyRelevant(m) && !isSecondaryStoryMirror(m) && !isSecondaryDateMirror(m) && witnessedBy(m))
             .sort((a, b) => a.id - b.id);
 
         const totalCount = textMessages.length;
@@ -2911,6 +2913,8 @@ export async function processMessageRange(
         const allMessages = await loadRangeMessageContents(charId, lo, hi);
         let inRange = allMessages
             .filter(m => isMessageSemanticallyRelevant(m))
+            // 多人見面：次要副本不抽、主角沒在場的那幾段主角沒看到（plans/meeting-merge.md）
+            .filter(m => !isSecondaryDateMirror(m) && witnessedBy(m))
             .filter(m => m.id >= lo && m.id <= hi)
             .sort((a, b) => a.id - b.id);
         const allInRangeIds = inRange.map(m => m.id);

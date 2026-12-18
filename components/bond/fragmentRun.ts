@@ -35,6 +35,7 @@ import { getLocalDateKey } from '../../utils/localDate';
 import { nowInTimeZone, resolveCharTimeZone } from '../../utils/timezone';
 import { isOnStage } from '../../utils/castRole';
 import { trackEvent } from '../../utils/analytics';
+import { dateCentralIdOf, isDateMirror, witnessedBy } from '../../utils/meetingCastMeta';
 
 // ─── 讀對話、分天 ─────────────────────────────────────────
 
@@ -43,6 +44,8 @@ export interface FragmentPart {
     /** 私聊／角色私聊是那條線的 key；見面是那場的 id */
     lineId: string;
     storyId?: string;
+    /** 見面那場的主角（多人見面裡這個角色是被找來的時候，跳回原文要開主角那場） */
+    hostId?: string;
     messages: Message[];
     timeOf: (ts: number) => string;
 }
@@ -195,7 +198,8 @@ export async function listFragmentDays(space: ResolvedSpace): Promise<FragmentDa
     } else {
         const line = lineFor(space.char, space.personaKey);
         const lineId = lineKey(line);
-        const all = (await DB.getMessagesByCharId(line, true)).filter(said);
+        // 多人見面裡這個角色沒在場的段落（主角線上的正本）當沒發生（plans/meeting-merge.md）
+        const all = (await DB.getMessagesByCharId(line, true)).filter(said).filter(m => witnessedBy(m));
         const chat = all.filter(m => !m.metadata?.dateStoryId);
         mainClock = clockOf(space, 'chat');
         for (const d of groupByDay(chat, mainClock.dayOf)) {
@@ -209,7 +213,7 @@ export async function listFragmentDays(space: ResolvedSpace): Promise<FragmentDa
             const story = await DB.getDateStory(storyId).catch(() => undefined);
             const c = clockOf(space, 'date', story);
             for (const d of groupByDay(all.filter(m => m.metadata?.dateStoryId === storyId), c.dayOf)) {
-                if (dayWorthWriting(d.messages)) slot(d.dayKey).parts.push({ from: 'date', lineId, storyId, messages: d.messages, timeOf: c.timeOf });
+                if (dayWorthWriting(d.messages)) slot(d.dayKey).parts.push({ from: 'date', lineId, storyId, ...(story && story.charId !== space.char.id ? { hostId: story.charId } : {}), messages: d.messages, timeOf: c.timeOf });
             }
         }
     }
@@ -319,8 +323,10 @@ function writeContext(space: ResolvedSpace, dayKeys: string[]) {
         const msg = p.msg;
         const speaker = isPair ? (pairSpeakerOf(msg) || space.char.id) : msg.role === 'user' ? 'user' : space.char.id;
         const snippet = messagePlainText(msg).slice(0, 300);
+        // 多人見面在這條線上的副本：原文是主角線上那則正本
+        const sourceId = isDateMirror(msg) ? (dateCentralIdOf(msg) ?? msg.id) : msg.id;
         const source: BondSource = part.from === 'date' && part.storyId
-            ? { type: 'date', storyId: part.storyId, charId: space.char.id, messageIds: [msg.id], snippet, at: msg.timestamp }
+            ? { type: 'date', storyId: part.storyId, charId: part.hostId || space.char.id, messageIds: [sourceId], snippet, at: msg.timestamp }
             : { type: 'message', lineId: part.lineId, messageIds: [msg.id], snippet, at: msg.timestamp };
         return newFragmentEntry({
             bondId: space.id, dayKey, tag: p.tag, note: p.note,
