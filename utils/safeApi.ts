@@ -65,12 +65,9 @@ function parseRawBodyText(text: string, status: number, contentType?: string | n
     // SSE / 流式響應（有些 OpenAI 兼容代理無視 stream:false 強行流式返回）：
     // 註釋/心跳行（以 ":" 開頭）由 SseAssembler 忽略，data 事件照常拼成完整 content。
     if (isSseResponseText(text, contentType)) {
-        const assembled = parseSseToCompletion(text);
-        if (assembled) return assembled;
-        const preview = text.slice(0, 200);
-        throw new Error(
-            `API流式響應未返回有效數據 (HTTP ${status}): ${preview}`
-        );
+        const asm = new SseAssembler();
+        for (const line of text.split(/\r?\n/)) asm.feedLine(line);
+        return finishSse(asm, text, status);
     }
 
     try {
@@ -82,6 +79,63 @@ function parseRawBodyText(text: string, status: number, contentType?: string | n
             `API返回了無效JSON (HTTP ${status}): ${preview}`
         );
     }
+}
+
+/**
+ * 一整條串流都沒有一段正文的時候，看看到底收到了什麼：心跳／註解幾行、事件名、
+ * 不是 JSON 的 data（中轉站常把上游的錯誤寫成純文字塞在這裡）。
+ */
+export function describeEmptyStream(text: string): { heartbeats: number; events: string[]; notes: string[] } {
+    let heartbeats = 0;
+    const events: string[] = [];
+    const notes: string[] = [];
+    for (const raw of String(text || '').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith(':')) { heartbeats++; continue; }
+        if (line.startsWith('event:')) {
+            const name = line.slice(6).trim();
+            if (name && !events.includes(name)) events.push(name);
+            continue;
+        }
+        if (line.startsWith('data:')) {
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try { JSON.parse(payload); } catch { if (notes.length < 3) notes.push(payload.slice(0, 160)); }
+        }
+    }
+    return { heartbeats, events, notes };
+}
+
+/**
+ * 串流整條沒有正文時的錯誤訊息。前綴 `API流式響應未返回有效數據 (HTTP …)` 不動（別處認它），
+ * 後面講清楚發生什麼事：連線一直開著、最後一段正文都沒送就結束；多半是上游失敗或被擋，中轉站沒把錯誤傳回來。
+ */
+export function emptyStreamMessage(status: number, text: string): string {
+    const seen = describeEmptyStream(text);
+    const got = [
+        seen.heartbeats ? `${seen.heartbeats} 行心跳` : '',
+        seen.events.length ? `事件 ${seen.events.join('、')}` : '',
+    ].filter(Boolean).join('、');
+    // 只有心跳就不必再貼一串「: keepalive」；有看不懂的東西才把開頭附上
+    const rest = String(text || '').split(/\r?\n/).filter(line => line.trim() && !line.startsWith(':')).join(' ');
+    const said = seen.notes.length
+        ? `中轉站最後送來的是：「${seen.notes.join(' / ')}」`
+        : rest.trim()
+            ? `收到的開頭：${rest.slice(0, 160).replace(/\s+/g, ' ').trim()}`
+            : seen.heartbeats ? '' : '收到的開頭：（空的）';
+    return `API流式響應未返回有效數據 (HTTP ${status})：連線開著${got ? `（只收到${got}）` : ''}，最後一段正文都沒送就結束了。`
+        + '多半是上游模型失敗或被擋下，中轉站沒把錯誤傳回來；這次沒有自動重試，可以再送一次或換個渠道。'
+        + said;
+}
+
+/** 拼完一條串流：一個 chunk 都沒有 → 說清楚的錯誤；只有錯誤沒有正文 → 把錯誤講出來；其餘照拼好的回去 */
+function finishSse(asm: SseAssembler, text: string, status: number): any {
+    const assembled = asm.finish();
+    if (!assembled) throw new Error(emptyStreamMessage(status, text));
+    const reported = asm.reportedError();
+    if (reported) throw new Error(`API流式響應回報錯誤 (HTTP ${status}): ${reported}`);
+    return assembled;
 }
 
 /**
@@ -133,6 +187,8 @@ class SseAssembler {
     // 取證探針: 記錄本條流裡 delta 出現過的字段名。渠道的思考字段形狀五花八門,
     // 與其一輪一輪猜, 不如把名單打出來(finish() 附帶 + 控制台一行)一次看清。
     private deltaKeys = new Set<string>();
+    // 中轉站把上游的錯誤包成一段 data（`{"error":{…}}`）送回來的時候，記下那句話
+    private errorText = '';
 
     /** 喂一行 SSE 文本，分別返回正文與思考增量（沒有則為空串）。 */
     feedLine(line: string): SseFeedDelta {
@@ -148,6 +204,13 @@ class SseAssembler {
     feedChunk(chunk: any): SseFeedDelta {
         this.gotAnyChunk = true;
         if (!this.firstChunk) this.firstChunk = chunk;
+        if (chunk?.error && !this.errorText) {
+            const err = chunk.error;
+            const text = typeof err === 'string' ? err
+                : typeof err?.message === 'string' ? err.message
+                : (() => { try { return JSON.stringify(err); } catch { return String(err); } })();
+            this.errorText = String(text || '').slice(0, 300) || 'unknown error';
+        }
         // OpenAI 流式 usage 在最後一個 chunk（include_usage=true 時），也可能出現在中途；
         // 始終取最後一個非空的 usage，兼容各家代理。
         if (chunk.usage) this.usage = chunk.usage;
@@ -211,6 +274,13 @@ class SseAssembler {
 
     get reasoningContent(): string {
         return this.reasoning;
+    }
+
+    /** 串流裡回報了錯誤、又沒有任何正文／思考／工具調用：回那句錯誤；其餘情況回 null */
+    reportedError(): string | null {
+        if (!this.errorText) return null;
+        if (this.content.trim() || this.reasoning.trim() || this.toolCalls.some(Boolean)) return null;
+        return this.errorText;
     }
 
     finish(): any | null {
@@ -341,9 +411,7 @@ async function readBodyWithStreaming(
     if (mode === 'sse') {
         consumeLines();
         if (pending.trim()) emit(asm.feedLine(pending.trim()));
-        const assembled = asm.finish();
-        if (assembled) return assembled;
-        // 一個 chunk 都沒解析出來 → 按原始文本兜底（保留原 preview 報錯行為）
+        return finishSse(asm, raw, response.status);
     }
     return parseRawBodyText(raw, response.status, contentType);
 }
@@ -412,10 +480,13 @@ export async function safeFetchJson(
             attemptOptions = { ...attemptOptions, signal: ac.signal };
         }
         const attemptStartedAt = Date.now();
+        // 這次拿到響應了沒：拿到了才由這裡記失敗（沒拿到是網路層斷掉，全局攔截器那邊記）
+        let attemptStatus: number | undefined;
         try {
             const response = await fetch(url, attemptOptions);
             if (timeoutHandle) clearTimeout(timeoutHandle);
             lastStatus = response.status;
+            attemptStatus = response.status;
             const headersMs = Date.now() - attemptStartedAt;
 
             if (!response.ok) {
@@ -503,6 +574,21 @@ export async function safeFetchJson(
                     error: e,
                     durationMs: Date.now() - attemptStartedAt,
                 });
+                // 響應回來了、這裡卻失敗了（HTTP 錯誤、串流整條沒正文、讀到一半斷掉）：記成失敗並寫原因。
+                // 全局攔截器只看得到 HTTP 狀態，200 的空串流在那邊會被當成成功。
+                if (attemptStatus !== undefined) {
+                    recordApiCall({
+                        requestId,
+                        url: urlStr,
+                        body: attemptOptions.body,
+                        status: attemptStatus,
+                        ok: false,
+                        failure: String(e?.message || e || '請求失敗').slice(0, 400),
+                        meta: logMeta,
+                        durationMs: Date.now() - attemptStartedAt,
+                        ...(streamHooks ? { streamed: true } : {}),
+                    });
+                }
             }
             throw e;
         }

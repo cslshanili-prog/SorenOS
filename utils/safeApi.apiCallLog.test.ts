@@ -48,6 +48,42 @@ describe('safeFetchJson API log fallback', () => {
         }));
     });
 
+    it('200 的串流整條只有心跳：記成失敗並寫原因（攔截器那筆蓋不掉，見 apiCallLogMerge）', async () => {
+        const enc = new TextEncoder();
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+            new ReadableStream<Uint8Array>({ start(c) { c.enqueue(enc.encode(': keepalive\n\n: keepalive\n\n')); c.close(); } }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ));
+        await expect(safeFetchJson(
+            'https://api.test/v1/chat/completions',
+            { method: 'POST', body: JSON.stringify({ model: 'm', stream: true, messages: [] }) },
+            0, 0, { appName: '見面' }, { onDelta: () => {} },
+        )).rejects.toThrow('API流式響應未返回有效數據');
+        const requestInit = fetchMock.mock.calls[0][1] as RequestInit & { __sullyApiCallId?: string };
+        expect(mocks.recordApiCall).toHaveBeenCalledWith(expect.objectContaining({
+            requestId: requestInit.__sullyApiCallId,
+            ok: false,
+            status: 200,
+            streamed: true,
+            failure: expect.stringContaining('只收到2 行心跳'),
+        }));
+    });
+
+    it('HTTP 錯誤也記下原因', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+            JSON.stringify({ error: { message: 'bad key' } }),
+            { status: 401, headers: { 'content-type': 'application/json' } },
+        ));
+        await expect(safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0)).rejects.toThrow('API Error 401');
+        expect(mocks.recordApiCall).toHaveBeenCalledWith(expect.objectContaining({ ok: false, status: 401, failure: 'API Error 401: bad key' }));
+    });
+
+    it('網路層斷掉（沒拿到響應）不在這裡記，交給全局攔截器', async () => {
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+        await expect(safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0)).rejects.toThrow('Failed to fetch');
+        expect(mocks.recordApiCall).not.toHaveBeenCalled();
+    });
+
     it('never retries a billable chat completion after a network failure', async () => {
         const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
 

@@ -13,6 +13,7 @@ import {
     isFixedPromptBlockLabel,
     isSameCoreModel,
     scanSseForLog,
+    emptySseFailure,
     setApiRequestCaptureArmed,
     setApiCallAmbientContext,
     mergeApiCallMeta,
@@ -21,6 +22,7 @@ import {
     updateApiRequestCaptureUsage,
 } from './apiCallLog';
 import { setCharNameRegistry } from './charNameRegistry';
+import { mergeApiCallLogEntry } from './apiCallLogMerge';
 
 describe('one-shot full API request capture', () => {
     it('uses the in-memory armed flag on the disabled hot path instead of reading localStorage per request', () => {
@@ -279,7 +281,60 @@ describe('scanSseForLog', () => {
     });
 
     it('非 SSE 文本返回空結果', () => {
-        expect(scanSseForLog('{"model":"x"}')).toEqual({ model: undefined, usage: undefined });
+        expect(scanSseForLog('{"model":"x"}')).toMatchObject({ model: undefined, usage: undefined, chunks: 0, contentChars: 0 });
+    });
+
+    it('數出正文、思考字數與工具調用', () => {
+        const sse = [
+            'data: {"choices":[{"delta":{"reasoning_content":"想 一 下"}}]}',
+            'data: {"choices":[{"delta":{"content":"你 好"}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"x"}}]}}]}',
+        ].join('\n');
+        expect(scanSseForLog(sse)).toMatchObject({ chunks: 3, contentChars: 2, reasoningChars: 3, toolCalls: true });
+    });
+});
+
+// 2026-12-19：中轉站把連線開著、只送心跳，最後沒有任何正文就結束——HTTP 200，以前記成「成功」
+describe('emptySseFailure（200 卻整條串流沒有正文）', () => {
+    it('只有心跳：失敗，寫出收到幾行心跳', () => {
+        const text = ': keepalive\n\n: keepalive\n\n: keepalive\n\n';
+        expect(emptySseFailure(text)).toMatch(/沒有任何正文（只收到 3 行心跳）/);
+    });
+
+    it('有 chunk 但沒有一個正文字：模型回了空的', () => {
+        expect(emptySseFailure('data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop"}]}\ndata: [DONE]'))
+            .toMatch(/模型回了空的/);
+    });
+
+    it('串流裡回報錯誤：把那句話寫出來', () => {
+        expect(emptySseFailure('data: {"error":{"message":"upstream blocked"}}\n')).toBe('串流裡回報錯誤：upstream blocked');
+    });
+
+    it('有正文、有思考、有工具調用都不算空', () => {
+        expect(emptySseFailure('data: {"choices":[{"delta":{"content":"嗨"}}]}')).toBeUndefined();
+        expect(emptySseFailure('data: {"choices":[{"delta":{"reasoning_content":"嗯"}}]}')).toBeUndefined();
+        expect(emptySseFailure('data: {"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}')).toBeUndefined();
+    });
+});
+
+describe('mergeApiCallLogEntry（同一筆記錄先後兩次寫入）', () => {
+    it('後到的只補有值的欄位', () => {
+        const merged = mergeApiCallLogEntry({ id: 'a', ok: true, model: 'm', promptTokens: 10 } as any, { ok: true, promptTokens: undefined, backendModel: 'b' } as any);
+        expect(merged).toMatchObject({ id: 'a', ok: true, model: 'm', promptTokens: 10, backendModel: 'b' });
+    });
+
+    it('先記了失敗原因：後到的「成功」蓋不掉', () => {
+        const merged = mergeApiCallLogEntry({ id: 'a', ok: false, failure: '沒有正文' } as any, { ok: true, status: 200 } as any);
+        expect(merged).toMatchObject({ ok: false, failure: '沒有正文', status: 200 });
+    });
+
+    it('先記了成功：後到的失敗原因照樣改成失敗', () => {
+        const merged = mergeApiCallLogEntry({ id: 'a', ok: true } as any, { ok: false, failure: 'API流式響應未返回有效數據' } as any);
+        expect(merged).toMatchObject({ ok: false, failure: 'API流式響應未返回有效數據' });
+    });
+
+    it('沒有失敗原因的照舊（後到的 ok 為準）', () => {
+        expect(mergeApiCallLogEntry({ id: 'a', ok: false } as any, { ok: true } as any).ok).toBe(true);
     });
 });
 

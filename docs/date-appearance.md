@@ -46,7 +46,8 @@
 | `.date-photo` | 拍下這一刻的照片（`figure`，圖片下面一行鎖臉說明） |
 | `.date-reply-tags` / `.date-reply-trace` | 回覆上面那行 #／字數／時間／預設，和展開的思考過程、原文 |
 | `.date-observe-card` | 觀測協議開著時每則回覆上方的觀測卡片（只在內建規則下出現，見 `docs/date-observe.md`） |
-| `.date-live-reply` | 開了串流時，生成中那一塊 |
+| `.date-live-reply` | 開了串流時，生成中那一塊；裡面還在寫的裝飾卡片外框多一個 `.date-decoration-live` |
+| `.date-jump-latest` | 生成中往上捲時底下那顆「回到最新 ↓」 |
 | `.date-input-bar` / `.date-input` | 輸入框外殼／輸入框 |
 | `.date-reply-drafts-button` / `.date-reply-drafts` / `.date-reply-draft` | 「幫我回覆」：輸入框左邊的燈泡／輸入框上方的草稿條／條裡的一個草稿 |
 | `.date-direct-empty` | 直接見面、還沒人開口時閱讀區那段「TA 就在你面前」 |

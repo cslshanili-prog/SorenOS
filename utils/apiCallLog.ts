@@ -89,6 +89,11 @@ export interface ApiCallLogEntry extends ApiCallMeta {
     status?: number;
     /** 請求是否成功拿到 JSON */
     ok: boolean;
+    /**
+     * 失敗的原因（2026-12-19）：HTTP 錯誤的訊息、串流整條沒有正文、讀到一半斷掉…。
+     * 有這一格的記錄一律算失敗：DB 合併時不會被後到的「成功」蓋掉（見 appendApiCallLog）。舊記錄沒有。
+     */
+    failure?: string;
     /** 輸入 token（prompt_tokens），來自響應 usage，拿不到則空 */
     promptTokens?: number;
     /** 輸出 token（completion_tokens） */
@@ -374,19 +379,68 @@ export function extractApiTokenUsage(response: unknown): { prompt?: number; comp
  * 攔截器 clone 出的流式響應 JSON.parse 必然失敗，之前流式調用在記錄裡
  * 既沒有 token 數也沒有後端身份——這裡補上。
  */
-export function scanSseForLog(text: string): { model?: string; usage?: unknown } {
+export function scanSseForLog(text: string): {
+    model?: string;
+    usage?: unknown;
+    /** 解析得出的 data chunk 數 */
+    chunks: number;
+    /** 正文、思考的字數（不算空白） */
+    contentChars: number;
+    reasoningChars: number;
+    /** 有沒有工具調用 */
+    toolCalls: boolean;
+    /** 串流裡回報的錯誤（`{"error":…}`） */
+    error?: string;
+} {
     let model: string | undefined;
     let usage: unknown;
+    let chunks = 0;
+    let contentChars = 0;
+    let reasoningChars = 0;
+    let toolCalls = false;
+    let error: string | undefined;
+    const count = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, '').length : 0);
     for (const line of text.split(/\r?\n/)) {
         if (!line.startsWith('data:')) continue;
         const payload = line.slice(5).trim();
         if (!payload || payload === '[DONE]') continue;
         let chunk: any;
         try { chunk = JSON.parse(payload); } catch { continue; }
+        chunks++;
         if (!model && typeof chunk?.model === 'string' && chunk.model) model = chunk.model;
         if (chunk?.usage && typeof chunk.usage === 'object') usage = chunk.usage;
+        if (chunk?.error && !error) {
+            const err = chunk.error;
+            error = String(typeof err === 'string' ? err : typeof err?.message === 'string' ? err.message : JSON.stringify(err)).slice(0, 300);
+        }
+        const choice = chunk?.choices?.[0];
+        const part = choice?.delta || choice?.message;
+        if (!part || typeof part !== 'object') continue;
+        if (typeof part.content === 'string') contentChars += count(part.content);
+        else if (Array.isArray(part.content)) {
+            for (const block of part.content) {
+                if (block?.type === 'text') contentChars += count(block.text);
+                else if (block?.type === 'thinking') reasoningChars += count(block.thinking);
+            }
+        }
+        reasoningChars += count(part.reasoning_content ?? part.reasoning ?? part.thinking);
+        if (Array.isArray(part.tool_calls) && part.tool_calls.length) toolCalls = true;
     }
-    return { model, usage };
+    return { model, usage, chunks, contentChars, reasoningChars, toolCalls, ...(error ? { error } : {}) };
+}
+
+/**
+ * HTTP 200 的串流，整條看下來是不是空的：沒正文、沒思考、沒工具調用。
+ * 是的話回一句給調用記錄看的原因；不是回 undefined。
+ */
+export function emptySseFailure(text: string): string | undefined {
+    const scanned = scanSseForLog(text);
+    if (scanned.contentChars || scanned.reasoningChars || scanned.toolCalls) return undefined;
+    if (scanned.error) return `串流裡回報錯誤：${scanned.error}`;
+    const heartbeats = text.split(/\r?\n/).filter(line => line.trimStart().startsWith(':')).length;
+    return scanned.chunks
+        ? '回了 HTTP 200，但整條串流沒有一個正文字（模型回了空的）'
+        : `回了 HTTP 200，但整條串流沒有任何正文${heartbeats ? `（只收到 ${heartbeats} 行心跳）` : ''}：多半是上游失敗或被擋，中轉站沒把錯誤傳回來`;
 }
 
 // ── 輸入構成統計（promptBreakdown） ──────────────────────────────────────
@@ -1083,6 +1137,8 @@ export function recordApiCall(input: {
     streamed?: boolean;
     firstTokenMs?: number;
     firstReasoningMs?: number;
+    /** 失敗原因（有就一律記成失敗） */
+    failure?: string;
 }): void {
     try {
         const baseUrl = deriveBaseUrl(input.url);
@@ -1094,10 +1150,23 @@ export function recordApiCall(input: {
         let backendModel: string | undefined =
             typeof (input.response as any)?.model === 'string' && (input.response as any).model
                 ? (input.response as any).model : undefined;
-        if (input.response === undefined && typeof input.responseText === 'string' && input.responseText.trimStart().startsWith('data:')) {
+        let ok = input.ok && !input.failure;
+        let failure = input.failure;
+        let streamedChars: { outputChars?: number; reasoningChars?: number } = {};
+        // 串流的原文（攔截器讀到的）：心跳開頭也算，掃一遍拿後端身份、用量、寫了多少字；
+        // 整條沒有正文的 200 不算成功（中轉站只送心跳就結束的那種）
+        if (input.response === undefined && typeof input.responseText === 'string' && /^(data:|:|event:)/.test(input.responseText.trimStart())) {
             const scanned = scanSseForLog(input.responseText);
             backendModel = scanned.model;
             if (scanned.usage) responseForExtract = { usage: scanned.usage };
+            streamedChars = {
+                ...(scanned.contentChars ? { outputChars: scanned.contentChars } : {}),
+                ...(scanned.reasoningChars ? { reasoningChars: scanned.reasoningChars } : {}),
+            };
+            if (ok) {
+                const empty = emptySseFailure(input.responseText);
+                if (empty) { ok = false; failure = empty; }
+            }
         }
         const usage = extractApiTokenUsage(responseForExtract);
         const entry: ApiCallLogEntry = {
@@ -1108,7 +1177,8 @@ export function recordApiCall(input: {
             model,
             backendModel,
             status: input.status,
-            ok: input.ok,
+            ok,
+            ...(failure ? { failure: failure.slice(0, 400) } : {}),
             promptTokens: usage.prompt,
             completionTokens: usage.completion,
             totalTokens: usage.total,
@@ -1116,6 +1186,7 @@ export function recordApiCall(input: {
             ...(input.streamed ? { streamed: true } : {}),
             ...(typeof input.firstTokenMs === 'number' ? { firstTokenMs: input.firstTokenMs } : {}),
             ...(typeof input.firstReasoningMs === 'number' ? { firstReasoningMs: input.firstReasoningMs } : {}),
+            ...streamedChars,
             ...extractOutputChars(input.response),
             promptBreakdown: buildPromptBreakdown(input.body),
             appId: meta.appId,

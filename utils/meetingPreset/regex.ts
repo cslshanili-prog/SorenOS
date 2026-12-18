@@ -93,7 +93,8 @@ const stageAllows = (script: MeetingRegexScript, stage: RegexStage): boolean => 
     return !script.markdownOnly && !script.promptOnly;
 };
 
-const depthAllows = (script: MeetingRegexScript, depth: number | undefined): boolean => {
+/** 這條正則在這個深度跑不跑（minDepth／maxDepth）；見面畫面的顯示快取照它分桶（utils/dateDisplayCache.ts） */
+export const depthAllows = (script: MeetingRegexScript, depth: number | undefined): boolean => {
     if (typeof depth !== 'number') return true;
     if (script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) return false;
     if (script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) return false;

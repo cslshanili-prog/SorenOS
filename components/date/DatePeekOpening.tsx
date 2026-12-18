@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { CharacterProfile, DateObservation } from '../../types';
 import { matchPerson } from '../../utils/personMatch';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
@@ -8,6 +8,7 @@ import { affinityMacroValues } from '../../utils/affinity/presetMacros';
 import ObserveHUD from './ObserveHUD';
 import { DateLiveReply, DateReplyParts, Elapsed } from './DateReplyTrace';
 import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
+import { useStickToBottom } from './useStickToBottom';
 
 /**
  * 感知頁的開場（plans/date-performance.md 第 6 節）：
@@ -60,6 +61,13 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
     const live = loading ? liveState : null;
     const liveDisplay = useDateLiveDisplay(live, { regex, env, splitObserve, deps: [observeActive, observeCustomKey] });
 
+    // 跟著最新的字捲；往上翻著看的時候不拉回去（components/date/useStickToBottom.ts）。
+    // 出了字才有那一塊捲動區：有了才掛上
+    const peekScrollRef = useRef<HTMLDivElement>(null);
+    const peekContentRef = useRef<HTMLDivElement>(null);
+    const peekLiveShown = !!live && !!(live.text || live.reasoning);
+    const peekStick = useStickToBottom(peekScrollRef, peekContentRef, peekLiveShown);
+
     const finished = useMemo(() => {
         if (loading || !status) return null;
         const { observation, rest } = splitObserve(status);
@@ -73,9 +81,17 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
         if (shown && (shown.text || shown.reasoning)) {
             return (
                 <div className="flex-1 min-h-0 flex flex-col px-8 pb-10 z-10 animate-fade-in">
-                    <div data-decoration-root className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar mb-6 mask-image-gradient pt-8" data-testid="date-peek-live">
-                        <DateLiveReply live={shown} parts={liveDisplay.parts} observation={observeCard(liveDisplay.observation)} light={false} decorationDarkCard={false} />
+                    <div ref={peekScrollRef} data-decoration-root className="relative flex-1 overflow-y-auto overflow-x-hidden no-scrollbar mb-6 mask-image-gradient pt-8" data-testid="date-peek-live">
+                        <div ref={peekContentRef}>
+                            <DateLiveReply live={shown} parts={liveDisplay.parts} observation={observeCard(liveDisplay.observation)} light={false} decorationDarkCard={false} />
+                        </div>
                     </div>
+                    {peekStick.detached && (
+                        <button type="button" data-testid="date-jump-latest" onClick={peekStick.jumpToLatest}
+                            className="date-jump-latest shrink-0 self-center -mt-4 mb-3 rounded-full border border-white/20 bg-black/70 px-4 py-1.5 text-[11px] font-bold tracking-widest text-white/80 active:scale-95 transition">
+                            回到最新 ↓
+                        </button>
+                    )}
                     <div className="shrink-0 flex flex-col items-center gap-2">
                         <p className="text-[11px] text-neutral-600 tracking-wider text-center">可以先去做別的，寫好了頂端那條會告訴你</p>
                         <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button>

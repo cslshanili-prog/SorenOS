@@ -183,6 +183,43 @@ describe('safeFetchJson streaming', () => {
             safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0),
         ).rejects.toThrow('API流式響應未返回有效數據');
     });
+
+    it('只有心跳的錯誤訊息講清楚：收到幾行心跳、多半是上游失敗、沒有自動重試', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => sseResponse([': keepalive\n\n', ': keepalive\n\n', ': keepalive\n\n'])));
+        const err = await safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0, undefined, { onDelta: () => {} })
+            .catch(e => e as Error);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toMatch(/^API流式響應未返回有效數據 \(HTTP 200\)/);
+        expect((err as Error).message).toContain('只收到3 行心跳');
+        expect((err as Error).message).toContain('中轉站沒把錯誤傳回來');
+        // 只有心跳就不再把一串「: keepalive」貼出來
+        expect((err as Error).message).not.toContain('keepalive');
+    });
+
+    it('中轉站把錯誤寫成純文字 data：訊息帶出那句話', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => sseResponse([': ping\n\n', 'event: error\n', 'data: upstream timeout after 120s\n\n'])));
+        await expect(
+            safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0, undefined, { onDelta: () => {} }),
+        ).rejects.toThrow(/中轉站最後送來的是：「upstream timeout after 120s」/);
+    });
+
+    it('串流裡只有錯誤 chunk、沒有正文：把錯誤講出來，不當成空回覆', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => sseResponse(['data: {"error":{"message":"content blocked"}}\n\n', 'data: [DONE]\n'])));
+        await expect(
+            safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0, undefined, { onDelta: () => {} }),
+        ).rejects.toThrow('API流式響應回報錯誤 (HTTP 200): content blocked');
+        // 整包路徑同一套
+        vi.stubGlobal('fetch', vi.fn(async () => sseResponse(['data: {"error":{"message":"content blocked"}}\n\n'])));
+        await expect(
+            safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0),
+        ).rejects.toThrow('API流式響應回報錯誤 (HTTP 200): content blocked');
+    });
+
+    it('有正文時順帶的錯誤欄位不擋（照舊回正文）', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => sseResponse(['data: {"choices":[{"delta":{"content":"好"}}]}\n\n', 'data: {"error":{"message":"late"}}\n\n', 'data: [DONE]\n'])));
+        const data = await safeFetchJson('https://api.test/v1/chat/completions', { method: 'POST', body: '{}' }, 0, 0);
+        expect(data.choices[0].message.content).toBe('好');
+    });
 });
 
 describe('SSE 拼裝保留思考通道 (reasoning_content)', () => {

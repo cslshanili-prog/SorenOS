@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Message } from '../../types';
 import {
     addDateRerollPreset,
@@ -11,8 +11,7 @@ import {
 } from '../../utils/dateReply';
 import type { DateLiveState } from '../../utils/dateLive';
 import type { AiDisplayPart } from '../../utils/dateDisplayParts';
-import { cleanDisplayText } from '../../utils/meetingPreset/display';
-import DecorationFrame from './DecorationFrame';
+import DecorationFrame, { LiveDecorationFrame } from './DecorationFrame';
 
 /**
  * 見面回覆看得到「有沒有照預設在跑」（utils/dateReply.ts）：
@@ -89,39 +88,30 @@ export const Elapsed: React.FC<{ since: number; until?: number }> = ({ since, un
     return <>{formatElapsed((until ?? now) - since)}</>;
 };
 
-/** 還在寫的卡片：先給看寫到哪的字，寫好了（兩次之間沒再變）才換成真的卡片，不會一直重載 */
-const draftCardText = (html: string): string => cleanDisplayText(html
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ''))
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n+/g, '\n')
-    .trim()
-    .slice(-320);
-
 /**
  * 一則回覆的段落（文字行＋裝飾卡片），生成中那則和感知頁的開場共用；列表裡的每一則還多了語音鍵，在 DateSession 自己畫。
- * settled：這張卡片寫好了沒，沒寫好先給看字、不建 iframe（不給就當全部寫好了）。
+ * live：生成中那則，卡片用 LiveDecorationFrame（一邊寫一邊長、兩張輪流換，不閃）；final：寫完了，最後一份馬上換上。
  */
 export const DateReplyParts: React.FC<{
     parts: AiDisplayPart[];
     light: boolean;
     decorationDarkCard: boolean;
-    settled?: (htmlIndex: number, html: string) => boolean;
-}> = ({ parts, light, decorationDarkCard, settled }) => {
+    live?: boolean;
+    final?: boolean;
+}> = ({ parts, light, decorationDarkCard, live, final }) => {
     let htmlIndex = -1;
     return (
         <>
             {parts.map((part, partIdx) => {
                 if (part.type === 'html') {
                     htmlIndex += 1;
-                    return !settled || settled(htmlIndex, part.html) ? (
-                        <div key={`html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
-                            <DecorationFrame html={part.html} light={light && !decorationDarkCard} />
-                        </div>
-                    ) : (
-                        <div key={`draft-${partIdx}`} className={`date-live-card-draft my-3 rounded-2xl px-3 py-2 ${light ? 'bg-stone-100/80 text-stone-400' : 'bg-white/5 text-white/40'}`}>
-                            <div className="mb-1 text-[10px] font-bold tracking-widest">卡片寫到這裡…</div>
-                            <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed">{draftCardText(part.html)}</p>
+                    const cardLight = light && !decorationDarkCard;
+                    return (
+                        // 生成中照第幾張卡片認（前面多長出一段字，卡片還是同一張，不會拆掉重建）
+                        <div key={live ? `live-card-${htmlIndex}` : `html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
+                            {live
+                                ? <LiveDecorationFrame html={part.html} light={cardLight} final={final} />
+                                : <DecorationFrame html={part.html} light={cardLight} />}
                         </div>
                     );
                 }
@@ -153,13 +143,6 @@ export interface DateLiveReplyProps {
  */
 export const DateLiveReply: React.FC<DateLiveReplyProps> = ({ live, parts, observation, light, decorationDarkCard }) => {
     const [open, setOpen] = useState<'reasoning' | 'raw' | null>(null);
-    const htmls = (parts || []).flatMap(part => (part.type === 'html' ? [part.html] : []));
-    // 跟上一份（上一次交出來的字）比：同一張卡片沒再變就是寫好了
-    const historyRef = useRef<{ text: string; htmls: string[]; previous: string[] }>({ text: '', htmls: [], previous: [] });
-    if (historyRef.current.text !== live.text) {
-        historyRef.current = { text: live.text, htmls, previous: historyRef.current.htmls };
-    }
-    const previous = historyRef.current.previous;
     const visible = !!parts?.some(part => (part.type === 'html' ? part.html.trim() : part.lines.length > 0));
     const status = live.doneAt
         ? '寫好了，正在放上去'
@@ -196,8 +179,7 @@ export const DateLiveReply: React.FC<DateLiveReplyProps> = ({ live, parts, obser
                 )}
             </div>
             {observation}
-            {parts && <DateReplyParts parts={parts} light={light} decorationDarkCard={decorationDarkCard}
-                settled={(index, html) => !!live.doneAt || previous[index] === html} />}
+            {parts && <DateReplyParts parts={parts} light={light} decorationDarkCard={decorationDarkCard} live final={!!live.doneAt} />}
         </div>
     );
 };
