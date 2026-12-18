@@ -16,6 +16,7 @@ import type { MeetingRegexScript } from './meetingPreset/types';
 import { stripThinkTags } from './thinkTags';
 import { stripTimeJumpTags } from './timeJump';
 import { stripJoinTags } from './companionToStory';
+import { extractCastTags } from './storyCast';
 
 /** 沒有結尾的標籤（`<br>`、`<img>`…），寫了也不用補 */
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr', '!doctype']);
@@ -118,5 +119,6 @@ export function liveReplySource(raw: string, options: LiveReplyOptions = {}): st
     const stored = options.regexScripts?.length
         ? applyRegexScripts(closed, options.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: options.env })
         : closed;
-    return stripJoinTags(stripTimeJumpTags(stored)).trim();
+    // 好幾個人的見面的 [[離席|…]]／[[入場|…]] 也不顯示（寫完存檔時會剝掉）
+    return extractCastTags(stripJoinTags(stripTimeJumpTags(stored))).cleanedText.trim();
 }

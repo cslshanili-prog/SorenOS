@@ -7,6 +7,7 @@ import { normalizeMessageContent } from './messageFormat';
 // 陪伴轉成劇情（plans/companion-to-story.md）：見面、劇情兩頭的接線
 const read = (relative: string): string => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 const date = read('../apps/DateApp.tsx');
+const turnRun = read('../components/date/meetingTurnRun.ts');
 const session = read('../components/date/DateSession.tsx');
 const theater = read('../components/date/story/StoryTheaterSession.tsx');
 const bridgePage = read('../components/date/story/StoryBridgePage.tsx');
@@ -27,7 +28,9 @@ describe('陪伴轉成劇情接線', () => {
         expect(date).toContain('openEntryId={storyOpenId}');
     });
     it('教 [[加入|名字]]：送出、重新生成、上下文統計三處同一份規則，開關沒設＝開', () => {
-        expect(date.match(/joinRule: joinPlan\.rule/g)?.length).toBe(4);
+        // 送出、重新生成各交一份給 meetingTurnRun，它再交給預設和內建兩條路
+        expect(date.match(/joinRule: joinPlan\.rule/g)?.length).toBe(2);
+        expect(turnRun.match(/joinRule: input\.joinRule/g)?.length).toBe(2);
         expect(date).toContain("c.dateJoinSuggest === false");
         expect(insight).toContain("c.dateJoinSuggest === false ? '' : buildJoinRule(joinProposalPool(c, deps.characters || []))");
         expect(insight.match(/joinRule,\n/g)?.length).toBe(2);
@@ -36,7 +39,8 @@ describe('陪伴轉成劇情接線', () => {
     });
     it('回覆落庫前剝標籤、記 dateJoinProposal；顯示的那份也剝', () => {
         expect(date.match(/takeJoinTags\(jumpTags\.cleaned, joinPlan\.pool\)/g)?.length).toBe(2);
-        expect(date.match(/stripJoinTags\(stripTimeJumpTags\(parsed\.assistantSurface\)\)/g)?.length).toBe(2);
+        expect(date).toContain('stripJoinTags(stripTimeJumpTags(surface))');
+        expect(date.match(/surfaceWithoutTags\(parsed\.assistantSurface\)/g)?.length).toBe(2);
     });
     it('劇情第一幕自動接著寫、每輪帶從陪伴接過來那段', () => {
         expect(theater).toContain('buildCompanionOpeningTask(');

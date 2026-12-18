@@ -45,6 +45,21 @@ export const withStoryEmotion = (char: CharacterProfile, story: DateStory | null
     return state ? { ...char, ...state } : char;
 };
 
+/**
+ * 好幾個人的見面裡某位角色這一刻的情緒（plans/meeting-merge.md 第 5 節）：主角照 dateEmotionState；
+ * 其他人開了「線下情緒獨立」讀 story.emotions[自己]，還沒有就從私聊那份起；沒開獨立回 null＝照私聊那份。
+ */
+export const meetingEmotionState = (char: CharacterProfile, story: DateStory | null | undefined): EmotionState | null => {
+    if (!story || char.id === story.charId) return dateEmotionState(char, story);
+    return isDateEmotionIndependent(char) ? (story.emotions?.[char.id] ?? chatEmotionState(char)) : null;
+};
+
+/** 好幾個人的見面：角色換上自己在這場的情緒 */
+export const withMeetingEmotion = (char: CharacterProfile, story: DateStory | null | undefined): CharacterProfile => {
+    const state = meetingEmotionState(char, story);
+    return state ? { ...char, ...state } : char;
+};
+
 /** 見面跑不跑情緒評估：情緒系統本身開著就跑（跟私聊同一道閘）；開不開獨立只決定寫到哪一份 */
 export const shouldEvaluateDateEmotion = (char: CharacterProfile): boolean =>
     !!char.emotionConfig?.enabled && isScheduleFeatureOn(char);

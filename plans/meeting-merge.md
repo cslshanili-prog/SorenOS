@@ -206,6 +206,16 @@
 - 見面記錄：被找去的多人見面也列在那個角色的見面記錄裡（`loadJoinedMeetings`；列上疊頭像、寫「和A、B」、標「A那場」），只能讀、導出、收存（收存換成自己線上的副本 id），改名、合併、刪除在主角那邊；合併時名單取聯集。
 - 測試：`utils/meetingCast.test.ts`、`utils/meetingCastReaders.test.ts`。畫面還沒有開多人見面的入口（第 3 批），所以這批沒有新的埋點。
 
+**第 2 批做完（2026-12-18）**：
+
+- 一對一一字不差：先拍了快照 `utils/meetingPromptParity.test.ts`（內建送出／重擲、感知兩種、自訂預設、開場指示，真實時間和故事時鐘各一份），之後的改動都不能讓它變。`datePrompts.ts` 只多匯出幾個內部函式、`buildDateHistory` 多一個可選的 `decorate`（插名單那句），不帶時輸出一樣。
+- 多人的組裝在 `utils/meetingMultiPayload.ts`：`gatherMeeting` 收每位在場角色的檔案（照它認識的那張卡看你，口徑跟劇情、群聊同一套：`storyActorPresence`＋`storyActorLineView`；核心人設 `buildCoreSections`，世界書在外面去重掃一次、同一個世界觀只寫一次；自己的記憶召回、自己這條線最近的私下往來〔這場以外，條數 `DateStory.actorRecentLimit`，沒設照那個角色的上下文範圍〕、怎麼看在場的其他角色 `pairAffinityLines`、拉黑說明、不認識你時那句），每位同時讀庫；主角那份的「互動對象」當成共用的。這場的經過照段插「這時在場／來了／離開了」那句。線下情緒獨立時，別人的情緒照 `DateStory.emotions`（`withMeetingEmotion`）。
+- 內建規則 `buildMultiSessionPayload`、感知開場 `buildMultiPeekPayload`、自訂預設 `buildMultiMeetingPresetPayload`（佔位照第 4 節的表，每段標【名字】；`{{char}}` 是在場名字用頓號接，好感巨集與狀態欄列每一位）。純文字在 `utils/meetingPrompt.ts`：名單那段（現在在場、不在場、後來才加進來的不知道之前的話、中途離開錯過了什麼，`returnKnowledge` 分 told／gist）、好幾個人同場的寫法、人稱（沒有一個「我」）、開場（你走近 TA 們／TA 們一起來找你、赴約帶其他人）、加人名單（在場每位的朋友與同世界的人）。
+- 回覆落地：`planMeetingReply` 剝 `[[離席|…]]`／`[[入場|…]]`／`[[加入|…]]`，這段的在場是開始時的＋回來的（離開的人看到了離開前那段），之後誰不在寫回這場，回覆記 `dateCastChange`（第 3 批的撤回照它）；`castAuto` 關著只剝不動。重擲照被換掉那段開始時的名單重寫（`meetingAtStage`），名單一起改回。
+- DateApp：送出、重擲、感知開場、預設開場、重擲開場都過 `components/date/meetingTurnRun.ts`；「繼續」、直接見面那幾句指示的名字是在場的人；最後的關係底線換成在場每一位的（`meetingBondLock`）；存檔正則的 `{{char}}` 跟提示詞一樣。生成中那份也剝離席／入場標籤。角色頁「上下文」統計的見面也照多人版算（其他在場角色的檔案列在「其他成員的檔案」）。
+- 每輪之後（情緒與好感只評主角、記憶、語音…）照舊，是第 4 批。畫面還沒有開多人見面的入口（第 3 批）。
+- 測試：`utils/meetingPromptParity.test.ts`、`utils/meetingPrompt.test.ts`、`utils/meetingMultiPayload.test.ts`。埋點多「见面名单变化」。
+
 每一批都要：
 
 - **埋點**：事件名用簡體，屬性只用固定選項，寫進 `docs/analytics.md`。

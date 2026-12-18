@@ -95,7 +95,7 @@ const ContextInsightPanel: React.FC<{
         let cancelled = false;
         setInsight(null); setError('');
         const run = scene === 'chat' ? inspectChatContext(char, userProfile, { groups, apiConfig })
-            : scene === 'date' ? inspectDateContext(char, userProfile, { apiConfig, characters })
+            : scene === 'date' ? inspectDateContext(char, userProfile, { apiConfig, characters, profileBase })
             : scene === 'call' ? inspectCallContext(char, userProfile)
             : scene === 'group' ? (group ? inspectGroupContext(char, group, { profileBase, characters, personaLinesEnabled, apiConfig }) : Promise.reject(new Error('它不在任何群裡')))
             : inspectScheduleContext(char, userProfile);

@@ -16,6 +16,8 @@ import { globalWorldbookEntries, withGlobalWorldbooks } from './globalWorldbooks
 import { inspectWorldbookRows, summarizeChatInsight, summarizeSceneInsight, summarizeScheduleInsight, contentChars, type ContextInsight, type HistoryInsight, type LoggedCall, type RawPart } from './contextInsight';
 import { DatePrompts } from './datePrompts';
 import { buildMeetingPresetPayload } from './meetingPresetSession';
+import { isMultiMeeting, meetingGuests } from './meetingCast';
+import { buildMultiMeetingPresetPayload, buildMultiSessionPayload, type MeetingGathered, type MeetingMultiBase } from './meetingMultiPayload';
 import { loadActiveDateStory, withStoryScenario } from './dateStory';
 import { withStoryEmotion } from './dateEmotion';
 import { buildDateRecap } from './dateSummary';
@@ -122,7 +124,7 @@ async function loadDatePreset(char: CharacterProfile, userProfile: UserProfile) 
 }
 
 /** 見面：跟 DateApp 送出去那份同一條路（這場進行中的故事、它的劇情大綱、前情提要、故事時鐘；你這句當成空的） */
-export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig; characters?: CharacterProfile[] }): Promise<ContextInsight> {
+export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig; characters?: CharacterProfile[]; profileBase?: UserProfile }): Promise<ContextInsight> {
     const c = copyOf(char);
     const loaded = await loadCharacterContextRange(c);
     const story = await loadActiveDateStory(c).catch(() => null);
@@ -135,6 +137,50 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     const preset = await loadDatePreset(c, userProfile);
     const books = withGlobalWorldbooks(c.mountedWorldbooks);
     const meta = historyMeta(range);
+    // 好幾個人的那場（plans/meeting-merge.md 第 4 節）：照多人版組（components/date/meetingTurnRun.ts 同一套）
+    if (story && isMultiMeeting(story)) {
+        const characters = deps.characters || [];
+        const base: MeetingMultiBase = {
+            story, host: storyChar,
+            guests: meetingGuests(story).map(id => characters.find(x => x.id === id)).filter((x): x is CharacterProfile => !!x),
+            characters, userProfile, profileBase: deps.profileBase || userProfile, allMsgs: range.messages, emojis,
+            useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true,
+            joinSuggest: c.dateJoinSuggest !== false,
+        };
+        const others = (g: MeetingGathered): RawPart[] => g.onStage.filter(a => !a.isHost)
+            .map(a => ({ group: 'members' as const, key: `date.member.${a.view.id}`, label: a.view.name, text: '', chars: a.block.length }));
+        if (preset) {
+            const payload = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: '', model: resolveCharacterChatApi(c, deps.apiConfig).model });
+            const g = payload.gathered;
+            return summarizeSceneInsight({
+                scene: 'date', fullMessages: payload.messages, core: g.onStage[0].sections,
+                parts: [
+                    ...others(g),
+                    { group: 'rules', key: 'date.cast', label: '這場見面有誰', text: g.castNote },
+                    { group: 'memory', key: 'date.recap', label: '這場故事的前情提要', text: payload.inspection?.slots.recap || '' },
+                ],
+                historyMessages: payload.inspection?.history,
+                worldbook: inspectWorldbookRows(g.worldbookBooks, g.scan, g.onStageNames.join('、'), userProfile.name, globalIds()),
+                history: meta, rawHistory: range.messages, presetActive: true,
+            });
+        }
+        const payload = await buildMultiSessionPayload({ ...base, userText: '', variant: 'send' });
+        const ins = payload.inspection!;
+        const g = ins.gathered;
+        return summarizeSceneInsight({
+            scene: 'date', fullMessages: payload.messages, core: g.onStage[0].sections,
+            parts: [
+                ...others(g),
+                { group: 'task', key: 'date.prose', label: '見面的寫法（好幾個人同場、文風、視角、格式、場景規則）', text: '', chars: ins.prose.length },
+                { group: 'rules', key: 'date.cast', label: '這場見面有誰', text: g.castNote },
+                { group: 'life', key: 'date.sar', label: '彼方', text: ins.sar },
+                { group: 'task', key: 'date.turn', label: '這一輪的註記與固定台詞', text: '', chars: ins.turn.length },
+            ],
+            historyChars: payload.messages.slice(1).reduce((n, m) => n + contentChars(m.content), 0) - ins.turn.length,
+            worldbook: inspectWorldbookRows(g.worldbookBooks, g.scan, g.onStageNames.join('、'), userProfile.name, globalIds()),
+            history: meta, rawHistory: range.messages,
+        });
+    }
     // 跟 DateApp 的 joinPlanFor 同一套：AI 能提議誰加進來（plans/companion-to-story.md）
     const joinRule = c.dateJoinSuggest === false ? '' : buildJoinRule(joinProposalPool(c, deps.characters || []));
     if (preset) {
