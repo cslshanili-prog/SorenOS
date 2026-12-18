@@ -40,6 +40,17 @@ export const dateOnStageOf = (message: WithMeta | undefined): string[] | undefin
     return Array.isArray(raw) ? raw.filter((id: unknown): id is string => typeof id === 'string' && !!id) : undefined;
 };
 
+/** AI 在這段讓人離開／回來（`[[離席|…]]`／`[[入場|…]]`）：這段開始時的名單、之後的名單；沒有回 undefined */
+export interface DateCastChange { before: string[]; after: string[]; exits: string[]; enters: string[] }
+export const dateCastChangeOf = (message: WithMeta | undefined): DateCastChange | undefined => {
+    const raw = message?.metadata?.dateCastChange;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === 'string' && !!id) : []);
+    const before = ids(raw.before);
+    const after = ids(raw.after);
+    return before.length && after.length ? { before, after, exits: ids(raw.exits), enters: ids(raw.enters) } : undefined;
+};
+
 /**
  * 這一段這個角色看到了沒。只有「多人那場、正本記了在場名單、名單裡沒有他」才是沒看到；
  * 副本只會寫給在場的人，一律算看到。charId 沒給就是這則所在那條線的角色。

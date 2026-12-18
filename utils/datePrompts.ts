@@ -61,11 +61,11 @@ export const DATE_VOICE_GUIDE = `4. **台詞的語氣標籤**：台詞會被朗�
  * 時間，但只有"星期 + 時:分"，缺日期，而且沒必要讓 prompt 構建依賴 React 狀態。
  */
 /** 「現在」寫成「2026-11-07 21:30 週六」：照角色的時區和所在世界的曆法（utils/worldCalendar.ts）；喂真實時刻（故事時鐘換算過的也是絕對時刻） */
-const getRealTimeStr = (char: CharacterProfile, at: number = Date.now()): string =>
+export const getRealTimeStr = (char: CharacterProfile, at: number = Date.now()): string =>
     formatCalendarClock(at, resolveCharTimeZone(char), resolveCharCalendar(char));
 
 /** 見面要不要帶時間：時間來源「關閉」（或舊的線下時間感知開關關著）就不帶，見 utils/dateStoryTime.ts */
-const isDateTimeAwarenessOn = (char: CharacterProfile, clock: DateClock | null | undefined): boolean =>
+export const isDateTimeAwarenessOn = (char: CharacterProfile, clock: DateClock | null | undefined): boolean =>
     isDateTimeOn(clock) && char.dateTimeAwarenessEnabled !== false;
 
 // ─────────────────────────────────────────────────────────────
@@ -186,7 +186,7 @@ export const DATE_STYLE_PRESETS: DateStylePreset[] = [
 
 const DEFAULT_STYLE_ID = 'cinematic';
 
-const getStylePreset = (config?: DateStyleConfig): DateStylePreset =>
+export const getStylePreset = (config?: DateStyleConfig): DateStylePreset =>
     DATE_STYLE_PRESETS.find(p => p.id === (config?.style || DEFAULT_STYLE_ID)) || DATE_STYLE_PRESETS[0];
 
 /**
@@ -220,7 +220,7 @@ export const buildPovBlock = (config: DateStyleConfig | undefined, charName: str
 };
 
 /** 自定義補充文風要求塊。為空時不注入。 */
-const buildExtraStyleBlock = (config?: DateStyleConfig): string => {
+export const buildExtraStyleBlock = (config?: DateStyleConfig): string => {
     const extra = (config?.extra || '').trim();
     if (!extra) return '';
     return `### 用戶對文風的額外要求（優先級高於風格預設）
@@ -238,7 +238,7 @@ ${extra}
 // 讓相鄰回覆天然有差異，上下文自我模仿的雪球滾不起來）。全程不提任何禁語。
 // ─────────────────────────────────────────────────────────────
 
-const isDigDeeperOn = (config?: DateStyleConfig): boolean => config?.digDeeper !== false;
+export const isDigDeeperOn = (config?: DateStyleConfig): boolean => config?.digDeeper !== false;
 
 export const DIG_DEEPER_BLOCK = `### 💎 素材永遠比你以為的多（深挖，別填充）
 對方哪怕隨口一句話，都至少藏著這些可以接的線：
@@ -268,7 +268,7 @@ export const DIG_FOCUS_HINTS = [
     '讓此刻的環境（光線、聲音、溫度）影響你說話的方式',
 ];
 
-const pickFocusHint = (): string =>
+export const pickFocusHint = (): string =>
     DIG_FOCUS_HINTS[Math.floor(Math.random() * DIG_FOCUS_HINTS.length)];
 
 /**
@@ -299,7 +299,7 @@ const getTimeGapHint = (lastMsgTimestamp: number | undefined, tz?: string): stri
  * 把 buildMessageHistory 的結構化輸出壓平成純文本（peek 的 [最近記錄] 塊用）。
  * 圖片消息的 image_url 部分丟棄，只保留文字佔位（peek 不需要看圖）。
  */
-const flattenHistoryToText = (apiMessages: ApiMessage[]): string =>
+export const flattenHistoryToText = (apiMessages: ApiMessage[]): string =>
     apiMessages.map(m => {
         const text = typeof m.content === 'string'
             ? m.content
@@ -417,6 +417,8 @@ export const buildDateHistory = (
     useVisionDescriptions: boolean = false,
     /** 故事時鐘（utils/dateStoryTime.ts）：這場故事的訊息時間換成故事裡的 */
     clock: DateClock | null = null,
+    /** 好幾個人的見面（utils/meetingMultiPayload.ts）：格式化之後再改一則（插名單那一句）；一對一不給 */
+    decorate?: (message: Message) => Message,
 ): ApiMessage[] => {
     const timed = applyClockToHistory(allMsgs, char, clock);
     allMsgs = timed.messages;
@@ -428,7 +430,8 @@ export const buildDateHistory = (
         .filter(message => message.id !== pendingId)
         .map(message => (message.role === 'user' && message.type === 'text' && message.metadata?.source === 'date' && typeof message.content === 'string'
             ? { ...message, content: formatDateUserInput(message.content) }
-            : message));
+            : message))
+        .map(message => (decorate ? decorate(message) : message));
     const { apiMessages } = ChatPrompts.buildMessageHistory(
         historyForBuild,
         Math.max(1, historyForBuild.length),

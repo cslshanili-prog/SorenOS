@@ -12,8 +12,7 @@ import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
 import { CharacterProfile, Message, DateState, AppID } from '../types';
 import { appReturn, bondLaunch, dateJumpLaunch } from '../utils/appLaunch';
-import { DatePrompts, buildDateOpeningInstruction, type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
-import { buildMeetingPresetPayload } from '../utils/meetingPresetSession';
+import { type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
 import DatePeekOpening from '../components/date/DatePeekOpening';
 import { dateEmotionState, patchDateEmotion, runDateEmotionEval, withStoryEmotion } from '../utils/dateEmotion';
 import { dateEmotionTime } from '../utils/emotionDecay';
@@ -35,8 +34,11 @@ import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
-import { meetingWithLabel } from '../utils/meetingCast';
-import { dateOnStageOf } from '../utils/meetingCastMeta';
+import { isMultiMeeting, meetingOnStage, meetingWithLabel } from '../utils/meetingCast';
+import { dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
+import { meetingAtStage, meetingNamesLabel, planMeetingReply } from '../utils/meetingPrompt';
+import { extractCastTags } from '../utils/storyCast';
+import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
 import { completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
@@ -496,13 +498,16 @@ const DateApp: React.FC = () => {
     // 生成中的那一則放在 utils/dateLive.ts（照角色存、離開再回來還看得到），畫面照寫完的樣子顯示；
     // 寫完不清，等正式那則落庫換上去（呼叫的地方 settleDateLive）
     // 見面預設串流（utils/dateStream.ts）：中轉不收就當場改成不串流再送一次、記住這組 API
-    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest): Promise<DateReply> => {
+    // bondLock：好幾個人的見面換成在場每一位的關係底線（utils/bond/scene.ts），沒給照主角那條
+    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest, bondLockOverride?: string): Promise<DateReply> => {
         const target = live?.char ?? char;
         const chatApi = target ? resolveCharacterChatApi(target, apiConfig) : apiConfig;
         const seed = live?.seed ?? newDisplaySeed();
         const liveId = live && target ? target.id : null;
         // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
-        const bondLock = target ? bondFinalLock(bondForChar(target), resolveUserProfileForChar(userProfileBase, target).name) : '';
+        const bondLock = bondLockOverride !== undefined
+            ? bondLockOverride
+            : target ? bondFinalLock(bondForChar(target), resolveUserProfileForChar(userProfileBase, target).name) : '';
         if (bondLock) messages = [...messages, { role: 'system', content: bondLock } as ApiMessage];
         const startedAt = Date.now();
         let firstTokenAt: number | undefined;
@@ -573,9 +578,21 @@ const DateApp: React.FC = () => {
         }
     };
 
+    // 好幾個人的見面（plans/meeting-merge.md 第 4 節）：這一輪走一對一還是多人，在 components/date/meetingTurnRun.ts 選
+    const turnEnv = (): MeetingTurnEnv => ({ characters: rawCharacters, profileBase: userProfileBase, vision: apiConfig.visionApi?.enabled === true });
+    /** 「繼續」、直接見面那幾句指示裡的名字：多人時是現在在場的人 */
+    const castLabelFor = (c: CharacterProfile, story: DateStory | null | undefined): string => {
+        if (!story || !isMultiMeeting(story)) return c.name;
+        const names = meetingOnStage(story)
+            .map(id => (id === c.id ? c.name : rawCharacters.find(x => x.id === id)?.name))
+            .filter((name): name is string => !!name);
+        return meetingNamesLabel(names) || c.name;
+    };
+
     /**
      * 角色選了自訂預設：開場也照預設跑（以前開場一律走內建的感知提示詞，預設要的格式、結構都不會出現）。
      * 開場指示當成這一輪的用戶輸入；歷史照原樣（尾巴補一則佔位，buildDateHistory 會把它當成本輪拿掉）。
+     * story 是好幾個人的那場時寫 TA 們一起（meetingTurnRun）。
      */
     const generatePresetOpening = async (input: {
         preset: MeetingPresetRecord;
@@ -590,17 +607,16 @@ const DateApp: React.FC = () => {
         bridge?: DateBridgeMeta | null;
         /** 生成中顯示（感知頁、重擲開場） */
         live?: DateLiveRequest;
+        story?: DateStory | null;
     }): Promise<{ content: string; meta: Record<string, any> }> => {
-        const instruction = buildDateOpeningInstruction({ charName: input.char.name, userName: input.userProfile.name, openingMode: input.openingMode, meetup: input.meetup, bridge: input.bridge });
-        const pending = { id: -1, charId: input.char.id, role: 'user', type: 'text', content: instruction, timestamp: Date.now(), metadata: { source: 'date' } } as Message;
         const emojis = await DB.getEmojis();
-        const { messages, generation } = await buildMeetingPresetPayload({
-            preset: input.preset.doc, char: input.char, userProfile: input.userProfile, allMsgs: [...input.msgs, pending], emojis,
-            userText: instruction, useVisionDescriptions: apiConfig.visionApi?.enabled === true,
-            model: resolveCharacterChatApi(input.char, apiConfig).model, clock: input.clock,
+        const { messages, generation, multi } = await buildMeetingPresetOpeningPayload(turnEnv(), {
+            story: input.story ?? null, preset: input.preset, host: input.char, userProfile: input.userProfile, allMsgs: input.msgs, emojis,
+            openingMode: input.openingMode, meetup: input.meetup, clock: input.clock, bridge: input.bridge,
+            model: resolveCharacterChatApi(input.char, apiConfig).model,
         });
-        const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined);
-        const env = { charName: input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char), ...(typeof reply.seed === 'number' ? { randomSeed: reply.seed } : {}) };
+        const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined, multi?.bondLock);
+        const env = { charName: multi?.charLabel ?? input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char), ...(typeof reply.seed === 'number' ? { randomSeed: reply.seed } : {}) };
         const content = applyRegexScripts(reply.content, input.preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env });
         return { content, meta: dateReplyMeta(reply, content, input.preset.doc.name) };
     };
@@ -1128,9 +1144,13 @@ const DateApp: React.FC = () => {
                 const msgs = await loadCharacterContextMessages(c);
                 // 接回原本那場（plans/companion-to-story.md 第 5 節）：帶著那場的大綱和情緒寫
                 const rejoinStory = peekRejoinRef.current ? activeStoryRef.current : null;
-                const peekChar = rejoinStory ? withStoryEmotion(withStoryScenario(c, rejoinStory), rejoinStory) : c;
+                // 進行中的那場是好幾個人的（plans/meeting-merge.md 第 4 節）：開場寫 TA 們一起，也帶著那場的大綱和情緒
+                const ongoing = rejoinStory ?? await loadActiveDateStory(c).catch(() => null);
+                const multiStory = ongoing && isMultiMeeting(ongoing) ? ongoing : null;
+                const storyForPeek = rejoinStory ?? multiStory;
+                const peekChar = storyForPeek ? withStoryEmotion(withStoryScenario(c, storyForPeek), storyForPeek) : c;
                 // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
-                const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(rejoinStory ? { skipStoryId: rejoinStory.id } : {}) });
+                const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(storyForPeek ? { skipStoryId: storyForPeek.id } : {}) });
                 const preset = await loadPresetFor(c);
                 if (preset) {
                     const opening = await generatePresetOpening({
@@ -1140,25 +1160,26 @@ const DateApp: React.FC = () => {
                         signal: abort.signal,
                         bridge,
                         live,
+                        story: multiStory,
                     });
                     return { status: opening.content, meta: opening.meta };
                 }
                 const emojis = await DB.getEmojis();
-                const { messages } = DatePrompts.buildPeekPayload({
-                    char: peekChar,
+                const { messages, multi } = await buildMeetingPeekPayload(turnEnv(), {
+                    story: multiStory,
+                    host: peekChar,
                     // 這裡不能用上面的 dateUserProfile：c 是剛傳入的目標角色，setActiveCharacterId(c.id)
                     // 還沒被 React 提交，char/dateUserProfile 這一輪渲染仍是切換前的舊值。
                     userProfile: resolveUserProfileForChar(userProfileBase, c),
                     allMsgs: preparedMsgs,
                     emojis,
-                    useVisionDescriptions: apiConfig.visionApi?.enabled === true,
                     openingMode: selectedOpening,
                     meetup: meetup || undefined,
                     // 新故事的開場：時間照「下一場故事」的設定
                     clock: peekClockFor(c),
                     bridge,
                 });
-                const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal, live);
+                const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal, live, multi?.bondLock);
                 return { status: reply.content, meta: dateReplyMeta(reply, reply.content) };
             } catch (e: any) {
                 // 按了返回、換了開場方式：中止的不算失敗，交給呼叫的那頭丟掉
@@ -1332,6 +1353,28 @@ const DateApp: React.FC = () => {
         }
     };
 
+    // 好幾個人的見面：AI 在這段讓人離開／回來，這段存好之後把這場的名單改過去（撤回照那則的 dateCastChange）
+    const landMeetingCast = async (landing: ReturnType<typeof planMeetingReply> | null, previous?: ReturnType<typeof dateCastChangeOf>) => {
+        const story = activeStoryRef.current;
+        if (!story || !landing) return;
+        // 沒有新的變化、但被換掉的那段有：名單回到那段開始時的樣子
+        const patch = landing.offstage ?? (previous ? { offstageIds: meetingAtStage(story, previous.before).offstageIds } : null);
+        if (!patch) return;
+        try {
+            const next = await patchDateStory(story.id, patch);
+            if (next && activeStoryRef.current?.id === next.id) setActiveStory(next);
+            const change = landing.meta.dateCastChange;
+            if (change) trackEvent('见面名单变化', { 来源: 'AI', 变化: change.exits.length && change.enters.length ? '都有' : change.exits.length ? '离开' : '回来' });
+        } catch (e) {
+            console.warn('[見面] 名單變化沒存成', e);
+        }
+    };
+    // 生成中那份（SAR 外殼）回給畫面前剝掉所有不顯示的標籤
+    const surfaceWithoutTags = (surface: string) => {
+        const base = stripJoinTags(stripTimeJumpTags(surface));
+        return isMultiMeeting(activeStoryRef.current) ? extractCastTags(base).cleanedText : base;
+    };
+
     const handleSendMessage = async (text: string, kind?: 'continue'): Promise<string> => {
         if (!char) throw new Error("No char");
         const sarModulePlan = getSARModuleRuntimePlan(char, dateUserProfile);
@@ -1387,26 +1430,29 @@ const DateApp: React.FC = () => {
         setDateMessages(await loadRecentDateMessages(char.id));
 
         const emojis = await DB.getEmojis();
+        // 好幾個人的見面：指示裡的名字是現在在場的人（一對一就是角色名）
+        const castLabel = castLabelFor(char, activeStoryRef.current);
         const modelText = isContinueTurn
-            ? (directFirst ? buildDirectStartInstruction(dateUserProfile?.name, char.name) : buildInPersonContinueInstruction(dateUserProfile?.name, char.name))
+            ? (directFirst ? buildDirectStartInstruction(dateUserProfile?.name, castLabel) : buildInPersonContinueInstruction(dateUserProfile?.name, castLabel))
             : storedText;
-        const useVision = apiConfig.visionApi?.enabled === true;
         const joinPlan = joinPlanFor(char);
-        const built = preset
-            ? await buildMeetingPresetPayload({ preset: preset.doc, char: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis, userText: modelText, useVisionDescriptions: useVision, model: resolveCharacterChatApi(char, apiConfig).model, recap, clock, joinRule: joinPlan.rule })
-            : { ...(await DatePrompts.buildSessionPayload({ char: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis, userText: modelText, variant: 'send', useVisionDescriptions: useVision, recap, clock, joinRule: joinPlan.rule })), generation: undefined };
-        const { generation } = built;
+        // 一對一照舊；名單超過一位走多人版（components/date/meetingTurnRun.ts）
+        const built = await buildMeetingTurnPayload(turnEnv(), {
+            story: activeStoryRef.current, preset, host: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis,
+            userText: modelText, variant: 'send', recap, clock, model: resolveCharacterChatApi(char, apiConfig).model, joinRule: joinPlan.rule,
+        });
+        const { generation, multi } = built;
         // 直接見面、你先開口的那一句：附一段說明（沒有開場、這是第一幕）；按繼續的已經換成起頭的指令
         const messages: ApiMessage[] = directFirst && !isContinueTurn
-            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
+            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, castLabel) }]
             : built.messages;
         // 這則的亂數種子：生成中、存檔、顯示的 {{random}} 都一樣（utils/dateLiveView.ts）
         const seed = newDisplaySeed();
-        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation, undefined, { kind: 'reply', seed, hide: sarModulePlan.requiresEnvelope });
+        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation, undefined, { kind: 'reply', seed, hide: sarModulePlan.requiresEnvelope }, multi?.bondLock);
         try {
             const rawContent = reply.content;
             const parsed = parseSARModuleReply(preset
-                ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: { ...regexEnv, randomSeed: seed } })
+                ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: { ...regexEnv, ...(multi ? { charName: multi.charLabel } : {}), randomSeed: seed } })
                 : rawContent, sarModulePlan);
             const sarModuleEvents = createSARModuleEventMeta(sarModulePlan);
             const userSurface = sarModulePlan.user?.phase === 'active' && parsed.userSurface
@@ -1425,10 +1471,15 @@ const DateApp: React.FC = () => {
 
             // 3. Save AI Response（時間跳轉的標籤先剝掉，落庫後再跳）
             const jumpTags = extractTimeJumpTags(parsed.canonical);
-            const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
+            // 好幾個人的見面：離席／入場／加入一起讀（這段的在場、之後誰不在）；一對一照舊只讀加入
+            const landing = multi && activeStoryRef.current
+                ? planMeetingReply({ story: activeStoryRef.current, cast: multi.gathered.castRefs, joinPool: multi.gathered.joinPool, text: jumpTags.cleaned })
+                : null;
+            const joinTags = landing ? { cleaned: landing.cleaned, meta: landing.meta } : takeJoinTags(jumpTags.cleaned, joinPlan.pool);
             const replyContent = joinTags.cleaned;
-            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current);
+            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current, landing ? { stage: landing.stage } : undefined);
             if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
+            await landMeetingCast(landing);
             await landReplyJump(replyId, jumpTags.raws, clock);
             // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
             void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
@@ -1451,7 +1502,7 @@ const DateApp: React.FC = () => {
             runMemoryPalacePostHook(char);
             void maybeAutoSummarize(char);
 
-            return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
+            return parsed.assistantSurface ? surfaceWithoutTags(parsed.assistantSurface) : replyContent;
         } finally {
             // 正式那則換上去了（或落庫失敗）：生成中那份收掉
             settleDateLive(char.id, seed);
@@ -1498,6 +1549,11 @@ const DateApp: React.FC = () => {
             const openingSeed = newDisplaySeed();
             const openingLive: DateLiveRequest = { kind: 'reply', seed: openingSeed };
             try {
+                // 好幾個人的那場：開場照這段開始時的名單寫 TA 們一起
+                const openingStage = dateOnStageOf(lastMsg);
+                const openingStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current)
+                    ? (openingStage ? meetingAtStage(activeStoryRef.current, openingStage) : activeStoryRef.current)
+                    : null;
                 const openingPreset = await loadPresetFor(char);
                 const presetOpening = openingPreset ? await generatePresetOpening({
                     preset: openingPreset, char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current), userProfile: dateUserProfile, msgs: preparedValidMsgs,
@@ -1505,19 +1561,20 @@ const DateApp: React.FC = () => {
                     temperature: Math.max(apiConfig.temperature ?? 0.85, 0.9),
                     bridge: bridgeOf(lastMsg),
                     live: openingLive,
+                    story: openingStory,
                 }) : null;
-                const { messages } = presetOpening ? { messages: [] as ApiMessage[] } : DatePrompts.buildPeekPayload({
-                    char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current),
+                const peekBuilt = presetOpening ? null : await buildMeetingPeekPayload(turnEnv(), {
+                    story: openingStory,
+                    host: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current),
                     userProfile: dateUserProfile,
                     allMsgs: preparedValidMsgs,
                     emojis,
-                    useVisionDescriptions: apiConfig.visionApi?.enabled === true,
                     openingMode: rerollOpening,
                     meetup: lastMsg.metadata?.dateMeetup,
                     clock: makeDateClock(char, activeStoryRef.current),
                     bridge: bridgeOf(lastMsg),
                 });
-                const builtinReply = presetOpening ? null : await callLLMReply(messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), undefined, undefined, openingLive);
+                const builtinReply = peekBuilt ? await callLLMReply(peekBuilt.messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), undefined, undefined, openingLive, peekBuilt.multi?.bondLock) : null;
                 const content = presetOpening ? presetOpening.content : builtinReply!.content;
                 const openingMeta = presetOpening ? presetOpening.meta : dateReplyMeta(builtinReply!, content);
                 // 生成成功後才動庫：先刪舊開場、再帶 isOpening 落新開場，請求失敗時原劇情不丟
@@ -1554,26 +1611,33 @@ const DateApp: React.FC = () => {
         // 直接見面的第一幕（那則帶 dateOpeningMode 'direct'）：重擲也照第一幕寫
         const rerollDirectFirst = lastUserMsg.metadata?.dateOpeningMode === 'direct';
         const rerollContinue = lastUserMsg.metadata?.meetingContinue === true;
+        // 好幾個人的見面：照被換掉那段開始時的名單重寫（那段讓人離開／回來的不算，成功後名單一起改回）
+        const previousCast = dateCastChangeOf(lastMsg);
+        const rerollStage = previousCast?.before ?? dateOnStageOf(lastMsg);
+        const rerollStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current) && rerollStage
+            ? meetingAtStage(activeStoryRef.current, rerollStage)
+            : activeStoryRef.current;
+        const rerollLabel = castLabelFor(char, rerollStory);
         const rerollText = rerollContinue
-            ? (rerollDirectFirst ? buildDirectStartInstruction(dateUserProfile?.name, char.name) : buildInPersonContinueInstruction(dateUserProfile?.name, char.name))
+            ? (rerollDirectFirst ? buildDirectStartInstruction(dateUserProfile?.name, rerollLabel) : buildInPersonContinueInstruction(dateUserProfile?.name, rerollLabel))
             : lastUserMsg.content;
-        const useVision = apiConfig.visionApi?.enabled === true;
         const joinPlan = joinPlanFor(char);
         // 內建規則以前這裡帶的是 lastUserMsg.content：「繼續」那輪重擲時模型只看到「（繼續）」四個字，改成跟送出時同一段指令
-        const rerollBuilt = preset
-            ? await buildMeetingPresetPayload({ preset: preset.doc, char: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis, userText: rerollText, useVisionDescriptions: useVision, model: resolveCharacterChatApi(char, apiConfig).model, recap, clock, joinRule: joinPlan.rule })
-            : { ...(await DatePrompts.buildSessionPayload({ char: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis, userText: rerollText, variant: 'reroll', useVisionDescriptions: useVision, recap, clock, joinRule: joinPlan.rule })), generation: undefined };
-        const { generation } = rerollBuilt;
+        const rerollBuilt = await buildMeetingTurnPayload(turnEnv(), {
+            story: rerollStory, preset, host: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis,
+            userText: rerollText, variant: 'reroll', recap, clock, model: resolveCharacterChatApi(char, apiConfig).model, joinRule: joinPlan.rule,
+        });
+        const { generation, multi } = rerollBuilt;
         const messages: ApiMessage[] = rerollDirectFirst && !rerollContinue
-            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
+            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, rerollLabel) }]
             : rerollBuilt.messages;
         // Reroll 略調高溫度求多樣性，但絕不低於用戶配置的基線（用預設時照預設的溫度）。
         const sarPlan = getSARModuleRuntimePlan(char, dateUserProfile);
         const seed = newDisplaySeed();
-        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation, undefined, { kind: 'reply', seed, hide: sarPlan.requiresEnvelope });
+        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation, undefined, { kind: 'reply', seed, hide: sarPlan.requiresEnvelope }, multi?.bondLock);
         try {
             const rawContent = reply.content;
-            const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), randomSeed: seed };
+            const regexEnv = { charName: multi?.charLabel ?? char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), randomSeed: seed };
             const parsed = parseSARModuleReply(preset
                 ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: regexEnv })
                 : rawContent, sarPlan);
@@ -1598,10 +1662,14 @@ const DateApp: React.FC = () => {
             await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
             await deleteDateRow(lastMsg);
             const jumpTags = extractTimeJumpTags(parsed.canonical);
-            const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
+            const landing = multi && rerollStory
+                ? planMeetingReply({ story: rerollStory, cast: multi.gathered.castRefs, joinPool: multi.gathered.joinPool, text: jumpTags.cleaned, onStage: rerollStage })
+                : null;
+            const joinTags = landing ? { cleaned: landing.cleaned, meta: landing.meta } : takeJoinTags(jumpTags.cleaned, joinPlan.pool);
             const replyContent = joinTags.cleaned;
-            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current, { stage: dateOnStageOf(lastMsg) });
+            const replyId = await saveDateRow({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } }, activeStoryRef.current, { stage: landing ? landing.stage : dateOnStageOf(lastMsg) });
             if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
+            await landMeetingCast(landing, previousCast);
             await landReplyJump(replyId, jumpTags.raws, clock);
             // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
             void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
@@ -1615,7 +1683,7 @@ const DateApp: React.FC = () => {
             runMemoryPalacePostHook(char);
             void maybeAutoSummarize(char);
 
-            return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
+            return parsed.assistantSurface ? surfaceWithoutTags(parsed.assistantSurface) : replyContent;
         } finally {
             settleDateLive(char.id, seed);
         }

@@ -3262,6 +3262,8 @@ export interface DateStory {
   returnKnowledge?: 'told' | 'gist';
   /** 「線下情緒獨立」時主角以外每位角色自己的情緒（角色 id → 跟 emotion 同形）；主角照舊用 emotion */
   emotions?: Record<string, { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number }>;
+  /** 好幾個人的見面：每位角色的檔案裡帶幾則自己最近的私下往來（這場以外）；沒設＝照那個角色自己的上下文範圍 */
+  actorRecentLimit?: number;
 }
 
 /** 合併故事後的一章：原本那場的名字、從哪一則開始 */
