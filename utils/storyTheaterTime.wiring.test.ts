@@ -28,6 +28,6 @@ describe('劇情時間接線', () => {
     it('帶去陪伴：感知與新開的那場照劇情那一刻接著走', () => {
         expect(session).toContain('bridgeStoryTime(storyTheaterClock(entryRef.current, timeZoneInfo), timeZoneInfo)');
         expect(date).toContain('clock: peekClockFor(c)');
-        expect(date).toContain('startDateStory(char, peekBridge && peekBridgeTimeRef.current ?');
+        expect(date).toContain('...(peekBridge && peekBridgeTimeRef.current ? { time: { ...peekBridgeTimeRef.current, anchorAt: Date.now() } } : {})');
     });
 });

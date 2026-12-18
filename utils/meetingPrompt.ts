@@ -8,7 +8,7 @@
  * - 這場的經過（正本）在主角那條線上：每一段記 `dateOnStage`，沒記＝只有主角（加人之前的那些段落）。
  */
 
-import type { CharacterProfile, DateStory, DateStyleConfig, Message } from '../types';
+import type { CharacterProfile, DateStory, DateStyleConfig, MeetingArrival, Message } from '../types';
 import { charNameLine } from './charIdentity';
 import { extractJoinTags, joinProposalPool, resolveJoinProposal, JOIN_NAMES_MAX, type JoinTag } from './companionToStory';
 import { dateOnStageOf, type DateCastChange } from './meetingCastMeta';
@@ -207,6 +207,58 @@ export const buildMeetingTurnNote = (variant: 'send' | 'reroll', voice: boolean,
         ? `(System Note: 台詞單獨成行、用引號包起來${voiceTag}。敘述行寫具體的感官細節和停頓，不要羅列動作。${who}${focusLine}${timePart})`
         : `(System Note: Reroll. 換一個切入角度重寫，不要複用上一版的展開思路。台詞依然單獨成行、用引號包起來${voiceTag}；敘述行寫具體的感官細節和停頓，不要羅列動作。${who}${focusLine}${timePart})`;
 };
+
+/** 剛加進來的人給提示詞看的樣子：第一次來的、先離開又回來的分開說 */
+export interface MeetingArrivalView {
+    newcomers: string[];
+    returners: string[];
+    /** 你請走的 */
+    leavers?: string[];
+    how?: string;
+    /** 上一段已經寫到 TA 出現了（加入小卡） */
+    shown?: boolean;
+}
+
+/**
+ * 剛加進來、還沒寫到場的人（DateStory.arrival，你從加人頁、點頭像請回來、或加入小卡找來的）：貼在這一輪的提醒後面。
+ * 一個名字都沒有回空字串。
+ */
+export function meetingArrivalNote(view: MeetingArrivalView): string {
+    const why = view.how?.trim() ? `（${view.how.trim()}）` : '';
+    const parts: string[] = [];
+    if (view.newcomers.length > 0) {
+        const who = quote(view.newcomers);
+        parts.push(view.shown
+            ? `${who}剛加進來${why}，上一段已經寫到 TA 出現，從這一段起在場、可以說話和行動了，不用再交代怎麼來的；TA 不知道到之前這裡說過的話、發生的事，除非有人告訴 TA 或 TA 自己看得出來`
+            : `${who}剛到${why}，從這一段起在場。這一段先自然交代 TA 怎麼出現在這裡、看到了什麼，再照常寫；TA 不知道到之前這裡說過的話、發生的事，除非有人告訴 TA 或 TA 自己看得出來`);
+    }
+    if (view.returners.length > 0) {
+        const who = quote(view.returners);
+        parts.push(`${who}回來了${view.newcomers.length ? '' : why}，從這一段起在場。這一段自然交代 TA 回到這裡；TA 不在的時候發生的事，照前面標的知道多少`);
+    }
+    if (view.leavers?.length) {
+        const who = quote(view.leavers);
+        parts.push(`${who}先離開了，從這一段起不在場。這一段開頭自然帶過 TA 離開（一兩句就好，不用寫成大事），之後不要再寫 TA 的台詞和動作`);
+    }
+    return parts.length ? `(System Note: ${parts.join('。')}。)` : '';
+}
+
+/** 故事上記的（DateStory.arrival 或那則回覆的 dateArrival）換成那句提醒；沒有回空字串 */
+export function meetingArrivalNoteFor(
+    arrival: Pick<MeetingArrival, 'ids' | 'back' | 'left' | 'how' | 'shown'> | null | undefined,
+    nameOf: (id: string) => string | undefined,
+): string {
+    if (!arrival) return '';
+    const names = (ids: string[] | undefined) => (ids || []).map(id => nameOf(id)?.trim()).filter((name): name is string => !!name);
+    const back = new Set(arrival.back || []);
+    return meetingArrivalNote({
+        newcomers: names((arrival.ids || []).filter(id => !back.has(id))),
+        returners: names((arrival.ids || []).filter(id => back.has(id))),
+        leavers: names(arrival.left),
+        ...(arrival.how ? { how: arrival.how } : {}),
+        ...(arrival.shown ? { shown: true } : {}),
+    });
+}
 
 // ── 有人加進來（[[加入|名字|怎麼來的]]） ──
 

@@ -216,6 +216,19 @@
 - 每輪之後（情緒與好感只評主角、記憶、語音…）照舊，是第 4 批。畫面還沒有開多人見面的入口（第 3 批）。
 - 測試：`utils/meetingPromptParity.test.ts`、`utils/meetingPrompt.test.ts`、`utils/meetingMultiPayload.test.ts`。埋點多「见面名单变化」。
 
+**第 3 批做完（2026-12-18）**：
+
+- 票券頁（`components/date/DateEntryPage.tsx`）：名字底下一顆「＋ 一起見面」，點了開全螢幕選人頁（`components/date/MeetingPeoplePicker.tsx` 的 `MeetingGuestPickerPage`：角色和配角、搜尋、朋友先、照世界分組，名單照 `joinCandidates`）；選了人票上換成「靠近他們／讓他們靠近／直接見面」（`utils/dateEntry.ts` 的 `entryChoicesFor`、`entryChoiceNote`、`entryChoiceLabel`），開場白不給選（那是一對一寫的）。感知頁照多人那份開場（還沒建的那場是草稿、真的進去才存），直接見面當場開一場帶 `cast` 的故事；赴約、從劇情帶過來的不帶人。
+- 見面畫面（`components/date/DateSession.tsx`）：好幾個人時左上一排演員頭像（`MeetingActorView`），點＝請 TA 先離開／請回來（從下一段起，最後一位在場的不能走）、長按＝名片（`CharacterCard` 的 `from: 'date'`，跳出去前先掛起這場，回來接著見面）、「＋」＝加人頁。沒說話時那句寫在場的每一位。
+- 加人頁（`components/date/MeetingAddPage.tsx`，全螢幕）：誰加進來、怎麼來的（一句就好）；「加進來，接著寫 TA 到場」＝加完照「繼續」跑一輪（`continueRequest`），「先加進來，等我開口」＝下次你說話時那段交代。規劃裡寫的「前情可以讓 AI 寫」就是這樣接的：TA 怎麼到、看到什麼交給下一段寫，不另外多一次請求，也不用像轉成劇情那樣先寫一段前情。
+- 你改的名單怎麼進故事：加人頁、點頭像、加入小卡改了名單，記在 `DateStory.arrival`（`utils/meetingCast.ts` 的 `arriveMeeting`／`leaveMeeting`／`pendingArrival`：還沒寫到又加一位就併在一起，剛加進來還沒寫到就請走＝當作沒來過，請走又請回來＝兩筆抵掉；加入小卡那種上一段已經寫到 TA 出現的記 `shown`，不再交代怎麼來的）。下一輪送出時接一句 `meetingArrivalNoteFor`（`utils/meetingPrompt.ts`；剛到的先交代怎麼出現、不知道之前的事，回來的照前面標的知道多少，先離開的開頭一兩句帶過），那則回覆記 `metadata.dateArrival`，寫到了才清掉故事上那筆（中途你又改了就留著新的）；重新生成照回覆上記的那句再寫一次。回覆上面一條細線「小林加進來了（從車站趕來）」（`arrivalText`）。
+- AI 改的名單：回覆底下一條線「小雨離開了 · 撤回」（`castChangeText`），撤回照 `undoCastChange` 把名單改回去、`dateCastChange.undone` 標起來（正文不動）；撤回過的那段重新生成時不再把名單改回那段開始時的樣子。
+- 選單的「轉成劇情」換成「加人」；AI 的 `[[加入|名字]]` 小卡改成「讓 TA 加入」（`arriveMeeting(..., shown = true)`，小卡記 `joined`）。轉成劇情頁和 `companionToStoryRun.ts` 刪了；`utils/companionToStory.ts` 的純邏輯劇情那頭還在用（第 6 批一起收），舊的「X加進來了 → 劇情」分隔線照舊點得開。
+- 見面設定多一區「這場見面」（`components/date/DateMeetingSettings.tsx`，跟著進行中那場存在 `DateStory` 上，一對一也能先設）：AI 能讓人來去（`castAuto`）、回來的人知道多少（`returnKnowledge`）、每位帶幾則最近私聊（`actorRecentLimit`：照各自設定／不帶／10／20／40／80）。
+- 見面記錄的疊頭像第 1 批就做了（自己那場和被找去的都疊），這批不用動。
+- 測試：`utils/meetingCast.test.ts`、`utils/meetingPrompt.test.ts`、`utils/dateEntry.test.ts` 加了這批的純邏輯，接線在 `utils/meetingScreen.wiring.test.ts`、`utils/companionToStory.wiring.test.ts`。瀏覽器實跑：票券頁加人 → 直接見面 → AI 讓人離開＋撤回 → 點頭像請走、下一段交代 → 加人頁接著寫 → 重新生成照記的再交代 → 長按名片 → 這場見面的設定。埋點多「开始多人见面」「见面入口选一起的人」「打开见面加人」「见面加人」「见面这场设定」，「见面名单变化」多來源「你」「撤回」，「选择见面方式」多人數；「打开见面转成剧情」「见面转成剧情」停發。
+- 還沒做（第 4 批）：每輪之後（情緒、好感、記憶、語音、觀測、合照、幫我回覆、羈絆）照舊只算主角。
+
 每一批都要：
 
 - **埋點**：事件名用簡體，屬性只用固定選項，寫進 `docs/analytics.md`。

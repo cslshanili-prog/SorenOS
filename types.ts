@@ -3264,6 +3264,26 @@ export interface DateStory {
   emotions?: Record<string, { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number }>;
   /** 好幾個人的見面：每位角色的檔案裡帶幾則自己最近的私下往來（這場以外）；沒設＝照那個角色自己的上下文範圍 */
   actorRecentLimit?: number;
+  /**
+   * 你剛改了名單、還沒寫到的（加人頁、點頭像請走／請回來、加入小卡按了「讓 TA 加入」）：下一輪那段交代誰來了、
+   * 誰走了，寫完就清掉、記在那則回覆的 metadata.dateArrival（重新生成照它）。純邏輯 utils/meetingCast.ts。
+   */
+  arrival?: MeetingArrival;
+}
+
+/** 你剛改的名單、還沒寫到的（DateStory.arrival／訊息的 metadata.dateArrival） */
+export interface MeetingArrival {
+  /** 剛到的（可以沒有：只有人走） */
+  ids: string[];
+  /** 其中本來在名單上、先離開又回來的（不是第一次來） */
+  back?: string[];
+  /** 你請走的 */
+  left?: string[];
+  /** 怎麼來的（一句，可以沒有） */
+  how?: string;
+  /** 上一段已經寫到 TA 出現了（加入小卡按「讓 TA 加入」）：這一段不用再交代怎麼來，直接一起 */
+  shown?: boolean;
+  at: number;
 }
 
 /** 合併故事後的一章：原本那場的名字、從哪一則開始 */

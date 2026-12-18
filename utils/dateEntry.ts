@@ -27,6 +27,17 @@ export const DATE_ENTRY_CHOICES: DateEntryChoiceInfo[] = [
     { id: 'direct', label: '直接見面', detail: '從這一刻開始' },
 ];
 
+/** 好幾個人一起見面時的票券字（id 一樣，只換說法） */
+export const DATE_ENTRY_CHOICES_MULTI: DateEntryChoiceInfo[] = [
+    { id: 'approach', label: '靠近他們', detail: '走進他們的此刻' },
+    { id: 'invite', label: '讓他們靠近', detail: '等他們來到身邊' },
+    { id: 'direct', label: '直接見面', detail: '大家已經在一起' },
+];
+
+/** 這一場只有主角一位就是原本那三張；有人一起來換成「他們」 */
+export const entryChoicesFor = (multi: boolean): DateEntryChoiceInfo[] =>
+    multi ? DATE_ENTRY_CHOICES_MULTI : DATE_ENTRY_CHOICES;
+
 /** 上次自己選的見面方式存在這裡（以前只存 approach／invite，同一個鍵） */
 export const DATE_ENTRY_STORAGE_KEY = 'soren-date-opening-mode-v1';
 
@@ -43,11 +54,20 @@ export const rememberEntry = (choice: DateEntryChoice): void => {
 };
 
 /** 確認鍵底下那行：選了什麼、會怎麼開始 */
-export const entryChoiceNote = (choice: DateEntryChoice): string => {
+export const entryChoiceNote = (choice: DateEntryChoice, multi = false): string => {
+    if (multi) {
+        if (choice === 'invite') return '讓他們靠近 · 他們照現在的情況來找你，你再回應';
+        if (choice === 'direct') return '直接見面 · 不寫開場，你先開口，或按「繼續」讓他們先說';
+        return '靠近他們 · 先看看他們此刻在做什麼，再走過去';
+    }
     if (choice === 'invite') return '讓 TA 靠近 · TA 照現在的情況來找你，你再回應';
     if (choice === 'direct') return '直接見面 · 不寫開場，你先開口，或按「繼續」讓 TA 先說';
     return '靠近 TA · 先看看 TA 此刻在做什麼，再走過去';
 };
+
+/** 感知頁上那行「靠近 TA · 換一種」的說法 */
+export const entryChoiceLabel = (choice: DateEntryChoice, multi = false): string =>
+    (entryChoicesFor(multi).find(c => c.id === choice) || entryChoicesFor(multi)[0]).label;
 
 /** 直接見面那場的第一則訊息帶這兩個欄位，當這一場的起點 */
 export const DIRECT_OPENING_META = { isOpening: true, dateOpeningMode: 'direct' } as const;

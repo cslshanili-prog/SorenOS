@@ -85,10 +85,12 @@ export async function buildMeetingTurnPayload(env: MeetingTurnEnv, input: {
     model?: string;
     /** 一對一的加人教法（多人自己算） */
     joinRule: string;
+    /** 多人：剛加進來、這一段要交代到場的人（meetingArrivalNote 那句） */
+    arrival?: string;
 }): Promise<MeetingTurnPayload> {
     const { story, preset, host, userProfile, allMsgs, emojis, userText, recap, clock } = input;
     if (story && isMultiMeeting(story)) {
-        const base = multiBase(env, { story, host, userProfile, allMsgs, emojis, recap, clock });
+        const base = { ...multiBase(env, { story, host, userProfile, allMsgs, emojis, recap, clock }), ...(input.arrival ? { arrival: input.arrival } : {}) };
         if (preset) {
             const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText, model: input.model });
             return { messages: built.messages, generation: built.generation, multi: multiTurn(env, story, host, userProfile, built.gathered) };

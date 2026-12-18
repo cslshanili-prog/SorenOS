@@ -24,6 +24,7 @@ import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
 import DatePresetChoices, { useMeetingPresets } from './DatePresetChoices';
+import DateMeetingSettings from './DateMeetingSettings';
 import { forgetDateStreamUnsupported, isDateStreamEnabled, setDateStreamEnabled, shouldStreamDate } from '../../utils/dateStream';
 import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
@@ -420,6 +421,8 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                 </Section>
 
                 <DateStoryExtras char={char} updateCharacter={updateCharacter} addToast={addToast} Section={Section} story={story} />
+
+                <DateMeetingSettings story={story} Section={Section} addToast={addToast} />
 
                 {/* 時間搬到自己的全螢幕頁（plans/time-jump.md）：見面裡右上選單也有一顆 */}
                 <button type="button" onClick={() => setShowTime(true)} data-date-time-row

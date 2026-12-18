@@ -40,15 +40,31 @@ export const dateOnStageOf = (message: WithMeta | undefined): string[] | undefin
     return Array.isArray(raw) ? raw.filter((id: unknown): id is string => typeof id === 'string' && !!id) : undefined;
 };
 
-/** AI 在這段讓人離開／回來（`[[離席|…]]`／`[[入場|…]]`）：這段開始時的名單、之後的名單；沒有回 undefined */
-export interface DateCastChange { before: string[]; after: string[]; exits: string[]; enters: string[] }
+/**
+ * AI 在這段讓人離開／回來（`[[離席|…]]`／`[[入場|…]]`）：這段開始時的名單、之後的名單；沒有回 undefined。
+ * undone＝你在見面畫面按了撤回（名單改回去了，正文不動；重新生成照樣用 before 當這段開始時的名單）。
+ */
+export interface DateCastChange { before: string[]; after: string[]; exits: string[]; enters: string[]; undone?: boolean }
+const idList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === 'string' && !!id) : []);
 export const dateCastChangeOf = (message: WithMeta | undefined): DateCastChange | undefined => {
     const raw = message?.metadata?.dateCastChange;
     if (!raw || typeof raw !== 'object') return undefined;
-    const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === 'string' && !!id) : []);
-    const before = ids(raw.before);
-    const after = ids(raw.after);
-    return before.length && after.length ? { before, after, exits: ids(raw.exits), enters: ids(raw.enters) } : undefined;
+    const before = idList(raw.before);
+    const after = idList(raw.after);
+    if (!before.length || !after.length) return undefined;
+    return { before, after, exits: idList(raw.exits), enters: idList(raw.enters), ...(raw.undone === true ? { undone: true } : {}) };
+};
+
+/** 這段寫的是誰剛到（加人頁、加入小卡加進來的；重新生成照它再交代一次） */
+export const dateArrivalOf = (message: WithMeta | undefined): { ids: string[]; back?: string[]; left?: string[]; how?: string; shown?: boolean; at: number } | undefined => {
+    const raw = message?.metadata?.dateArrival;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const ids = idList(raw.ids);
+    const left = idList(raw.left).filter(id => !ids.includes(id));
+    if (!ids.length && !left.length) return undefined;
+    const how = typeof raw.how === 'string' && raw.how.trim() ? raw.how.trim() : undefined;
+    const back = idList(raw.back).filter(id => ids.includes(id));
+    return { ids, ...(back.length ? { back } : {}), ...(left.length ? { left } : {}), ...(how ? { how } : {}), ...(raw.shown === true ? { shown: true } : {}), at: typeof raw.at === 'number' ? raw.at : 0 };
 };
 
 /**

@@ -32,6 +32,8 @@ export interface DatePeekContext {
     bridgeTime?: unknown;
     rejoin: boolean;
     fromEntry: boolean;
+    /** 入口選了一起見面的人（plans/meeting-merge.md 第 6 節）：開場寫 TA 們一起、走過去時開的那場帶這份名單 */
+    guests?: string[];
 }
 
 /** 感知頁寫出來的開場：正文（或失敗訊息）＋要寫進開場那則的 metadata */

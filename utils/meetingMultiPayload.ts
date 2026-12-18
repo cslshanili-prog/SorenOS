@@ -110,6 +110,8 @@ export interface MeetingMultiBase {
     inspect?: boolean;
     /** 教不教 [[加入|…]]（主角的 dateJoinSuggest 沒關） */
     joinSuggest?: boolean;
+    /** 剛加進來、這一段要交代到場的人（meetingArrivalNote 寫好的那句）；貼在這一輪最後 */
+    arrival?: string;
     deps?: Partial<MeetingMultiDeps>;
 }
 
@@ -389,7 +391,7 @@ export async function buildMultiSessionPayload(input: MeetingMultiBase & {
 
     const note = buildMeetingTurnNote(input.variant, !!host.dateVoiceEnabled, isDigDeeperOn(host.dateStyleConfig) ? pickFocusHint() : '', g.onStageNames, buildDateTurnTimeLine(host, g.clock));
     const fixed = fixedLinesFor(g, input.userText, userName);
-    const turn = `${formatDateUserInput(input.userText)}\n\n${note}${fixed ? `\n${fixed}` : ''}`;
+    const turn = `${formatDateUserInput(input.userText)}\n\n${note}${fixed ? `\n${fixed}` : ''}${input.arrival ? `\n${input.arrival}` : ''}`;
     const messages: ApiMessage[] = [
         { role: 'system', content: systemPrompt },
         ...injectWorldbookDepthEntries(
@@ -514,7 +516,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
 
     const turnTime = clock && timeOn ? `\n\n(${clockTurnNote(clock, resolveCharTimeZone(host), resolveCharCalendar(host))})` : '';
     const withDepth = injectWorldbookDepthEntries(
-        [...g.history, { role: 'user', content: `${userText}${turnTime}` }],
+        [...g.history, { role: 'user', content: `${userText}${turnTime}${input.arrival ? `\n\n${input.arrival}` : ''}` }],
         resolveWorldbookDepthEntries(g.worldbookBooks, g.scan, names, userName),
     );
     const presetHistory = withDepth
