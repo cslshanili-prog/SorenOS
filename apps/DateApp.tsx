@@ -43,6 +43,7 @@ import type { DateStory, DateStoryTime, UserProfile } from '../types';
 import { cleanDisplayText } from '../utils/meetingPreset/display';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../utils/meetingPreset/regex';
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
+import { keepSameRegexScripts } from '../utils/meetingPreset/edit';
 import type { MeetingPresetGeneration, MeetingPresetRecord } from '../utils/meetingPreset/types';
 import { processNewMessagesWithAutoArchive } from '../utils/memoryPalace/autoArchive';
 import { prepareMeetingHistory } from '../utils/meetingHistoryView';
@@ -285,7 +286,8 @@ const DateApp: React.FC = () => {
     }, []);
 
     // 這個角色見面用的預設：角色自己選的 > 預設 App 的見面場景預設 > 內建（utils/presetBinding.ts）。
-    // 預設在別處被改過會發事件，這裡重讀。
+    // 預設在別處被改過會發事件，這裡重讀；正則內容沒變就沿用原本的陣列（keepSameRegexScripts），
+    // 見面畫面的顯示快取才不會整串重算、裝飾卡片不會重建。
     const [activePreset, setActivePreset] = useState<MeetingPresetRecord | null>(null);
     /** 照優先順序找；選的那份被刪了就往下一層退 */
     const loadPresetFor = async (c: CharacterProfile): Promise<MeetingPresetRecord | null> => {
@@ -302,7 +304,7 @@ const DateApp: React.FC = () => {
         let cancelled = false;
         const load = () => {
             if (!char) { setActivePreset(null); return; }
-            loadPresetFor(char).then(record => { if (!cancelled) setActivePreset(record); }).catch(() => {});
+            loadPresetFor(char).then(record => { if (!cancelled) setActivePreset(prev => keepSameRegexScripts(prev, record)); }).catch(() => {});
         };
         load();
         window.addEventListener(MEETING_PRESET_UPDATED_EVENT, load);

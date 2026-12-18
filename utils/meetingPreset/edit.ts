@@ -7,7 +7,7 @@
  * 整組也能上下移（moveGroup）：兩組換位置，送出順序裡兩組佔的位置照新的先後重填，其他條目不動。
  */
 
-import type { MeetingPresetDoc, MeetingPresetPrompt } from './types';
+import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord } from './types';
 
 const makePromptId = () => `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
@@ -213,3 +213,21 @@ export const duplicatePresetDoc = (doc: MeetingPresetDoc): MeetingPresetDoc => (
     ...JSON.parse(JSON.stringify(doc)),
     name: `${doc.name}（副本）`,
 });
+
+/**
+ * 見面畫面重讀預設時用：同一份、沒改過就沿用手上那份；正則內容沒變就沿用原本那個正則陣列。
+ * 見面畫面的顯示快取跟著正則陣列走，陣列換了就整串重跑正則、裝飾卡片的 iframe 全部重建
+ * （正則裡有 {{random}} 時每則的結果還會不一樣）——只改了條目文字不該付這個代價（2026-12-18）。
+ */
+export const keepSameRegexScripts = (
+    prev: MeetingPresetRecord | null,
+    next: MeetingPresetRecord | null,
+): MeetingPresetRecord | null => {
+    if (!prev || !next || prev.id !== next.id) return next;
+    if (prev.name === next.name && JSON.stringify(prev.doc) === JSON.stringify(next.doc)) return prev;
+    const before = prev.doc.regexScripts;
+    const after = next.doc.regexScripts;
+    if (before === after) return next;
+    if (JSON.stringify(before ?? null) !== JSON.stringify(after ?? null)) return next;
+    return { ...next, doc: { ...next.doc, regexScripts: before } };
+};

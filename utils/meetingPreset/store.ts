@@ -1,7 +1,7 @@
 /**
  * 見面自訂預設的存取（meeting_presets 表）。預設在所有角色間共用；
  * 哪個角色用哪份記在角色的 dateMeetingPresetId。改過就發 MEETING_PRESET_UPDATED_EVENT，
- * 開著的見面畫面收到會重讀。
+ * 開著的見面畫面收到會重讀（編輯頁的自動存檔例外：關掉編輯頁才發一次）。
  */
 
 import { DB } from '../db';
@@ -28,10 +28,21 @@ export const importStPresetFile = async (rawText: string, fileName: string): Pro
     return record;
 };
 
-export const saveMeetingPresetDoc = async (record: MeetingPresetRecord, doc: MeetingPresetDoc): Promise<MeetingPresetRecord> => {
+/** 通知開著的畫面重讀預設。編輯頁連續改的時候先不發（`silent`），關掉時才發這一次 */
+export const notifyMeetingPresetUpdated = notify;
+
+/**
+ * 存一份預設。`silent`：只存不廣播——編輯頁的自動存檔用（2026-12-18 Liora 回報：見面裡改預設，
+ * 每存一次見面畫面就整串重跑正則、裝飾卡片 iframe 全部重建，打一個字卡十幾秒）。
+ */
+export const saveMeetingPresetDoc = async (
+    record: MeetingPresetRecord,
+    doc: MeetingPresetDoc,
+    opts: { silent?: boolean } = {},
+): Promise<MeetingPresetRecord> => {
     const next: MeetingPresetRecord = { ...record, name: doc.name, doc, updatedAt: Date.now() };
     await DB.saveMeetingPreset(next);
-    notify();
+    if (!opts.silent) notify();
     return next;
 };
 
