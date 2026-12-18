@@ -1,0 +1,101 @@
+import React, { useMemo, useState } from 'react';
+import type { CharacterProfile } from '../../types';
+import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
+import { extractObservation, hasObservation, isObserveActive } from '../../utils/dateObserve';
+import { aiDisplayParts } from '../../utils/dateDisplayParts';
+import { affinityMacroValues } from '../../utils/affinity/presetMacros';
+import ObserveHUD from './ObserveHUD';
+import { DateLiveReply, DateReplyParts, Elapsed } from './DateReplyTrace';
+import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
+
+/**
+ * 感知頁的開場（plans/date-performance.md 第 6 節）：
+ * 還在寫時照寫完的樣子一段一段顯示（utils/dateLive.ts 的 'opening' 那份），還沒出字就顯示等了多久；
+ * 寫好了跟見面畫面同一套顯示（顯示正則、裝飾卡片、觀測卡片，這則的亂數種子），走過去時不會換個樣子。
+ */
+export interface DatePeekOpeningProps {
+    char: CharacterProfile;
+    userName: string;
+    /** 這場用的預設的正則；內建規則是 null */
+    regex: MeetingRegexScript[] | null;
+    hasPreset: boolean;
+    loading: boolean;
+    /** 寫好的開場（存檔正則跑過的那份）或失敗訊息 */
+    status: string;
+    /** 寫好那則的亂數種子（metadata.dateDisplaySeed） */
+    seed?: number;
+    /** 還沒出字時那行（「正在感知...」「TA 正在過來...」） */
+    waitingLabel: string;
+    onCancel: () => void;
+}
+
+const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex, hasPreset, loading, status, seed, waitingLabel, onCancel }) => {
+    // 沒有生成中那份時（剛按下去、或這組 API 沒串流）照這一刻起算等了多久
+    const [mountedAt] = useState(() => Date.now());
+    const observeActive = isObserveActive(char, hasPreset);
+    const observeCustomKey = JSON.stringify(char.dateObserve?.custom ?? null);
+    const env = useMemo(
+        () => ({ charName: char.name, userName, vars: {}, globalVars: {}, affinity: affinityMacroValues(char) }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [char.id, char.name, userName],
+    );
+    const splitObserve = (text: string) => extractObservation(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });
+    const observeCard = (observation: ReturnType<typeof splitObserve>['observation'] | undefined) => (observeActive && observation && hasObservation(observation)
+        ? <div className="date-observe-card mb-6"><ObserveHUD observation={observation} variant="card" charName={char.name} config={char.dateObserve} /></div>
+        : null);
+
+    const liveState = useDateLiveState(char.id, 'opening');
+    const live = loading ? liveState : null;
+    const liveDisplay = useDateLiveDisplay(live, { regex, env, splitObserve, deps: [observeActive, observeCustomKey] });
+
+    const finished = useMemo(() => {
+        if (loading || !status) return null;
+        const { observation, rest } = splitObserve(status);
+        const parts = aiDisplayParts(rest || '', { regex, env: seed === undefined ? env : { ...env, randomSeed: seed }, depth: 0 });
+        return { observation, parts };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loading, status, seed, regex, env, observeActive, observeCustomKey]);
+
+    if (loading) {
+        const shown = liveDisplay.live;
+        if (shown && (shown.text || shown.reasoning)) {
+            return (
+                <div className="flex-1 min-h-0 flex flex-col px-8 pb-10 z-10 animate-fade-in">
+                    <div data-decoration-root className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar mb-6 mask-image-gradient pt-8" data-testid="date-peek-live">
+                        <DateLiveReply live={shown} parts={liveDisplay.parts} observation={observeCard(liveDisplay.observation)} light={false} decorationDarkCard={false} />
+                    </div>
+                    <div className="shrink-0 flex flex-col items-center gap-2">
+                        <p className="text-[11px] text-neutral-600 tracking-wider text-center">可以先去做別的，寫好了頂端那條會告訴你</p>
+                        <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button>
+                    </div>
+                </div>
+            );
+        }
+        return (
+            /* 這塊往上拉了 80px（-mt-20），會疊在上面那排開場方式上：本身不收點擊，只有裡面的按鈕收 */
+            <div className="flex-1 flex flex-col items-center justify-center -mt-20 z-10 pointer-events-none">
+                <div className="w-12 h-[1px] bg-neutral-800 mb-12"></div>
+                <div className="w-[1px] h-12 bg-gradient-to-b from-transparent via-white to-transparent animate-pulse mb-6"></div>
+                <p className="text-sm font-light text-neutral-500 italic tracking-widest">{waitingLabel}</p>
+                <p className="mt-3 text-[11px] font-mono text-neutral-600 tracking-wider" data-testid="date-peek-elapsed">
+                    已等 <Elapsed since={shown?.startedAt ?? mountedAt} />
+                    {shown && !shown.streaming ? ' · 這組 API 沒開串流，寫完才看得到' : ''}
+                </p>
+                <p className="mt-2 text-[11px] text-neutral-600 tracking-wider">可以先去做別的，寫好了頂端那條會告訴你</p>
+                <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="pointer-events-auto mt-10 h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button>
+            </div>
+        );
+    }
+
+    if (!finished) return null;
+    return (
+        <div data-decoration-root className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar mb-8 mask-image-gradient pt-8" data-testid="date-peek-opening">
+            <div className="min-h-full flex flex-col justify-center">
+                {observeCard(finished.observation)}
+                <DateReplyParts parts={finished.parts} light={false} decorationDarkCard={false} />
+            </div>
+        </div>
+    );
+};
+
+export default DatePeekOpening;

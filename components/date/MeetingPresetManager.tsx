@@ -9,6 +9,7 @@ import MeetingRegexEditor, { newMeetingRegexScript } from './MeetingRegexEditor'
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingPresetSlot } from '../../utils/meetingPreset/types';
 import { isPresetFeatureSlot, PRESET_FEATURE_OFF_WARNING, PRESET_SLOT_LABELS } from '../../utils/meetingPreset/slotLabels';
 import AskSoreButton from '../assistant/AskSoreButton';
+import { PRESET_SPEED_HINT } from '../../utils/meetingPreset/speedHint';
 
 // 見面自訂預設的管理頁：條目開關（照預設自帶的分組）、條目內容、{{getglobalvar}} 變數、
 // 正則開關、生成參數。條目能新增、刪除（資料佔位只能關）、排序（按住把手拖：條目可跨組、整組也能拖）；正則能拖拉排序。
@@ -214,6 +215,7 @@ const MeetingPresetManager: React.FC<{ presetId: string; onClose: () => void }> 
                             <button type="button" onClick={() => { setSorting(v => !v); setQuery(''); }}
                                 className={`shrink-0 px-4 rounded-xl text-sm font-bold border ${sorting ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200'}`}>{sorting ? '完成' : '排序'}</button>
                         </div>
+                        <p className="px-1 text-[11px] leading-relaxed text-slate-400" data-testid="preset-speed-hint">{PRESET_SPEED_HINT}</p>
                         {(() => {
                             // 整組拖拉：第幾個「別的組」前面要畫線
                             const otherGroups = sections.filter(sec => sec.id !== UNGROUPED_SECTION_ID && sec.id !== (drag?.item.kind === 'group' ? drag.item.id : ''));

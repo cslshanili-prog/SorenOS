@@ -45,7 +45,9 @@ import DateQuickChatSheet from './DateQuickChatSheet';
 import { describeMomentLock } from '../../utils/dateMoment';
 import { buildDateAppearanceCss, resolveDateBackdrop, scopeDateCss } from '../../utils/dateAppearance';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../../utils/meetingPreset/regex';
-import { cleanDisplayText, splitDisplaySegments, type DisplaySegment } from '../../utils/meetingPreset/display';
+import { cleanDisplayText } from '../../utils/meetingPreset/display';
+import { aiDisplayParts, displaySeedOf } from '../../utils/dateDisplayParts';
+import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
 import { createDisplayCache, regexUsesDepth } from '../../utils/dateDisplayCache';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
 import type { EmotionState } from '../../utils/emotionApply';
@@ -56,8 +58,6 @@ import { withApiCallMeta } from '../../utils/apiCallLog';
 import { affinityMacroValues } from '../../utils/affinity/presetMacros';
 // 用戶輸入的顯示：去掉方括號標記（跟以前一樣），其餘原樣
 const cleanUserTextForDisplay = (text: string) => text.replace(/\[.*?\]/g, '').trim();
-
-type AiDisplayPart = { type: 'html'; html: string } | { type: 'text'; lines: ReturnType<typeof parseDateBody> };
 
 const getSARSurface = (message: Message): string | undefined => {
     const value = message.metadata?.sarModuleSurface?.surface;
@@ -96,8 +96,6 @@ interface DateSessionProps {
     onSendMessage: (text: string, kind?: 'continue') => Promise<string>; // Returns AI content
     /** note：使用者寫的重新生成說明（附說明重 Roll） */
     onReroll: (note?: string) => Promise<string>;
-    /** 生成中的那一則（開了串流才有） */
-    liveReply?: { text: string; reasoning: string } | null;
     /** 這個角色現在用的自訂預設（沒用就是內建規則） */
     presetName?: string;
     onExit: (currentState: DateState) => void;
@@ -217,7 +215,6 @@ const DateSession: React.FC<DateSessionProps> = ({
     peekStatus,
     onSendMessage,
     onReroll,
-    liveReply,
     presetName,
     onExit,
     onEditMessage,
@@ -616,16 +613,25 @@ const DateSession: React.FC<DateSessionProps> = ({
         `u|${msg.id}|${depthKey(msg.id)}|${shown}`,
         () => cleanUserTextForDisplay(presetRegex ? cleanDisplayText(presetDisplay(shown, REGEX_PLACEMENT.userInput, msg.id)) : shown),
     );
+    // 這則的亂數種子（metadata.dateDisplaySeed）帶進去：{{random}} 跟生成中、存檔時的結果一樣（plans/date-performance.md 第 6 節）
     const aiDisplay = (msg: Message, source: string) => displayCache.get(`a|${msg.id}|${depthKey(msg.id)}|${source}`, () => {
         const { observation, rest: shown } = splitObserve(source);
-        const segments: DisplaySegment[] = presetRegex
-            ? splitDisplaySegments(presetDisplay(shown || '', REGEX_PLACEMENT.aiOutput, msg.id))
-            : [{ type: 'text', text: shown || '' }];
-        const parts: AiDisplayPart[] = segments.map(part => (part.type === 'html'
-            ? { type: 'html', html: part.html }
-            : { type: 'text', lines: parseDateBody(presetRegex ? cleanDisplayText(part.text) : part.text) }));
+        const seed = displaySeedOf(msg.metadata);
+        const parts = aiDisplayParts(shown || '', {
+            regex: presetRegex,
+            env: seed === undefined ? displayEnv : { ...displayEnv, randomSeed: seed },
+            depth: depthById.get(msg.id),
+        });
         return { observation, parts };
     });
+
+    // 生成中的那一則（utils/dateLive.ts）：列表裡已經有同一個種子的那則（正式的換上了）就不再畫
+    const liveState = useDateLiveState(char.id, 'reply');
+    const liveReply = !isReader && liveState
+        && !sessionMessages.some(m => displaySeedOf(m.metadata) === liveState.seed) ? liveState : null;
+    // 畫生成中那則不擋打字、捲動：照它的步調慢一拍畫
+    const liveDisplay = useDateLiveDisplay(liveReply, { regex: presetRegex, env: displayEnv, splitObserve, deps: [observeActive, observeCustomKey] });
+    const deferredLive = liveDisplay.live;
 
     const visibleSessionMessages = React.useMemo(() => {
         // 閱讀頁從頭往下讀，往下一批一批開；見面中從最後往前開
@@ -650,7 +656,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     }, [visibleSessionMessages.length, capturingMoment]);
 
     // 串流中：使用者沒往上翻的話跟著捲到底，看得到正在寫的那段
-    const liveLength = (liveReply?.text.length || 0) + (liveReply?.reasoning.length || 0);
+    const liveLength = (deferredLive?.text.length || 0) + (deferredLive?.reasoning.length || 0) + (deferredLive?.doneAt ? 1 : 0);
     useEffect(() => {
         const el = novelScrollRef.current;
         if (!el || !liveLength) return;
@@ -1335,7 +1341,9 @@ const DateSession: React.FC<DateSessionProps> = ({
                             </div>
                         )}
                         {messageListNodes}
-                        {isTyping && liveReply && (liveReply.text || liveReply.reasoning) && <DateLiveReply live={liveReply} light={light} />}
+                        {isTyping && deferredLive && (
+                            <DateLiveReply live={deferredLive} parts={liveDisplay.parts} observation={observeCard(liveDisplay.observation ?? null)} light={light} decorationDarkCard={!!decorationDarkCard} />
+                        )}
                         {capturingMoment && <DateMomentDeveloping light={light} />}
                         {isReader && (hiddenNovelMessageCount > 0 ? (
                             <div className="flex justify-center">
@@ -1359,7 +1367,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             {!isReader && (<>
             {/* 輸入框常駐在底部（2026-12-10 用戶回報：要點按鈕才叫得出來不直覺）；不自動彈鍵盤 */}
             <div className="absolute inset-x-0 bottom-0 z-40 flex justify-center pointer-events-none">
-                {isTyping && !(liveReply && (liveReply.text || liveReply.reasoning)) && (
+                {isTyping && !liveReply && (
                     <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-auto">
                         <div className="bg-black/80 backdrop-blur-md px-6 py-3 rounded-full border border-white/20 shadow-2xl animate-pulse flex items-center gap-3">
                              <div className="flex gap-1.5"><div className="w-2 h-2 bg-white rounded-full animate-bounce"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-75"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-150"></div></div>

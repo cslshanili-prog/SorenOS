@@ -14,6 +14,33 @@ export interface SuspendedDate {
     /** 原本是從私聊「見面」進來的：回來之後點「保存並退出」照樣回私聊 */
     cameFromChat: boolean;
     at: number;
+    /** 掛在哪一步：見面中（沒寫＝這個），或還在感知頁、開場正在寫／寫好了還沒走過去 */
+    phase?: 'session' | 'peek';
+    /** 感知頁那一步的情境：回來時照它擺回去（plans/date-performance.md 第 6 節） */
+    peek?: DatePeekContext;
+    /** 感知頁那一步：開場寫好了（頂端那條換成「開場寫好了」） */
+    peekReady?: boolean;
+    /** 感知頁那一步：開場沒寫成（請求失敗），頂端那條照實說 */
+    peekFailed?: boolean;
+}
+
+/** 感知頁的情境（型別放寬：這個檔不依賴 types，DateApp 那頭自己知道是什麼） */
+export interface DatePeekContext {
+    openingMode: 'approach' | 'invite';
+    meetup: unknown | null;
+    bridge: unknown | null;
+    bridgeTime?: unknown;
+    rejoin: boolean;
+    fromEntry: boolean;
+}
+
+/** 感知頁寫出來的開場：正文（或失敗訊息）＋要寫進開場那則的 metadata */
+export interface DatePeekOutcome {
+    status: string;
+    meta?: Record<string, any>;
+    greetingId?: string;
+    /** 請求失敗：status 是給人看的錯誤訊息 */
+    failed?: boolean;
 }
 
 let current: SuspendedDate | null = null;
@@ -30,7 +57,9 @@ export const dateSuspend = {
         return current;
     },
     suspend(info: Omit<SuspendedDate, 'at'>): void {
-        current = { ...info, at: Date.now() };
+        // 感知頁那一步：開場已經寫好了就直接標上
+        const outcome = info.phase === 'peek' ? peekRuns.get(info.charId)?.outcome : undefined;
+        current = { ...info, ...(outcome ? { peekReady: true, ...(outcome.failed ? { peekFailed: true } : {}) } : {}), at: Date.now() };
         emit();
     },
     /** 給 charId 就只清這個角色的那場（別的角色掛著的不動） */
@@ -45,6 +74,60 @@ export const dateSuspend = {
         return () => { listeners.delete(listener); };
     },
 };
+
+/**
+ * 感知頁那一次開場：離開見面也不中止，寫好的結果留在這裡，回來時接上（按返回、「不等了」才真的中止）。
+ * 只在記憶體；一個角色一份，重新感知就換掉。
+ */
+interface PeekRun {
+    id: number;
+    promise: Promise<DatePeekOutcome>;
+    abort?: AbortController;
+    outcome?: DatePeekOutcome;
+}
+const peekRuns = new Map<string, PeekRun>();
+let peekRunSeq = 0;
+
+export const datePeekRuns = {
+    /** 交一次開場生成；跑完記下結果，掛著的話頂端那條換成「開場寫好了」 */
+    track(charId: string, promise: Promise<DatePeekOutcome>, abort?: AbortController): Promise<DatePeekOutcome> {
+        const run: PeekRun = { id: ++peekRunSeq, promise, abort };
+        peekRuns.set(charId, run);
+        promise.then(outcome => {
+            if (peekRuns.get(charId) !== run) return;
+            run.outcome = outcome;
+            if (current && current.charId === charId && current.phase === 'peek' && !current.peekReady) {
+                current = { ...current, peekReady: true, ...(outcome.failed ? { peekFailed: true } : {}) };
+                emit();
+            }
+        }, () => { if (peekRuns.get(charId) === run) peekRuns.delete(charId); });
+        return promise;
+    },
+    /** 已經有結果的（開場白庫挑的那條）直接記下 */
+    settle(charId: string, outcome: DatePeekOutcome): void {
+        peekRuns.set(charId, { id: ++peekRunSeq, promise: Promise.resolve(outcome), outcome });
+    },
+    get(charId: string): { promise: Promise<DatePeekOutcome>; outcome?: DatePeekOutcome } | null {
+        return peekRuns.get(charId) || null;
+    },
+    /** 真的不要了（按返回、不等了、走過去之後）：還在跑就中止 */
+    cancel(charId: string): void {
+        const run = peekRuns.get(charId);
+        if (!run) return;
+        peekRuns.delete(charId);
+        if (!run.outcome) run.abort?.abort();
+    },
+    /** 用掉了（走過去、開場存好了）：不中止，只是忘掉 */
+    forget(charId: string): void {
+        peekRuns.delete(charId);
+    },
+};
+
+/** 頂端那條的字：見面中／正在寫開場／開場寫好了 */
+export const suspendedDateLabel = (date: Pick<SuspendedDate, 'charName' | 'phase' | 'peekReady' | 'peekFailed'>): string =>
+    (date.phase === 'peek'
+        ? `${date.charName} · ${date.peekFailed ? '開場沒寫成' : date.peekReady ? '開場寫好了' : '正在寫開場'}`
+        : `見面中 · ${date.charName}`);
 
 export const useSuspendedDate = (): SuspendedDate | null =>
     useSyncExternalStore(dateSuspend.subscribe, dateSuspend.get, dateSuspend.get);

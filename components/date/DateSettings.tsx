@@ -24,6 +24,8 @@ import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
 import DatePresetChoices, { useMeetingPresets } from './DatePresetChoices';
+import { forgetDateStreamUnsupported, isDateStreamEnabled, setDateStreamEnabled, shouldStreamDate } from '../../utils/dateStream';
+import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
 
 interface DateSettingsProps {
@@ -43,7 +45,11 @@ const Section: React.FC<{ title: string; defaultOpen?: boolean; children: React.
 );
 
 const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
-    const { updateCharacter, addToast, userProfileBase, openApp, updateUserProfile } = useOS();
+    const { updateCharacter, addToast, userProfileBase, openApp, updateUserProfile, apiConfig } = useOS();
+    // 生成中邊寫邊顯示（utils/dateStream.ts）：整台手機一份；這個角色用的那組 API 之前不收串流就照實說
+    const [streamOn, setStreamOn] = useState(isDateStreamEnabled);
+    const chatApi = resolveCharacterChatApi(char, apiConfig);
+    const [streamBlocked, setStreamBlocked] = useState(() => isDateStreamEnabled() && !shouldStreamDate(chatApi));
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // 文風與敘事（即時生效：system prompt 每次請求重建，存上就影響下一條回覆）
@@ -201,6 +207,31 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                 </Section>
 
                 <section className="bg-white rounded-2xl border border-slate-100 shadow-sm divide-y divide-slate-100">
+                    <div className="p-4" data-testid="date-stream-setting">
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="min-w-0">
+                                <h3 className="text-xs font-bold text-slate-400 uppercase">生成中邊寫邊顯示</h3>
+                                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">回覆和開場一邊寫一邊照最後的樣子出現，不用等整則寫完；寫到一半也能先去做別的，回來接著看。所有角色共用。有的中轉不收這種送法，會自動改成寫完一次送回，並記住那組 API。</p>
+                            </div>
+                            <button
+                                onClick={() => { const next = !streamOn; setDateStreamEnabled(next); setStreamOn(next); setStreamBlocked(next && !shouldStreamDate(chatApi)); }}
+                                type="button"
+                                role="switch"
+                                aria-checked={streamOn}
+                                aria-label="切換生成中邊寫邊顯示"
+                                className={`w-12 h-7 shrink-0 rounded-full transition-colors relative ${streamOn ? 'bg-primary' : 'bg-slate-200'}`}
+                            >
+                                <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${streamOn ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                            </button>
+                        </div>
+                        {streamOn && streamBlocked && (
+                            <div className="mt-2 flex items-center justify-between gap-3">
+                                <p className="text-[10px] text-amber-600 leading-relaxed">{char.name}用的這組 API（{chatApi.model || '沒填模型'}）之前不收邊寫邊送，現在是寫完才看得到。</p>
+                                <button type="button" onClick={() => { forgetDateStreamUnsupported(chatApi); setStreamBlocked(false); addToast('下一則會再試一次邊寫邊顯示', 'info'); }}
+                                    className="shrink-0 rounded-full border border-slate-200 px-3 py-1 text-[11px] font-bold text-slate-500 active:scale-95">再試一次</button>
+                            </div>
+                        )}
+                    </div>
                     <div className="flex items-center justify-between gap-4 p-4">
                         <div className="min-w-0">
                             <h3 className="text-xs font-bold text-slate-400 uppercase">淺色閱讀模式</h3>

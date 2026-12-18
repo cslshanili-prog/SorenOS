@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dateDrafts, dateInflight, dateSuspend, pickQuickChatTargets, type QuickChatCandidate } from './dateSuspend';
+import { dateDrafts, dateInflight, datePeekRuns, dateSuspend, pickQuickChatTargets, suspendedDateLabel, type DatePeekOutcome, type QuickChatCandidate } from './dateSuspend';
 
 const c = (id: string, lastAt: number | null, unread = 0): QuickChatCandidate => ({ id, name: id, lastAt, unread });
 
@@ -72,5 +72,42 @@ describe('dateInflight', () => {
         await a;
         await Promise.resolve();
         expect(dateInflight.get('z')).toBe(b);
+    });
+});
+
+describe('感知頁那一步掛著（開場離開不中止）', () => {
+    const ctx = { openingMode: 'approach' as const, meetup: null, bridge: null, rejoin: false, fromEntry: true };
+
+    it('開場寫好之前掛起：寫好了頂端那條換字，結果留著給回來時接上', async () => {
+        let resolve!: (o: DatePeekOutcome) => void;
+        const run = new Promise<DatePeekOutcome>(r => { resolve = r; });
+        datePeekRuns.track('p1', run, new AbortController());
+        dateSuspend.suspend({ charId: 'p1', charName: '煦', cameFromChat: false, phase: 'peek', peek: ctx });
+        expect(suspendedDateLabel(dateSuspend.get()!)).toBe('煦 · 正在寫開場');
+        resolve({ status: '開場', meta: { dateDisplaySeed: 3 } });
+        await run;
+        expect(dateSuspend.get()?.peekReady).toBe(true);
+        expect(suspendedDateLabel(dateSuspend.get()!)).toBe('煦 · 開場寫好了');
+        expect(datePeekRuns.get('p1')?.outcome?.status).toBe('開場');
+        dateSuspend.clear('p1');
+        datePeekRuns.forget('p1');
+        expect(datePeekRuns.get('p1')).toBeNull();
+    });
+
+    it('已經寫好了才離開：掛起時直接標寫好了', () => {
+        datePeekRuns.settle('p2', { status: '開場白' });
+        dateSuspend.suspend({ charId: 'p2', charName: 'A', cameFromChat: false, phase: 'peek', peek: ctx });
+        expect(dateSuspend.get()?.peekReady).toBe(true);
+        dateSuspend.clear('p2');
+    });
+
+    it('按返回才中止；寫好了就不中止', () => {
+        const abort = new AbortController();
+        datePeekRuns.track('p3', new Promise(() => {}), abort);
+        datePeekRuns.cancel('p3');
+        expect(abort.signal.aborted).toBe(true);
+        expect(datePeekRuns.get('p3')).toBeNull();
+        expect(suspendedDateLabel({ charName: 'B' })).toBe('見面中 · B');
+        expect(suspendedDateLabel({ charName: 'B', phase: 'peek', peekReady: true, peekFailed: true })).toBe('B · 開場沒寫成');
     });
 });

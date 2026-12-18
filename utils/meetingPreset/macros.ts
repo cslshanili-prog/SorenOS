@@ -30,6 +30,12 @@ export interface MacroEnv {
     /** 好感度（utils/affinity/presetMacros.ts 填）；沒建檔就沒有，巨集吐空字串 */
     affinity?: { actual: string; stage: string; change: string };
     rng?: () => number;
+    /**
+     * 一則見面回覆的亂數種子（metadata.dateDisplaySeed，plans/date-performance.md 第 6 節）。
+     * 給了的話正則替換裡的 `{{random}}`、`{{roll}}` 照「哪條正則、第幾個命中」算，同一則回覆每次跑結果都一樣：
+     * 生成中重畫好幾次、寫完換成正式那則時，裝飾卡片不會換內容重載。
+     */
+    randomSeed?: number;
 }
 
 const findClose = (text: string, from: number): number => {

@@ -6,6 +6,7 @@ import { MEETING_PRESET_UPDATED_EVENT } from '../../utils/meetingPreset/store';
 import type { MeetingPresetRecord } from '../../utils/meetingPreset/types';
 import { BUILTIN_PRESET, charDateChoice, sceneDefault } from '../../utils/presetBinding';
 import { DATE_STYLE_PRESETS } from '../../utils/datePrompts';
+import { PRESET_SPEED_HINT } from '../../utils/meetingPreset/speedHint';
 
 /**
  * 見面用哪份預設的那排選項（跟著預設 App／內建規則／每份自訂預設）。
@@ -98,6 +99,7 @@ const DatePresetChoices: React.FC<Props> = ({ char, presets, onManage, onMenu, b
                     </div>
                 );
             })}
+            <p className="px-1 pt-1 text-[11px] leading-relaxed text-slate-400" data-testid="preset-speed-hint">{PRESET_SPEED_HINT}</p>
         </div>
     );
 };

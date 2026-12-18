@@ -556,3 +556,15 @@ describe('buildPromptBreakdown · 照大小留、世界書收成一段', () => {
         expect(blocks[1].label).toBe('記憶系統 (Memory Bank)');
     });
 });
+
+describe('回覆寫了多少字（API 調用記錄的「寫了」）', () => {
+    it('正文和思考分開算，不算空白', async () => {
+        const { extractOutputChars } = await import('./apiCallLog');
+        expect(extractOutputChars({ choices: [{ message: { content: '你好 \n 世界', reasoning_content: '想 一想' } }] }))
+            .toEqual({ outputChars: 4, reasoningChars: 3 });
+        expect(extractOutputChars({ choices: [{ message: { content: [{ type: 'text', text: 'ab' }, { type: 'text', text: ' c' }] } }] }))
+            .toEqual({ outputChars: 3 });
+        expect(extractOutputChars({ error: 'x' })).toEqual({});
+        expect(extractOutputChars(undefined)).toEqual({});
+    });
+});

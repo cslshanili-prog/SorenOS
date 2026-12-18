@@ -97,6 +97,16 @@ export interface ApiCallLogEntry extends ApiCallMeta {
     totalTokens?: number;
     /** 請求從發起到響應 / 報錯的耗時 ms（NetworkError 類失敗時 = 等了多久才斷） */
     durationMs?: number;
+    /** 這次是邊寫邊送（串流）的：只有這種量得到首字 */
+    streamed?: boolean;
+    /** 第一個正文字多久出來 ms（串流才有）；跟耗時一起看，分得出慢在排隊／思考還是慢在寫得長 */
+    firstTokenMs?: number;
+    /** 第一段思考多久出來 ms（模型有回思考、串流才有） */
+    firstReasoningMs?: number;
+    /** 回覆正文的字數（不算空白）；耗時長多半是寫得多 */
+    outputChars?: number;
+    /** 回覆思考的字數（不算空白） */
+    reasoningChars?: number;
     /**
      * 輸入構成統計（每塊的名字 + 字符數），回答「prompt_tokens 為什麼這麼大」。
      * 只存統計不存原文（原文一條就幾十 KB，5 天日誌會撐爆存儲）；在響應回來後的
@@ -1042,6 +1052,22 @@ export function updateApiRequestCaptureUsage(input: {
     }
 }
 
+/** 回覆寫了多少字（正文、思考，不算空白）：OpenAI 形狀的 choices[0].message；拿不到就不記 */
+export function extractOutputChars(response: unknown): { outputChars?: number; reasoningChars?: number } {
+    const message = (response as any)?.choices?.[0]?.message;
+    if (!message || typeof message !== 'object') return {};
+    const count = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, '').length : 0);
+    const content = typeof message.content === 'string'
+        ? message.content
+        : Array.isArray(message.content) ? message.content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('') : '';
+    const reasoning = typeof message.reasoning_content === 'string' ? message.reasoning_content
+        : typeof message.reasoning === 'string' ? message.reasoning : '';
+    return {
+        ...(content ? { outputChars: count(content) } : {}),
+        ...(reasoning ? { reasoningChars: count(reasoning) } : {}),
+    };
+}
+
 export function recordApiCall(input: {
     /** 同一條 HTTP 請求在顯式記錄與全局 fetch 兜底間共享的 ID，用於原子去重。 */
     requestId?: string;
@@ -1054,6 +1080,9 @@ export function recordApiCall(input: {
     responseText?: string;
     meta?: ApiCallMeta;
     durationMs?: number;
+    streamed?: boolean;
+    firstTokenMs?: number;
+    firstReasoningMs?: number;
 }): void {
     try {
         const baseUrl = deriveBaseUrl(input.url);
@@ -1084,6 +1113,10 @@ export function recordApiCall(input: {
             completionTokens: usage.completion,
             totalTokens: usage.total,
             durationMs: input.durationMs,
+            ...(input.streamed ? { streamed: true } : {}),
+            ...(typeof input.firstTokenMs === 'number' ? { firstTokenMs: input.firstTokenMs } : {}),
+            ...(typeof input.firstReasoningMs === 'number' ? { firstReasoningMs: input.firstReasoningMs } : {}),
+            ...extractOutputChars(input.response),
             promptBreakdown: buildPromptBreakdown(input.body),
             appId: meta.appId,
             appName: meta.appName,

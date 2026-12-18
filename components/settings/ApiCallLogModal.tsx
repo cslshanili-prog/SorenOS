@@ -22,6 +22,9 @@ import type {
 import { trackEvent } from '../../utils/analytics';
 import { shareOrDownloadFile } from '../../utils/shareExport';
 
+/** 毫秒 → 給人看的（1 秒以上用秒） */
+const formatLogMs = (ms: number): string => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+
 interface ApiCallLogModalProps {
     isOpen: boolean;
     onClose: () => void;
@@ -295,7 +298,23 @@ const ApiCallLogModal: React.FC<ApiCallLogModalProps> = ({ isOpen, onClose }) =>
                                         );
                                     })()}
                                     {e.durationMs != null && (
-                                        <Field label="耗時" value={e.durationMs >= 1000 ? `${(e.durationMs / 1000).toFixed(1)}s` : `${e.durationMs}ms`} />
+                                        <Field label="耗時" value={formatLogMs(e.durationMs)} />
+                                    )}
+                                    {/* 首字、寫了多少（2026-12-18）：等得久是排隊／思考慢，還是寫得長，一眼分得出來 */}
+                                    {(e.firstTokenMs != null || e.firstReasoningMs != null) && (
+                                        <Field label="首字" value={[
+                                            e.firstReasoningMs != null ? `思考 ${formatLogMs(e.firstReasoningMs)}` : '',
+                                            e.firstTokenMs != null ? `正文 ${formatLogMs(e.firstTokenMs)}` : '',
+                                        ].filter(Boolean).join(' · ')} />
+                                    )}
+                                    {e.durationMs != null && e.streamed !== true && e.outputChars != null && e.route == null && (
+                                        <Field label="首字" value="沒串流，量不到" />
+                                    )}
+                                    {(e.outputChars != null || e.reasoningChars != null) && (
+                                        <Field label="寫了" value={[
+                                            e.outputChars != null ? `正文 ${e.outputChars.toLocaleString('en-US')} 字` : '',
+                                            e.reasoningChars ? `思考 ${e.reasoningChars.toLocaleString('en-US')} 字` : '',
+                                        ].filter(Boolean).join(' · ')} />
                                     )}
                                     {(e.totalTokens != null || e.promptTokens != null || e.completionTokens != null) && (
                                         <div className="col-span-2 flex items-baseline gap-1.5 min-w-0">
