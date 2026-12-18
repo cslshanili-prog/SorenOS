@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CaretLeft, GearSix, Quotes } from '@phosphor-icons/react';
+import { CaretLeft, GearSix, Quotes, SlidersHorizontal } from '@phosphor-icons/react';
 import type { CharacterProfile } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { useBlobRefUrl } from '../../utils/blobRef';
 import { DATE_ENTRY_CHOICES, entryChoiceNote, type DateEntryChoice } from '../../utils/dateEntry';
 import { DateFlourish, DateTicketFrame, DateTicketIcon } from './DateEntryArtwork';
 import rainWindow from '../../assets/date/rain-window.jpg';
+import DateSceneTunePage from './DateSceneTunePage';
 import './dateEntry.css';
 
 interface Props {
@@ -20,14 +21,20 @@ interface Props {
     onBack: () => void;
     onSettings: () => void;
     onConfirm: (choice: DateEntryChoice) => void | Promise<void>;
+    /** 底下「場景與微調」那頁開著沒（狀態放在 DateApp：從那頁去見面設定再回來，還停在那頁） */
+    tuneOpen: boolean;
+    onTune: (open: boolean) => void;
+    /** 從「場景與微調」去完整的見面設定 */
+    onTuneSettings: () => void;
 }
 
 /**
  * 見面入口（utils/dateEntry.ts）：選完角色先到這頁，三張票選一張，按「確認進入」才開始。
- * 版面照上游 SullyOS 的 DateEntryScreen；上游底下的「本次文風／場景與微調」Soren 沒有，換成「開場怎麼來」。
+ * 版面照上游 SullyOS 的 DateEntryScreen；底下兩排：「開場怎麼來」（寫了開場白才有）和「場景與微調」
+ * （上游是彈窗，Soren 開全螢幕的 DateSceneTunePage：故事時間、劇情大綱、開場白、用哪份預設）。
  * 底圖：角色設了見面背景就用它（壓暗），沒有就用雨夜玻璃。
  */
-const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, hasGreetings, openingSource, onOpeningSource, onBack, onSettings, onConfirm }) => {
+const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, hasGreetings, openingSource, onOpeningSource, onBack, onSettings, onConfirm, tuneOpen, onTune, onTuneSettings }) => {
     const { registerBackHandler } = useOS();
     const [entering, setEntering] = useState(false);
     const [error, setError] = useState('');
@@ -39,10 +46,14 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
 
     const backRef = useRef(onBack);
     backRef.current = onBack;
-    useEffect(() => registerBackHandler(() => {
-        if (!enteringRef.current) backRef.current();
-        return true;
-    }), [registerBackHandler]);
+    // 「場景與微調」開著時返回交給那頁自己（它關掉時這裡重新接回來）
+    useEffect(() => {
+        if (tuneOpen) return;
+        return registerBackHandler(() => {
+            if (!enteringRef.current) backRef.current();
+            return true;
+        });
+    }, [registerBackHandler, tuneOpen]);
 
     const confirm = async () => {
         if (enteringRef.current) return;
@@ -51,6 +62,8 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
         catch { if (mounted.current) setError('沒進得去，再試一次'); }
         finally { if (mounted.current) { enteringRef.current = false; setEntering(false); } }
     };
+
+    if (tuneOpen) return <DateSceneTunePage char={char} choice={choice} onBack={() => onTune(false)} onOpenSettings={onTuneSettings} />;
 
     return (
         <div className="date-entry" data-testid="date-entry">
@@ -97,8 +110,8 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                         </button>
                         <p aria-live="polite">{error || entryChoiceNote(choice)}</p>
                     </div>
-                    {hasGreetings && (
-                        <footer className="date-entry__controls">
+                    <footer className="date-entry__controls">
+                        {hasGreetings && (
                             <div className="date-entry__tune date-entry__source" data-off={choice === 'direct' ? true : undefined}>
                                 <Quotes className="date-entry__control-icon" size={26} weight="thin" aria-hidden="true" />
                                 <span className="date-entry__control-divider" aria-hidden="true" />
@@ -113,8 +126,14 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                                     ))}
                                 </div>
                             </div>
-                        </footer>
-                    )}
+                        )}
+                        <button className="date-entry__tune" type="button" disabled={entering} onClick={() => onTune(true)} data-testid="date-entry-tune">
+                            <SlidersHorizontal className="date-entry__control-icon" size={29} weight="thin" aria-hidden="true" />
+                            <span className="date-entry__control-divider" aria-hidden="true" />
+                            <span className="date-entry__control-label">場景與微調</span>
+                            <svg className="date-entry__tune-arrow" viewBox="0 0 10 18" fill="none" aria-hidden="true"><path d="m1 1 8 8-8 8" stroke="currentColor" strokeWidth=".8" /></svg>
+                        </button>
+                    </footer>
                 </main>
             </div>
         </div>

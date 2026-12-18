@@ -213,6 +213,8 @@ const DateApp: React.FC = () => {
     const [openingMode, setOpeningMode] = useState<DateOpeningMode>(loadRememberedOpening);
     // 入口那頁選中的票（utils/dateEntry.ts）；從入口確認進去的感知，返回時回到入口
     const [entryChoice, setEntryChoice] = useState<DateEntryChoice>(loadRememberedEntry);
+    // 入口底下的「場景與微調」頁（components/date/DateSceneTunePage.tsx）開著沒：去見面設定再回來還停在那頁
+    const [entryTuneOpen, setEntryTuneOpen] = useState(false);
     const peekFromEntryRef = useRef(false);
     // 切換開場方式時舊的感知請求晚回來不能蓋掉新的
     const peekRequestRef = useRef(0);
@@ -594,6 +596,7 @@ const DateApp: React.FC = () => {
         cancelPeek();
         peekFromEntryRef.current = false;
         setEntryChoice(loadRememberedEntry());
+        setEntryTuneOpen(false);
         setActiveCharacterId(c.id);
         setPeekStatus('');
         setMode('entry');
@@ -2233,6 +2236,9 @@ const DateApp: React.FC = () => {
                 onBack={handleBack}
                 onSettings={() => { setPreviousMode('entry'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'entry' }); }}
                 onConfirm={handleEntryConfirm}
+                tuneOpen={entryTuneOpen}
+                onTune={open => { setEntryTuneOpen(open); if (open) trackEvent('打开见面场景与微调'); }}
+                onTuneSettings={() => { setPreviousMode('entry'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'tune' }); }}
             />
         );
     }
