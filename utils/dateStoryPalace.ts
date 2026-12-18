@@ -12,6 +12,7 @@ import type { DatePalaceConfig } from './dateSummaryPalace';
 import { DB } from './db';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant } from './messageFormat';
+import { witnessedBy } from './meetingCastMeta';
 
 /** 沒完結的見面放著多久就整理 */
 export const DATE_STALE_MS = 24 * 60 * 60 * 1000;
@@ -20,9 +21,9 @@ export const DATE_PALACE_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 /** 整理失敗後隔多久再自動試（按次收費，不每 5 分鐘重打） */
 export const DATE_PALACE_RETRY_MS = 60 * 60 * 1000;
 
-/** 這場故事裡要整理的訊息（照 id 排） */
+/** 這場故事裡要整理的訊息（照 id 排）；多人見面裡主角沒在場的那幾段主角沒看到，不算 */
 export const datePalaceMessages = (messages: Message[], story: DateStory): Message[] =>
-    messages.filter(m => messageBelongsToStory(m, story) && isMessageSemanticallyRelevant(m)).sort((a, b) => a.id - b.id);
+    messages.filter(m => messageBelongsToStory(m, story) && isMessageSemanticallyRelevant(m) && witnessedBy(m, story.charId)).sort((a, b) => a.id - b.id);
 
 /**
  * 這場現在該不該整理（純判斷）：完結了，或最後一則已經放了超過一天；而且有還沒整理的訊息
@@ -66,7 +67,7 @@ export async function extractDateStoryToPalace(input: {
         const { processMessageRange } = await import('./memoryPalace/pipeline');
         const result = await processMessageRange(
             input.char.id, input.char.name, input.config.embedding, input.config.llm, from, to, input.userName, undefined,
-            { onlyUnprocessed: true, filter: m => messageBelongsToStory(m, story) },
+            { onlyUnprocessed: true, filter: m => messageBelongsToStory(m, story) && witnessedBy(m, story.charId) },
         );
         if (result.error === 'lock') return 'busy';
         const whole = result.batches.every(batch => batch.ok);

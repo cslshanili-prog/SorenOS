@@ -27,6 +27,7 @@ import { formatMallOrderRecord } from './mallOrderFormat';
 import { formatStatCount } from './videoParser';
 import { formatSARModuleEventsForContext } from './vrWorld/sarModuleRuntime';
 import { mirrorSceneNote, mirrorWriterLabel } from './storyMirrorMeta';
+import { dateMirrorTitle, dateSceneNote, dateWriterLabel, isDateHearsay, isMultiMeetingRow } from './meetingCastMeta';
 
 import { formatBondInviteRecord } from './bond/invite';
 import { formatBondProposalRecord, proposalStatus } from './bond/pactTags';
@@ -50,9 +51,17 @@ export function buildSARMemoryBoundaryInstruction(sourceText: string): string {
  * 神經鏈接的歸檔模板是用戶自己選的，所以邊界跟 SAR 一樣從前面接上，不改模板本身。
  */
 export function buildStoryMirrorBoundaryInstruction(sourceText: string, charName: string): string {
-    if (!/〔(?:線下劇情[^〕]*：(?:旁白寫的場景|[^〕]*寫的段落|[^〕]*不在場時發生的事)|一起演過的戲[^〕]*：[^〕]*演完自己記下的筆記)/.test(sourceText || '')) return '';
+    const story = /〔(?:線下劇情[^〕]*：(?:旁白寫的場景|[^〕]*寫的段落|[^〕]*不在場時發生的事)|一起演過的戲[^〕]*：[^〕]*演完自己記下的筆記)/.test(sourceText || '');
+    // 多人見面的段落（meetingRowLabel）：沒有就一字不加
+    const meeting = /〔見面[^〕]*：(?:好幾個人同場的場景|[^〕]*說的、做的|[^〕]*不在場時發生的事)/.test(sourceText || '');
+    if (!story && !meeting) return '';
     const me = charName || '角色';
-    return `### 劇情段落的人稱邊界
+    const meetingBlock = meeting ? `### 多人見面段落的人稱邊界
+- 標著「見面旁白」的是好幾個人同場的見面場景，不是${me}一個人說的話。${me}只是裡面的其中一位：文中寫明是${me}做的、說的，才寫成「我」；其他角色做的事保留他們的名字，不能寫成「我」。
+- 標著「某某說的、做的」是那個人自己的話，裡面的「我」就是那個人，要寫成那個人的名字。
+- 標著「不在場時發生的事」的${me}只知道個大概，照「聽說」記。` : '';
+    if (!story) return meetingBlock;
+    return `${meetingBlock ? `${meetingBlock}\n\n` : ''}### 劇情段落的人稱邊界
 - 標著「劇情旁白」的是旁白寫的場景，不是${me}說的話。${me}只是裡面的其中一位：文中寫明是${me}做的、說的，才寫成「我」；其他人（包括配角、別的角色）做的事保留他們的名字，不能寫成「我」。
 - 標著「某某寫的段落」的是那個人自己寫的，段落裡的「我」就是那個人，要寫成那個人的名字，絕不能變成${me}的「我」。
 - 引號裡的「我」屬於說那句話的人。
@@ -486,14 +495,41 @@ export function storyMirrorLabel(
     return null;
 }
 
+/**
+ * 多人見面的段落（plans/meeting-merge.md）在記憶提取、神經鏈接歸檔裡怎麼標：主角線上的正本、別人線上的副本都算。
+ * 好幾個人同場時，角色那段是模型寫的整個場景（好幾個角色都在裡面），不是這個角色自己說的話；
+ * 你寫的段落裡的「我」是你（不認識你的那位，標成執筆的那張卡）。一對一的見面回 null，照一般訊息標（一字不差）。
+ */
+export function meetingRowLabel(
+    msg: Pick<Message, 'role' | 'metadata'>,
+    charName: string,
+    userName: string,
+): { sender: string; note: string } | null {
+    if (!isMultiMeetingRow(msg)) return null;
+    const title = dateMirrorTitle(msg);
+    const where = `見面${title ? `《${title}》` : ''}`;
+    const scene = dateSceneNote(msg);
+    const tail = scene ? `；${scene}` : '';
+    const me = charName || '角色';
+    if (msg.role === 'user') {
+        const writer = dateWriterLabel(msg) || userName || '用戶';
+        return { sender: writer, note: `〔${where}：${writer}說的、做的，裡面的「我」是${writer}，不是${me}${tail}〕` };
+    }
+    if (msg.role === 'assistant') {
+        if (isDateHearsay(msg)) return { sender: '見面旁白', note: `〔${where}：${me}不在場時發生的事，${me}只知道個大概${tail}〕` };
+        return { sender: '見面旁白', note: `〔${where}：好幾個人同場的場景，${me}只是其中一位；誰說了什麼、做了什麼照文中寫的人算，別人做的事不是${me}做的${tail}〕` };
+    }
+    return null;
+}
+
 /** 完整的"[發送者]: 內容"格式，用於 LLM prompt 裡的對話拼接 */
 export function formatMessageForPrompt(
     msg: Message,
     charName: string,
     userName: string,
 ): string {
-    // 劇情鏡像：旁白不是角色自己說的、你寫的段落裡的「我」是你（storyMirrorLabel）
-    const mirror = storyMirrorLabel(msg, charName, userName);
+    // 劇情鏡像：旁白不是角色自己說的、你寫的段落裡的「我」是你（storyMirrorLabel）；多人見面同一套（meetingRowLabel）
+    const mirror = storyMirrorLabel(msg, charName, userName) ?? meetingRowLabel(msg, charName, userName);
     const sender = mirror ? mirror.sender
         : msg.role === 'user' ? userName
         : msg.role === 'system' ? '[系統]'
@@ -508,7 +544,7 @@ export function formatMessageWithTime(
     userName: string,
     timeFormatter: (ts: number) => string,
 ): string {
-    const mirror = storyMirrorLabel(msg, charName, userName);
+    const mirror = storyMirrorLabel(msg, charName, userName) ?? meetingRowLabel(msg, charName, userName);
     const sender = mirror ? mirror.sender
         : msg.role === 'user' ? userName
         : msg.role === 'system' ? '[系統]'

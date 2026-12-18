@@ -1007,6 +1007,23 @@ export const DB = {
     });
   },
 
+  /** 這個角色每一條線上某種來源的私聊訊息（照 id 排）。找多人見面的副本用（副本可能落在好幾條線） */
+  getMessagesBySourceAllLines: async (charId: string, source: string): Promise<Message[]> => {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE_MESSAGES, 'readonly');
+      const store = transaction.objectStore(STORE_MESSAGES);
+      const bySource = store.indexNames.contains('charId_source');
+      const request = bySource
+          ? store.index('charId_source').getAll(IDBKeyRange.only([charId, source]))
+          : store.index('charId').getAll(IDBKeyRange.only(charId));
+      request.onsuccess = () => resolve(((request.result || []) as Message[])
+          .filter(m => !m.groupId && m.metadata?.source === source)
+          .sort((a, b) => a.id - b.id));
+      request.onerror = () => reject(request.error);
+    });
+  },
+
   // 彼方動態專用：撈某角色全部 vr_card，不受"最近 N 條窗口"、記憶宮殿高水位
   // （mp_lastMsgId）、歸檔隱藏起點（char.hideBeforeMessageId）影響。
   // 這些機制只管「LLM 上下文能否看到」；彼方動態是用戶自己的瀏覽界面，
@@ -1231,6 +1248,70 @@ export const DB = {
       tx.oncomplete = () => resolve(ids);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new Error('匯入的訊息沒有存進去'));
+    });
+  },
+
+  /**
+   * 一則正本＋它在別條線上的副本，一個事務寫完（多人見面，plans/meeting-merge.md 第 2 節）。
+   * 副本的 metadata 補上 centralIdField＝正本 id；正本的 metadata 補上 mirrorIdsField＝{ 線鍵: 副本 id }。
+   * 沒有副本時正本照 saveMessage 的寫法存。任何一筆寫不進去整批不存。
+   */
+  saveMessageWithMirrors: async (
+    rawCentral: Omit<Message, 'id' | 'timestamp'> & { timestamp?: number },
+    mirrors: Array<{ key: string; row: Omit<Message, 'id' | 'timestamp'> & { timestamp?: number } }>,
+    fields: { centralIdField: string; mirrorIdsField: string },
+  ): Promise<{ id: number; mirrorIds: Record<string, number> }> => {
+    const central = normalizeLineMsg(rawCentral);
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE_MESSAGES, STORE_ASSETS], 'readwrite');
+        const store = transaction.objectStore(STORE_MESSAGES);
+        const stamp = (row: { timestamp?: number }) => (typeof row.timestamp === 'number' ? row.timestamp : Date.now());
+        const strip = <T extends { personaKey?: string; groupId?: string; timestamp?: number }>(row: T) => {
+            const { timestamp: _ignored, ...payload } = row;
+            if (!payload.personaKey || payload.groupId) delete (payload as { personaKey?: string }).personaKey;
+            return payload;
+        };
+        const centralRecord: Record<string, unknown> = { ...strip(central), timestamp: stamp(central) };
+        const mirrorIds: Record<string, number> = {};
+        const written: Array<{ charId: string; id: number }> = [];
+        let centralId = 0;
+        const head = store.add(centralRecord);
+        head.onsuccess = () => {
+            centralId = head.result as number;
+            written.push({ charId: central.charId, id: centralId });
+            clearStaleMemoryMirror(transaction, central.charId, centralId);
+            if (!mirrors.length) return;
+            let left = mirrors.length;
+            for (const { key, row } of mirrors) {
+                const mirror = normalizeLineMsg(row);
+                const record = { ...strip(mirror), timestamp: stamp(mirror), metadata: { ...(mirror.metadata || {}), [fields.centralIdField]: centralId } };
+                const req = store.add(record);
+                req.onsuccess = () => {
+                    const id = req.result as number;
+                    mirrorIds[key] = id;
+                    written.push({ charId: mirror.charId, id });
+                    clearStaleMemoryMirror(transaction, mirror.charId, id);
+                    left -= 1;
+                    if (left === 0) {
+                        store.put({ ...centralRecord, id: centralId, metadata: { ...((centralRecord.metadata as Record<string, unknown>) || {}), [fields.mirrorIdsField]: { ...mirrorIds } } });
+                    }
+                };
+            }
+        };
+        transaction.oncomplete = () => {
+            // 水位線自愈（同 saveMessage）：每個寫到的角色各看一次
+            try {
+                for (const { charId, id } of written) {
+                    const key = `mp_lastMsgId_${charId}`;
+                    const hwm = parseInt(localStorage.getItem(key) || '0', 10) || 0;
+                    if (hwm >= id) localStorage.removeItem(key);
+                }
+            } catch { /* localStorage 不可用時靜默跳過 */ }
+            resolve({ id: centralId, mirrorIds });
+        };
+        transaction.onerror = () => reject(transaction.error || new Error('消息未能保存'));
+        transaction.onabort = () => reject(transaction.error || new Error('消息未能保存'));
     });
   },
 
@@ -3114,6 +3195,22 @@ export const DB = {
           const request = db.transaction(STORE_DATE_STORIES, 'readonly').objectStore(STORE_DATE_STORIES).getAll();
           request.onsuccess = () => resolve(((request.result || []) as DateStory[])
               .filter(story => !line || (story.charId === line.charId && (story.personaKey || undefined) === (line.personaKey || undefined)))
+              .sort((a, b) => b.createdAt - a.createdAt));
+          request.onerror = () => reject(request.error);
+      });
+  },
+
+  /**
+   * 這個角色被找去的多人見面（plans/meeting-merge.md）：那場掛在主角線上、`cast` 裡有這個角色。
+   * 不看身份卡：被找來的人自己的線上只有副本，用得到的就是這幾場的時鐘與標題。
+   */
+  getDateStoriesJoinedBy: async (charId: string): Promise<DateStory[]> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_DATE_STORIES)) return [];
+      return new Promise((resolve, reject) => {
+          const request = db.transaction(STORE_DATE_STORIES, 'readonly').objectStore(STORE_DATE_STORIES).getAll();
+          request.onsuccess = () => resolve(((request.result || []) as DateStory[])
+              .filter(story => story.charId !== charId && Array.isArray(story.cast) && story.cast.includes(charId))
               .sort((a, b) => b.createdAt - a.createdAt));
           request.onerror = () => reject(request.error);
       });

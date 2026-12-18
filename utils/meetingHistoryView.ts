@@ -9,7 +9,11 @@
  *    視窗裡這場的每一則）：前面的原話收成那場的總覽（完結總結＞對話總結），只留最後幾輪原話，
  *    總覽接在留下來的第一則前面。原話已經在記憶裡，召回找得到；沒有總覽可寫就照舊整場原話。
  *
- * 見面裡讀歷史只做第 2 件、而且跳過正在進行的這場（見面自己組請求時會跑一次正則，不重跑）。
+ * 3. 多人見面（plans/meeting-merge.md）：主角線上主角沒在場的那幾段，主角當沒發生（witnessedBy），拿掉；
+ *    別人的見面在這條線上的副本（source 'date_mirror'）照樣套那場預設的正則。副本不收成總覽
+ *    （每個人自己視角的記憶是第 4 批的事，在那之前副本是他們記得那場的唯一來源）。
+ *
+ * 見面裡讀歷史只做第 2、3 件、而且跳過正在進行的這場（見面自己組請求時會跑一次正則，不重跑；這場誰在場由見面自己照名單組）。
  * 純邏輯在 viewMeetingHistory，讀資料庫在 prepareMeetingHistory；出錯一律原樣回去。
  */
 
@@ -18,6 +22,7 @@ import type { MeetingPresetRecord, MeetingRegexScript } from './meetingPreset/ty
 import type { MacroEnv } from './meetingPreset/macros';
 import { applyRegexScripts, REGEX_PLACEMENT } from './meetingPreset/regex';
 import { isMessageSemanticallyRelevant } from './messageFormat';
+import { isMeetingRow, meetingStoryIdOf, witnessedBy } from './meetingCastMeta';
 
 /** 收起來的那場留幾則原話（約三輪） */
 export const MEETING_KEEP_TAIL = 6;
@@ -69,12 +74,16 @@ const collapsible = (story: MeetingViewStory | undefined, msgs: Message[], skip?
 };
 
 export function viewMeetingHistory(messages: Message[], input: MeetingViewInput): Message[] {
-    if (!messages.some(m => m.metadata?.source === 'date')) return messages;
+    if (!messages.some(isMeetingRow)) return messages;
     const keepTail = Math.max(1, Math.floor(input.keepTail ?? MEETING_KEEP_TAIL));
+
+    // 0. 多人見面裡這條線的角色沒在場的段落：當沒發生（正在進行的那場不擋，見面自己照名單組）
+    const unseen = (m: Message) => !witnessedBy(m) && meetingStoryIdOf(m) !== input.skipStoryId;
+    const seen = messages.some(unseen) ? messages.filter(m => !unseen(m)) : messages;
 
     // 1. 收起完結、整理過的那幾場
     const byStory = new Map<string, Message[]>();
-    for (const m of messages) {
+    for (const m of seen) {
         const id = storyIdOf(m);
         if (!id) continue;
         const list = byStory.get(id);
@@ -92,7 +101,7 @@ export function viewMeetingHistory(messages: Message[], input: MeetingViewInput)
         for (let i = 0; i < from; i++) drop.add(msgs[i].id);
         recapAt.set(msgs[from].id, { title: storyTitle(story), recap: meetingRecapText(story) });
     }
-    let list = drop.size ? messages.filter(m => !drop.has(m.id)) : messages;
+    let list = drop.size ? seen.filter(m => !drop.has(m.id)) : seen;
 
     // 2. 套「只改送出」的正則；深度照整串算（同見面裡：最新一則是 0）
     const scriptsFor = input.scriptsFor;
@@ -101,7 +110,7 @@ export function viewMeetingHistory(messages: Message[], input: MeetingViewInput)
     let changed = list !== messages;
     const out: Message[] = [];
     list.forEach((m, index) => {
-        if (m.metadata?.source !== 'date' || typeof m.content !== 'string') { out.push(m); return; }
+        if (!isMeetingRow(m) || typeof m.content !== 'string') { out.push(m); return; }
         let content = m.content;
         const scripts = scriptsFor?.(m);
         if (scripts?.length && m.type === 'text') {
@@ -133,13 +142,13 @@ export function meetingScriptsResolver(
     const storyPreset = new Map<string, string>();
     for (const m of messages) {
         const name = m.metadata?.datePresetName;
-        const id = storyIdOf(m);
+        const id = meetingStoryIdOf(m);
         if (id && typeof name === 'string' && name) storyPreset.set(id, name);
     }
     const fallback = fallbackPresetId ? presets.find(p => p.id === fallbackPresetId) : undefined;
     return (m) => {
         const own = typeof m.metadata?.datePresetName === 'string' ? m.metadata.datePresetName : '';
-        const sid = storyIdOf(m);
+        const sid = meetingStoryIdOf(m);
         const name = own || (sid ? storyPreset.get(sid) : undefined);
         const record = (name ? byName(name) : undefined) || fallback;
         return record?.doc?.regexScripts;
@@ -156,7 +165,7 @@ export async function prepareMeetingHistory(
     userName: string | undefined,
     opts: { regex?: boolean; skipStoryId?: string } = {},
 ): Promise<Message[]> {
-    if (!messages.some(m => m.metadata?.source === 'date')) return messages;
+    if (!messages.some(isMeetingRow)) return messages;
     try {
         const { DB } = await import('./db');
         const ids = [...new Set(messages.map(storyIdOf).filter((id): id is string => !!id))];

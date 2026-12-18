@@ -1,0 +1,107 @@
+/**
+ * 見面訊息上記的「誰在場、副本在哪」怎麼讀（plans/meeting-merge.md 第 2 節）。只看 metadata、零依賴，
+ * 私聊提示詞、記憶管線、訊息格式化、worker 這些底層的地方都能用。寫的那頭在 utils/meetingMirror.ts。
+ *
+ * - 正本：`source: 'date'`，在主角那條線上。多人那場的每一段記 `dateOnStage`（那一段在場的角色 id）；
+ *   沒有＝只有主角（一對一、或加人之前的那些段落）。
+ * - 副本：`source: 'date_mirror'`，在同一段在場的其他角色那條線上，聊天畫面看不到，
+ *   記 `dateStoryId`、`dateCentralId`（正本的 id）、`dateTitle`。
+ * - 主角沒在場的段落還是放在主角線上，但主角沒看到：讀主角那條線的地方一律問 witnessedBy。
+ */
+
+/** 副本的 source */
+export const DATE_MIRROR_SOURCE = 'date_mirror';
+
+type WithMeta = { metadata?: any };
+type WithLine = WithMeta & { charId?: string };
+
+const sourceOf = (message: WithMeta | undefined): unknown => message?.metadata?.source;
+
+/** 這則是不是見面的副本 */
+export const isDateMirror = (message: WithMeta | undefined): boolean => sourceOf(message) === DATE_MIRROR_SOURCE;
+
+/** 見面的訊息：正本或副本 */
+export const isMeetingRow = (message: WithMeta | undefined): boolean => {
+    const source = sourceOf(message);
+    return source === 'date' || source === DATE_MIRROR_SOURCE;
+};
+
+/** 這則見面訊息（正本或副本）屬於哪一場 */
+export const meetingStoryIdOf = (message: WithMeta | undefined): string | undefined => {
+    if (!isMeetingRow(message)) return undefined;
+    const id = message?.metadata?.dateStoryId;
+    return typeof id === 'string' && id ? id : undefined;
+};
+
+/** 正本這一段在場的角色；沒記回 undefined＝只有主角 */
+export const dateOnStageOf = (message: WithMeta | undefined): string[] | undefined => {
+    if (sourceOf(message) !== 'date') return undefined;
+    const raw = message?.metadata?.dateOnStage;
+    return Array.isArray(raw) ? raw.filter((id: unknown): id is string => typeof id === 'string' && !!id) : undefined;
+};
+
+/**
+ * 這一段這個角色看到了沒。只有「多人那場、正本記了在場名單、名單裡沒有他」才是沒看到；
+ * 副本只會寫給在場的人，一律算看到。charId 沒給就是這則所在那條線的角色。
+ */
+export const witnessedBy = (message: WithLine | undefined, charId?: string): boolean => {
+    const stage = dateOnStageOf(message);
+    if (!stage) return true;
+    const who = charId ?? message?.charId;
+    return !who || stage.includes(who);
+};
+
+/** 正本記的所有副本 id（鍵是線：主線就是 charId，別條線 charId::身份鍵） */
+export const dateMirrorIdsOf = (message: WithMeta | undefined): number[] =>
+    Object.values((message?.metadata?.dateMirrorIds || {}) as Record<string, unknown>)
+        .map(Number)
+        .filter(id => Number.isFinite(id) && id > 0);
+
+/** 副本記的正本 id */
+export const dateCentralIdOf = (message: WithMeta | undefined): number | undefined => {
+    if (!isDateMirror(message)) return undefined;
+    const id = Number(message?.metadata?.dateCentralId);
+    return Number.isFinite(id) && id > 0 ? id : undefined;
+};
+
+/** 記憶宮殿不抽的副本（同一個角色好幾條線都在場時，主看那條以外的） */
+export const isSecondaryDateMirror = (message: WithMeta | undefined): boolean =>
+    isDateMirror(message) && message?.metadata?.dateMirrorSecondary === true;
+
+/** 「你不在的時候」那種副本（回來的人大概知道，plans/meeting-merge.md 4） */
+export const isDateHearsay = (message: WithMeta | undefined): boolean =>
+    isDateMirror(message) && message?.metadata?.dateHearsay === true;
+
+/** 寫的時候算好的那一句：同場還有誰、這條線的你在不在、誰執筆；正本副本都可能有 */
+export const dateSceneNote = (message: WithMeta | undefined): string => {
+    if (!isMeetingRow(message)) return '';
+    const note = message?.metadata?.dateSceneNote;
+    return typeof note === 'string' ? note : '';
+};
+
+/** 你寫的那一段要標成誰寫的（不是這條線的你自己寫的時候才有） */
+export const dateWriterLabel = (message: WithMeta | undefined): string => {
+    if (!isMeetingRow(message)) return '';
+    const label = message?.metadata?.dateWriterLabel;
+    return typeof label === 'string' ? label : '';
+};
+
+/** 副本記的這場名字 */
+export const dateMirrorTitle = (message: WithMeta | undefined): string => {
+    if (!isDateMirror(message)) return '';
+    const title = message?.metadata?.dateTitle;
+    return typeof title === 'string' ? title.trim() : '';
+};
+
+/** 這則是好幾個人的見面裡的一段（正本記了名單，或是副本）：記憶、歸檔要照「旁白寫的場景」標 */
+export const isMultiMeetingRow = (message: WithMeta | undefined): boolean =>
+    isDateMirror(message) || !!dateOnStageOf(message);
+
+/** 同一個角色好幾條線都收到副本時，同場、它也認識的其他卡（身份鍵）：記憶節點的 withPersonaKeys */
+export const dateMirrorWithKeys = (message: WithMeta | undefined): string[] => {
+    const keys = isDateMirror(message) ? message?.metadata?.dateWithKeys : undefined;
+    return Array.isArray(keys) ? keys.filter((key: unknown): key is string => typeof key === 'string' && !!key) : [];
+};
+
+/** dateMirrorIds 的鍵（線）取回是哪個角色 */
+export const dateMirrorKeyCharId = (key: string): string => key.split('::')[0];

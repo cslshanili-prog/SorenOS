@@ -131,7 +131,7 @@ export function inspectWorldbookRows(
 
 export const messageSourceLabel = (source?: string): string => {
     if (!source || source === 'chat') return '私聊';
-    if (source === 'date') return '見面';
+    if (source === 'date' || source === 'date_mirror') return '見面';
     if (source === 'call' || source === 'call-end-popup') return '電話';
     if (source === 'story_theater' || source === 'story_theater_memory') return '劇情';
     if (source === 'active_msg_2') return '主動消息';

@@ -74,7 +74,9 @@ export function proactiveHintTime(input: {
     const level = input.level ?? 'precise';
     const nowMs = line ? line.chat.now : realNow;
     const lastRaw = input.lastRealMessage ?? null;
-    const fromDate = (lastRaw?.metadata as { source?: unknown } | null | undefined)?.source === 'date';
+    // 多人見面在這條線上的副本也算剛見完面（plans/meeting-merge.md）
+    const lastSource = (lastRaw?.metadata as { source?: unknown } | null | undefined)?.source;
+    const fromDate = lastSource === 'date' || lastSource === 'date_mirror';
     const justMetOffline = !!lastRaw && fromDate
         && (line ? Math.max(0, nowMs - line.at(lastRaw)) : realNow - lastRaw.timestamp) < DATE_AFTERGLOW_MS;
 

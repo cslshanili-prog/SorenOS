@@ -153,6 +153,20 @@ export async function deleteChatHistoryCleanup(plan: ChatCleanupPlan, confirmati
                             store.put({ ...central, metadata: { ...central.metadata, theaterMirrorIds: nextMirrors } });
                         };
                     }
+                    // 多人見面的副本（plans/meeting-merge.md）同一套：只解除主角線上正本對這份副本的引用
+                    const dateCentralId = Number(message.metadata?.dateCentralId);
+                    if (message.metadata?.source === 'date_mirror' && validId(dateCentralId)) {
+                        const centralRequest = store.get(dateCentralId);
+                        centralRequest.onsuccess = () => {
+                            const central = centralRequest.result as Message | undefined;
+                            if (!central || central.metadata?.source !== 'date' || central.metadata?.dateStoryId !== message.metadata?.dateStoryId) return;
+                            const mirrors = central.metadata?.dateMirrorIds as Record<string, number> | undefined;
+                            const mirrorKey = Object.keys(mirrors || {}).find(key => Number(mirrors?.[key]) === message.id);
+                            if (!mirrorKey) return;
+                            const nextMirrors = { ...mirrors }; delete nextMirrors[mirrorKey];
+                            store.put({ ...central, metadata: { ...central.metadata, dateMirrorIds: nextMirrors } });
+                        };
+                    }
                     if (index === batch.length - 1) validateBatch();
                 };
             });

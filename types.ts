@@ -3249,6 +3249,19 @@ export interface DateStory {
   palaceTriedAt?: number;
   /** 合併過的故事：每一段原本是哪一場、從哪一則開始（閱讀時畫成篇章；utils/dateStoryList.ts） */
   chapters?: DateStoryChapter[];
+  /**
+   * 這場的角色（plans/meeting-merge.md，純邏輯 utils/meetingCast.ts）：第一位一定是 charId（主角，這場掛在 TA 的線上），
+   * 之後是被找來一起的角色（含配角）。沒有＝只有主角，跟以前一樣的一對一。加入過就留在名單上，走了是記在 offstageIds。
+   */
+  cast?: string[];
+  /** 現在不在場的（cast 裡的）；沒有＝全員在場。至少留一位在場 */
+  offstageIds?: string[];
+  /** AI 能不能寫 [[離席|名字]]／[[入場|名字]]／[[加入|名字]]；沒設＝可以 */
+  castAuto?: boolean;
+  /** 離開又回來的人知道多少：told 只知道別人告訴他的（沒設＝這個）、gist 大概知道 */
+  returnKnowledge?: 'told' | 'gist';
+  /** 「線下情緒獨立」時主角以外每位角色自己的情緒（角色 id → 跟 emotion 同形）；主角照舊用 emotion */
+  emotions?: Record<string, { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number }>;
 }
 
 /** 合併故事後的一章：原本那場的名字、從哪一則開始 */

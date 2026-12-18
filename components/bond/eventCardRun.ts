@@ -33,6 +33,7 @@ import { repairAffinityHurt } from '../../utils/affinity/store';
 import { affinityIdForLine, lineHasOpenHurt } from '../../utils/affinity/registry';
 import { charParticipant, newEvent, personaParticipant } from '../../utils/calendarEvents';
 import { trackEvent } from '../../utils/analytics';
+import { isMeetingRow, witnessedBy } from '../../utils/meetingCastMeta';
 
 const ROUTE_ANALYTICS = { romance: '恋爱', friendship: '友情', family: '亲情' } as const;
 const routeTag = (route?: string) => (route && route in ROUTE_ANALYTICS ? ROUTE_ANALYTICS[route as keyof typeof ROUTE_ANALYTICS] : '未指定');
@@ -128,7 +129,8 @@ export interface CardJudge { result: 'yes' | 'notYet' | 'other'; summary: string
 export async function judgeCard(space: ResolvedSpace, card: BondEntry, apiConfig: APIConfig): Promise<CardJudge> {
     const since = card.eventCard?.startedAt || Date.now() - 86_400_000;
     let msgs = await DB.getLineMessagesSince(lineArgOf(space.char, space.personaKey), since);
-    msgs = msgs.filter(m => m.role !== 'system' && m.type !== 'system' && (card.eventCard?.venue === 'date' ? m.metadata?.source === 'date' : m.metadata?.source !== 'date')).slice(-120);
+    // 見面卡看見面（含被找去的多人見面副本，沒在場的段落不算），聊天卡看見面以外的
+    msgs = msgs.filter(m => m.role !== 'system' && m.type !== 'system' && (card.eventCard?.venue === 'date' ? isMeetingRow(m) && witnessedBy(m) : !isMeetingRow(m))).slice(-120);
     if (!msgs.length) return { result: 'notYet', summary: '開始之後還沒有新的對話。', messageIds: [] };
     const nameOf = (m: Pick<Message, 'role'>) => (m.role === 'user' ? space.leftName : space.rightName);
     const raw = await ask(apiConfig, space.char, buildEventResultPrompt({ title: card.title || '', theme: card.text, leftName: space.leftName, rightName: space.rightName, transcript: numberedTranscript(msgs, nameOf) }), '事件卡結果');

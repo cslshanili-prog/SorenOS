@@ -56,6 +56,7 @@ import { isOnStage } from '../utils/castRole';
 import { loadCalendarEvents } from '../utils/calendarEvents';
 import { spaceBirthdayEvents } from '../utils/calendarBirthdays';
 import { appReturn, bondLaunch, mallLaunch, chatBondRefLaunch, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { resolveDateJump } from '../utils/meetingMirrorRun';
 import { bondRefFromDiary, bondRefFromEssay, bondRefFromGift, bondRefFromLetter, bondRefFromCapsule, bondRefFromItem, bondRefFromPact, bondRefFromQuestion, bondRefFromSlip, type BondRefMeta } from '../utils/bond/bondRef';
 import { characterLaunch } from '../utils/characterLaunch';
 import { DB } from '../utils/db';
@@ -256,12 +257,15 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
             return;
         }
         const line = source.type === 'message' ? lineArgFromKey(source.lineId) : null;
-        const charId = source.type === 'message' ? (typeof line === 'string' ? line : line!.charId) : source.charId;
+        // 見面：多人見面在這條線上的副本改跳主角那場的正本，身份卡照那場（plans/meeting-merge.md）
+        const dateJump = source.type === 'date' ? await resolveDateJump({ charId: source.charId, messageId: firstId, storyId: source.storyId }) : null;
+        const charId = source.type === 'message' ? (typeof line === 'string' ? line : line!.charId) : dateJump!.charId;
         const raw = characters.find(c => c.id === charId);
         if (!raw) { addToast('這個角色已經不在了', 'info'); return; }
-        // 這條線的身份卡：非主線看 lineId；主線（或見面）用空間的卡
+        // 這條線的身份卡：非主線看 lineId；見面照那場掛的卡；主線用空間的卡
         const parsed = parseBondId(spaceId);
         const linePersona = (line && typeof line !== 'string' ? line.personaKey : undefined)
+            || dateJump?.personaKey
             || (parsed?.kind === 'persona' ? parsed.personaKey : undefined)
             || raw.primaryPersonaKey;
         if (linePersona && linePersona !== globalPersonaKey(userProfileBase)) {
@@ -271,7 +275,7 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
         setActiveCharacterId(charId);
         if (source.type === 'date') {
             trackEvent('从拾光跳回原文', { 来源: '见面' });
-            dateJumpLaunch.request({ charId, storyId: source.storyId, messageId: firstId });
+            dateJumpLaunch.request({ charId, storyId: dateJump?.storyId || source.storyId, messageId: dateJump?.messageId ?? firstId });
             appReturn.set(AppID.Date, backHere);
             openApp(AppID.Date);
             return;
