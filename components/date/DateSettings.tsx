@@ -6,8 +6,7 @@ import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { processImageToBlob } from '../../utils/file';
 import { putImageBlob } from '../../utils/blobRef';
 import { DATE_STYLE_PRESETS } from '../../utils/datePrompts';
-import { DB } from '../../utils/db';
-import { copyBuiltinMeetingPreset, deleteMeetingPresetRecord, duplicateMeetingPresetRecord, importStPresetFile, MEETING_PRESET_UPDATED_EVENT } from '../../utils/meetingPreset/store';
+import { copyBuiltinMeetingPreset, deleteMeetingPresetRecord, duplicateMeetingPresetRecord, importStPresetFile } from '../../utils/meetingPreset/store';
 import { buildStPreset, stPresetFileName } from '../../utils/meetingPreset/stExport';
 import { shareOrDownloadFile } from '../../utils/shareExport';
 import type { MeetingPresetRecord } from '../../utils/meetingPreset/types';
@@ -23,7 +22,8 @@ import DateTimePage from './DateTimePage';
 import { effectiveStoryTime, formatStoryClock, isStoryTimeOff, makeDateClock, storyClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
-import { BUILTIN_PRESET, charDateChoice, resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
+import { resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
+import DatePresetChoices, { useMeetingPresets } from './DatePresetChoices';
 import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
 
 interface DateSettingsProps {
@@ -85,16 +85,10 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
 
     // 自訂預設：所有角色共用一份清單，這個角色選哪份記在 dateMeetingPresetId
     const presetInputRef = useRef<HTMLInputElement>(null);
-    const [presets, setPresets] = useState<MeetingPresetRecord[]>([]);
+    const presets = useMeetingPresets();
     const [managingPresetId, setManagingPresetId] = useState<string | null>(null);
     const [presetMenu, setPresetMenu] = useState<MeetingPresetRecord | 'builtin' | null>(null);
     const [importing, setImporting] = useState(false);
-    useEffect(() => {
-        const load = () => { DB.getMeetingPresets().then(setPresets).catch(() => setPresets([])); };
-        load();
-        window.addEventListener(MEETING_PRESET_UPDATED_EVENT, load);
-        return () => window.removeEventListener(MEETING_PRESET_UPDATED_EVENT, load);
-    }, []);
     // 進行中的故事（劇情大綱跟著故事走）
     const [story, setStory] = useState<DateStory | null>(null);
     useEffect(() => {
@@ -118,9 +112,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
     })();
     // 這個角色現在用哪份（自己選的 > 預設 App 的見面場景預設 > 內建；utils/presetBinding.ts）
     const activePresetId = resolveDatePresetId(char, userProfileBase, id => presets.some(p => p.id === id));
-    const choice = charDateChoice(char);
     const sceneDefaultId = sceneDefault(userProfileBase, 'date');
-    const sceneDefaultName = presets.find(p => p.id === sceneDefaultId)?.name || '內建規則';
     const handlePresetFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (presetInputRef.current) presetInputRef.current.value = '';
@@ -199,43 +191,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
 
                 <Section title="預設 (Preset)" defaultOpen>
                     <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">可以匯入 SillyTavern 的對話補全預設，條目、變數、正則照預設跑。預設清單所有角色共用（也在桌面的「預設」App 裡），選哪一份是每個角色自己的；點一下就換成那份，剛匯入的會自動選上。</p>
-                    <div className="space-y-2">
-                        {/* 跟著預設 App 的見面場景預設（不設＝這個） */}
-                        <button onClick={() => updateCharacter(char.id, { dateMeetingPresetId: undefined })}
-                            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl border text-left transition-all ${choice === 'follow' ? 'border-primary bg-primary/5 ring-1 ring-primary/20' : 'border-slate-100 bg-slate-50'}`}>
-                            <span className={`text-sm font-bold ${choice === 'follow' ? 'text-primary' : 'text-slate-600'}`}>跟著預設 App</span>
-                            {choice === 'follow' && <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-white">使用中</span>}
-                            <span className="text-[11px] text-slate-400 truncate">目前：{sceneDefaultName}</span>
-                        </button>
-                        <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border transition-all ${choice === 'builtin' ? 'border-primary bg-primary/5 ring-1 ring-primary/20' : 'border-slate-100 bg-slate-50'}`}>
-                            <button onClick={() => updateCharacter(char.id, { dateMeetingPresetId: BUILTIN_PRESET })} className="flex-1 min-w-0 flex items-center gap-3 text-left">
-                                <span className={`text-sm font-bold ${choice === 'builtin' ? 'text-primary' : 'text-slate-600'}`}>內建規則</span>
-                                {choice === 'builtin' && <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-white">使用中</span>}
-                                <span className="text-[11px] text-slate-400 truncate">下面的文風與敘事</span>
-                            </button>
-                            <button onClick={() => setPresetMenu('builtin')} aria-label="內建規則 的更多操作" className="p-1.5 text-slate-400 active:scale-95">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" className="w-5 h-5"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-                            </button>
-                        </div>
-                        {presets.map(preset => {
-                            const active = choice === preset.id;
-                            return (
-                                <div key={preset.id} className={`flex items-center gap-2 px-4 py-3 rounded-xl border transition-all ${active ? 'border-primary bg-primary/5 ring-1 ring-primary/20' : 'border-slate-100 bg-slate-50'}`}>
-                                    <button onClick={() => updateCharacter(char.id, { dateMeetingPresetId: preset.id })} className="flex-1 min-w-0 text-left">
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                            <span className={`text-sm font-bold truncate ${active ? 'text-primary' : 'text-slate-600'}`}>{preset.name}</span>
-                                            {active && <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-white">使用中</span>}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400">開 {preset.doc.prompts.filter(p => p.enabled).length} / {preset.doc.prompts.length} 條 · 正則 {preset.doc.regexScripts.length}</div>
-                                    </button>
-                                    <button onClick={() => setManagingPresetId(preset.id)} className="px-3 py-1.5 rounded-lg bg-white text-xs font-bold text-slate-600 border border-slate-200 active:scale-95">管理</button>
-                                    <button onClick={() => setPresetMenu(preset)} aria-label={`${preset.name} 的更多操作`} className="p-1.5 text-slate-400 active:scale-95">
-                                        <svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 24 24" className="w-5 h-5"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-                                    </button>
-                                </div>
-                            );
-                        })}
-                    </div>
+                    <DatePresetChoices char={char} presets={presets} onManage={setManagingPresetId} onMenu={setPresetMenu} builtinHint="下面的文風與敘事" />
                     <button onClick={() => presetInputRef.current?.click()} disabled={importing}
                         className="mt-3 w-full py-2.5 border border-dashed border-primary/40 text-primary text-sm font-bold rounded-xl active:scale-95 disabled:opacity-50">
                         {importing ? '匯入中…' : '+ 匯入 SillyTavern 預設（.json）'}

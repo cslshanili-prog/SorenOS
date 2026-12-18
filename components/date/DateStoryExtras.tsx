@@ -5,7 +5,7 @@ import { patchDateStory } from '../../utils/dateStory';
 import { describeLength } from '../../utils/dateExtras';
 import { dateGreetingsOf, greetingsOf, greetingsPatch, makeGreetingId, mergeDateEdits } from '../../utils/greetings';
 
-// 見面設定裡的劇情大綱、開場白、回應字數三塊。內建規則和自訂預設都吃這三項：
+// 見面設定裡的劇情大綱、開場白、回應字數三塊（大綱、開場白也拆成元件給入口的「場景與微調」頁用，components/date/DateSceneTunePage.tsx）。內建規則和自訂預設都吃這三項：
 // 大綱進預設的「場景」佔位（{{scenario}} 也讀它），字數蓋預設裡讀字數的 getglobalvar。
 // 輸入先放草稿，點別處才存，免得每打一個字就寫一次 DB。
 
@@ -25,18 +25,12 @@ const toNumber = (value: string): number | undefined => {
     return value.trim() && Number.isFinite(n) && n > 0 ? n : undefined;
 };
 
-const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Section, story }) => {
+type FieldProps = Pick<Props, 'char' | 'updateCharacter' | 'addToast' | 'story'>;
+
+/** 劇情大綱（見面設定和入口的「場景與微調」共用）：有進行中的故事改這場的，沒有就是下一場的 */
+export const DateScenarioField: React.FC<FieldProps> = ({ char, updateCharacter, addToast, story }) => {
     const savedScenario = story ? (story.scenario || '') : (char.dateScenario || '');
     const [scenario, setScenario] = useState(savedScenario);
-    // 只看得到勾了見面的那幾段（整份清單在神經鏈接編輯頁，utils/greetings.ts）
-    const [greetings, setGreetings] = useState<Greeting[]>(dateGreetingsOf(char));
-    const [minDraft, setMinDraft] = useState(char.dateResponseLength?.min ? String(char.dateResponseLength.min) : '');
-    const [maxDraft, setMaxDraft] = useState(char.dateResponseLength?.max ? String(char.dateResponseLength.max) : '');
-    useEffect(() => {
-        setGreetings(dateGreetingsOf(char));
-        setMinDraft(char.dateResponseLength?.min ? String(char.dateResponseLength.min) : '');
-        setMaxDraft(char.dateResponseLength?.max ? String(char.dateResponseLength.max) : '');
-    }, [char.id]);
     // 換了故事（開新的、完結）就跟著換
     useEffect(() => { setScenario(savedScenario); }, [char.id, story?.id]);
 
@@ -47,6 +41,34 @@ const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Sec
         else updateCharacter(char.id, { dateScenario: trimmed || undefined });
         addToast(trimmed ? '劇情大綱已保存' : '劇情大綱已清空', 'success');
     };
+
+    return (
+        <>
+            <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">
+                {story ? '這場故事' : '下一場故事'}想往哪走：地點、背景、正在發生的事。角色會照著方向寫，細節自己發揮。用自訂預設時填進預設的「場景」位置。
+                {!story && ' 開新故事時會帶進那場故事裡。'}
+            </p>
+            <ExpandableTextarea title="劇情大綱" onCommit={v => saveScenario(v)}
+                value={scenario}
+                onChange={v => setScenario(v)}
+                onBlur={() => saveScenario()}
+                rows={5}
+                placeholder="例：雨夜，兩人被困在打烊的書店裡，{{char}}其實早就認出了{{user}}……"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/30 resize-y"
+            />
+            <p className="text-[10px] text-slate-300 mt-1">點別處會自動保存；清空就不帶大綱。</p>
+        </>
+    );
+};
+
+/** 開場白（勾了見面的那幾段）＋預設開場（模型寫／用開場白）。見面設定和入口的「場景與微調」共用 */
+export const DateGreetingsField: React.FC<Pick<Props, 'char' | 'updateCharacter'> & {
+    /** 這一次用不到開場白時的說明（例如入口選了直接見面），會壓在「預設開場」下面 */
+    sourceNote?: string;
+}> = ({ char, updateCharacter, sourceNote }) => {
+    // 只看得到勾了見面的那幾段（整份清單在神經鏈接編輯頁，utils/greetings.ts）
+    const [greetings, setGreetings] = useState<Greeting[]>(dateGreetingsOf(char));
+    useEffect(() => { setGreetings(dateGreetingsOf(char)); }, [char.id]);
 
     const saveGreetings = (next: Greeting[]) => {
         const cleaned = next.map(g => ({ ...g, text: g.text.trim() })).filter(g => g.text);
@@ -68,6 +90,54 @@ const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Sec
     const hasGreetings = greetings.some(g => g.text.trim());
     const openingSource = char.dateOpeningSource || 'generate';
 
+    return (
+        <>
+            <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">寫好幾段開場，感知頁可以選「用開場白」，每次隨機挑一段，重新感知就換一段。可以用 {'{{char}}'}、{'{{user}}'}。赴約那次還是讓模型寫，才接得上邀約。這裡列的是角色開場白裡勾了「見面」的那幾段（整份在神經鏈接的角色編輯頁），在這裡新增的會自動勾見面。</p>
+            <div className="space-y-3">
+                {greetings.map((g, i) => (
+                    <div key={g.id} className="relative">
+                        <div className="flex items-center justify-between mb-1">
+                            <span className="text-[11px] font-bold text-slate-500">開場白 {i + 1}</span>
+                            <button onClick={() => removeGreeting(g.id)} aria-label={`刪除開場白 ${i + 1}`} className="text-[11px] text-slate-300 hover:text-red-400">刪除</button>
+                        </div>
+                        <ExpandableTextarea title="開場白" onCommit={v => saveGreetings(greetings.map(x => (x.id === g.id ? { ...x, text: v } : x)))}
+                            value={g.text}
+                            onChange={v => editGreeting(g.id, v)}
+                            onBlur={() => saveGreetings(greetings)}
+                            rows={4}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/30 resize-y"
+                        />
+                    </div>
+                ))}
+            </div>
+            <button onClick={addGreeting} className="mt-3 w-full py-2.5 border border-dashed border-primary/40 text-primary text-sm font-bold rounded-xl active:scale-95">+ 新增開場白</button>
+            {hasGreetings && (
+                <div className="mt-4 flex items-center justify-between gap-3">
+                    <span className="text-[11px] text-slate-500 font-bold">預設開場</span>
+                    <div role="radiogroup" aria-label="預設開場" className="flex rounded-full bg-slate-100 p-1 text-xs">
+                        {([['generate', '模型寫'], ['greeting', '用開場白']] as const).map(([value, label]) => (
+                            <button key={value} role="radio" aria-checked={openingSource === value}
+                                onClick={() => updateCharacter(char.id, { dateOpeningSource: value })}
+                                className={`rounded-full px-3 py-1 transition ${openingSource === value ? 'bg-white text-primary font-bold shadow-sm' : 'text-slate-400'}`}>
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+            {sourceNote && <p className="text-[10px] text-amber-600 mt-2 leading-relaxed" data-testid="date-greetings-source-note">{sourceNote}</p>}
+        </>
+    );
+};
+
+const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Section, story }) => {
+    const [minDraft, setMinDraft] = useState(char.dateResponseLength?.min ? String(char.dateResponseLength.min) : '');
+    const [maxDraft, setMaxDraft] = useState(char.dateResponseLength?.max ? String(char.dateResponseLength.max) : '');
+    useEffect(() => {
+        setMinDraft(char.dateResponseLength?.min ? String(char.dateResponseLength.min) : '');
+        setMaxDraft(char.dateResponseLength?.max ? String(char.dateResponseLength.max) : '');
+    }, [char.id]);
+
     const saveLength = () => {
         const min = toNumber(minDraft);
         const max = toNumber(maxDraft);
@@ -80,55 +150,11 @@ const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Sec
     return (
         <>
             <Section title="劇情大綱 (Scenario)">
-                <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">
-                    {story ? '這場故事' : '下一場故事'}想往哪走：地點、背景、正在發生的事。角色會照著方向寫，細節自己發揮。用自訂預設時填進預設的「場景」位置。
-                    {!story && ' 開新故事時會帶進那場故事裡。'}
-                </p>
-                <ExpandableTextarea title="劇情大綱" onCommit={v => saveScenario(v)}
-                    value={scenario}
-                    onChange={v => setScenario(v)}
-                    onBlur={() => saveScenario()}
-                    rows={5}
-                    placeholder="例：雨夜，兩人被困在打烊的書店裡，{{char}}其實早就認出了{{user}}……"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/30 resize-y"
-                />
-                <p className="text-[10px] text-slate-300 mt-1">點別處會自動保存；清空就不帶大綱。</p>
+                <DateScenarioField char={char} updateCharacter={updateCharacter} addToast={addToast} story={story} />
             </Section>
 
             <Section title="開場白 (Greetings)">
-                <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">寫好幾段開場，感知頁可以選「用開場白」，每次隨機挑一段，重新感知就換一段。可以用 {'{{char}}'}、{'{{user}}'}。赴約那次還是讓模型寫，才接得上邀約。這裡列的是角色開場白裡勾了「見面」的那幾段（整份在神經鏈接的角色編輯頁），在這裡新增的會自動勾見面。</p>
-                <div className="space-y-3">
-                    {greetings.map((g, i) => (
-                        <div key={g.id} className="relative">
-                            <div className="flex items-center justify-between mb-1">
-                                <span className="text-[11px] font-bold text-slate-500">開場白 {i + 1}</span>
-                                <button onClick={() => removeGreeting(g.id)} aria-label={`刪除開場白 ${i + 1}`} className="text-[11px] text-slate-300 hover:text-red-400">刪除</button>
-                            </div>
-                            <ExpandableTextarea title="開場白" onCommit={v => saveGreetings(greetings.map(x => (x.id === g.id ? { ...x, text: v } : x)))}
-                                value={g.text}
-                                onChange={v => editGreeting(g.id, v)}
-                                onBlur={() => saveGreetings(greetings)}
-                                rows={4}
-                                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/30 resize-y"
-                            />
-                        </div>
-                    ))}
-                </div>
-                <button onClick={addGreeting} className="mt-3 w-full py-2.5 border border-dashed border-primary/40 text-primary text-sm font-bold rounded-xl active:scale-95">+ 新增開場白</button>
-                {hasGreetings && (
-                    <div className="mt-4 flex items-center justify-between gap-3">
-                        <span className="text-[11px] text-slate-500 font-bold">預設開場</span>
-                        <div role="radiogroup" aria-label="預設開場" className="flex rounded-full bg-slate-100 p-1 text-xs">
-                            {([['generate', '模型寫'], ['greeting', '用開場白']] as const).map(([value, label]) => (
-                                <button key={value} role="radio" aria-checked={openingSource === value}
-                                    onClick={() => updateCharacter(char.id, { dateOpeningSource: value })}
-                                    className={`rounded-full px-3 py-1 transition ${openingSource === value ? 'bg-white text-primary font-bold shadow-sm' : 'text-slate-400'}`}>
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                )}
+                <DateGreetingsField char={char} updateCharacter={updateCharacter} />
             </Section>
 
             <Section title="回應字數 (Length)">

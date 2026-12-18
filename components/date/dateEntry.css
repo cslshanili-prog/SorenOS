@@ -1,5 +1,5 @@
 /* 見面入口（components/date/DateEntryPage.tsx）：照上游 SullyOS 的 components/date/dateEntry.css 搬過來，
-   字型換成繁體、拿掉上游才有的「本次文風」選單和彈窗那幾條，底下多一排「開場怎麼來」。 */
+   字型換成繁體、拿掉上游才有的「本次文風」選單和彈窗那幾條，底下多一排「開場怎麼來」；「場景與微調」那行照上游（點了開全螢幕的 DateSceneTunePage，不用彈窗）。 */
 .date-entry {
     --date-ivory: #f4e4cd; --date-gold: #cfb494; --date-ink: #092b38;
     position: relative; isolation: isolate; height: 100%; width: 100%; overflow: hidden;
