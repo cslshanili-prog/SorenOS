@@ -26,10 +26,18 @@ export function aiDisplayParts(shown: string, options: AiDisplayOptions): AiDisp
     const displayed = regex?.length
         ? applyRegexScripts(shown || '', regex, { placement: REGEX_PLACEMENT.aiOutput, stage: 'display', depth: options.depth, env: options.env })
         : shown || '';
-    const segments: DisplaySegment[] = regex ? splitDisplaySegments(displayed) : [{ type: 'text', text: displayed }];
+    return displayPartsAfterRegex(displayed, !!regex);
+}
+
+/**
+ * aiDisplayParts 的後半：顯示正則跑完之後切卡片、逐行解析。生成中那則的顯示正則在背景執行緒跑
+ * （utils/dateLiveRegex.ts），回來接這一半。hasPreset：用的是自訂預設（內建規則不切卡片、不清標籤）。
+ */
+export function displayPartsAfterRegex(displayed: string, hasPreset: boolean): AiDisplayPart[] {
+    const segments: DisplaySegment[] = hasPreset ? splitDisplaySegments(displayed) : [{ type: 'text', text: displayed }];
     return segments.map(part => (part.type === 'html'
         ? { type: 'html', html: part.html }
-        : { type: 'text', lines: parseDateBody(regex ? cleanDisplayText(part.text) : part.text) }));
+        : { type: 'text', lines: parseDateBody(hasPreset ? cleanDisplayText(part.text) : part.text) }));
 }
 
 /** 一則訊息的亂數種子（寫進 metadata.dateDisplaySeed 的那個） */

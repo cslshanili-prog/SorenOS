@@ -37,7 +37,7 @@ import { VOICE_LANGUAGE_OPTIONS, voiceLanguageAnalyticsValue, voiceLanguageLabel
 import { trackEvent } from '../../utils/analytics';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
 import DecorationFrame from './DecorationFrame';
-import { DateLiveReply, DateReplyTags, DateRerollSheet } from './DateReplyTrace';
+import { DateReplyTags, DateRerollSheet } from './DateReplyTrace';
 import EmotionStatusPanel from '../chat/EmotionStatusPanel';
 import { liveBuffs, type EmotionTime } from '../../utils/emotionDecay';
 import { dateDrafts, type DateQuickLeaveTarget } from '../../utils/dateSuspend';
@@ -47,8 +47,10 @@ import { buildDateAppearanceCss, resolveDateBackdrop, scopeDateCss } from '../..
 import { applyRegexScripts, REGEX_PLACEMENT } from '../../utils/meetingPreset/regex';
 import { cleanDisplayText } from '../../utils/meetingPreset/display';
 import { aiDisplayParts, displaySeedOf } from '../../utils/dateDisplayParts';
-import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
-import { createDisplayCache, regexUsesDepth } from '../../utils/dateDisplayCache';
+import { useDateLiveSeed } from './useDateLive';
+import DateLiveSlot from './DateLiveSlot';
+import { useStickToBottom } from './useStickToBottom';
+import { createDisplayCache, regexDepthBucket, regexUsesDepth } from '../../utils/dateDisplayCache';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
 import type { EmotionState } from '../../utils/emotionApply';
 import { extractObservations, hasObservation, isObserveActive } from '../../utils/dateObserve';
@@ -710,7 +712,8 @@ const DateSession: React.FC<DateSessionProps> = ({
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [presetRegex, observeActive, observeCustomKey, char.name, userProfile.name],
     );
-    const depthKey = (msgId: number) => (depthMatters ? String(depthById.get(msgId) ?? '') : '');
+    // 看深度的正則：照「這個深度下哪幾條會跑」分桶，不照深度本身（新的一則進來，大多數訊息不用重算）
+    const depthKey = (msgId: number) => (depthMatters ? regexDepthBucket(presetRegex, depthById.get(msgId)) : '');
     const userDisplayText = (msg: Message, shown: string): string => displayCache.get(
         `u|${msg.id}|${depthKey(msg.id)}|${shown}`,
         () => cleanUserTextForDisplay(presetRegex ? cleanDisplayText(presetDisplay(shown, REGEX_PLACEMENT.userInput, msg.id)) : shown),
@@ -727,13 +730,15 @@ const DateSession: React.FC<DateSessionProps> = ({
         return { observation, parts };
     });
 
-    // 生成中的那一則（utils/dateLive.ts）：列表裡已經有同一個種子的那則（正式的換上了）就不再畫
-    const liveState = useDateLiveState(char.id, 'reply');
-    const liveReply = !isReader && liveState
-        && !sessionMessages.some(m => displaySeedOf(m.metadata) === liveState.seed) ? liveState : null;
-    // 畫生成中那則不擋打字、捲動：照它的步調慢一拍畫
-    const liveDisplay = useDateLiveDisplay(liveReply, { regex: presetRegex, env: displayEnv, splitObserve, deps: [observeActive, observeCustomKey] });
-    const deferredLive = liveDisplay.live;
+    // 生成中的那一則（utils/dateLive.ts）：列表裡已經有同一個種子的那則（正式的換上了）就不再畫。
+    // 這裡只看有沒有（種子），字交給 DateLiveSlot 自己訂閱、自己畫：字長的時候整個見面畫面不跟著重畫
+    const liveSeed = useDateLiveSeed(char.id, 'reply');
+    const landedSeeds = useMemo(
+        () => new Set(sessionMessages.map(m => displaySeedOf(m.metadata)).filter((seed): seed is number => seed !== undefined)),
+        [sessionMessages],
+    );
+    const hasLiveReply = !isReader && liveSeed !== null && !landedSeeds.has(liveSeed);
+    const isLanded = React.useCallback((seed: number) => landedSeeds.has(seed), [landedSeeds]);
 
     const visibleSessionMessages = React.useMemo(() => {
         // 閱讀頁從頭往下讀，往下一批一批開；見面中從最後往前開
@@ -747,23 +752,22 @@ const DateSession: React.FC<DateSessionProps> = ({
         setNovelVisibleCount(NOVEL_MESSAGE_WINDOW_SIZE);
     }, [char.id]);
 
-    // Scroll to bottom on new content
+    // 跟著最新的字捲（components/date/useStickToBottom.ts）：照使用者自己捲到哪決定跟不跟，
+    // 往上翻著在看的時候不會被拉回底部；跟著的時候內容一長高（字、卡片、圖片）就捲到底
+    const novelContentRef = useRef<HTMLDivElement>(null);
+    const stick = useStickToBottom(novelScrollRef, novelContentRef, !isReader);
+
+    // 多了一則：自己剛送出的、或本來就跟著底部，捲到底；往上翻著在看的不拉回去
     useEffect(() => {
         if (isReader) return;
-        const toBottom = () => { if (novelScrollRef.current) novelScrollRef.current.scrollTop = novelScrollRef.current.scrollHeight; };
-        toBottom();
+        const last = visibleSessionMessages[visibleSessionMessages.length - 1];
+        if (last?.role !== 'user' && !stick.followingRef.current) return;
+        stick.jumpToLatest();
         // 新掛上的元件（沖洗中的相片、照片）樣式由 Tailwind 執行期稍後才補上，高度那時才撐開：過一下再捲一次
-        const late = window.setTimeout(toBottom, 180);
+        const late = window.setTimeout(() => { if (stick.followingRef.current) stick.toBottom(); }, 180);
         return () => window.clearTimeout(late);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visibleSessionMessages.length, capturingMoment]);
-
-    // 串流中：使用者沒往上翻的話跟著捲到底，看得到正在寫的那段
-    const liveLength = (deferredLive?.text.length || 0) + (deferredLive?.reasoning.length || 0) + (deferredLive?.doneAt ? 1 : 0);
-    useEffect(() => {
-        const el = novelScrollRef.current;
-        if (!el || !liveLength) return;
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTop = el.scrollHeight;
-    }, [liveLength]);
 
     // 閱讀頁跳到某一則：先把窗開到它，再捲過去、亮一下
     const focusId = reader?.focusMessageId ?? null;
@@ -1435,7 +1439,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             {/* Reading View */}
             <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto overflow-x-hidden no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: isReader ? 'calc(var(--safe-bottom, 0px) + 3rem)' : 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
                 <div className={`min-h-full flex flex-col ${isReader ? 'justify-start' : 'justify-end'}`}>
-                    <div className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
+                    <div ref={novelContentRef} className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
                         {isBatchSelectMode && (
                             <div className="sticky top-0 z-20 flex items-center justify-between bg-white/90 border border-stone-200 rounded-xl px-3 py-2 text-xs text-stone-700">
                                 <span>已選 {selectedMsgIds.size} 條</span>
@@ -1518,9 +1522,19 @@ const DateSession: React.FC<DateSessionProps> = ({
                             </div>
                         )}
                         {messageListNodes}
-                        {isTyping && deferredLive && (
-                            <DateLiveReply live={deferredLive} parts={liveDisplay.parts} observation={observeCard(liveDisplay.observation ?? null)} light={light} decorationDarkCard={!!decorationDarkCard} />
-                        )}
+                        <DateLiveSlot<DateObservation[]>
+                            charId={char.id}
+                            kind="reply"
+                            hidden={isReader || !isTyping}
+                            landed={isLanded}
+                            regex={presetRegex}
+                            env={displayEnv}
+                            splitObserve={splitObserve}
+                            deps={[observeActive, observeCustomKey]}
+                            renderObservation={observations => observeCard(observations ?? null)}
+                            light={light}
+                            decorationDarkCard={!!decorationDarkCard}
+                        />
                         {capturingMoment && <DateMomentDeveloping light={light} />}
                         {isReader && (hiddenNovelMessageCount > 0 ? (
                             <div className="flex justify-center">
@@ -1544,7 +1558,14 @@ const DateSession: React.FC<DateSessionProps> = ({
             {!isReader && (<>
             {/* 輸入框常駐在底部（2026-12-10 用戶回報：要點按鈕才叫得出來不直覺）；不自動彈鍵盤 */}
             <div className="absolute inset-x-0 bottom-0 z-40 flex justify-center pointer-events-none">
-                {isTyping && !liveReply && (
+                {isTyping && stick.detached && hasLiveReply && (
+                    <button type="button" data-testid="date-jump-latest"
+                        onClick={(e) => { e.stopPropagation(); stick.jumpToLatest(); }}
+                        className={`date-jump-latest absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 pointer-events-auto rounded-full border px-4 py-1.5 text-[11px] font-bold tracking-widest shadow-xl backdrop-blur-md active:scale-95 transition ${light ? 'bg-white/90 border-stone-200 text-stone-600' : 'bg-black/70 border-white/20 text-white/80'}`}>
+                        回到最新 ↓
+                    </button>
+                )}
+                {isTyping && !hasLiveReply && (
                     <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-auto">
                         <div className="bg-black/80 backdrop-blur-md px-6 py-3 rounded-full border border-white/20 shadow-2xl animate-pulse flex items-center gap-3">
                              <div className="flex gap-1.5"><div className="w-2 h-2 bg-white rounded-full animate-bounce"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-75"></div><div className="w-2 h-2 bg-white rounded-full animate-bounce delay-150"></div></div>

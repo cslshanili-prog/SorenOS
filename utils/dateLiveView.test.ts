@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeOpenTags, liveReplySource } from './dateLiveView';
+import { closeOpenTags, liveReplyClosed, liveReplySource, liveReplyStripped, regexTagNames } from './dateLiveView';
 import { applyRegexScripts, REGEX_PLACEMENT, runRegexScript } from './meetingPreset/regex';
 import type { MeetingRegexScript } from './meetingPreset/types';
 import { contentFromDateRaw } from './dateReply';
@@ -93,7 +93,8 @@ describe('liveReplySource', () => {
 
     it('預設的思維鏈還沒寫完也藏起來（補了結尾，成對的正則才對得上）', () => {
         expect(liveReplySource('<electric>\n我在想今天要不要', { regexScripts: scripts, env: env(1) })).toBe('');
-        expect(liveReplySource('<electric>想完了</electric>\n<content>「早。」', { regexScripts: scripts, env: env(1) })).toBe('<content>「早。」</content>');
+        // <content> 沒有哪條正則在找：不補結尾（畫面上的文字段本來就會拿掉標籤）
+        expect(liveReplySource('<electric>想完了</electric>\n<content>「早。」', { regexScripts: scripts, env: env(1) })).toBe('<content>「早。」');
     });
 
     it('思考標籤照 thinkTags 拆；沒正則也能顯示', () => {
@@ -124,5 +125,47 @@ describe('liveReplySource', () => {
     it('applyRegexScripts 帶種子的結果跟 runRegexScript 一致', () => {
         const a = applyRegexScripts('<gossip>x</gossip>', [card], { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: env(3) });
         expect(a).toBe(runRegexScript(card, '<gossip>x</gossip>', env(3)));
+    });
+});
+
+// 2026-12-19：有正則時只補正則在找的標籤。模型順手寫的 <giggle>、正文裡的 <user> 補了結尾，
+// 會變成卡片裡多出來的一串 </giggle></user>（截圖裡看到的 &lt;/giggle>&lt;/user>…）
+describe('只補正則在找的標籤', () => {
+    it('regexTagNames 認得各種寫法', () => {
+        const names = regexTagNames([
+            script({ id: 'a', findRegex: '/<snow>([\\s\\S]*?)<\\/snow>/g' }),
+            script({ id: 'b', findRegex: '/<(gossip|hc)>[\\s\\S]*?<\\/(?:gossip|hc)>/gi' }),
+            script({ id: 'c', findRegex: '</?Meow_FM[^>]*>' }),
+            script({ id: 'd', findRegex: '/<狀態欄>/g' }),
+            script({ id: 'off', findRegex: '/<secret>/g', disabled: true }),
+        ]);
+        expect([...names].sort()).toEqual(['gossip', 'hc', 'meow_fm', 'snow', '狀態欄'].sort());
+    });
+
+    it('closeOpenTags 的 only：沒在找的不補，外層照順序關', () => {
+        const text = '<snow>雪<gossip>八卦<hc>心<giggle>嘻<user>你';
+        expect(closeOpenTags(text, { only: new Set(['snow', 'gossip', 'hc']) })).toBe(`${text}</hc></gossip></snow>`);
+        expect(closeOpenTags(text)).toBe(`${text}</user></giggle></hc></gossip></snow>`);
+    });
+
+    it('<style>、<script>、``` 一定補', () => {
+        expect(closeOpenTags('<div><style>.a{}', { only: new Set() })).toBe('<div><style>.a{}</style>');
+        expect(closeOpenTags('```html\n<div>x', { only: new Set() })).toBe('```html\n<div>x\n```');
+    });
+
+    it('卡片裡不再多出沒在找的結尾', () => {
+        const snow = script({ id: 'snow', findRegex: '/<snow>([\\s\\S]*?)<\\/snow>/g', replaceString: '<div class="snow">$1</div>' });
+        const out = liveReplySource('<snow>落雪<giggle>嘻嘻<user>你', { regexScripts: [snow], env: env(1) });
+        expect(out).toBe('<div class="snow">落雪<giggle>嘻嘻<user>你</div>');
+        expect(out).not.toContain('</giggle>');
+    });
+
+    it('前後兩半接起來跟 liveReplySource 一樣（背景執行緒跑中間那段正則）', () => {
+        const card = script({ id: 'card', findRegex: '/<gossip>([\\s\\S]*?)<\\/gossip>/g', replaceString: '<div>$1 {{random::★::☆}}</div>' });
+        const raw = '<thinking>想</thinking>「早。」<gossip>八卦寫到一半[[時間|+1小時]]';
+        const closed = liveReplyClosed(raw, { regexScripts: [card] });
+        const stored = applyRegexScripts(closed, [card], { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: env(8) });
+        expect(liveReplyStripped(stored)).toBe(liveReplySource(raw, { regexScripts: [card], env: env(8) }));
+        expect(liveReplyClosed(raw, { hide: true })).toBe('');
     });
 });

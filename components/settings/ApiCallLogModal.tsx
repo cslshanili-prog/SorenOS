@@ -297,6 +297,13 @@ const ApiCallLogModal: React.FC<ApiCallLogModalProps> = ({ isOpen, onClose }) =>
                                             </div>
                                         );
                                     })()}
+                                    {/* 失敗的原因（2026-12-19）：HTTP 錯誤的訊息、200 卻整條串流沒正文、讀到一半斷掉 */}
+                                    {!e.ok && e.failure && (
+                                        <div className="col-span-2 flex items-baseline gap-1.5 min-w-0">
+                                            <span className="text-[10px] text-rose-400 shrink-0">原因</span>
+                                            <span className="text-rose-600 break-all">{e.failure}</span>
+                                        </div>
+                                    )}
                                     {e.durationMs != null && (
                                         <Field label="耗時" value={formatLogMs(e.durationMs)} />
                                     )}

@@ -35,6 +35,38 @@ const PARTIAL_FENCE_TAIL_RE = /(^|\n)`{1,2}$/;
 
 type Open = { kind: 'tag'; name: string; raw: string } | { kind: 'fence' };
 
+/** 正則的 findRegex 裡 `<` 後面接的標籤名（`<snow>`、`<\/snow>`、`</?snow`、`<(gossip|snow)>` 都認） */
+const REGEX_TAG_RE = /<\\?\/?\??\s*(?:\(\?:|\()?([A-Za-z_\u4e00-\u9fff][\w\-:.\u4e00-\u9fff|]*)/g;
+const tagNamesCache = new WeakMap<readonly MeetingRegexScript[], Set<string>>();
+
+/**
+ * 這份預設的正則「找」的是哪些標籤（2026-12-19）。補結尾是為了讓 `<gossip>…</gossip>` 這種成對的正則對得上；
+ * 正則根本沒在找的標籤（模型順手寫的 `<giggle>`、正文裡的 `<user>`）補了結尾只會變成卡片裡多出來的一串
+ * `</giggle></user>`，所以有正則的時候只補它們在找的。
+ */
+export function regexTagNames(scripts: readonly MeetingRegexScript[] | null | undefined): Set<string> {
+    if (!scripts?.length) return new Set();
+    const cached = tagNamesCache.get(scripts);
+    if (cached) return cached;
+    const names = new Set<string>();
+    for (const script of scripts) {
+        if (script.disabled || !script.findRegex) continue;
+        for (const m of script.findRegex.matchAll(REGEX_TAG_RE)) {
+            for (const name of m[1].split('|')) if (name) names.add(name.toLowerCase());
+        }
+    }
+    tagNamesCache.set(scripts, names);
+    return names;
+}
+
+export interface CloseOpenTagsOptions {
+    /**
+     * 只補這幾個標籤的結尾（小寫）；不給就全部補。`<style>`、`<script>` 一定補（沒關的話後面全被吞掉），
+     * 沒補的照樣記在堆疊裡，外層的還是照順序關。
+     */
+    only?: ReadonlySet<string>;
+}
+
 /**
  * 寫到一半的文字補成「寫完了」的樣子：
  * - 最後一個沒寫完的標籤、標記、``` 先拿掉
@@ -42,7 +74,7 @@ type Open = { kind: 'tag'; name: string; raw: string } | { kind: 'fence' };
  * - 沒關的標籤照開的順序倒著補結尾；結尾對不上的（`</a>` 時最上面是 `<b>`）一路關到對上的那個
  * - 沒關的 ``` 補一個
  */
-export function closeOpenTags(input: string): string {
+export function closeOpenTags(input: string, options: CloseOpenTagsOptions = {}): string {
     let text = String(input ?? '');
     if (!text) return text;
     // 結尾殘缺的記號先拿掉（可能連著好幾層，例如 `…<di` 拿掉之後還有 `` ` ``）
@@ -93,7 +125,9 @@ export function closeOpenTags(input: string): string {
     let tail = commentOpen ? '-->' : '';
     for (let i = stack.length - 1; i >= 0; i--) {
         const open = stack[i];
-        tail += open.kind === 'fence' ? '\n```' : `</${open.raw}>`;
+        if (open.kind === 'fence') { tail += '\n```'; continue; }
+        if (options.only && !options.only.has(open.name) && !RAW_TEXT_TAGS.has(open.name)) continue;
+        tail += `</${open.raw}>`;
     }
     return text + tail;
 }
@@ -112,13 +146,27 @@ export interface LiveReplyOptions {
  * 之後交給畫面照一般那則跑「只改顯示」正則。
  */
 export function liveReplySource(raw: string, options: LiveReplyOptions = {}): string {
-    if (options.hide) return '';
-    const visible = stripThinkTags(String(raw ?? ''));
-    if (!visible.trim()) return '';
-    const closed = closeOpenTags(visible.trimStart());
+    const closed = liveReplyClosed(raw, options);
+    if (!closed) return '';
     const stored = options.regexScripts?.length
         ? applyRegexScripts(closed, options.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: options.env })
         : closed;
+    return liveReplyStripped(stored);
+}
+
+/**
+ * liveReplySource 的前半：拿掉思考、補結尾（存檔正則之前）。生成中那則的畫面把存檔正則交給背景執行緒跑
+ * （components/date/useDateLive.ts），前後兩半在主執行緒、都很便宜。
+ */
+export function liveReplyClosed(raw: string, options: Pick<LiveReplyOptions, 'regexScripts' | 'hide'> = {}): string {
+    if (options.hide) return '';
+    const visible = stripThinkTags(String(raw ?? ''));
+    if (!visible.trim()) return '';
+    return closeOpenTags(visible.trimStart(), options.regexScripts?.length ? { only: regexTagNames(options.regexScripts) } : {});
+}
+
+/** liveReplySource 的後半：存檔正則之後剝掉時間跳轉、加入、名單變化的標記 */
+export function liveReplyStripped(stored: string): string {
     // 好幾個人的見面的 [[離席|…]]／[[入場|…]] 也不顯示（寫完存檔時會剝掉）
     return extractCastTags(stripJoinTags(stripTimeJumpTags(stored))).cleanedText.trim();
 }

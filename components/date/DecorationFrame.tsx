@@ -133,4 +133,128 @@ const DecorationFrame: React.FC<{ html: string; light: boolean }> = ({ html, lig
     );
 };
 
+/** 生成中的卡片：上限放寬一點（整則回覆都包在一張卡片裡的預設，寫到後面很長） */
+const LIVE_MAX_HEIGHT = 12000;
+/** 換新內容最少隔多久；建一張卡花得久就隔更久（建一次的時間 ×3），最多 5 秒 */
+const LIVE_MIN_GAP_MS = 900;
+const LIVE_MAX_GAP_MS = 5000;
+/** 新的那張一直沒回報高度：最多等這麼久就換上 */
+const LIVE_SWAP_TIMEOUT_MS = 2500;
+
+type LiveDoc = { key: number; doc: string; startedAt: number };
+
+/**
+ * 生成中那則的裝飾卡片（2026-12-19，plans/date-performance.md 第 7 節）：照寫完的樣子畫、一邊寫一邊長。
+ *
+ * 以前還在變的卡片只給看最後 320 個字（「卡片寫到這裡…」），整則回覆都在一張卡片裡的預設，
+ * 生成中看到的就是一小段原文一直往上流。現在一樣是真的卡片（腳本照跑），換內容時用兩張輪流：
+ * 新內容先在看不見的那張建好、量好高度，才換上來、拆掉舊的，畫面不會閃白、高度不會先塌再長。
+ * 換的頻率照建一張要多久自己放慢，寫完（final）那一份馬上換。生成中只長不縮，捲動位置不會被往上拉。
+ */
+export const LiveDecorationFrame: React.FC<{ html: string; light: boolean; final?: boolean }> = ({ html, light, final }) => {
+    const target = useMemo(() => buildSrcDoc(html, light), [html, light]);
+    const [shown, setShown] = useState<LiveDoc>(() => ({ key: nextSandboxFrameKey(), doc: target, startedAt: Date.now() }));
+    const [next, setNext] = useState<LiveDoc | null>(null);
+    const [height, setHeight] = useState(() => heightByDoc.get(target) ?? 160);
+    const shownRef = useRef<HTMLIFrameElement>(null);
+    const nextRef = useRef<HTMLIFrameElement>(null);
+    const heightRef = useRef(height);
+    heightRef.current = height;
+    const gapRef = useRef(LIVE_MIN_GAP_MS);
+    const lastSwapRef = useRef(Date.now());
+    const finalRef = useRef(!!final);
+    finalRef.current = !!final;
+    const growth = useRef({ streak: 0, at: 0, frozen: false });
+
+    const swapIn = useRef<(doc: LiveDoc, measured?: number) => void>(() => {});
+    swapIn.current = (doc, measured) => {
+        const built = Date.now() - doc.startedAt;
+        gapRef.current = Math.min(LIVE_MAX_GAP_MS, Math.max(LIVE_MIN_GAP_MS, built * 3));
+        lastSwapRef.current = Date.now();
+        setShown(doc);
+        setNext(null);
+        if (measured && measured > 0) {
+            // 生成中只長不縮；寫完那份照實際高度
+            const h = Math.min(LIVE_MAX_HEIGHT, Math.ceil(finalRef.current ? measured : Math.max(measured, heightRef.current)));
+            heightRef.current = h;
+            setHeight(h);
+            rememberHeight(doc.doc, h);
+        }
+    };
+
+    // 內容變了：沒有正在建的那張、也隔夠久了，就開始建新的一張
+    useEffect(() => {
+        if (target === shown.doc || next) return;
+        const wait = final ? 0 : Math.max(0, lastSwapRef.current + gapRef.current - Date.now());
+        const timer = window.setTimeout(() => {
+            setNext({ key: nextSandboxFrameKey(), doc: target, startedAt: Date.now() });
+        }, wait);
+        return () => window.clearTimeout(timer);
+    }, [target, shown.doc, next, final]);
+
+    // 新的那張一直沒回報高度：等太久就直接換上
+    useEffect(() => {
+        if (!next) return;
+        const timer = window.setTimeout(() => swapIn.current(next), LIVE_SWAP_TIMEOUT_MS);
+        return () => window.clearTimeout(timer);
+    }, [next]);
+
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            const raw = Number(event.data?.sorenDecorationHeight);
+            if (!Number.isFinite(raw) || raw <= 0) return;
+            if (next && event.source === nextRef.current?.contentWindow) {
+                swapIn.current(next, raw);
+                return;
+            }
+            if (event.source !== shownRef.current?.contentWindow) return;
+            const value = Math.min(LIVE_MAX_HEIGHT, Math.ceil(raw));
+            const prev = heightRef.current;
+            if (value === prev || (!finalRef.current && value < prev)) return;
+            const g = growth.current;
+            if (value > prev) {
+                if (g.frozen) return;
+                const now = Date.now();
+                g.streak = now - g.at < GROWTH_STREAK_WINDOW_MS ? g.streak + 1 : 1;
+                g.at = now;
+                if (g.streak > GROWTH_STREAK_LIMIT) { g.frozen = true; return; }
+            }
+            heightRef.current = value;
+            rememberHeight(shown.doc, value);
+            setHeight(value);
+        };
+        window.addEventListener('message', onMessage);
+        return () => window.removeEventListener('message', onMessage);
+    }, [next, shown.doc]);
+
+    return (
+        <div className="date-decoration-holder date-decoration-live relative my-3" style={{ height }} data-testid="date-live-card">
+            <iframe
+                key={shown.key}
+                ref={shownRef}
+                title="預設裝飾"
+                className="date-decoration block w-full h-full border-0"
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                srcDoc={shown.doc}
+                onClick={(e) => e.stopPropagation()}
+            />
+            {next && (
+                <iframe
+                    key={next.key}
+                    ref={nextRef}
+                    title="預設裝飾（準備中）"
+                    aria-hidden
+                    tabIndex={-1}
+                    className="date-decoration absolute inset-x-0 top-0 block w-full border-0 pointer-events-none"
+                    style={{ height, visibility: 'hidden' }}
+                    sandbox="allow-scripts"
+                    referrerPolicy="no-referrer"
+                    srcDoc={next.doc}
+                />
+            )}
+        </div>
+    );
+};
+
 export default DecorationFrame;

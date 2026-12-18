@@ -30,6 +30,7 @@ import { exportWorldHomeLocal, importWorldHomeLocal } from './worldHome/localBac
 import { exportDesktopSkinLocal, importDesktopSkinLocal } from './desktopSkinBackup';
 import { editLibrary, VR_LIBRARY_RECORD, type LibraryEdit } from './vrWorld/library';
 import { isLazyShardArray, type LazyShardArray } from './backupFormat';
+import { mergeApiCallLogEntry } from './apiCallLogMerge';
 
 const DB_NAME = 'AetherOS_Data';
 // v67：兩條並行線各自用掉了 v65/v66（A線: blob_assets + 生活記錄；B線: room_plates 門牌 + digest_reports 消化日誌），
@@ -3977,11 +3978,9 @@ export const DB = {
               if (duplicateIndex >= 0) {
                   // 顯式 safeFetch 記錄和全局 clone 兜底可能先後抵達；合併非空字段，
                   // 既不重複計費，也能讓後到的 usage/backendModel 補齊早到的簡版記錄。
-                  const existing = cur[duplicateIndex];
-                  const defined = Object.fromEntries(
-                      Object.entries(entry || {}).filter(([, value]) => value !== undefined),
-                  );
-                  cur[duplicateIndex] = { ...existing, ...defined, id: existing.id };
+                  // 寫了失敗原因的一律算失敗（utils/apiCallLogMerge.ts）：攔截器只看 HTTP 狀態、
+                  // 可能晚一步記「成功」，不能蓋掉 safeFetchJson 看完內容才知道的失敗
+                  cur[duplicateIndex] = mergeApiCallLogEntry(cur[duplicateIndex], entry || {});
               } else {
                   cur.unshift(entry);
               }
