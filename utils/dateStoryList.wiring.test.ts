@@ -30,7 +30,8 @@ describe('見面記錄接線', () => {
     });
 
     it('閱讀頁：整場都讀、不存檔、沒有輸入框和見面中的按鈕', () => {
-        expect(session).toContain('if (isReader) return messages;');
+        // 切「這一場」的規則搬到 utils/dateEntry.ts 的 currentSessionMessages（閱讀頁整場都讀，dateEntry.test.ts 鎖著）
+        expect(session).toContain('currentSessionMessages(messages, { storyId: sessionStoryId, reader: isReader })');
         expect(session).toContain("// 閱讀頁不是一場進行中的見面：不存檔、不碰「繼續上次」的哨兵\n        if (reader) return;");
         const inputLayer = session.slice(session.indexOf('{/* Input Layer */}'), session.indexOf('{/* 換模型'));
         expect(inputLayer).toContain('{!isReader && (<>');

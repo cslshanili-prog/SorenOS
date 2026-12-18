@@ -3,6 +3,7 @@ import { languageLabel, resolveChatLanguage, ttsLangCode } from '../../utils/cha
 import type { CompanionToStoryInit } from './CompanionToStoryPage';
 import { dateToStoryOf, joinProposalOf, joinersText } from '../../utils/companionToStoryMeta';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { ArrowsClockwise, Lightbulb } from '@phosphor-icons/react';
 import { CharacterProfile, Message, DateState, UserProfile } from '../../types';
 import Modal from '../../components/os/Modal';
 import { useOS } from '../../context/OSContext';
@@ -31,6 +32,7 @@ import VoiceFavoriteActionSheet from '../voice/VoiceFavoriteActionSheet';
 import { playVoiceAudio, primeVoiceAudio, shouldRegenerateAfterPlaybackError, stopVoiceAudio, voicePlaybackErrorMessage } from '../../utils/voicePlayback';
 import { getVoiceFavorite, removeVoiceFavorite, saveVoiceFavorite } from '../../utils/voiceFavorites';
 import { MEETING_CONTINUE_DISPLAY_TEXT } from '../../utils/meetingContinue';
+import { currentSessionMessages } from '../../utils/dateEntry';
 import { VOICE_LANGUAGE_OPTIONS, voiceLanguageAnalyticsValue, voiceLanguageLabel, voiceLanguagePromptLabel } from '../../utils/voiceLanguage';
 import { trackEvent } from '../../utils/analytics';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
@@ -85,6 +87,10 @@ interface DateSessionProps {
     char: CharacterProfile;
     userProfile: UserProfile;
     messages: Message[]; // The DB messages for the reading view
+    /** 進行中的那場故事（utils/dateEntry.ts 的 currentSessionMessages）：直接見面還沒開口時，不把上一場露出來 */
+    sessionStoryId?: string | null;
+    /** 直接見面、這場還一則都沒有：顯示「TA 就在你面前」，留空送出＝「繼續」讓 TA 先開口 */
+    awaitingFirstTurn?: boolean;
     peekStatus: string;  // Initial text from the Peek phase
     initialState?: DateState; // Resume state
     onSendMessage: (text: string, kind?: 'continue') => Promise<string>; // Returns AI content
@@ -140,6 +146,10 @@ interface DateSessionProps {
     onOpenStoryTheater?: (theaterId: string) => void;
     /** 上面蓋著別的全螢幕頁（轉成劇情）：返回鍵先給它，回 true 就算處理了 */
     backOverride?: () => boolean;
+    /** 「幫我回覆」（utils/dateReplyDrafts.ts）：partial 是輸入框裡已經打的字，回三個草稿 */
+    onRequestReplyDrafts?: (partial: string) => Promise<string[]>;
+    /** 點了某個草稿放進輸入框 */
+    onReplyDraftPicked?: () => void;
 }
 
 // Long replies can expand into many DOM lines. Keeping a smaller reading window
@@ -202,6 +212,8 @@ const DateSession: React.FC<DateSessionProps> = ({
     char,
     userProfile,
     messages,
+    sessionStoryId,
+    awaitingFirstTurn: awaitingFirstTurnProp = false,
     peekStatus,
     onSendMessage,
     onReroll,
@@ -229,6 +241,8 @@ const DateSession: React.FC<DateSessionProps> = ({
     onDismissJoin,
     onOpenStoryTheater,
     backOverride,
+    onRequestReplyDrafts,
+    onReplyDraftPicked,
 }) => {
     const isReader = !!reader;
     const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
@@ -266,6 +280,37 @@ const DateSession: React.FC<DateSessionProps> = ({
     const [showExitModal, setShowExitModal] = useState(false);
     // API 失敗時本地記住本輪輸入，不依賴父組件的 DB 刷新是否已經完成；用戶可直接點重試。
     const [pendingRetryText, setPendingRetryText] = useState('');
+    // 「幫我回覆」的草稿條：換一批時舊的先留著，晚回來的那批（已經收起或又按了一次）不認
+    const [replyDrafts, setReplyDrafts] = useState<{ loading: boolean; drafts: string[]; error?: string } | null>(null);
+    const replyDraftReqRef = useRef(0);
+    const closeReplyDrafts = () => { replyDraftReqRef.current++; setReplyDrafts(null); };
+    const requestReplyDrafts = async () => {
+        if (!onRequestReplyDrafts || isTyping) return;
+        const req = ++replyDraftReqRef.current;
+        setReplyDrafts(prev => ({ loading: true, drafts: prev?.drafts || [] }));
+        try {
+            const drafts = await onRequestReplyDrafts(input.trim());
+            if (req !== replyDraftReqRef.current) return;
+            setReplyDrafts(drafts.length
+                ? { loading: false, drafts }
+                : { loading: false, drafts: [], error: '沒想出來，再試一次' });
+        } catch (e: any) {
+            if (req !== replyDraftReqRef.current) return;
+            setReplyDrafts({ loading: false, drafts: [], error: e?.message || '沒想出來，再試一次' });
+        }
+    };
+    const pickReplyDraft = (draft: string) => {
+        setInput(draft);
+        closeReplyDrafts();
+        onReplyDraftPicked?.();
+        // 游標放到最後，直接接著改
+        requestAnimationFrame(() => {
+            const el = inputRef.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(draft.length, draft.length);
+        });
+    };
     const [sarTruthMessageIds, setSarTruthMessageIds] = useState<Set<number>>(new Set());
 
     useEffect(() => {
@@ -489,6 +534,10 @@ const DateSession: React.FC<DateSessionProps> = ({
     useEffect(() => {
         const unregister = registerBackHandler(() => {
             if (backOverride?.()) return true;
+            if (replyDrafts) {
+                closeReplyDrafts();
+                return true;
+            }
             if (voiceFavoriteTarget) {
                 if (!voiceFavoriteBusy) setVoiceFavoriteTarget(null);
                 return true;
@@ -526,19 +575,16 @@ const DateSession: React.FC<DateSessionProps> = ({
             return true;
         });
         return unregister;
-    }, [backOverride, reader, voiceFavoriteTarget, voiceFavoriteBusy, showTime, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
+    }, [backOverride, replyDrafts, reader, voiceFavoriteTarget, voiceFavoriteBusy, showTime, showSettings, showApiPanel, showQuickChat, showMenu, showExitModal, registerBackHandler]);
 
-    // Show only the current session: from the LAST message with `isOpening: true` onwards.
-    const sessionMessages = React.useMemo(() => {
-        // 閱讀頁：整場都讀（一場故事裡可能開過好幾次場）
-        if (isReader) return messages;
-        const openingIndex = messages.map(m => m.metadata?.isOpening).lastIndexOf(true);
-        if (openingIndex !== -1) {
-            return messages.slice(openingIndex);
-        }
-        // Fallback: If no opening found (legacy data), show all
-        return messages;
-    }, [messages, isReader]);
+    // Show only the current session: from the LAST message with `isOpening: true` onwards（utils/dateEntry.ts）。
+    // 閱讀頁整場都讀；那則開場是別場的（直接見面還沒開口）就只列這場的
+    const sessionMessages = React.useMemo(
+        () => currentSessionMessages(messages, { storyId: sessionStoryId, reader: isReader }),
+        [messages, isReader, sessionStoryId],
+    );
+    // 直接見面、還沒有任何一則：留空送出＝「繼續」，讓 TA 先開口
+    const awaitingFirstTurn = awaitingFirstTurnProp && !isReader && sessionMessages.length === 0;
 
     // 正則的 depth 從最後一則往回數，最後一則是 0
     const depthById = React.useMemo(
@@ -637,6 +683,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         // 本地失敗輸入優先，DB 時間線兜底。這樣即使父組件刷新尚未落到這一幀，重試鍵也不會失效。
         const retryText = pendingRetryText || getPendingReplyText(messages);
         if (kind !== 'continue' && !inputText && !retryText) return;
+        closeReplyDrafts();
         const text = kind === 'continue' ? MEETING_CONTINUE_DISPLAY_TEXT : (inputText || retryText);
         if (kind !== 'continue' && inputText) {
             setInput('');
@@ -1247,13 +1294,19 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 </div>
                             );
                         })()}
+                        {awaitingFirstTurn && !isTyping && (
+                            <div className={`date-direct-empty text-center font-serif text-sm leading-7 tracking-wider px-6 pt-10 pb-6 ${light ? 'text-stone-400' : 'text-white/45'}`} data-testid="date-direct-empty">
+                                <p>{char.name} 就在你面前。</p>
+                                <p>你先開口，或留空按「繼續」讓 TA 先說。</p>
+                            </div>
+                        )}
                         {isReader && (
                             <header className={`date-reader-title text-center pb-2 ${light ? 'text-stone-700' : 'text-white/90'}`} data-testid="date-reader-title">
                                 <h1 className="font-serif text-xl tracking-wider leading-snug break-words">{reader!.title}</h1>
                                 <p className={`mt-1.5 text-[11px] tracking-wide ${light ? 'text-stone-400' : 'text-white/40'}`}>{reader!.subtitle}</p>
                             </header>
                         )}
-                        {!isReader && (hiddenNovelMessageCount > 0 || !historyReachedEnd) && (
+                        {!isReader && sessionMessages.length > 0 && (hiddenNovelMessageCount > 0 || !historyReachedEnd) && (
                             <div className="flex justify-center">
                                 <button
                                     onClick={(e) => {
@@ -1314,22 +1367,67 @@ const DateSession: React.FC<DateSessionProps> = ({
                         </div>
                     </div>
                 )}
+                {replyDrafts && !isTyping && (
+                    <div role="region" aria-label="回覆草稿" data-testid="date-reply-drafts"
+                        className={`date-reply-drafts absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-lg rounded-2xl border px-3 pb-3 pt-1.5 shadow-2xl backdrop-blur-xl pointer-events-auto ${light ? 'bg-stone-100/95 border-stone-300 text-stone-500' : 'bg-black/60 border-white/15 text-white/60'}`}
+                        onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1 text-[11px] font-bold"><Lightbulb size={13} weight="fill" /> 靈感提示 · 點一個放進輸入框</span>
+                            <div className="-mr-1.5 flex items-center">
+                                <button type="button" aria-label="換一批草稿" disabled={replyDrafts.loading} onMouseDown={e => e.preventDefault()} onClick={() => void requestReplyDrafts()}
+                                    className={`flex h-8 items-center gap-1 rounded-full px-2 text-[11px] font-bold disabled:opacity-40 ${light ? 'hover:bg-stone-200' : 'hover:bg-white/10'}`}>
+                                    <ArrowsClockwise size={13} weight="bold" className={replyDrafts.loading ? 'animate-spin' : ''} /> 換一批
+                                </button>
+                                <button type="button" aria-label="收起回覆草稿" onClick={closeReplyDrafts}
+                                    className={`flex h-8 w-8 items-center justify-center rounded-full text-base ${light ? 'hover:bg-stone-200' : 'hover:bg-white/10'}`}>×</button>
+                            </div>
+                        </div>
+                        <div className="mt-1 flex max-h-[40vh] flex-col gap-2 overflow-y-auto overscroll-contain">
+                            {replyDrafts.loading && !replyDrafts.drafts.length && [0, 1, 2].map(i => (
+                                <div key={i} className={`h-12 animate-pulse rounded-xl border ${light ? 'bg-white border-stone-200' : 'bg-white/10 border-white/10'}`} />
+                            ))}
+                            {replyDrafts.error && !replyDrafts.loading && (
+                                <div className={`rounded-xl px-3 py-2 text-[12px] ${light ? 'text-rose-500' : 'text-rose-300'}`}>{replyDrafts.error}</div>
+                            )}
+                            {replyDrafts.drafts.map((draft, i) => (
+                                <button key={`${i}-${draft}`} type="button" disabled={replyDrafts.loading}
+                                    onMouseDown={e => e.preventDefault()}
+                                    onClick={() => pickReplyDraft(draft)}
+                                    className={`date-reply-draft rounded-xl border px-3.5 py-2.5 text-left text-[14px] leading-relaxed whitespace-pre-wrap active:scale-[0.98] transition-transform motion-reduce:transition-none ${light ? 'bg-white text-stone-700 border-stone-200' : 'bg-white/10 text-white/90 border-white/10'} ${replyDrafts.loading ? 'opacity-50' : ''}`}>
+                                    {draft}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
                 {(
                     <div className={`date-input-bar w-[calc(100%-1.5rem)] min-w-0 max-w-lg backdrop-blur-xl rounded-2xl p-2 flex items-end gap-2 shadow-2xl pointer-events-auto ${light ? 'bg-stone-100 border border-stone-300' : 'bg-white/10 border border-white/20'}`} style={{ marginBottom: 'calc(var(--safe-bottom, 0px) + 0.75rem)' }} onClick={(e) => e.stopPropagation()}>
                         {/* iOS Safari 不理 autocomplete="off"，會照欄位的標籤、提示字猜這格是什麼；沒有標籤時拿提示字猜，「輸入對話」的「話」很可能被當成電話，
                             鍵盤上方才會跳「自動填寫」、還建議手機號碼。給它一個看不見的中性標籤、提示字不帶「話」（2026-12-17） */}
+                        {onRequestReplyDrafts && (
+                            <button type="button" aria-label="幫我回覆" title="幫我回覆" data-testid="date-reply-drafts-button"
+                                onMouseDown={e => e.preventDefault()}
+                                onClick={() => (replyDrafts ? closeReplyDrafts() : void requestReplyDrafts())}
+                                disabled={isTyping}
+                                className={`date-reply-drafts-button shrink-0 w-10 h-14 flex items-center justify-center rounded-xl disabled:opacity-40 transition-colors ${replyDrafts ? (light ? 'text-amber-500' : 'text-amber-300') : (light ? 'text-stone-400 hover:text-stone-600' : 'text-white/50 hover:text-white/80')}`}>
+                                <Lightbulb size={20} weight={replyDrafts ? 'fill' : 'regular'} />
+                            </button>
+                        )}
                         <label htmlFor="date-message-input" className="sr-only">Message</label>
                         <textarea id="date-message-input" ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "想說些什麼…"} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
                         {(() => {
                             const retryText = pendingRetryText || getPendingReplyText(messages);
                             const canRetry = !input.trim() && !isTyping && !!retryText;
+                            // 直接見面第一句：留空就是「繼續」，讓 TA 先開口
+                            const canStart = !input.trim() && !isTyping && !canRetry && awaitingFirstTurn;
                             return (
                                 <button
-                                    onClick={handleSend}
-                                    disabled={(!input.trim() && !canRetry) || isTyping}
+                                    onClick={canStart ? handleContinue : handleSend}
+                                    disabled={(!input.trim() && !canRetry && !canStart) || isTyping}
+                                    data-testid="date-send"
                                     className="shrink-0 px-4 sm:px-6 bg-white text-black rounded-xl font-bold text-sm hover:bg-slate-200 disabled:opacity-50 transition-colors h-14 flex items-center justify-center"
                                 >
-                                    {canRetry ? '重試' : '發送'}
+                                    {canRetry ? '重試' : canStart ? '繼續' : '發送'}
                                 </button>
                             );
                         })()}
