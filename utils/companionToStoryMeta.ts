@@ -42,8 +42,10 @@ export interface JoinProposalMeta {
     how?: string;
     /** 你按了「先不用」 */
     dismissed?: boolean;
-    /** 按了轉成劇情、建好的那齣 */
+    /** 按了轉成劇情、建好的那齣（舊的；轉成劇情退場後不再寫） */
     theaterId?: string;
+    /** 按了「讓 TA 加入」，加進這場見面了（plans/meeting-merge.md 第 6 節） */
+    joined?: boolean;
 }
 
 export function joinProposalOf(message: Pick<Message, 'metadata'> | null | undefined): JoinProposalMeta | null {
@@ -58,5 +60,6 @@ export function joinProposalOf(message: Pick<Message, 'metadata'> | null | undef
         ...(how ? { how } : {}),
         ...(raw.dismissed === true ? { dismissed: true } : {}),
         ...(typeof raw.theaterId === 'string' && raw.theaterId ? { theaterId: raw.theaterId } : {}),
+        ...(raw.joined === true ? { joined: true } : {}),
     };
 }

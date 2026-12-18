@@ -1,6 +1,5 @@
 import DateMomentDeveloping from './DateMomentDeveloping';
 import { languageLabel, resolveChatLanguage, ttsLangCode } from '../../utils/chatLanguage';
-import type { CompanionToStoryInit } from './CompanionToStoryPage';
 import { dateToStoryOf, joinProposalOf, joinersText } from '../../utils/companionToStoryMeta';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ArrowsClockwise, Lightbulb } from '@phosphor-icons/react';
@@ -56,6 +55,8 @@ import ObserveHUD from './ObserveHUD';
 
 import { withApiCallMeta } from '../../utils/apiCallLog';
 import { affinityMacroValues } from '../../utils/affinity/presetMacros';
+import { arrivalText, castChangeText } from '../../utils/meetingCast';
+import { dateArrivalOf, dateCastChangeOf } from '../../utils/meetingCastMeta';
 // 用戶輸入的顯示：去掉方括號標記（跟以前一樣），其餘原樣
 const cleanUserTextForDisplay = (text: string) => text.replace(/\[.*?\]/g, '').trim();
 
@@ -138,19 +139,71 @@ interface DateSessionProps {
     timeJumps?: TimeJumpRecord[];
     /** 給了就是見面記錄的閱讀頁（只讀） */
     reader?: DateReaderOptions;
-    /** 轉成劇情（plans/companion-to-story.md）：選單那顆、AI 提議小卡的「轉成劇情」 */
-    onToStory?: (init?: CompanionToStoryInit) => void;
+    /** 加人（plans/meeting-merge.md 第 6 節，取代以前的「轉成劇情」）：選單那顆、頂端演員列的「＋」 */
+    onAddPeople?: () => void;
+    /** AI 寫到有人來了，小卡按「讓 TA 加入」 */
+    onAcceptJoin?: (messageId: number) => void;
     /** AI 提議小卡的「先不用」 */
     onDismissJoin?: (messageId: number) => void;
-    /** 點「轉到劇情」那條分隔線：打開那齣劇情 */
+    /** 名單變化那條分隔線的「撤回」：AI 寫的離開／回來改回去（只改名單） */
+    onUndoCastChange?: (messageId: number) => void;
+    /** 點以前「轉到劇情」那條分隔線：打開那齣劇情（轉成劇情退場前留下的舊紀錄） */
     onOpenStoryTheater?: (theaterId: string) => void;
-    /** 上面蓋著別的全螢幕頁（轉成劇情）：返回鍵先給它，回 true 就算處理了 */
+    /** 好幾個人的見面：頂端那排演員；一對一不給 */
+    actors?: MeetingActorView[];
+    /** 點頭像：請 TA 先離開／請回來（從下一段起） */
+    onToggleActor?: (id: string) => void;
+    /** 長按頭像：名片 */
+    onActorCard?: (id: string) => void;
+    /** 每變一次就照「繼續」跑一輪（加人頁的「加進來，接著寫 TA 到場」） */
+    continueRequest?: number;
+    /** 上面蓋著別的全螢幕頁（加人、名片）：返回鍵先給它，回 true 就算處理了 */
     backOverride?: () => boolean;
     /** 「幫我回覆」（utils/dateReplyDrafts.ts）：partial 是輸入框裡已經打的字，回三個草稿 */
     onRequestReplyDrafts?: (partial: string) => Promise<string[]>;
     /** 點了某個草稿放進輸入框 */
     onReplyDraftPicked?: () => void;
 }
+
+/** 見面頂端演員列的一位（plans/meeting-merge.md 第 6 節） */
+export interface MeetingActorView {
+    id: string;
+    name: string;
+    avatar?: string;
+    /** 現在不在場（先離開了） */
+    offstage: boolean;
+    /** 這場的主角（掛在 TA 的線上） */
+    host: boolean;
+    /** 剛加進來、下一段才寫到場 */
+    arriving?: boolean;
+}
+
+/** 演員列的一顆頭像：點＝離開／回來、長按（半秒）＝名片 */
+const MeetingActorChip: React.FC<{ actor: MeetingActorView; light: boolean; onTap: () => void; onHold: () => void }> = ({ actor, light, onTap, onHold }) => {
+    const timer = useRef<number | null>(null);
+    const held = useRef(false);
+    const clear = () => { if (timer.current !== null) { window.clearTimeout(timer.current); timer.current = null; } };
+    useEffect(() => clear, []);
+    return (
+        <button type="button" data-meeting-actor={actor.id} data-offstage={actor.offstage ? true : undefined}
+            aria-label={`${actor.name}${actor.offstage ? '（先離開了，點了請回來）' : '（點了請 TA 先離開，長按看名片）'}`}
+            onContextMenu={e => e.preventDefault()}
+            onPointerDown={e => { e.stopPropagation(); held.current = false; clear(); timer.current = window.setTimeout(() => { held.current = true; timer.current = null; onHold(); }, 500); }}
+            onPointerUp={e => { e.stopPropagation(); clear(); }}
+            onPointerLeave={clear}
+            onPointerCancel={clear}
+            onClick={e => { e.stopPropagation(); if (held.current) { held.current = false; return; } onTap(); }}
+            className="date-actor shrink-0 w-11 flex flex-col items-center gap-0.5 select-none touch-manipulation">
+            <span className={`relative block w-9 h-9 rounded-full overflow-hidden ring-2 shadow-md transition ${actor.offstage ? 'opacity-40 grayscale' : ''} ${actor.host ? (light ? 'ring-violet-400/80' : 'ring-violet-300/70') : (light ? 'ring-white/90' : 'ring-white/40')}`}>
+                {actor.avatar
+                    ? <TokenImg value={actor.avatar} alt="" className="w-full h-full object-cover" draggable={false} />
+                    : <span className={`w-full h-full flex items-center justify-center text-xs font-bold ${light ? 'bg-stone-200 text-stone-500' : 'bg-white/15 text-white/80'}`}>{actor.name.slice(0, 1)}</span>}
+            </span>
+            {actor.arriving && !actor.offstage && <span aria-hidden="true" className="absolute mt-0 ml-8 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-black/40" />}
+            <span className={`max-w-full truncate text-[9px] leading-tight ${actor.offstage ? 'line-through opacity-60' : ''} ${light ? 'text-stone-600' : 'text-white/80'}`}>{actor.name}</span>
+        </button>
+    );
+};
 
 // Long replies can expand into many DOM lines. Keeping a smaller reading window
 // materially reduces iOS WebKit content-process crashes while older entries
@@ -236,9 +289,15 @@ const DateSession: React.FC<DateSessionProps> = ({
     externalTyping,
     timeJumps,
     reader,
-    onToStory,
+    onAddPeople,
+    onAcceptJoin,
     onDismissJoin,
+    onUndoCastChange,
     onOpenStoryTheater,
+    actors,
+    onToggleActor,
+    onActorCard,
+    continueRequest = 0,
     backOverride,
     onRequestReplyDrafts,
     onReplyDraftPicked,
@@ -712,6 +771,14 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     const handleSend = () => { void submitTurn(); };
     const handleContinue = () => { void submitTurn('continue'); };
+    // 加人頁按了「接著寫 TA 到場」：照「繼續」跑一輪（只認變了的那次，回來重掛不重跑）
+    const continueSeen = useRef(continueRequest);
+    useEffect(() => {
+        if (continueRequest === continueSeen.current) return;
+        continueSeen.current = continueRequest;
+        if (!isReader) handleContinue();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [continueRequest]);
 
     const [showRerollSheet, setShowRerollSheet] = useState(false);
     const handleRerollClick = async (note?: string) => {
@@ -867,10 +934,16 @@ const DateSession: React.FC<DateSessionProps> = ({
     // 訊息列表另外記住：串流每冒一段字、輸入框每打一個字，整頁都會重畫，列表沒變就不用跟著重畫
     // （2026-12-11：套了美化正則的見面聊三十則就卡到滑不動）。用到的函式走 h.current 拿最新的，
     // 列表只在下面這些會改變畫面的值變了才重算。
-    const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onToStory, onDismissJoin, onOpenStoryTheater });
-    h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onToStory, onDismissJoin, onOpenStoryTheater };
-    // 陪伴轉成劇情（plans/companion-to-story.md）：AI 提議的小卡只在見面中給按、閱讀頁只看
-    const canToStory = !isReader && !!onToStory;
+    const h = useRef({ toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onAcceptJoin, onDismissJoin, onOpenStoryTheater, onUndoCastChange });
+    h.current = { toggleSelectedMsg, handleMsgTouchStart, handleMsgTouchEnd, handleMsgTouchMove, startDateVoiceLongPress, endDateVoiceLongPress, openDateVoiceFavorite, handleNovelLinePlay, onOpenMoment, onAcceptJoin, onDismissJoin, onOpenStoryTheater, onUndoCastChange };
+    // 有人加進來（plans/meeting-merge.md 第 6 節）：AI 提議的小卡只在見面中給按、閱讀頁只看
+    const canJoin = !isReader && !!onAcceptJoin;
+    const canUndoCast = !isReader && !!onUndoCastChange;
+    // 名單變化那幾條線要叫名字：照這場的演員（一對一沒有，分隔線也不會出現）
+    const actorNameOf = useMemo(() => {
+        const names = new Map((actors || []).map(actor => [actor.id, actor.name] as const));
+        return (id: string) => names.get(id);
+    }, [actors]);
     const hasOpenMoment = !!onOpenMoment;
     // 時間跳轉的分隔線（plans/time-jump.md）：AI 跳的接在那段後面，你按的照跳的那一刻放在當時最後一則後面
     const jumpsAfter = useMemo(() => {
@@ -894,6 +967,19 @@ const DateSession: React.FC<DateSessionProps> = ({
     const chapters = reader?.chapters;
     const messageListNodes = useMemo(() => visibleSessionMessages.map((msg) => (
                 <React.Fragment key={msg.id}>
+                {(() => {
+                    // 你改的名單（加人、點頭像）寫到了的那段：上面一條線說誰來了、誰走了
+                    const arrival = msg.role === 'assistant' ? dateArrivalOf(msg) : undefined;
+                    const text = arrival ? arrivalText(arrival, actorNameOf) : '';
+                    if (!text) return null;
+                    return (
+                        <div data-date-arrival className={`date-cast-line flex items-center gap-3 pt-3 pb-1 text-[10px] tracking-wider ${light ? 'text-stone-400' : 'text-white/40'}`}>
+                            <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
+                            <span className="shrink-0 max-w-[80%] truncate">{text}</span>
+                            <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
+                        </div>
+                    );
+                })()}
                 {chapters?.get(msg.id) && (
                     <div data-date-chapter className={`date-chapter flex items-center gap-3 pt-6 pb-2 ${light ? 'text-stone-500' : 'text-white/60'}`}>
                         <span className={`h-px flex-1 ${light ? 'bg-stone-300' : 'bg-white/20'}`} />
@@ -1052,15 +1138,34 @@ const DateSession: React.FC<DateSessionProps> = ({
                     )}
                 </div>
                 {(() => {
-                    // AI 寫到有人來了：那則底下一張小卡，你按了才轉
+                    // AI 寫到有人來了：那則底下一張小卡，你按了才加進這場（以前轉過劇情的、按過的不再出現）
                     const proposal = msg.role === 'assistant' ? joinProposalOf(msg) : null;
-                    if (!proposal || proposal.dismissed || (!proposal.theaterId && !canToStory)) return null;
+                    if (!proposal || proposal.dismissed || proposal.joined || proposal.theaterId || !canJoin) return null;
                     const who = joinersText(proposal.names);
-                    return proposal.theaterId ? null : (
+                    return (
                         <div data-date-join-proposal className={`date-join-proposal my-2 flex items-center gap-3 rounded-2xl border px-3 py-2.5 ${light ? 'bg-violet-50 border-violet-200 text-stone-700' : 'bg-white/5 border-white/15 text-white/80'}`}>
-                            <span className="min-w-0 flex-1 text-[12px] leading-5">{who}加進來了{proposal.how ? `（${proposal.how}）` : ''}，要轉成劇情嗎？</span>
+                            <span className="min-w-0 flex-1 text-[12px] leading-5">{who}來了{proposal.how ? `（${proposal.how}）` : ''}，讓 TA 加入這場見面嗎？</span>
                             <button type="button" onClick={(e) => { e.stopPropagation(); h.current.onDismissJoin?.(msg.id); }} className={`shrink-0 h-8 px-3 rounded-full text-[11px] font-bold ${light ? 'text-stone-500' : 'text-white/50'}`}>先不用</button>
-                            <button type="button" onClick={(e) => { e.stopPropagation(); h.current.onToStory?.({ ids: proposal.ids, how: proposal.how, proposalMessageId: msg.id }); }} className="shrink-0 h-8 px-3 rounded-full bg-violet-600 text-white text-[11px] font-bold">轉成劇情</button>
+                            <button type="button" onClick={(e) => { e.stopPropagation(); h.current.onAcceptJoin?.(msg.id); }} className="shrink-0 h-8 px-3 rounded-full bg-violet-600 text-white text-[11px] font-bold" data-date-join-accept>讓 TA 加入</button>
+                        </div>
+                    );
+                })()}
+                {(() => {
+                    // AI 這段讓人離開／回來：底下一條線，可以撤回（只改名單，正文不動）
+                    const change = msg.role === 'assistant' ? dateCastChangeOf(msg) : undefined;
+                    const text = change ? castChangeText(change, actorNameOf) : '';
+                    if (!change || !text) return null;
+                    return (
+                        <div data-date-cast-change className={`date-cast-line flex items-center gap-3 py-2 text-[10px] tracking-wider ${light ? 'text-stone-400' : 'text-white/40'}`}>
+                            <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
+                            <span className={`shrink-0 max-w-[70%] truncate ${change.undone ? 'line-through' : ''}`}>{text}</span>
+                            {change.undone
+                                ? <span className="shrink-0">已撤回</span>
+                                : canUndoCast && (
+                                    <button type="button" data-date-cast-undo onClick={(e) => { e.stopPropagation(); h.current.onUndoCastChange?.(msg.id); }}
+                                        className={`shrink-0 underline underline-offset-2 ${light ? 'text-stone-500' : 'text-white/60'}`}>撤回</button>
+                                )}
+                            <span className={`h-px flex-1 ${light ? 'bg-stone-300/70' : 'bg-white/15'}`} />
                         </div>
                     );
                 })()}
@@ -1088,7 +1193,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                 </React.Fragment>
     )),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canToStory, chapters, flashId, isReader, jumpsAfter, jumpTz, jumpTimeline, visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
+    [canJoin, canUndoCast, actorNameOf, chapters, flashId, isReader, jumpsAfter, jumpTz, jumpTimeline, visibleSessionMessages, displayCache, depthMatters, depthById, isBatchSelectMode, selectedMsgIds, sarTruthMessageIds, light, decorationDarkCard,
         voiceEnabled, novelPlayingId, novelVoiceLoading, messageOrdinal, hasOpenMoment, observeActive, observeCustomKey,
         char.id, char.name, char.avatar, char.dateReadingShowAvatars, char.dateObserve, userProfile.name, userProfile.avatar]);
 
@@ -1113,10 +1218,24 @@ const DateSession: React.FC<DateSessionProps> = ({
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
                 </button>
             )}
+            {/* 好幾個人的見面：左上一排演員（點＝離開／回來、長按＝名片、＋＝加人） */}
+            {!isReader && actors && actors.length > 1 && (
+                <div className={`date-actors absolute top-0 left-0 z-[95] mt-12 ml-2 max-w-[56%] flex items-start gap-0.5 overflow-x-auto no-scrollbar rounded-2xl px-1 pt-1 pb-0.5 ${light ? 'bg-white/90' : 'bg-black/80'}`} data-testid="date-actors" onClick={e => e.stopPropagation()}>
+                    {actors.map(actor => (
+                        <MeetingActorChip key={actor.id} actor={actor} light={light}
+                            onTap={() => onToggleActor?.(actor.id)}
+                            onHold={() => onActorCard?.(actor.id)} />
+                    ))}
+                    {onAddPeople && (
+                        <button type="button" aria-label="加人" data-testid="date-actors-add" onClick={e => { e.stopPropagation(); onAddPeople(); }}
+                            className={`shrink-0 mt-0.5 w-9 h-9 rounded-full flex items-center justify-center border border-dashed text-lg ${light ? 'border-stone-400 text-stone-500 bg-white/60' : 'border-white/40 text-white/70 bg-black/25'}`}>＋</button>
+                    )}
+                </div>
+            )}
             {!isReader && char.emotionConfig?.enabled && emotionNow.length > 0 && (
                 <button
                     onClick={(e) => { e.stopPropagation(); setShowEmotion(true); }}
-                    className={`date-emotion-line absolute top-0 left-0 z-[90] mt-14 ml-4 max-w-[45%] truncate rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/70 border-stone-200 text-stone-500' : 'bg-black/30 border-white/15 text-white/70'}`}
+                    className={`date-emotion-line absolute top-0 left-0 z-[90] ${actors && actors.length > 1 ? 'mt-[6.5rem]' : 'mt-14'} ml-4 max-w-[45%] truncate rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/70 border-stone-200 text-stone-500' : 'bg-black/30 border-white/15 text-white/70'}`}
                     aria-label="看當下情緒"
                 >
                     {emotionNow.slice(0, 3).map(buff => `${buff.emoji || ''}${buff.label}`).join(' · ')}
@@ -1224,10 +1343,10 @@ const DateSession: React.FC<DateSessionProps> = ({
                             </button>
                         ))}
 
-                        {canToStory && (
-                            <button onClick={() => { closeMenu(); onToStory?.(); }} className={menuButton} data-date-menu-to-story>
+                        {!isReader && onAddPeople && (
+                            <button onClick={() => { closeMenu(); onAddPeople(); }} className={menuButton} data-date-menu-add>
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 0 0 3.741-.479 3 3 0 0 0-4.682-2.72m.94 3.198.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0 1 12 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 0 1 6 18.719m12 0a5.971 5.971 0 0 0-.941-3.197m0 0A5.995 5.995 0 0 0 12 12.75a5.995 5.995 0 0 0-5.058 2.772m0 0a3 3 0 0 0-4.681 2.72 8.986 8.986 0 0 0 3.74.477m.94-3.197a5.971 5.971 0 0 0-.94 3.197M15 6.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 3a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-13.5 0a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z" /></svg>
-                                轉成劇情
+                                加人
                             </button>
                         )}
 
@@ -1306,8 +1425,15 @@ const DateSession: React.FC<DateSessionProps> = ({
                         })()}
                         {awaitingFirstTurn && !isTyping && (
                             <div className={`date-direct-empty text-center font-serif text-sm leading-7 tracking-wider px-6 pt-10 pb-6 ${light ? 'text-stone-400' : 'text-white/45'}`} data-testid="date-direct-empty">
-                                <p>{char.name} 就在你面前。</p>
-                                <p>你先開口，或留空按「繼續」讓 TA 先說。</p>
+                                {(() => {
+                                    // 好幾個人一起：寫在場的那幾位、「讓他們先說」
+                                    const here = (actors || []).filter(actor => !actor.offstage).map(actor => actor.name);
+                                    const many = here.length > 1;
+                                    return (<>
+                                        <p>{many ? here.join('、') : char.name} 就在你面前。</p>
+                                        <p>你先開口，或留空按「繼續」讓{many ? '他們' : ' TA '}先說。</p>
+                                    </>);
+                                })()}
                             </div>
                         )}
                         {isReader && (

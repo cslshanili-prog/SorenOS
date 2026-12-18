@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../types';
-import { buildDirectFirstTurnNote, buildDirectStartInstruction, canDiscardDirectStory, currentSessionMessages, DATE_ENTRY_CHOICES, DIRECT_OPENING_META, entryChoiceNote, isDirectFirstTurn, parseEntryChoice, storyIsFresh } from './dateEntry';
+import { buildDirectFirstTurnNote, buildDirectStartInstruction, canDiscardDirectStory, currentSessionMessages, DATE_ENTRY_CHOICES, DIRECT_OPENING_META, entryChoiceLabel, entryChoiceNote, entryChoicesFor, isDirectFirstTurn, parseEntryChoice, storyIsFresh } from './dateEntry';
 
 let nextId = 1;
 const msg = (role: 'user' | 'assistant', metadata: Record<string, any> = {}): Message => ({
@@ -26,6 +26,16 @@ describe('見面入口的三張票', () => {
         expect(entryChoiceNote('direct')).toContain('不寫開場');
         expect(entryChoiceNote('direct')).toContain('繼續');
         expect(entryChoiceNote('invite')).toContain('來找你');
+    });
+
+    it('有人一起來（見面合併第 3 批）：票上換成「他們」，id 不變、一位時照舊', () => {
+        expect(entryChoicesFor(false)).toBe(DATE_ENTRY_CHOICES);
+        expect(entryChoicesFor(true).map(c => c.id)).toEqual(['approach', 'invite', 'direct']);
+        expect(entryChoicesFor(true).map(c => c.label)).toEqual(['靠近他們', '讓他們靠近', '直接見面']);
+        expect(entryChoiceNote('invite', true)).toContain('他們');
+        expect(entryChoiceNote('invite')).toBe(entryChoiceNote('invite', false));
+        expect(entryChoiceLabel('approach', true)).toBe('靠近他們');
+        expect(entryChoiceLabel('invite')).toBe('讓 TA 靠近');
     });
 
     it('直接見面的第一則記成這場的起點', () => {

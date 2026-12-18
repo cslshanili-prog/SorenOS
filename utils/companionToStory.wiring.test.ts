@@ -18,13 +18,16 @@ const chat = read('./chatPrompts.ts');
 const deletion = read('./storyTheaterDeletion.ts');
 const meta = read('./companionToStoryMeta.ts');
 
-describe('陪伴轉成劇情接線', () => {
-    it('見面選單和 AI 提議的小卡都開轉成劇情頁，分隔線點了開那齣劇情', () => {
-        expect(session).toContain('data-date-menu-to-story');
+describe('陪伴轉成劇情接線（轉成劇情頁在見面合併第 3 批退場，留下的是 AI 提議與舊分隔線）', () => {
+    it('見面選單換成加人（plans/meeting-merge.md 第 3 批）、AI 提議的小卡直接讓 TA 加入這場；舊的分隔線點了照舊開那齣劇情', () => {
+        expect(session).not.toContain('data-date-menu-to-story');
+        expect(session).toContain('data-date-menu-add');
         expect(session).toContain('data-date-join-proposal');
+        expect(session).toContain('data-date-join-accept');
         expect(session).toContain('data-date-to-story');
-        expect(date).toContain('<CompanionToStoryPage');
-        expect(date).toContain('createStoryFromCompanion(');
+        expect(date).not.toContain('<CompanionToStoryPage');
+        expect(date).toContain('<MeetingAddPage');
+        expect(date).toContain('arriveMeeting(story, ids, proposal.how, Date.now(), true)');
         expect(date).toContain('openEntryId={storyOpenId}');
     });
     it('教 [[加入|名字]]：送出、重新生成、上下文統計三處同一份規則，開關沒設＝開', () => {

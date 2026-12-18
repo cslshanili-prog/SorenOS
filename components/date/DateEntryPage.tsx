@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaretLeft, GearSix, Quotes, SlidersHorizontal } from '@phosphor-icons/react';
-import type { CharacterProfile } from '../../types';
+import type { CharacterGroup, CharacterProfile } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { useBlobRefUrl } from '../../utils/blobRef';
-import { DATE_ENTRY_CHOICES, entryChoiceNote, type DateEntryChoice } from '../../utils/dateEntry';
+import { entryChoiceNote, entryChoicesFor, type DateEntryChoice } from '../../utils/dateEntry';
+import type { JoinCandidate } from '../../utils/companionToStory';
+import TokenImg from '../os/TokenImg';
+import { MeetingGuestPickerPage } from './MeetingPeoplePicker';
 import { DateFlourish, DateTicketFrame, DateTicketIcon } from './DateEntryArtwork';
 import rainWindow from '../../assets/date/rain-window.jpg';
 import DateSceneTunePage from './DateSceneTunePage';
@@ -26,6 +29,12 @@ interface Props {
     onTune: (open: boolean) => void;
     /** 從「場景與微調」去完整的見面設定 */
     onTuneSettings: () => void;
+    /** 一起見面的人（主角以外；plans/meeting-merge.md 第 6 節）：沒有＝一對一 */
+    guests: string[];
+    onGuests: (ids: string[]) => void;
+    /** 能找來一起見面的人（utils/companionToStory.ts 的 joinCandidates） */
+    candidates: JoinCandidate[];
+    groups: CharacterGroup[];
 }
 
 /**
@@ -34,8 +43,12 @@ interface Props {
  * （上游是彈窗，Soren 開全螢幕的 DateSceneTunePage：故事時間、劇情大綱、開場白、用哪份預設）。
  * 底圖：角色設了見面背景就用它（壓暗），沒有就用雨夜玻璃。
  */
-const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, hasGreetings, openingSource, onOpeningSource, onBack, onSettings, onConfirm, tuneOpen, onTune, onTuneSettings }) => {
+const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, hasGreetings, openingSource, onOpeningSource, onBack, onSettings, onConfirm, tuneOpen, onTune, onTuneSettings, guests, onGuests, candidates, groups }) => {
     const { registerBackHandler } = useOS();
+    const [pickingGuests, setPickingGuests] = useState(false);
+    const guestChars = guests.flatMap(id => { const c = candidates.find(x => x.char.id === id)?.char; return c ? [c] : []; });
+    const multi = guestChars.length > 0;
+    const choices = entryChoicesFor(multi);
     const [entering, setEntering] = useState(false);
     const [error, setError] = useState('');
     const enteringRef = useRef(false);
@@ -46,14 +59,14 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
 
     const backRef = useRef(onBack);
     backRef.current = onBack;
-    // 「場景與微調」開著時返回交給那頁自己（它關掉時這裡重新接回來）
+    // 「場景與微調」、「一起見面」開著時返回交給那頁自己（關掉時這裡重新接回來）
     useEffect(() => {
-        if (tuneOpen) return;
+        if (tuneOpen || pickingGuests) return;
         return registerBackHandler(() => {
             if (!enteringRef.current) backRef.current();
             return true;
         });
-    }, [registerBackHandler, tuneOpen]);
+    }, [registerBackHandler, tuneOpen, pickingGuests]);
 
     const confirm = async () => {
         if (enteringRef.current) return;
@@ -64,6 +77,11 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
     };
 
     if (tuneOpen) return <DateSceneTunePage char={char} choice={choice} onBack={() => onTune(false)} onOpenSettings={onTuneSettings} />;
+    if (pickingGuests) return (
+        <MeetingGuestPickerPage host={char} candidates={candidates} groups={groups} initial={guests}
+            onCancel={() => setPickingGuests(false)}
+            onDone={ids => { setPickingGuests(false); onGuests(ids); }} />
+    );
 
     return (
         <div className="date-entry" data-testid="date-entry">
@@ -79,10 +97,29 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                         <div className="date-entry__masthead"><span aria-hidden="true" /><h1>見面</h1><span aria-hidden="true" /></div>
                         <button type="button" aria-label="打開見面設定" disabled={entering} onClick={onSettings}><GearSix size={25} weight="thin" /></button>
                     </header>
-                    <div className="date-entry__identity"><div className="date-entry__name"><h2 title={char.name}>{char.name}</h2></div><DateFlourish /></div>
+                    <div className="date-entry__identity">
+                        <div className="date-entry__name"><h2 title={char.name}>{char.name}</h2></div>
+                        {/* 一起見面的人：點了開全螢幕選人頁（沒選人時是一顆小小的「＋ 一起見面」，取代花飾） */}
+                        <button type="button" className="date-entry__guests" disabled={entering} onClick={() => setPickingGuests(true)}
+                            aria-label={multi ? `一起見面：${guestChars.map(c => c.name).join('、')}，點了改` : '找人一起見面'} data-testid="date-entry-guests">
+                            {multi ? (
+                                <>
+                                    <span className="date-entry__guest-faces" aria-hidden="true">
+                                        {guestChars.slice(0, 4).map(c => (c.avatar
+                                            ? <TokenImg key={c.id} value={c.avatar} alt="" />
+                                            : <span key={c.id} className="date-entry__guest-initial">{c.name.slice(0, 1)}</span>))}
+                                    </span>
+                                    <span className="date-entry__guest-names">和 {guestChars.map(c => c.name).join('、')}</span>
+                                    <span className="date-entry__guest-plus" aria-hidden="true">＋</span>
+                                </>
+                            ) : (
+                                <><span className="date-entry__guest-plus" aria-hidden="true">＋</span><span className="date-entry__guest-names">一起見面</span></>
+                            )}
+                        </button>
+                    </div>
                     <div className="date-entry__question"><p>這次，怎樣見面？</p><DateFlourish /></div>
                     <div className="date-entry__tickets" role="radiogroup" aria-label="選擇見面方式">
-                        {DATE_ENTRY_CHOICES.map((item, index) => (
+                        {choices.map((item, index) => (
                             <button key={item.id} type="button" role="radio" aria-checked={choice === item.id} aria-label={item.label}
                                 tabIndex={choice === item.id ? 0 : -1} ref={el => { radios.current[index] = el; }} disabled={entering}
                                 data-entry-choice={item.id}
@@ -92,9 +129,9 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                                     const direction = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 0;
                                     if (!direction && event.key !== 'Home' && event.key !== 'End') return;
                                     event.preventDefault();
-                                    const count = DATE_ENTRY_CHOICES.length;
+                                    const count = choices.length;
                                     const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + direction + count) % count;
-                                    setChoice(DATE_ENTRY_CHOICES[next].id); radios.current[next]?.focus();
+                                    setChoice(choices[next].id); radios.current[next]?.focus();
                                 }}>
                                 <DateTicketFrame /><DateTicketIcon choice={item.id} />
                                 <span className="date-ticket__title">{item.label}</span>
@@ -108,18 +145,19 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                         <button className="date-entry__confirm" type="button" onClick={() => void confirm()} disabled={entering} aria-label="確認進入見面" data-testid="date-entry-confirm">
                             <span aria-hidden="true">◇</span><span>{entering ? '正在進入…' : '確認進入'}</span><span aria-hidden="true">◇</span>
                         </button>
-                        <p aria-live="polite">{error || entryChoiceNote(choice)}</p>
+                        <p aria-live="polite">{error || entryChoiceNote(choice, multi)}</p>
                     </div>
                     <footer className="date-entry__controls">
+                        {/* 開場白是寫給一對一的：好幾個人一起時照舊讓模型寫 */}
                         {hasGreetings && (
-                            <div className="date-entry__tune date-entry__source" data-off={choice === 'direct' ? true : undefined}>
+                            <div className="date-entry__tune date-entry__source" data-off={choice === 'direct' || multi ? true : undefined}>
                                 <Quotes className="date-entry__control-icon" size={26} weight="thin" aria-hidden="true" />
                                 <span className="date-entry__control-divider" aria-hidden="true" />
                                 <span className="date-entry__control-label">開場</span>
                                 <div className="date-entry__segments" role="radiogroup" aria-label="開場怎麼來">
                                     {([['generate', '模型寫'], ['greeting', '用開場白']] as const).map(([value, label]) => (
                                         <button key={value} type="button" role="radio" aria-checked={openingSource === value}
-                                            disabled={entering || choice === 'direct'}
+                                            disabled={entering || choice === 'direct' || multi}
                                             onClick={() => { if (openingSource !== value) onOpeningSource(value); }}>
                                             {label}
                                         </button>

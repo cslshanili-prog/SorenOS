@@ -3,7 +3,7 @@ import type { CharacterProfile, Message } from '../types';
 import {
     buildMeetingCastNote, buildMeetingJoinRule, buildMeetingOpeningInstruction, buildMeetingTurnNote, meetingActorIntro,
     meetingAffinityMacroValues, meetingAffinityStatusLine, meetingMeetupLine, meetingMissed, meetingNamesLabel,
-    meetingAtStage, meetingPovBlock, meetingStageMarker, meetingStrangerNote, meetingTranscriptMarkers, planMeetingCastTags, planMeetingReply,
+    meetingArrivalNote, meetingArrivalNoteFor, meetingAtStage, meetingPovBlock, meetingStageMarker, meetingStrangerNote, meetingTranscriptMarkers, planMeetingCastTags, planMeetingReply,
 } from './meetingPrompt';
 
 const names = new Map([['c1', '凱恩'], ['c2', '阿澈'], ['c3', '小林']]);
@@ -169,5 +169,33 @@ describe('巨集與開場', () => {
         expect(text).toContain('由「凱恩」「阿澈」一起以合理的方式去見小雨');
         expect(text).toContain('這次見面是赴凱恩自己發出的邀約：地點是「咖啡店」，這次「阿澈」也一起');
         expect(meetingMeetupLine(undefined, '凱恩', ['凱恩'], '小雨', false)).toBe('');
+    });
+});
+
+// 第 3 批：你在見面畫面改了名單（加人、點頭像），下一段那句交代
+describe('剛到、回來、先離開的那句', () => {
+    it('剛到：先交代怎麼出現、TA 不知道之前的事', () => {
+        const note = meetingArrivalNote({ newcomers: ['小林'], returners: [], how: '從車站趕來' });
+        expect(note.startsWith('(System Note: ')).toBe(true);
+        expect(note).toContain('「小林」剛到（從車站趕來），從這一段起在場。這一段先自然交代 TA 怎麼出現在這裡');
+        expect(note).toContain('TA 不知道到之前這裡說過的話');
+    });
+    it('加入小卡（上一段已經寫到 TA 出現）：不用再交代怎麼來的', () => {
+        const note = meetingArrivalNote({ newcomers: ['小林'], returners: [], shown: true });
+        expect(note).toContain('上一段已經寫到 TA 出現');
+        expect(note).not.toContain('先自然交代 TA 怎麼出現');
+    });
+    it('回來、先離開；什麼都沒有回空字串', () => {
+        const note = meetingArrivalNote({ newcomers: [], returners: ['阿澈'], leavers: ['凱恩'], how: '買完咖啡' });
+        expect(note).toContain('「阿澈」回來了（買完咖啡）');
+        expect(note).toContain('「凱恩」先離開了，從這一段起不在場');
+        expect(meetingArrivalNote({ newcomers: [], returners: [] })).toBe('');
+    });
+    it('照故事上記的換名字：回來的分開、名字找不到的不寫', () => {
+        const nameOf = (id: string) => names.get(id);
+        expect(meetingArrivalNoteFor({ ids: ['c3', 'c2'], back: ['c2'], left: ['c1'] }, nameOf))
+            .toBe(meetingArrivalNote({ newcomers: ['小林'], returners: ['阿澈'], leavers: ['凱恩'] }));
+        expect(meetingArrivalNoteFor(null, nameOf)).toBe('');
+        expect(meetingArrivalNoteFor({ ids: ['gone'] }, nameOf)).toBe('');
     });
 });

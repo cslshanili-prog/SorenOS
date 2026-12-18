@@ -8,6 +8,8 @@ import {
     dateCentralIdOf, dateMirrorIdsOf, dateMirrorKeyCharId, dateMirrorTitle, dateMirrorWithKeys, dateOnStageOf, dateSceneNote,
     dateWriterLabel, isDateHearsay, isDateMirror, isMeetingRow, isMultiMeetingRow, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy,
 } from './meetingCastMeta';
+import { arriveMeeting, arrivalText, castChangeText, leaveMeeting, pendingArrival, undoCastChange } from './meetingCast';
+import { dateArrivalOf, dateCastChangeOf } from './meetingCastMeta';
 import {
     castNote, centralMeetingMeta, hostSceneNote, meetingMirrorTargets, mirrorMetadata, mirrorRow, planMirrorSync, stripMeetingMeta,
 } from './meetingMirror';
@@ -191,5 +193,93 @@ describe('副本落哪', () => {
             { id: 12, content: 'x', type: 'text', metadata: { dateCentralId: 3 } },
         ]);
         expect(plan).toEqual({ updates: [{ id: 10, content: '新', type: 'image' }], orphans: [12] });
+    });
+});
+
+// 見面合併第 3 批（plans/meeting-merge.md 第 6 節）：你在見面畫面改名單，下一段交代；AI 改的可以撤回
+describe('你改名單（加人頁、點頭像、加入小卡）', () => {
+    it('加人：進名單、在場、記成剛到（怎麼來的收成一行、最多 80 字）', () => {
+        const patch = arriveMeeting(story(), ['b'], '  從車站\n趕來 ', 100)!;
+        expect(patch.cast).toEqual(['host', 'b']);
+        expect(patch.offstageIds).toBeUndefined();
+        expect(patch.arrival).toEqual({ ids: ['b'], how: '從車站 趕來', at: 100 });
+        expect(arriveMeeting(story(), ['b'], 'x'.repeat(200), 1)!.arrival!.how).toHaveLength(80);
+    });
+    it('已經在場的人＝沒變；請回來的記成回來', () => {
+        expect(arriveMeeting(story({ cast: ['host', 'b'] }), ['b'], undefined, 1)).toBeNull();
+        const back = arriveMeeting(story({ cast: ['host', 'b'], offstageIds: ['b'] }), ['b'], undefined, 5)!;
+        expect(back.offstageIds).toBeUndefined();
+        expect(back.arrival).toEqual({ ids: ['b'], back: ['b'], at: 5 });
+    });
+    it('還沒寫到又加一位：併在一起，怎麼來的照新的、沒寫就留舊的', () => {
+        const first = { ...story(), ...arriveMeeting(story(), ['b'], '路過', 1)! };
+        const second = arriveMeeting(first, ['c'], undefined, 2)!;
+        expect(second.cast).toEqual(['host', 'b', 'c']);
+        expect(second.arrival).toEqual({ ids: ['b', 'c'], how: '路過', at: 2 });
+    });
+    it('加入小卡（上一段已經寫到 TA 出現）記 shown；跟還沒寫到的併在一起就不算', () => {
+        expect(arriveMeeting(story(), ['b'], '敲門', 1, true)!.arrival).toEqual({ ids: ['b'], how: '敲門', shown: true, at: 1 });
+        const pending = { ...story(), ...arriveMeeting(story(), ['b'], undefined, 1)! };
+        expect(arriveMeeting(pending, ['c'], undefined, 2, true)!.arrival!.shown).toBeUndefined();
+    });
+    it('點頭像請走：從下一段起不在、記成剛走；最後一位在場的不能走', () => {
+        const s = story({ cast: ['host', 'b'] });
+        const patch = leaveMeeting(s, 'b', 3)!;
+        expect(patch.offstageIds).toEqual(['b']);
+        expect(patch.arrival).toEqual({ ids: [], left: ['b'], at: 3 });
+        expect(leaveMeeting(story({ cast: ['host', 'b'], offstageIds: ['b'] }), 'host', 4)).toBeNull();
+        expect(leaveMeeting(s, 'nobody', 4)).toBeNull();
+    });
+    it('剛加進來還沒寫到就請走＝當作沒來過；請走又請回來＝兩筆抵掉', () => {
+        const added = { ...story(), ...arriveMeeting(story(), ['b'], '路過', 1)! };
+        const gone = leaveMeeting(added, 'b', 2)!;
+        expect(gone.offstageIds).toEqual(['b']);
+        expect(gone.arrival).toBeUndefined();
+        const left = { ...story({ cast: ['host', 'b'] }), ...leaveMeeting(story({ cast: ['host', 'b'] }), 'b', 1)! };
+        const back = arriveMeeting(left, ['b'], undefined, 2)!;
+        expect(back.offstageIds).toBeUndefined();
+        expect(back.arrival).toBeUndefined();
+    });
+    it('加入小卡加進來的（已經寫到 TA 出現）又請走：照樣交代 TA 離開', () => {
+        const added = { ...story(), ...arriveMeeting(story(), ['b'], undefined, 1, true)! };
+        expect(leaveMeeting(added, 'b', 2)!.arrival).toEqual({ ids: [], left: ['b'], at: 2 });
+    });
+    it('還沒寫到的：剛到只算現在還在場的、剛走只算現在還不在的', () => {
+        expect(pendingArrival(story())).toBeNull();
+        const s = story({ cast: ['host', 'b', 'c', 'd'], offstageIds: ['c'], arrival: { ids: ['b', 'c', 'host'], left: ['c', 'd'], at: 9 } });
+        expect(pendingArrival(s)).toEqual({ ids: ['b'], left: ['c'], at: 9 });
+        expect(pendingArrival(story({ cast: ['host', 'b'], arrival: { ids: [], left: ['b'], at: 1 } }))).toBeNull();
+    });
+    it('撤回 AI 改的名單：離開的請回來、回來的請走，最後一位在場的留著', () => {
+        const s = story({ cast: ['host', 'b', 'c'], offstageIds: ['b'] });
+        expect(undoCastChange(s, { exits: ['b'], enters: [] })).toEqual({ offstageIds: undefined });
+        expect(undoCastChange(story({ cast: ['host', 'b'] }), { exits: [], enters: ['b'] })).toEqual({ offstageIds: ['b'] });
+        expect(undoCastChange(story({ cast: ['host', 'b'], offstageIds: ['host'] }), { exits: [], enters: ['b'] })).toBeNull();
+        expect(undoCastChange(s, { exits: [], enters: [] })).toBeNull();
+    });
+});
+
+describe('名單變化那幾條線的字', () => {
+    const nameOf = (id: string) => ({ b: '小雨', c: '阿澈', d: '小林' } as Record<string, string>)[id];
+    it('AI 改的：誰離開了、誰回來了；名字找不到的不寫', () => {
+        expect(castChangeText({ exits: ['b'], enters: ['c'] }, nameOf)).toBe('小雨離開了，阿澈回來了');
+        expect(castChangeText({ exits: ['b', 'd'], enters: [] }, nameOf)).toBe('小雨、小林離開了');
+        expect(castChangeText({ exits: ['gone'], enters: [] }, nameOf)).toBe('');
+    });
+    it('你改的：加進來的帶怎麼來的、回來的、先離開的', () => {
+        expect(arrivalText({ ids: ['b'], how: '從車站趕來' }, nameOf)).toBe('小雨加進來了（從車站趕來）');
+        expect(arrivalText({ ids: ['b', 'c'], back: ['c'], left: ['d'], how: '敲門' }, nameOf)).toBe('小雨加進來了（敲門），阿澈回來了，小林先離開了');
+        expect(arrivalText({ ids: ['c'], back: ['c'], how: '買完咖啡' }, nameOf)).toBe('阿澈回來了（買完咖啡）');
+        expect(arrivalText({ ids: [], left: ['gone'] }, nameOf)).toBe('');
+    });
+    it('訊息上記的：dateArrival 讀回來（回來的只算 ids 裡的、走的不能同時在 ids）；撤回過的 dateCastChange 帶 undone', () => {
+        const msg = (metadata: Record<string, unknown>) => ({ metadata } as unknown as Message);
+        expect(dateArrivalOf(msg({ dateArrival: { ids: ['b', 'c'], back: ['c', 'x'], left: ['b', 'd'], how: ' 路過 ', shown: true, at: 7 } })))
+            .toEqual({ ids: ['b', 'c'], back: ['c'], left: ['d'], how: '路過', shown: true, at: 7 });
+        expect(dateArrivalOf(msg({ dateArrival: { ids: [], left: [] } }))).toBeUndefined();
+        expect(dateArrivalOf(msg({}))).toBeUndefined();
+        const change = { before: ['host', 'b'], after: ['host'], exits: ['b'], enters: [] };
+        expect(dateCastChangeOf(msg({ dateCastChange: change }))).toEqual(change);
+        expect(dateCastChangeOf(msg({ dateCastChange: { ...change, undone: true } }))).toEqual({ ...change, undone: true });
     });
 });

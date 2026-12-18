@@ -45,12 +45,14 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [['now', '現在'], ['relati
 export interface CharacterCardProps {
     char: CharacterProfile;
     /** 從哪裡打開的（只用在統計） */
-    from: 'private' | 'group';
+    from: 'private' | 'group' | 'date';
     onClose: () => void;
     /** 群聊：跳去跟他的私聊（「現在」分頁名字下面那顆） */
     onPrivateChat?: () => void;
     /** 跳去別的 App 之後按返回要回來這裡（私聊／群聊各自知道怎麼回來） */
     returnHere: () => void;
+    /** 跳去別的 App 之前先做的（見面：先把這場掛起，回來才接得上） */
+    beforeLeave?: () => void;
     /**
      * 你自訂的心聲、好感度（聊天設定「日程／情緒」底下那兩區）在「現在」分頁裡就地重新生成；
      * 跟聊天設定那兩區用同一套生成與存法。不給就只顯示、不能重新生成（群聊）。
@@ -91,7 +93,7 @@ const fmtClock = (timeZone?: string) => {
     }
 };
 
-const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, meters }) => {
+const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, beforeLeave, meters }) => {
     const { characterGroups, openApp, setActiveCharacterId, userProfileBase } = useOS();
     const [tab, setTab] = useState<Tab>('now');
     const [recordsOpen, setRecordsOpen] = useState(false);
@@ -192,6 +194,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
 
     // ── 跳去別的 App：登記返回，再開 ──
     const goApp = (app: AppID, prepare: () => void) => {
+        beforeLeave?.();
         setActiveCharacterId(char.id);
         prepare();
         appReturn.set(app, returnHere);
