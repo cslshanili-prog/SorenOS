@@ -17,6 +17,9 @@ import { parseDateBody } from './dateVoiceTags';
 import { cleanDisplayText } from './meetingPreset/display';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { safeResponseJson, extractContent } from './safeApi';
+import { isMultiMeeting, meetingCast } from './meetingCast';
+import { dateOnStageOf } from './meetingCastMeta';
+import { getCharNameById } from './charNameRegistry';
 
 /** 解析好的送宮殿設定：不送／完結時送一份故事總覽 */
 export type DatePalaceMode = 'off' | 'final';
@@ -39,6 +42,33 @@ export const DATE_RECAP_MAX_CHARS = 6000;
 export const DEFAULT_DATE_SUMMARY_PROMPT = `用第三人稱、照時間順序，把這段劇情寫成一段連貫的總結（約 150–300 字）。
 要留下：發生了什麼事、在哪裡、關鍵的對話或承諾、兩人關係和情緒的轉折、還沒解決的事。
 不要評論、不要加沒發生的事、不要寫成條列。`;
+
+/** 好幾個人的見面（plans/meeting-merge.md 第 5 節）：沒自訂總結要求時用這份 */
+export const DEFAULT_MEETING_SUMMARY_PROMPT = `用第三人稱、照時間順序，把這段劇情寫成一段連貫的總結（約 200–400 字）。
+要留下：發生了什麼事、在哪裡、誰說了什麼關鍵的話或做了什麼承諾、在場每個人之間關係和情緒的轉折、還沒解決的事。
+不要評論、不要加沒發生的事、不要寫成條列。`;
+
+/** 好幾個人的見面：不管總結要求怎麼寫都加上這句 */
+export const MEETING_SUMMARY_CAST_RULE = '這場是好幾個人同場：每件事寫清楚是誰說的、誰做的；誰在場、誰不在，有人離開、回來或剛加入也照時間寫出來。只有某些人在場時發生的事，寫明是誰在場時發生的。';
+
+/**
+ * 好幾個人的見面：這場的名單（id → 名字，照名單順序；名字照同步登記表）。一對一回 undefined，總結的提示詞一字不差。
+ */
+export const summaryCastOf = (
+    story: Pick<DateStory, 'charId' | 'cast'>,
+    hostName: string,
+    nameOf: (id: string) => string | null | undefined = getCharNameById,
+): Record<string, string> | undefined => {
+    if (!isMultiMeeting(story)) return undefined;
+    const out: Record<string, string> = {};
+    for (const id of meetingCast(story)) {
+        const name = (id === story.charId ? hostName : '') || nameOf(id) || '';
+        if (name.trim()) out[id] = name.trim();
+    }
+    return out;
+};
+
+const joinNames = (names: string[]): string => names.join('、');
 
 export const resolveDateSummaryConfig = (char: CharacterProfile): Required<Omit<DateSummaryConfig, 'prompt' | 'palaceMode'>> & { palaceMode: DatePalaceMode; prompt?: string } => {
     const config = char.dateSummaryConfig || {};
@@ -99,6 +129,24 @@ export const formatDateTranscript = (messages: Message[], charName: string, user
         .filter(block => !block.endsWith('】\n'))
         .join('\n\n');
 
+/**
+ * 好幾個人的見面的經過：角色寫的段落標「見面正文」（裡面有好幾個人），在場的人換了就插一行〔這時在場：…〕。
+ */
+export const formatMeetingTranscript = (messages: Message[], cast: Record<string, string>, hostId: string, userName: string): string => {
+    const user = userName || '用戶';
+    let lastStage = '';
+    const blocks: string[] = [];
+    for (const message of messages) {
+        const text = summaryMessageText(message);
+        if (!text) continue;
+        const stage = joinNames((dateOnStageOf(message) ?? [hostId]).map(id => cast[id]).filter(Boolean));
+        const head = stage !== lastStage ? `〔這時在場：${stage ? `${stage}，還有${user}` : user}〕\n` : '';
+        lastStage = stage;
+        blocks.push(`${head}【${message.role === 'user' ? user : '見面正文'}】\n${text}`);
+    }
+    return blocks.join('\n\n');
+};
+
 export const buildDateSummaryMessages = (input: {
     charName: string;
     userName: string;
@@ -107,18 +155,27 @@ export const buildDateSummaryMessages = (input: {
     previous?: string;
     messages: Message[];
     prompt?: string;
+    /** 好幾個人的見面：這場的名單（summaryCastOf）；沒給＝一對一，一字不差 */
+    cast?: { names: Record<string, string>; hostId: string };
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
+    const cast = input.cast;
     const system = [
-        `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給${input.charName}看。`,
+        cast
+            ? `你是一場線下故事的記錄者。這場見面有好幾個人：${joinNames(Object.values(cast.names))}和${userName}，中途可能有人離開或加入。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給在場的人看。`
+            : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給${input.charName}看。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
         input.previous?.trim() ? `上一段的總結（這段要接著它，不要重複它）：\n${input.previous.trim()}` : '',
-        `總結要求：\n${input.prompt?.trim() || DEFAULT_DATE_SUMMARY_PROMPT}`,
+        `總結要求：\n${input.prompt?.trim() || (cast ? DEFAULT_MEETING_SUMMARY_PROMPT : DEFAULT_DATE_SUMMARY_PROMPT)}`,
+        cast ? MEETING_SUMMARY_CAST_RULE : '',
         '只輸出總結本身，不要標題、不要前言、不要說明你在做什麼。',
     ].filter(Boolean).join('\n\n');
+    const transcript = cast
+        ? formatMeetingTranscript(input.messages, cast.names, cast.hostId, userName)
+        : formatDateTranscript(input.messages, input.charName, userName);
     return [
         { role: 'system', content: system },
-        { role: 'user', content: `以下是要總結的劇情：\n\n${formatDateTranscript(input.messages, input.charName, userName)}` },
+        { role: 'user', content: `以下是要總結的劇情：\n\n${transcript}` },
     ];
 };
 
@@ -174,6 +231,8 @@ export const runDateSummary = async (input: {
     kind: DateStorySummary['kind'];
     range?: { fromMessageId: number; toMessageId: number };
     fetchImpl?: typeof fetch;
+    /** 好幾個人的見面：名字怎麼查（預設同步登記表） */
+    nameOf?: (id: string) => string | null | undefined;
 }): Promise<{ summary: DateStorySummary; story: DateStory } | null> => {
     const { story, char } = input;
     if (running.has(story.id)) return null;
@@ -186,6 +245,7 @@ export const runDateSummary = async (input: {
     try {
         const config = resolveDateSummaryConfig(char);
         const previous = [...(story.summaries || [])].reverse().find(summary => summary.toMessageId < picked[0].id)?.text;
+        const names = summaryCastOf(story, char.name, input.nameOf);
         const text = await callDateSummaryLLM(input.api, buildDateSummaryMessages({
             charName: char.name,
             userName: input.userName,
@@ -193,6 +253,7 @@ export const runDateSummary = async (input: {
             previous,
             messages: picked,
             prompt: config.prompt,
+            ...(names ? { cast: { names, hostId: story.charId } } : {}),
         }), input.fetchImpl);
         const summary: DateStorySummary = {
             id: makeSummaryId(),

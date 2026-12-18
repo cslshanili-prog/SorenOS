@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DatePrompts } from './datePrompts';
-import { extractObservation, stripObservation, hasObservation, resolveObserveFields, isObserveActive, OBSERVE_OPEN, OBSERVE_CLOSE } from './dateObserve';
+import { buildMeetingObserveBlock, extractObservation, extractObservations, stripObservation, hasObservation, resolveObserveFields, isObserveActive, OBSERVE_OPEN, OBSERVE_CLOSE } from './dateObserve';
 import type { CharacterProfile, UserProfile, Message } from '../types';
 
 // 從 #113 拿掉前的 utils/datePrompts.test.ts 搬回來（觀測協議改回成開關）；
@@ -289,3 +289,43 @@ describe('觀測協議改回成開關', () => {
     });
 });
 
+
+describe('好幾個人的見面：每位在場角色各一張觀測卡（plans/meeting-merge.md 第 5 節）', () => {
+    const multi = `${OBSERVE_OPEN}\n對象｜阿澈\n時間｜傍晚\n狀態｜有點累\n${OBSERVE_CLOSE}\n${OBSERVE_OPEN}\n對象｜沈晏\n地點｜吧台邊\n細節｜指尖敲著杯緣\n${OBSERVE_CLOSE}\n他們同時抬頭。`;
+
+    it('成對的塊全部剝掉、一塊一張、寫是誰', () => {
+        const { observations, rest } = extractObservations(multi);
+        expect(observations).toEqual([
+            { who: '阿澈', time: '傍晚', state: '有點累' },
+            { who: '沈晏', place: '吧台邊', detail: '指尖敲著杯緣' },
+        ]);
+        expect(rest).toBe('他們同時抬頭。');
+        // 舊的單張入口：拿第一張，正文一樣兩塊都剝掉
+        expect(extractObservation(multi)).toEqual({ observation: { who: '阿澈', time: '傍晚', state: '有點累' }, rest: '他們同時抬頭。' });
+        expect(stripObservation(multi)).toBe('他們同時抬頭。');
+    });
+
+    it('掉了定界符時回退層遇到新的「對象」就換下一張', () => {
+        const loose = '對象｜阿澈\n時間｜傍晚\n狀態｜累\n對象｜沈晏\n細節｜笑了\n「走吧。」';
+        const { observations, rest } = extractObservations(loose, { lenient: true });
+        expect(observations).toEqual([{ who: '阿澈', time: '傍晚', state: '累' }, { who: '沈晏', detail: '笑了' }]);
+        expect(rest).toBe('「走吧。」');
+        expect(extractObservations(loose).observations).toEqual([]);
+    });
+
+    it('只有「對象」沒有內容的塊不算一張', () => {
+        const { observations } = extractObservations(`${OBSERVE_OPEN}\n對象｜阿澈\n${OBSERVE_CLOSE}\n正文`);
+        expect(observations).toEqual([]);
+    });
+
+    it('提示詞：名單、一位一塊、「對象」那行；{name} 換成 TA；全關了不送', () => {
+        const host = { name: '阿澈', dateObserve: { enabled: true } } as CharacterProfile;
+        const block = buildMeetingObserveBlock(host, ['阿澈', '沈晏']);
+        expect(block).toContain('這一段在場的角色有「阿澈」、「沈晏」');
+        expect(block).toContain('對象｜（名字）');
+        expect(block).toContain('TA此刻所在的具體地點');
+        expect(block).toContain('不要把好幾個人寫進同一塊');
+        const off = { name: '阿澈', dateObserve: { enabled: true, fields: { time: { enabled: false }, place: { enabled: false }, state: { enabled: false }, detail: { enabled: false } } } } as unknown as CharacterProfile;
+        expect(buildMeetingObserveBlock(off, ['阿澈'])).toBe('');
+    });
+});

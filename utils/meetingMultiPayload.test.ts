@@ -179,6 +179,25 @@ describe('內建規則', () => {
         expect(text(messages[messages.length - 1].content)).toContain('Reroll');
     });
 
+    it('開了語音：教台詞先標說話的人；開了觀測：每位在場的角色各一塊（plans/meeting-merge.md 第 5 節）', async () => {
+        const h = { ...host(), dateVoiceEnabled: true, dateObserve: { enabled: true } } as CharacterProfile;
+        const { messages } = await buildMultiSessionPayload({ ...base({ host: h }), userText: '「晚安」', variant: 'send' });
+        const all = messages.map(m => text(m.content)).join('\n');
+        expect(all).toContain('[@名字]');
+        expect(all).toContain('開頭先標說話的人 [@名字] 再帶英文語氣標籤');
+        expect(all).toContain('這一段在場的角色有「凱恩」、「阿澈」');
+        expect(all).toContain('對象｜（名字）');
+        const peek = await buildMultiPeekPayload({ ...base({ host: h }), openingMode: 'invite', meetup: { place: '咖啡店' } });
+        const peekText = text(peek.messages[peek.messages.length - 1].content);
+        expect(peekText).toContain('替每位在場的角色各輸出一塊觀測');
+        expect(peekText).toContain('對象｜（名字）');
+        // 沒開就都不教
+        const plain = await buildMultiSessionPayload({ ...base(), userText: '「晚安」', variant: 'send' });
+        const plainAll = plain.messages.map(m => text(m.content)).join('\n');
+        expect(plainAll).not.toContain('[@名字]');
+        expect(plainAll).not.toContain('對象｜');
+    });
+
     it('開場（感知）：這場的經過全部當前情，任務是 TA 們一起', async () => {
         const { messages } = await buildMultiPeekPayload({ ...base(), openingMode: 'invite', meetup: { place: '咖啡店' } });
         const peek = text(messages[messages.length - 1].content);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     buildDateRecap, buildDateSummaryMessages, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize,
     summaryMessageText, unsummarizedMessages, updateDateSummary, deleteDateSummary,
+    DEFAULT_DATE_SUMMARY_PROMPT, DEFAULT_MEETING_SUMMARY_PROMPT, MEETING_SUMMARY_CAST_RULE, formatMeetingTranscript, summaryCastOf,
 } from './dateSummary';
 import { DB } from './db';
 import type { CharacterProfile, DateStory, DateStorySummary, Message } from '../types';
@@ -181,5 +182,47 @@ describe('importDateStorySummary（走真庫）', () => {
         } finally {
             globalThis.fetch = realFetch;
         }
+    });
+});
+
+describe('好幾個人的見面的總結（plans/meeting-merge.md 第 5 節）', () => {
+    it('一對一：名單是 undefined，提示詞照舊', () => {
+        expect(summaryCastOf(story(), '凱恩', () => '誰')).toBeUndefined();
+        expect(summaryCastOf(story({ cast: ['c1'] }), '凱恩', () => '誰')).toBeUndefined();
+    });
+
+    it('名單照順序查名字；主角用傳進來的名字', () => {
+        const names: Record<string, string> = { c2: '沈晏', c3: '阿澈' };
+        expect(summaryCastOf(story({ cast: ['c1', 'c2', 'c3'] }), '凱恩', id => names[id])).toEqual({ c1: '凱恩', c2: '沈晏', c3: '阿澈' });
+    });
+
+    it('寫出在場的人：角色段落標「見面正文」、在場的人換了就插一行，要求多一句', () => {
+        const cast = { names: { c1: '凱恩', c2: '沈晏' }, hostId: 'c1' };
+        const messages = [
+            msg('user', '「大家好」', { metadata: { source: 'date', dateStoryId: 's1', dateOnStage: ['c1', 'c2'] } }),
+            msg('assistant', '兩人都笑了', { metadata: { source: 'date', dateStoryId: 's1', dateOnStage: ['c1', 'c2'] } }),
+            msg('assistant', '凱恩先走了', { metadata: { source: 'date', dateStoryId: 's1', dateOnStage: ['c2'] } }),
+        ];
+        expect(formatMeetingTranscript(messages, cast.names, 'c1', '小雨')).toBe(
+            '〔這時在場：凱恩、沈晏，還有小雨〕\n【小雨】\n「大家好」\n\n【見面正文】\n兩人都笑了\n\n〔這時在場：沈晏，還有小雨〕\n【見面正文】\n凱恩先走了',
+        );
+        const [sys, user] = buildDateSummaryMessages({ charName: '凱恩', userName: '小雨', messages, cast });
+        expect(sys.content).toContain('這場見面有好幾個人：凱恩、沈晏和小雨');
+        expect(sys.content).toContain(DEFAULT_MEETING_SUMMARY_PROMPT);
+        expect(sys.content).toContain(MEETING_SUMMARY_CAST_RULE);
+        expect(user.content).toContain('【見面正文】\n凱恩先走了');
+        // 自訂要求照用，多人那句照樣加
+        const [custom] = buildDateSummaryMessages({ charName: '凱恩', userName: '小雨', messages, cast, prompt: '用第一人稱' });
+        expect(custom.content).toContain('用第一人稱');
+        expect(custom.content).not.toContain(DEFAULT_MEETING_SUMMARY_PROMPT);
+        expect(custom.content).toContain(MEETING_SUMMARY_CAST_RULE);
+    });
+
+    it('沒給名單時一字不差', () => {
+        const messages = [msg('user', '「嗨」'), msg('assistant', '「你來了」')];
+        const [sys] = buildDateSummaryMessages({ charName: '凱恩', userName: '小雨', messages });
+        expect(sys.content).toContain('故事的主角是凱恩和小雨');
+        expect(sys.content).toContain(DEFAULT_DATE_SUMMARY_PROMPT);
+        expect(sys.content).not.toContain(MEETING_SUMMARY_CAST_RULE);
     });
 });

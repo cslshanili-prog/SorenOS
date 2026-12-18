@@ -21,19 +21,29 @@ export interface DateLine {
     spoken: string;
     /** 方括號語氣標籤（小寫，按出現順序），舊消息的行尾 [v:xxx] 也收在這裡 */
     tags: string[];
+    /** 好幾個人的見面：台詞開頭 `[@名字]` 寫的說話的人（照名單認人在畫面那頭做）；沒標＝主角 */
+    speaker?: string;
 }
 
 // 行首連續的方括號標籤：英文單詞、空格、連字號、底線，舊的 [v:xxx] 也認
 const LEADING_TAG_RE = /^\s*\[([A-Za-z][A-Za-z _\-:]{0,40})\]\s*/;
 const INLINE_TAG_RE = /\s*\[([A-Za-z][A-Za-z _\-]{0,40})\]/g;
 const LEGACY_VOICE_TAG_RE = /\[v:\s*([a-zA-Z]+)\s*\]/gi;
+// 說話的人：`[@阿澈]`（好幾個人的見面開了語音才教，見 meetingPrompt.ts 的 MEETING_VOICE_SPEAKER_RULE）
+const SPEAKER_TAG_RE = /\[@\s*([^\[\]\n@]{1,24}?)\s*\]\s*/g;
+/** 拿掉台詞前的說話的人標籤（給總結、幫我回覆這些只要正文的地方） */
+export const stripSpeakerTags = (text: string): string => (text || '').replace(SPEAKER_TAG_RE, '');
 const QUOTE_OPEN_RE = /^["\u201C\u300C\u300E\uFF02]/;
 const QUOTED_RE = /["\u201C\uFF02]([^"\u201D\uFF02]*)["\u201D\uFF02]|\u300C([^\u300D]*)\u300D|\u300E([^\u300F]*)\u300F/g;
 
 export const parseDateLine = (raw: string): DateLine => {
     const tags: string[] = [];
     const leading: string[] = [];
-    let text = (raw || '').replace(LEGACY_VOICE_TAG_RE, (_m, emotion: string) => {
+    let speaker: string | undefined;
+    let text = (raw || '').replace(SPEAKER_TAG_RE, (_m, name: string) => {
+        if (!speaker && name.trim()) speaker = name.trim();
+        return '';
+    }).replace(LEGACY_VOICE_TAG_RE, (_m, emotion: string) => {
         tags.push(emotion.toLowerCase());
         return '';
     });
@@ -53,7 +63,9 @@ export const parseDateLine = (raw: string): DateLine => {
     const spoken = isDialogue
         ? Array.from(text.matchAll(QUOTED_RE)).map(m => m[1] ?? m[2] ?? m[3] ?? '').join(' ').trim()
         : '';
-    return { text, isDialogue, spoken, tags: Array.from(new Set([...leading, ...tags])) };
+    const line: DateLine = { text, isDialogue, spoken, tags: Array.from(new Set([...leading, ...tags])) };
+    if (speaker) line.speaker = speaker;
+    return line;
 };
 
 /** 正文按行解析；空行與純標籤行丟掉。 */

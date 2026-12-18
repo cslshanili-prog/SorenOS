@@ -11,12 +11,17 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import type { ApiMessage } from './datePrompts';
 import { DB } from './db';
 import { completeDateStory, patchDateStory, dateStoryLabel } from './dateStory';
-import { callDateSummaryLLM, resolveDateSummaryConfig, runDateSummary, storyMessages, type DateSummaryApi } from './dateSummary';
+import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, type DateSummaryApi } from './dateSummary';
 import { importDateStorySummary } from './memoryPalace/pipeline';
 import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
 要寫出：故事怎麼開始、經過了哪些重要的事、兩人關係最後走到哪裡、留下了什麼約定或懸念。
+不要條列、不要評論、不要加沒發生的事。`;
+
+/** 好幾個人的見面（plans/meeting-merge.md 第 5 節）的整場回顧 */
+export const DEFAULT_MEETING_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 400–800 字），用第三人稱、照時間順序。
+要寫出：故事怎麼開始、誰在什麼時候來了或走了、經過了哪些重要的事、在場每個人之間的關係最後走到哪裡（角色和角色之間、每一位和用戶之間）、留下了什麼約定或懸念。
 不要條列、不要評論、不要加沒發生的事。`;
 
 export const buildDateFinalSummaryMessages = (input: {
@@ -26,12 +31,17 @@ export const buildDateFinalSummaryMessages = (input: {
     summaries: string[];
     /** 用戶的總結要求（當文風參考） */
     style?: string;
+    /** 好幾個人的見面：這場在場過的角色名字；沒給＝一對一，一字不差 */
+    castNames?: string[];
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
+    const multi = !!input.castNames?.length;
     const system = [
-        `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。`,
+        multi
+            ? `你是一場線下故事的記錄者。這場見面有好幾個人：${input.castNames!.join('、')}和${userName}。`
+            : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
-        DEFAULT_DATE_FINAL_PROMPT,
+        multi ? `${DEFAULT_MEETING_FINAL_PROMPT}\n${MEETING_SUMMARY_CAST_RULE}` : DEFAULT_DATE_FINAL_PROMPT,
         input.style?.trim() ? `文風、人稱照用戶的總結要求：\n${input.style.trim()}` : '',
         '只輸出回顧本身，不要標題、不要前言。',
     ].filter(Boolean).join('\n\n');
@@ -50,11 +60,14 @@ export const writeDateFinalSummary = async (input: {
     api: DateSummaryApi;
     messages: Message[];
     fetchImpl?: typeof fetch;
+    /** 好幾個人的見面：名字怎麼查（預設同步登記表） */
+    nameOf?: (id: string) => string | null | undefined;
 }): Promise<DateStory | null> => {
     await runDateSummary({ ...input, kind: 'all' });
     const latest = (await DB.getDateStory(input.story.id)) || input.story;
     const texts = (latest.summaries || []).map(summary => summary.text).filter(text => text.trim());
     if (!texts.length) return storyMessages(input.messages, latest).length ? latest : null;
+    const cast = summaryCastOf(latest, input.char.name, input.nameOf);
     const text = texts.length === 1
         ? texts[0].trim()
         : await callDateSummaryLLM(input.api, buildDateFinalSummaryMessages({
@@ -63,6 +76,7 @@ export const writeDateFinalSummary = async (input: {
             scenario: latest.scenario,
             summaries: texts,
             style: resolveDateSummaryConfig(input.char).prompt,
+            ...(cast ? { castNames: Object.values(cast) } : {}),
         }), input.fetchImpl);
     return patchDateStory(latest.id, { finalSummary: { text, createdAt: Date.now() } });
 };

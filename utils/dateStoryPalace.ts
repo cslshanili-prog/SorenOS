@@ -5,6 +5,8 @@
  * （processMessageRange 的 filter：只整理這場的訊息、中間夾著的私聊不算整理過），記進已整理範圍，
  * 之後水位線走到這段會跳過。來源是場景自帶的 { kind: 'date', label: 故事名 }。
  * 整理到哪一則記在故事上（palaceExtractedThroughId），之後這場又多了訊息就接著整理新的。
+ *
+ * 好幾個人的見面（plans/meeting-merge.md 第 3 節）改走 utils/meetingPalace.ts：一次請求替每個在場的人各寫一份。
  */
 
 import type { CharacterProfile, DateStory, Message } from '../types';
@@ -13,6 +15,8 @@ import { DB } from './db';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant } from './messageFormat';
 import { witnessedBy } from './meetingCastMeta';
+import { isMultiMeeting } from './meetingCast';
+import { extractMeetingToPalace, meetingPalaceCandidates, meetingStoryMessages } from './meetingPalace';
 
 /** 沒完結的見面放著多久就整理 */
 export const DATE_STALE_MS = 24 * 60 * 60 * 1000;
@@ -51,12 +55,23 @@ export async function extractDateStoryToPalace(input: {
     messages?: Message[];
     config: DatePalaceConfig | null;
     userName: string;
+    /** 好幾個人的見面：所有角色＋每個人的宮殿設定（沒給就只替主角寫） */
+    characters?: CharacterProfile[];
+    configFor?: (char: CharacterProfile) => DatePalaceConfig | null;
 }): Promise<DateStoryPalaceOutcome> {
-    if (!input.config) return 'skipped';
+    const multi = isMultiMeeting(input.story) && !!input.characters && !!input.configFor;
+    if (!input.config && !multi) return 'skipped';
     if (running.has(input.story.id)) return 'busy';
     running.add(input.story.id);
     try {
         const story = (await DB.getDateStory(input.story.id)) || input.story;
+        if (multi && isMultiMeeting(story)) {
+            return await extractMeetingToPalace({
+                story, host: input.char, characters: input.characters!, configFor: input.configFor!,
+                userName: input.userName, messages: input.messages,
+            });
+        }
+        if (!input.config) return 'skipped';
         const msgs = input.messages || await DB.getRecentMessagesByCharIdAndSource(
             story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
         );
@@ -106,12 +121,17 @@ export async function runDueDateStoryPalace(args: {
     for (const story of candidates) {
         const char = byId.get(story.charId)!;
         const config = args.configFor(char);
-        if (!config) continue;
+        // 好幾個人的見面：在場過的人有一位開了宮殿就整理（替開了的那幾位寫）
+        const multi = isMultiMeeting(story);
+        if (!config && !(multi && meetingPalaceCandidates(story, args.characters, args.configFor).length)) continue;
         const msgs = await DB.getRecentMessagesByCharIdAndSource(
             story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
         ).catch(() => [] as Message[]);
-        if (!dateStoryPalaceDue(story, datePalaceMessages(msgs, story), now)) continue;
-        return extractDateStoryToPalace({ char, story, messages: msgs, config, userName: args.userNameFor(char) });
+        if (!dateStoryPalaceDue(story, multi ? meetingStoryMessages(msgs, story) : datePalaceMessages(msgs, story), now)) continue;
+        return extractDateStoryToPalace({
+            char, story, messages: msgs, config, userName: args.userNameFor(char),
+            characters: args.characters, configFor: args.configFor,
+        });
     }
     return null;
 }

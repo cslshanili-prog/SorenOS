@@ -53,6 +53,12 @@ export function builtRecord(char: CharacterProfile, target?: AffinityTarget): Af
     return null;
 }
 
+/** 評估段要的那份輸入（沒開、沒建檔回 null；沒建檔會發建檔請求）。target 沒給＝char 這個線視圖對你 */
+export function affinitySectionInput(char: CharacterProfile, otherName: string, target?: AffinityTarget): EvalSectionInput | null {
+    const record = builtRecord(char, target);
+    return record ? sectionInput(record, char, otherName) : null;
+}
+
 /** 情緒評估要加的那段（沒開、沒建檔回空字串，提示詞一字不差） */
 export function affinityEvalSectionFor(char: CharacterProfile, otherName: string): string {
     const record = builtRecord(char);

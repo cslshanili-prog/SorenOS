@@ -22,7 +22,7 @@ import { emotionTimeOf } from './emotionDecay';
 import { buildDateLanguageRule } from './chatLanguage';
 import { TIME_JUMP_RULE } from './timeJump';
 import { buildLengthLine, buildScenarioBlock, presetLengthGlobals, scenarioText } from './dateExtras';
-import { buildObserveBlock, isObserveOn } from './dateObserve';
+import { buildMeetingObserveBlock, isObserveOn } from './dateObserve';
 import { buildBlockedMeetingNote } from './chatBlock';
 import { buildTriggeredLinesPrompt } from './fixedLines';
 import { formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
@@ -48,7 +48,7 @@ import type { MeetingPresetDoc, MeetingPresetGeneration, MeetingPresetSlot } fro
 import {
     buildMeetingCastNote, buildMeetingJoinRule, buildMeetingTurnNote, meetingAffinityMacroValues, meetingAffinityStatusLine,
     meetingJoinPool, meetingMeetupLine, meetingMultiRules, meetingNamesLabel, meetingOpeningTask, meetingPerceptionRule,
-    meetingActorIntro, meetingPovBlock, meetingProseIntro, meetingStrangerNote, meetingTranscriptMarkers, type MeetingActorRef, type MeetingOpeningMode,
+    meetingActorIntro, meetingPovBlock, meetingProseIntro, meetingStrangerNote, meetingTranscriptMarkers, meetingVoiceGuide, type MeetingActorRef, type MeetingOpeningMode,
 } from './meetingPrompt';
 
 const join = (...parts: string[]) => parts.filter(part => part && part.trim()).map(part => part.trim()).join('\n\n');
@@ -338,7 +338,7 @@ function buildMultiProseBlock(host: CharacterProfile, g: MeetingGathered, userNa
     const preset = getStylePreset(styleConfig);
     const languages = [...new Set(g.onStage.map(a => a.parts.language).filter(Boolean))];
     const language = languages.length ? `\n${languages.join('\n\n')}\n` : '';
-    const voice = host.dateVoiceEnabled ? `\n${getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE}\n` : '';
+    const voice = host.dateVoiceEnabled ? `\n${meetingVoiceGuide(getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE)}\n` : '';
     const dig = isDigDeeperOn(styleConfig) ? `${DIG_DEEPER_BLOCK}\n` : '';
     return `${meetingProseIntro(g.onStageNames, userName)}
 
@@ -351,7 +351,7 @@ ${preset.block}
 ${dig}${meetingPovBlock(styleConfig, g.onStageNames, userName)}${buildExtraStyleBlock(styleConfig)}${meetingPerceptionRule(userName)}
 ${buildScenarioBlock(host, userName)}${recap}${buildLengthLine(host)}### 場景上下文
 ${meetingTimeLine(host, g.clock)}${MEETING_SCENE_LINES}
-${isObserveOn(host) ? buildObserveBlock(host) : ''}`;
+${isObserveOn(host) ? buildMeetingObserveBlock(host, g.onStageNames) : ''}`;
 }
 
 /** 這一輪在場每位被踩中的固定台詞（只拿說出口的部分比對） */
@@ -434,8 +434,8 @@ ${meetingOpeningTask(input.openingMode, g.onStageNames, userName)}
 ### 邏輯檢查
 1. **上下文連貫性**: 每位角色只知道自己檔案裡的事（自己的記憶、自己跟${userName}的私下往來）；參考各自最近的私下往來決定此刻的狀態和情緒。
 2. **狀態一致性**: 不要寫成同一個人換名字，也不要大家一起圍著${userName}附和。
-${blockedNotes ? `${blockedNotes}\n` : ''}3. **描寫風格**: ${preset.peekHint}。${isObserveOn(host) ? '先按下方「觀測協議」輸出觀測塊，再開始描寫內容（描寫本身不要加任何前綴）。' : '不要輸出任何前綴，直接輸出描寫內容。'}
-${extra ? `\n${extra}` : ''}${isObserveOn(host) ? `\n${buildObserveBlock(host)}` : ''}`;
+${blockedNotes ? `${blockedNotes}\n` : ''}3. **描寫風格**: ${preset.peekHint}。${isObserveOn(host) ? '先按下方「觀測協議」替每位在場的角色各輸出一塊觀測，再開始描寫內容（描寫本身不要加任何前綴）。' : '不要輸出任何前綴，直接輸出描寫內容。'}
+${extra ? `\n${extra}` : ''}${isObserveOn(host) ? `\n${buildMeetingObserveBlock(host, g.onStageNames)}` : ''}`;
     const castNote = g.castNote ? `\n\n${g.castNote}` : '';
     const peekMsg: ApiMessage = {
         role: 'user',
@@ -504,7 +504,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
             ? `當前時間（故事裡）：${formatStoryClock(clock, resolveCharTimeZone(host), resolveCharCalendar(host))}。${describeClockNote(clock)}`
             : g.hostTime,
         length: lengthGlobals.mapped ? '' : buildLengthLine(host),
-        voice: host.dateVoiceEnabled ? (getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE) : '',
+        voice: host.dateVoiceEnabled ? meetingVoiceGuide(getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE) : '',
         soren: join(
             perActor(g, a => join(a.sections.impression, a.sections.bond, a.sections.affinity, a.sections.relations, a.parts.pairs, a.parts.blocked)),
             g.knownPeopleNote,

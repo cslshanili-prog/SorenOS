@@ -1,0 +1,281 @@
+/**
+ * 好幾個人的見面整理進記憶宮殿（plans/meeting-merge.md 第 3 節）。
+ *
+ * 一對一照舊走 utils/dateStoryPalace.ts（主角一個人的區間總結）。好幾個人的那場改成照群聊那套：
+ * 主角線上的正本照場景切好，**一次請求**替每個在場過、開了記憶宮殿的角色各用自己的「我」寫
+ * （memoryPalace/perspectiveExtraction.ts），存前檢查所有人併一次（pipeline.storeMemoriesForOwners）。
+ *
+ * - 誰在場照正本每段記的 `dateOnStage`；不在場的那幾段行首標〔這段在場：…〕，模型不替不在的人寫。
+ * - 加人之前、只有主角的那幾段（沒有名單）主角自己那條線可能已經整理過了：整理過的不送，
+ *   沒整理過的一起送、寫好後記成主角整理過（processedRanges）。
+ * - 好幾個人的那幾段（正本、副本）各自那條線的自動整理與區間總結一律跳過（meetingCastMeta 的 handledByMeetingPalace），
+ *   同一件事不會寫兩次。
+ * - 記憶的身份卡照那個人自己那條線：主角照正本的線，其他人照主看那份副本的線（personaKey／withPersonaKeys）。
+ * - 來源 `{ kind: 'date', label: 故事名, refId: 故事 id, cast }`；看原文跳主角線上那則正本（resolveDateJump）。
+ *
+ * 整理到哪一則照舊記在故事上（palaceExtractedThroughId）。
+ */
+
+import type { CharacterProfile, DateStory, Message } from '../types';
+import type { DatePalaceConfig } from './dateSummaryPalace';
+import type { DateStoryPalaceOutcome } from './dateStoryPalace';
+import type { MemoryNode } from './memoryPalace/types';
+import { DB } from './db';
+import { messageBelongsToStory, patchDateStory } from './dateStory';
+import { isMessageSemanticallyRelevant, normalizeMessageContent } from './messageFormat';
+import {
+    dateMirrorKeyCharId, dateMirrorWithKeys, dateOnStageOf, dateWriterLabel, isDateMirror, isMultiMeetingRow, isSecondaryDateMirror,
+} from './meetingCastMeta';
+import { meetingCast } from './meetingCast';
+import { charAliases, charNameLine, charOneLiner } from './charIdentity';
+import { trackEvent } from './analytics';
+
+/** 這一段誰看到了：正本記的名單；沒有名單＝只有主角 */
+export const meetingWitnesses = (message: Pick<Message, 'metadata'>, story: Pick<DateStory, 'charId'>): string[] =>
+    dateOnStageOf(message) ?? [story.charId];
+
+/** 主角那條線上這場的正本（照 id 排；副本不算） */
+export const meetingStoryMessages = (messages: Message[], story: DateStory): Message[] =>
+    messages
+        .filter(m => !isDateMirror(m) && messageBelongsToStory(m, story) && isMessageSemanticallyRelevant(m))
+        .sort((a, b) => a.id - b.id);
+
+export interface MeetingPalacePlan {
+    /** 這場還沒整理的（整理到哪記在故事上） */
+    fresh: Message[];
+    /** 真的要送的那幾段 */
+    messages: Message[];
+    /** 要替誰寫（至少看到其中一段的） */
+    ownerIds: string[];
+    /** 一起送了的「只有主角」那幾段（寫好後記成主角整理過） */
+    hostOnlyIds: number[];
+}
+
+/**
+ * 這次要送哪幾段、替誰寫（純邏輯）。
+ * candidateIds：開了記憶宮殿、設定齊全的在場角色；hostProcessed：主角那條線整理過這則沒有。
+ */
+export function planMeetingPalace(input: {
+    story: DateStory;
+    messages: Message[];
+    candidateIds: string[];
+    hostProcessed: (id: number) => boolean;
+}): MeetingPalacePlan {
+    const { story } = input;
+    const candidates = new Set(input.candidateIds);
+    const fresh = meetingStoryMessages(input.messages, story).filter(m => m.id > (story.palaceExtractedThroughId ?? 0));
+    const messages: Message[] = [];
+    const hostOnlyIds: number[] = [];
+    const owners = new Set<string>();
+    for (const m of fresh) {
+        if (isMultiMeetingRow(m)) {
+            const seen = meetingWitnesses(m, story).filter(id => candidates.has(id));
+            if (!seen.length) continue;
+            messages.push(m);
+            seen.forEach(id => owners.add(id));
+        } else if (candidates.has(story.charId) && !input.hostProcessed(m.id)) {
+            messages.push(m);
+            hostOnlyIds.push(m.id);
+            owners.add(story.charId);
+        }
+    }
+    return { fresh, messages, ownerIds: input.candidateIds.filter(id => owners.has(id)), hostOnlyIds };
+}
+
+/** 一則印成「誰: 〔這段在場…〕內容」；不在場的人寫在標記裡（純邏輯） */
+export function meetingPalaceLineOf(input: {
+    story: Pick<DateStory, 'charId'>;
+    hostName: string;
+    userName: string;
+    ownerIds: string[];
+    nameOf: (id: string) => string | undefined;
+}) {
+    return (m: Message): string => {
+        const stage = meetingWitnesses(m, input.story);
+        const missing = input.ownerIds.filter(id => !stage.includes(id));
+        const names = (ids: string[]) => ids.map(id => input.nameOf(id)).filter((n): n is string => !!n).join('、');
+        const note = missing.length ? `〔這段在場：${names(stage) || '沒有別人'}；${names(missing)}不在場〕` : '';
+        const who = m.role === 'user' ? (dateWriterLabel(m) || input.userName || '用戶')
+            : m.role === 'assistant' ? '見面正文'
+            : '系統';
+        return `${who}: ${note}${normalizeMessageContent(m, input.hostName, input.userName)}`;
+    };
+}
+
+/** 開頭交代的那段（純邏輯） */
+export function meetingPalaceIntro(input: { title: string; names: string[]; userName: string }): string {
+    const where = input.title ? `見面《${input.title}》` : '一場見面';
+    return `下面是${where}的經過：好幾個角色同場，${input.userName || '用戶'}（用戶）也在。在場過的角色：${input.names.join('、')}。
+「見面正文」是這場的旁白與台詞，裡面誰說了什麼、做了什麼照文中寫的人算，別人做的事不是 who 那一位做的。
+行首標了〔這段在場：…〕的那幾段，名單外的人不在場，沒看到也沒聽到，不要替他寫那幾段的事；之後有人告訴他、他回來時被提起的，照他聽到的寫。`;
+}
+
+/** 一個人的記憶標上他那條線（主角照正本的線；其他人照主看那份副本的線） */
+export async function meetingOwnerLine(ownerId: string, story: Pick<DateStory, 'charId'>, messages: Message[]): Promise<{ personaKey?: string; withPersonaKeys?: string[] }> {
+    if (ownerId === story.charId) {
+        const key = messages.find(m => m.personaKey)?.personaKey;
+        return key ? { personaKey: key } : {};
+    }
+    for (const m of messages) {
+        const ids = m.metadata?.dateMirrorIds;
+        if (!ids || typeof ids !== 'object') continue;
+        const mine = Object.entries(ids as Record<string, unknown>)
+            .filter(([key, id]) => dateMirrorKeyCharId(key) === ownerId && typeof id === 'number')
+            .map(([, id]) => id as number);
+        if (!mine.length) continue;
+        const rows = (await Promise.all(mine.map(id => DB.getMessageById(id).catch(() => null)))).filter((r): r is Message => !!r);
+        const main = rows.find(r => !isSecondaryDateMirror(r)) || rows[0];
+        if (!main) continue;
+        const withKeys = dateMirrorWithKeys(main);
+        return {
+            ...(main.personaKey ? { personaKey: main.personaKey } : {}),
+            ...(withKeys.length ? { withPersonaKeys: withKeys } : {}),
+        };
+    }
+    return {};
+}
+
+/** 這場在場過、開了記憶宮殿的角色（照名單順序） */
+export function meetingPalaceCandidates(
+    story: DateStory,
+    characters: CharacterProfile[],
+    configFor: (char: CharacterProfile) => DatePalaceConfig | null,
+): Array<{ char: CharacterProfile; config: DatePalaceConfig }> {
+    return meetingCast(story).flatMap(id => {
+        const char = characters.find(c => c.id === id);
+        const config = char ? configFor(char) : null;
+        return char && config ? [{ char, config }] : [];
+    });
+}
+
+/**
+ * 把這場還沒整理的那段一次替每個在場的人寫進記憶宮殿。永遠不丟例外。
+ * 呼叫的人（dateStoryPalace.extractDateStoryToPalace）已經拿著這場的鎖。
+ */
+export async function extractMeetingToPalace(input: {
+    story: DateStory;
+    host: Pick<CharacterProfile, 'id' | 'name'>;
+    characters: CharacterProfile[];
+    configFor: (char: CharacterProfile) => DatePalaceConfig | null;
+    userName: string;
+    /** 主角那條線的見面訊息（沒給就自己讀） */
+    messages?: Message[];
+}): Promise<DateStoryPalaceOutcome> {
+    const { story } = input;
+    const candidates = meetingPalaceCandidates(story, input.characters, input.configFor);
+    if (!candidates.length) return 'skipped';
+    const msgs = input.messages || await DB.getRecentMessagesByCharIdAndSource(
+        story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
+    );
+
+    const hostIsOwner = candidates.some(c => c.char.id === story.charId);
+    const { getReliableMemoryPalaceHighWaterMark } = await import('./memoryPalace/highWaterMark');
+    const { loadManualRanges, wasProcessed, coveredRuns, recordManualRange } = await import('./memoryPalace/processedRanges');
+    const hostHwm = hostIsOwner ? await getReliableMemoryPalaceHighWaterMark(story.charId) : 0;
+    const hostRanges = hostIsOwner ? await loadManualRanges(story.charId) : [];
+    const plan = planMeetingPalace({
+        story, messages: msgs, candidateIds: candidates.map(c => c.char.id),
+        hostProcessed: id => wasProcessed(id, hostHwm, hostRanges),
+    });
+    const current = story.palaceExtractedThroughId ?? 0;
+    if (!plan.fresh.length) return 'nothing';
+    const lastFresh = plan.fresh[plan.fresh.length - 1].id;
+    if (!plan.messages.length || !plan.ownerIds.length) {
+        await patchDateStory(story.id, { palaceExtractedThroughId: lastFresh, palaceExtractedAt: Date.now() });
+        return 'nothing';
+    }
+
+    const owners = candidates.filter(c => plan.ownerIds.includes(c.char.id));
+    const nameOf = (id: string) => input.characters.find(c => c.id === id)?.name || (id === input.host.id ? input.host.name : undefined);
+    const title = story.title?.trim() || '';
+    const lineOf = meetingPalaceLineOf({ story, hostName: input.host.name, userName: input.userName, ownerIds: plan.ownerIds, nameOf });
+    const intro = meetingPalaceIntro({ title, names: meetingCast(story).map(id => {
+        const c = input.characters.find(x => x.id === id);
+        return c ? charNameLine(c) : (nameOf(id) || '');
+    }).filter(Boolean), userName: input.userName });
+    const llm = owners[0].config.llm;
+    const sizeLabel = owners.length >= 3 ? '3+' : String(owners.length);
+
+    const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
+    const { chunkOwners } = await import('./memoryPalace/groupPipeline');
+    const chunks = chunkOwners(owners);
+    const byOwner: Record<string, MemoryNode[]> = {};
+    let uncoveredFromId: number | undefined;
+    let anyOk = false;
+    for (let i = 0; i < chunks.length; i++) {
+        const result = await extractPerspectives({
+            messages: plan.messages,
+            owners: chunks[i].map(({ char }) => ({
+                id: char.id, name: char.name, aliases: charAliases(char),
+                brief: charOneLiner(char).replace(/\s+/g, ' ').trim().slice(0, 80) || undefined,
+            })),
+            lineOf,
+            setting: { kind: 'date', label: title || '見面', refId: story.id },
+            intro,
+            userLabel: input.userName,
+            people: input.characters.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
+            llm,
+            meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: input.host.id, charName: input.host.name },
+        });
+        if (!result.failed) anyOk = true;
+        if (result.uncoveredFromId !== undefined) {
+            uncoveredFromId = uncoveredFromId === undefined ? result.uncoveredFromId : Math.min(uncoveredFromId, result.uncoveredFromId);
+        }
+        for (const [id, nodes] of Object.entries(result.byOwner)) (byOwner[id] ||= []).push(...nodes);
+    }
+    if (!anyOk) {
+        await patchDateStory(story.id, { palaceTriedAt: Date.now() }).catch(() => null);
+        trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: '失败' });
+        return 'error';
+    }
+
+    const cast = meetingCast(story);
+    for (const { char } of owners) {
+        const nodes = byOwner[char.id];
+        if (!nodes?.length) continue;
+        const line = await meetingOwnerLine(char.id, story, plan.messages);
+        for (const node of nodes) {
+            if (line.personaKey) node.personaKey = line.personaKey;
+            if (line.withPersonaKeys?.length) node.withPersonaKeys = line.withPersonaKeys;
+            if (node.source) node.source.cast = cast;
+        }
+    }
+
+    const { storeMemoriesForOwners } = await import('./memoryPalace/pipeline');
+    const outcomes = await storeMemoriesForOwners(
+        owners.map(({ char, config }) => ({ charId: char.id, charName: char.name, memories: byOwner[char.id] || [], embeddingConfig: config.embedding })),
+        llm,
+        { bindEventBoxes: true, userName: input.userName },
+    );
+    const stored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.stored || 0), 0);
+
+    // 寫到哪一則：全部寫到＝這場最後一則（整理過、不用送的也算）；有沒寫到的停在它前面
+    const coveredIds = new Set(plan.messages.filter(m => uncoveredFromId === undefined || m.id < uncoveredFromId).map(m => m.id));
+    const through = uncoveredFromId === undefined
+        ? lastFresh
+        : Math.max(current, ...plan.fresh.filter(m => m.id < uncoveredFromId!).map(m => m.id));
+    // 一起送了的「只有主角」那幾段記成主角整理過（主角自己那條線之後不再整理一次）
+    const hostOutcome = outcomes[story.charId];
+    if (plan.hostOnlyIds.length && hostOutcome && !hostOutcome.error) {
+        const done = plan.hostOnlyIds.filter(id => coveredIds.has(id));
+        if (done.length) {
+            try {
+                const { loadRangeMessageContents } = await import('./memoryPalace/rangeMessagePage');
+                const lo = Math.min(...done);
+                const hi = Math.max(...done);
+                const lineIds = (await loadRangeMessageContents(story.charId, lo, hi)).map(m => m.id).sort((a, b) => a - b);
+                for (const [a, b] of coveredRuns(lineIds, new Set(done))) await recordManualRange(story.charId, a, b, hostHwm);
+            } catch (e: any) {
+                console.warn(`🏰 [MeetingPalace] 主角那幾段沒記成整理過（不影響記憶）: ${e?.message || e}`);
+            }
+        }
+    }
+    await patchDateStory(story.id, {
+        ...(through > current ? { palaceExtractedThroughId: through, palaceExtractedAt: Date.now() } : {}),
+        ...(uncoveredFromId !== undefined ? { palaceTriedAt: Date.now() } : {}),
+    }).catch(() => null);
+    console.log(`✅ [MeetingPalace] 「${title || story.id}」替 ${owners.length} 位寫好、存入 ${stored} 條，寫到 ${current} → ${through}`);
+    trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: stored > 0 ? '写入' : '没有' });
+    if (uncoveredFromId !== undefined) return stored > 0 ? 'stored' : 'error';
+    return stored > 0 ? 'stored' : 'nothing';
+}

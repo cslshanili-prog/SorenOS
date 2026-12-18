@@ -2562,6 +2562,8 @@ export interface DateObservation {
     detail?: string;
     /** 用戶追加的自定義維度的值，按 DateObserveCustomField.id 存 */
     extra?: Record<string, string>;
+    /** 好幾個人的見面：這張卡是誰（觀測塊裡的「對象｜名字」，照名單認人在畫面那頭做）；沒有＝主角 */
+    who?: string;
 }
 
 /**

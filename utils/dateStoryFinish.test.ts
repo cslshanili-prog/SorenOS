@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildDateFinalSummaryMessages, finishDateStoryWithSummary, writeDateFinalSummary } from './dateStoryFinish';
+import { buildDateFinalSummaryMessages, DEFAULT_DATE_FINAL_PROMPT, DEFAULT_MEETING_FINAL_PROMPT, finishDateStoryWithSummary, writeDateFinalSummary } from './dateStoryFinish';
 import { DB } from './db';
 import { MemoryNodeDB } from './memoryPalace/db';
 import type { CharacterProfile, DateStory, Message } from '../types';
@@ -28,6 +28,16 @@ describe('整場總結', () => {
         expect(sys.content).toContain('第一人稱');
         expect(user.content).toContain('（第 1 段）\n一');
         expect(user.content).toContain('（第 2 段）\n二');
+    });
+
+    it('好幾個人的見面：寫出在場過的人、每個人之間的關係；沒給名單一字不差', () => {
+        const [multi] = buildDateFinalSummaryMessages({ charName: '凱恩', userName: '小雨', summaries: ['一', '二'], castNames: ['凱恩', '沈晏'] });
+        expect(multi.content).toContain('這場見面有好幾個人：凱恩、沈晏和小雨');
+        expect(multi.content).toContain(DEFAULT_MEETING_FINAL_PROMPT);
+        expect(multi.content).not.toContain(DEFAULT_DATE_FINAL_PROMPT);
+        const [solo] = buildDateFinalSummaryMessages({ charName: '凱恩', userName: '小雨', summaries: ['一', '二'] });
+        expect(solo.content).toContain('故事的主角是凱恩和小雨');
+        expect(solo.content).toContain(DEFAULT_DATE_FINAL_PROMPT);
     });
 
     it('先總結尾巴，再把各段收成整場回顧；只有一段就直接用', async () => {

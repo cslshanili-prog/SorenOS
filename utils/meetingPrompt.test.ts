@@ -4,6 +4,7 @@ import {
     buildMeetingCastNote, buildMeetingJoinRule, buildMeetingOpeningInstruction, buildMeetingTurnNote, meetingActorIntro,
     meetingAffinityMacroValues, meetingAffinityStatusLine, meetingMeetupLine, meetingMissed, meetingNamesLabel,
     meetingArrivalNote, meetingArrivalNoteFor, meetingAtStage, meetingPovBlock, meetingStageMarker, meetingStrangerNote, meetingTranscriptMarkers, planMeetingCastTags, planMeetingReply,
+    meetingVoiceGuide, MEETING_VOICE_SPEAKER_RULE,
 } from './meetingPrompt';
 
 const names = new Map([['c1', '凱恩'], ['c2', '阿澈'], ['c3', '小林']]);
@@ -74,7 +75,16 @@ describe('寫法', () => {
 
     it('每輪提醒帶在場名單', () => {
         expect(buildMeetingTurnNote('send', false, '', ['凱恩', '阿澈'])).toContain('在場的是「凱恩」「阿澈」');
-        expect(buildMeetingTurnNote('reroll', true, '手', ['凱恩', '阿澈'], '（現在 8 點）')).toMatch(/Reroll.*開頭帶英文語氣標籤.*本輪線索：手.*（現在 8 點）/s);
+        expect(buildMeetingTurnNote('reroll', true, '手', ['凱恩', '阿澈'], '（現在 8 點）')).toMatch(/Reroll.*開頭先標說話的人 \[@名字\] 再帶英文語氣標籤.*本輪線索：手.*（現在 8 點）/s);
+        expect(buildMeetingTurnNote('send', false, '', ['凱恩', '阿澈'])).not.toContain('[@');
+    });
+
+    it('開了語音：語氣標籤規則後面接說話的人那條（畫面藏掉、照那個人的聲音念）', () => {
+        const guide = meetingVoiceGuide('4. **台詞的語氣標籤**：…');
+        expect(guide.startsWith('4. **台詞的語氣標籤**：…\n')).toBe(true);
+        expect(guide).toContain(MEETING_VOICE_SPEAKER_RULE);
+        expect(MEETING_VOICE_SPEAKER_RULE).toContain('`[@名字]`');
+        expect(MEETING_VOICE_SPEAKER_RULE).toContain('`[@阿澈][teasing] 「你再遲到一分鐘，這杯就歸我了。」`');
     });
 
     it('檔案開頭那句與不認識的人', () => {

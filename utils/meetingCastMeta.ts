@@ -124,6 +124,21 @@ export const dateMirrorTitle = (message: WithMeta | undefined): string => {
 export const isMultiMeetingRow = (message: WithMeta | undefined): boolean =>
     isDateMirror(message) || !!dateOnStageOf(message);
 
+/**
+ * 好幾個人的見面那幾段由見面那條（utils/meetingPalace.ts）一次替每個在場的人寫記憶，
+ * 各自那條線的自動整理、區間總結不再拿它寫一次（plans/meeting-merge.md 第 3 節）。
+ * 「你不在的時候」那種副本是聽來的，照舊由那條線自己整理。
+ */
+export const handledByMeetingPalace = (message: WithMeta | undefined): boolean =>
+    isMultiMeetingRow(message) && !isDateHearsay(message);
+
+/**
+ * 撤回好感度時照誰的紀錄找（rollbackAffinityForMessages 的第一個參數）：好幾個人的見面那幾段可能被
+ * 在場每一位算過（對你、角色之間），給 null＝所有人的紀錄都看；不然只看主角。
+ */
+export const affinityScopeOf = (charId: string, messages: Array<WithMeta | undefined>): string | null =>
+    messages.some(message => isMultiMeetingRow(message)) ? null : charId;
+
 /** 同一個角色好幾條線都收到副本時，同場、它也認識的其他卡（身份鍵）：記憶節點的 withPersonaKeys */
 export const dateMirrorWithKeys = (message: WithMeta | undefined): string[] => {
     const keys = isDateMirror(message) ? message?.metadata?.dateWithKeys : undefined;
