@@ -1,0 +1,117 @@
+import type { DateStory, Message } from '../types';
+
+/**
+ * 見面入口（plans/offline-date-redesign.md「見面入口與直接見面」）：選完角色先到一頁三張票券，
+ * 選好按「確認進入」才開始。
+ *
+ * - 靠近 TA（approach）：照舊先感知、寫開場，你走過去。
+ * - 讓 TA 靠近（invite）：照舊先感知，TA 來找你。
+ * - 直接見面（direct）：不寫開場，當場開一場新故事、直接進見面；你先說，或按「繼續」讓 TA 先開口。
+ *   這場第一則訊息（你說的那句或「繼續」）帶 isOpening＋dateOpeningMode 'direct'，當這一場的起點。
+ *   沒開口就離開：這場是空的，收回去（大綱、時間設定還給下一場），不留一場空故事。
+ *
+ * 赴約（邀請卡）和從劇情帶過來的照舊不經過入口，直接「我走過去」。
+ */
+
+export type DateEntryChoice = 'approach' | 'invite' | 'direct';
+
+export interface DateEntryChoiceInfo {
+    id: DateEntryChoice;
+    label: string;
+    detail: string;
+}
+
+export const DATE_ENTRY_CHOICES: DateEntryChoiceInfo[] = [
+    { id: 'approach', label: '靠近 TA', detail: '走進 TA 的此刻' },
+    { id: 'invite', label: '讓 TA 靠近', detail: '等 TA 來到身邊' },
+    { id: 'direct', label: '直接見面', detail: '從這一刻開始' },
+];
+
+/** 上次自己選的見面方式存在這裡（以前只存 approach／invite，同一個鍵） */
+export const DATE_ENTRY_STORAGE_KEY = 'soren-date-opening-mode-v1';
+
+export const parseEntryChoice = (raw: unknown): DateEntryChoice =>
+    raw === 'invite' || raw === 'direct' ? raw : 'approach';
+
+export const loadRememberedEntry = (): DateEntryChoice => {
+    try { return parseEntryChoice(localStorage.getItem(DATE_ENTRY_STORAGE_KEY)); }
+    catch { return 'approach'; }
+};
+
+export const rememberEntry = (choice: DateEntryChoice): void => {
+    try { localStorage.setItem(DATE_ENTRY_STORAGE_KEY, choice); } catch { /* localStorage may be unavailable */ }
+};
+
+/** 確認鍵底下那行：選了什麼、會怎麼開始 */
+export const entryChoiceNote = (choice: DateEntryChoice): string => {
+    if (choice === 'invite') return '讓 TA 靠近 · TA 照現在的情況來找你，你再回應';
+    if (choice === 'direct') return '直接見面 · 不寫開場，你先開口，或按「繼續」讓 TA 先說';
+    return '靠近 TA · 先看看 TA 此刻在做什麼，再走過去';
+};
+
+/** 直接見面那場的第一則訊息帶這兩個欄位，當這一場的起點 */
+export const DIRECT_OPENING_META = { isOpening: true, dateOpeningMode: 'direct' } as const;
+
+/** 這場故事還一則訊息都沒有（看手上這一窗：新的那場一定是最新的幾則） */
+export const storyIsFresh = (messages: Message[], storyId: string | null | undefined): boolean =>
+    !!storyId && !messages.some(m => m.metadata?.dateStoryId === storyId);
+
+/** 直接見面開的那場、還沒有任何訊息：這一輪是第一幕 */
+export const isDirectFirstTurn = (story: Pick<DateStory, 'id' | 'openingMode'> | null | undefined, messages: Message[]): boolean =>
+    !!story && story.openingMode === 'direct' && storyIsFresh(messages, story.id);
+
+/**
+ * 直接見面沒開口就離開：這場一則訊息都沒有、也沒跳過時間，收回去不留。
+ * otherJumps 是記在別處（私聊的時鐘）的跳轉，帶 storyId 的算這場的。
+ */
+export const canDiscardDirectStory = (
+    story: Pick<DateStory, 'id' | 'openingMode' | 'time'>,
+    recent: Message[],
+    otherJumps: { storyId?: string }[] = [],
+): boolean => story.openingMode === 'direct'
+    && storyIsFresh(recent, story.id)
+    && !(story.time?.jumps?.length)
+    && !otherJumps.some(j => j.storyId === story.id);
+
+const nameOr = (name: string | null | undefined, fallback: string) => name?.trim() || fallback;
+
+/** 直接見面、第一句就按「繼續」：讓角色起頭（取代一般的「繼續當前見面」） */
+export const buildDirectStartInstruction = (userName: string | null | undefined, charName: string | null | undefined): string => {
+    const user = nameOr(userName, '用戶');
+    const character = nameOr(charName, '角色');
+    return `[直接見面 · 這一場的第一幕]
+這是這一場見面的開始，沒有寫開場：${user}和${character}此刻已經在同一個地方、面對面。${user}這一輪沒有先開口，也沒有新的動作。
+請照當前見面模式已經設定的角色、關係、場景、文風、敘事人稱與格式，由${character}照自己的性格、此刻的狀態和現在的時間地點自然起個頭：把兩人已經在一起的這一刻交代出來（在哪裡、怎麼碰上的或已經待了多久），寫${character}先做了什麼、說了什麼。
+不要寫成遠遠走來、傳訊息或打電話，不要反問${user}要做什麼，不要替${user}補寫新的行為；不要解釋、複述或在正文中暴露這條說明。`;
+};
+
+/** 直接見面、第一句是你說的：附在最後的一段說明，讓角色接住這句、把場景交代出來 */
+export const buildDirectFirstTurnNote = (userName: string | null | undefined, charName: string | null | undefined): string => {
+    const user = nameOr(userName, '用戶');
+    const character = nameOr(charName, '角色');
+    return `[直接見面 · 這一場的第一幕] 這是這一場見面的開始，沒有寫開場：${user}和${character}此刻已經面對面，${user}剛說的就是這場的第一句。照這一句和現在的時間地點，自然交代兩人此刻在哪裡、在做什麼，再照常回應；不要寫成遠遠走來或傳訊息，不要在正文中暴露這條說明。`;
+};
+
+/**
+ * 見面畫面只顯示這一場：從最後一則 isOpening 起。
+ * 那則開場屬於別場故事（例如直接見面還沒開口、或匯入的故事沒有開場）時，改成只列這場故事的訊息，
+ * 不把上一場露出來。閱讀頁整場都讀，不切。
+ */
+export const currentSessionMessages = (
+    messages: Message[],
+    opts: { storyId?: string | null; reader?: boolean } = {},
+): Message[] => {
+    if (opts.reader) return messages;
+    const openingIndex = messages.map(m => m.metadata?.isOpening).lastIndexOf(true);
+    const storyId = opts.storyId || null;
+    if (storyId) {
+        const openingStory = openingIndex === -1 ? undefined : messages[openingIndex].metadata?.dateStoryId;
+        const otherStory = openingIndex === -1
+            ? messages.some(m => m.metadata?.dateStoryId && m.metadata.dateStoryId !== storyId)
+            : !!openingStory && openingStory !== storyId;
+        if (otherStory) return messages.filter(m => m.metadata?.dateStoryId === storyId);
+    }
+    if (openingIndex !== -1) return messages.slice(openingIndex);
+    // 沒有開場（很舊的記錄）：全部顯示
+    return messages;
+};

@@ -91,16 +91,22 @@ const LEADING_ACTION_RE = /^\s*[（(][^（）()]{1,40}[）)]\s*/;
 const LIST_MARK_RE = /^\s*(?:\d+[.)、．:：]|[-*•・]|草稿\s*\d*\s*[：:])\s*/;
 const QUOTES_RE = /^[「『"“]([\s\S]*)[」』"”]$/;
 
-function cleanDraft(raw: unknown, withActions: boolean): string {
+/** 見面的「幫我回覆」（utils/dateReplyDrafts.ts）也用這套解析：草稿長一點、整句是一句台詞時引號要留著 */
+export interface ParseDraftOptions {
+    max?: number;
+    keepQuotes?: boolean;
+}
+
+function cleanDraft(raw: unknown, withActions: boolean, opts: ParseDraftOptions = {}): string {
     let text = squash(String(raw ?? '')).replace(LIST_MARK_RE, '').replace(/,$/, '').trim();
-    const quoted = text.match(QUOTES_RE);
+    const quoted = opts.keepQuotes ? null : text.match(QUOTES_RE);
     if (quoted) text = quoted[1].trim();
     if (!withActions) text = text.replace(LEADING_ACTION_RE, '').trim();
-    return clip(text, REPLY_DRAFT_MAX);
+    return clip(text, opts.max ?? REPLY_DRAFT_MAX);
 }
 
 /** 模型輸出 → 最多三個草稿。JSON 解析不了就按行拆（編號、引號剝掉）。 */
-export function parseReplyDrafts(raw: string, withActions: boolean): string[] {
+export function parseReplyDrafts(raw: string, withActions: boolean, opts: ParseDraftOptions = {}): string[] {
     const content = stripLeakedReasoning(String(raw ?? '')).content;
     const json = extractJson(content, { silent: true });
     const list: unknown[] = Array.isArray(json?.drafts) ? json.drafts
@@ -109,7 +115,7 @@ export function parseReplyDrafts(raw: string, withActions: boolean): string[] {
     const seen = new Set<string>();
     const drafts: string[] = [];
     for (const item of list) {
-        const text = cleanDraft(item, withActions);
+        const text = cleanDraft(item, withActions, opts);
         if (!text || seen.has(text)) continue;
         seen.add(text);
         drafts.push(text);

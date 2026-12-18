@@ -77,6 +77,12 @@ export const startDateStory = async (char: CharacterProfile, extra: Partial<Date
     return { story, charPatch: { activeDateStoryId: story.id, dateScenario: undefined, dateNextStoryTime: undefined } };
 };
 
+/** 收回一場空的故事（直接見面沒開口就離開，utils/dateEntry.ts）：從表裡刪掉。角色欄位交給呼叫的人寫 */
+export const discardDateStory = async (id: string): Promise<void> => {
+    await DB.deleteDateStory(id);
+    notify();
+};
+
 /** 完結：故事標成已完結，回傳要寫回角色的欄位（清掉 activeDateStoryId 和存檔） */
 export const completeDateStory = async (story: DateStory): Promise<{ story: DateStory; charPatch: Partial<CharacterProfile> }> => {
     const now = Date.now();

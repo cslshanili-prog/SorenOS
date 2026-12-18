@@ -48,8 +48,12 @@
 | `.date-observe-card` | 觀測協議開著時每則回覆上方的觀測卡片（只在內建規則下出現，見 `docs/date-observe.md`） |
 | `.date-live-reply` | 開了串流時，生成中那一塊 |
 | `.date-input-bar` / `.date-input` | 輸入框外殼／輸入框 |
+| `.date-reply-drafts-button` / `.date-reply-drafts` / `.date-reply-draft` | 「幫我回覆」：輸入框左邊的燈泡／輸入框上方的草稿條／條裡的一個草稿 |
+| `.date-direct-empty` | 直接見面、還沒人開口時閱讀區那段「TA 就在你面前」 |
 
 原本的底色、遮罩是 Tailwind class 或 inline style，要蓋得加 `!important`。
+
+選見面方式的票券頁（`DateEntryPage`，class 前綴 `date-entry`）在進見面畫面之前，不在 `.date-root` 裡，自訂 CSS 管不到；它的底圖跟著見面的底圖走，沒設就用內建的雨窗。
 
 ## 預覽
 

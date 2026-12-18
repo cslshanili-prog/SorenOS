@@ -3225,6 +3225,8 @@ export interface DateStory {
   title?: string;
   /** 這場故事的劇情大綱 */
   scenario?: string;
+  /** 直接見面開的（utils/dateEntry.ts）：沒有開場，第一則訊息就是起點；沒開口就離開會收回去 */
+  openingMode?: 'direct';
   /** 舊存檔轉過來的：從這則開場起（只是記錄，歸屬看訊息上的 dateStoryId） */
   legacyFromMessageId?: number;
   createdAt: number;

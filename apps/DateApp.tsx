@@ -25,7 +25,7 @@ import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSum
 import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, type DateClock } from '../utils/dateStoryTime';
-import { extractTimeJumpTags, stripTimeJumpTags } from '../utils/timeJump';
+import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
 import { applyAiMeetingJump, applyMeetingJump, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
@@ -35,7 +35,7 @@ import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
-import { completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
+import { completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
 import { dateGreetingsOf } from '../utils/greetings';
@@ -88,17 +88,17 @@ import CompanionToStoryPage, { type CompanionToStoryInit, type CompanionToStoryR
 import { createStoryFromCompanion } from '../components/date/companionToStoryRun';
 import { buildJoinRule, extractJoinTags, joinProposalPool, meetingSegments, resolveJoinProposal, stripJoinTags } from '../utils/companionToStory';
 import { listDateLabel } from '../utils/dateStoryList';
+import { buildDirectFirstTurnNote, buildDirectStartInstruction, canDiscardDirectStory, currentSessionMessages, DIRECT_OPENING_META, isDirectFirstTurn, loadRememberedEntry, rememberEntry, type DateEntryChoice } from '../utils/dateEntry';
+import { generateDateReplyDrafts } from '../utils/dateReplyDrafts';
+import DateEntryPage from '../components/date/DateEntryPage';
 import { BUILTIN_PRESET, sceneDefault } from '../utils/presetBinding';
 
 import { bondById, bondForChar } from '../utils/bond/registry';
 import { updateBond } from '../utils/bond/store';
 import { withOutputEvent } from '../utils/bond/output';
 import { bondFinalLock } from '../utils/bond/prompt';
-/** 上次自己選的開場方式（赴約那次臨時用的「我走過去」不算）。 */
-const loadRememberedOpening = (): DateOpeningMode => {
-    try { return localStorage.getItem('soren-date-opening-mode-v1') === 'invite' ? 'invite' : 'approach'; }
-    catch { return 'approach'; }
-};
+/** 上次自己選的開場方式（赴約那次臨時用的「我走過去」不算；直接見面不寫開場，感知時當成我走過去）。 */
+const loadRememberedOpening = (): DateOpeningMode => (loadRememberedEntry() === 'invite' ? 'invite' : 'approach');
 
 const DateApp: React.FC = () => {
     const { closeApp, openApp, characters: rawCharacters, activeCharacterId, setActiveCharacterId, setActivePersonaId, apiConfig, addToast, updateCharacter: updateCharacterRaw, activeLineFor, updateLine, personaLinesEnabled, updateUserProfile, virtualTime, userProfile, userProfileBase, memoryPalaceConfig, dateAutoStartCharId, dateAutoStartMeetup, consumeDateAutoStart, characterGroups, groups, realtimeConfig } = useOS();
@@ -141,10 +141,10 @@ const DateApp: React.FC = () => {
     const charactersRef = useRef(characters);
     charactersRef.current = characters;
     
-    // Modes: 'select' -> 'peek' -> 'session' | 'settings' | 'history'
-    const [mode, setMode] = useState<'select' | 'peek' | 'session' | 'settings' | 'history'>('select');
+    // Modes: 'select' -> 'entry'（三張票，utils/dateEntry.ts）-> 'peek' -> 'session' | 'settings' | 'history'
+    const [mode, setMode] = useState<'select' | 'entry' | 'peek' | 'session' | 'settings' | 'history'>('select');
     // Track previous mode for Settings back navigation
-    const [previousMode, setPreviousMode] = useState<'select' | 'peek'>('select');
+    const [previousMode, setPreviousMode] = useState<'select' | 'entry' | 'peek'>('select');
     const modeRef = useRef(mode);
     modeRef.current = mode;
 
@@ -203,12 +203,17 @@ const DateApp: React.FC = () => {
 
     // --- NEW: Editing State lifted to here for DB sync ---
     const [dateMessages, setDateMessages] = useState<Message[]>([]);
+    // 這一窗讀回來了沒（直接見面「還一則都沒有」要等讀完才算，免得接著上次時閃一下空畫面的提示）
+    const [dateMessagesReady, setDateMessagesReady] = useState(false);
     // 閱讀模式「加載更早」用：當前查詢 limit 與「庫裡已經沒有更早的了」。
     const [dateLoadLimit, setDateLoadLimit] = useState(DATE_SESSION_MESSAGE_LIMIT);
     const [dateHistoryReachedEnd, setDateHistoryReachedEnd] = useState(false);
     const [hasSavedOpening, setHasSavedOpening] = useState(false);
     // 開場方式：我走過去／讓 ta 來找我（2026-10-12）。記住上次選的。
     const [openingMode, setOpeningMode] = useState<DateOpeningMode>(loadRememberedOpening);
+    // 入口那頁選中的票（utils/dateEntry.ts）；從入口確認進去的感知，返回時回到入口
+    const [entryChoice, setEntryChoice] = useState<DateEntryChoice>(loadRememberedEntry);
+    const peekFromEntryRef = useRef(false);
     // 切換開場方式時舊的感知請求晚回來不能蓋掉新的
     const peekRequestRef = useRef(0);
     // 開場生成中的那個請求：離開、重新感知、換開場方式時真的中止它（不只是丟掉結果），免得白燒一次
@@ -334,6 +339,26 @@ const DateApp: React.FC = () => {
             .sort((a, b) => a.timestamp - b.timestamp);
     };
 
+    // 「幫我回覆」（utils/dateReplyDrafts.ts）：只看這一場，套上預設「只改送出」的正則，跟主模型看到的一樣
+    const requestDateReplyDrafts = async (partial: string): Promise<string[]> => {
+        if (!char) throw new Error('沒有見面對象');
+        trackEvent('打开见面回复草稿');
+        const story = activeStoryRef.current;
+        const recent = await loadRecentDateMessages(char.id).catch(() => dateMessages);
+        const session = currentSessionMessages(recent, { storyId: story?.id });
+        const history = await prepareMeetingHistory(session, char, dateUserProfile?.name, { skipStoryId: story?.id }).catch(() => session);
+        return generateDateReplyDrafts({
+            char,
+            user: dateUserProfile,
+            apiConfig,
+            lightLLM: memoryPalaceConfig?.lightLLM,
+            messages: history,
+            partial,
+            scenario: story ? story.scenario : char.dateScenario,
+            firstTurn: isDirectFirstTurn(story, recent),
+        });
+    };
+
     // --- Data Loading ---
     const loadDateMessages = async (limit = dateLoadLimit) => {
         if (char) {
@@ -341,6 +366,7 @@ const DateApp: React.FC = () => {
             // TODO(date-assets): 後續把角色立繪/背景本體遷到 assets store 後，這裡還能再把 limit 放寬。
             const filtered = await loadRecentDateMessages(char.id, limit);
             setDateMessages(filtered);
+            setDateMessagesReady(true);
             // 拿回來的比要的少 = 庫裡的見面記錄已經取完，閱讀模式不用再往前翻了。
             setDateHistoryReachedEnd(filtered.length < limit);
             
@@ -353,6 +379,7 @@ const DateApp: React.FC = () => {
 
     useEffect(() => {
         if (char && mode === 'session') {
+            setDateMessagesReady(false);
             // 進會話 / 換角色都從初始窗口重來。limit 必須顯式傳：setState 是異步的，
             // 靠 dateLoadLimit 閉包會讀到上一個角色翻開的深度，和重置後的 state 對不上。
             setDateLoadLimit(DATE_SESSION_MESSAGE_LIMIT);
@@ -396,10 +423,16 @@ const DateApp: React.FC = () => {
         if (mode === 'peek') {
             // 生成到一半也能走：作廢這一次、中止請求，回上一頁
             cancelPeek();
+            setPeekStatus('');
+            // 從入口選票進來的：回到三張票那頁，換一種見面方式
+            if (peekFromEntryRef.current) { setMode('entry'); return; }
             // 來自聊天：從感知頁退出直接回聊天，不落在見面選擇頁
             if (cameFromChat) { returnToChat(); return; }
             setMode('select');
-            setPeekStatus('');
+        } else if (mode === 'entry') {
+            peekFromEntryRef.current = false;
+            if (cameFromChat) { returnToChat(); return; }
+            setMode('select');
         } else if (mode === 'history') {
             setMode('select');
         } else closeApp();
@@ -531,6 +564,7 @@ const DateApp: React.FC = () => {
         setPeekMeetup(meetup);
         setPeekBridge(bridge, bridgeTime);
         peekRejoinRef.current = false;
+        peekFromEntryRef.current = false;
         const ongoing = await loadActiveDateStory(c).catch(() => null);
         // 陪伴轉成劇情、再從劇情接回原本那場（plans/companion-to-story.md 第 5 節）：不完結、不開新的，接著那場走
         if (bridge && rejoinStoryId && ongoing?.id === rejoinStoryId) {
@@ -547,9 +581,78 @@ const DateApp: React.FC = () => {
             // 從劇情帶過來的接不上上一場陪伴：直接問要不要完結，不給「繼續上次」
             setConfirmEndStory(!!bridge);
             setPendingSessionChar(c);
+        } else if (meetup || bridge) {
+            // 赴約、從劇情帶過來：不經過入口，這一次固定「我走過去」
+            startPeek(c, 'approach', meetup, false);
         } else {
-            startPeek(c, meetup || bridge ? 'approach' : loadRememberedOpening(), meetup, !meetup && !bridge);
+            openEntry(c);
         }
+    };
+
+    /** 見面入口：三張票選一張（utils/dateEntry.ts） */
+    const openEntry = (c: CharacterProfile) => {
+        cancelPeek();
+        peekFromEntryRef.current = false;
+        setEntryChoice(loadRememberedEntry());
+        setActiveCharacterId(c.id);
+        setPeekStatus('');
+        setMode('entry');
+    };
+
+    /** 入口按了「確認進入」：靠近／讓 TA 靠近照舊感知寫開場；直接見面不寫開場，開一場新故事直接進去 */
+    const handleEntryConfirm = async (choice: DateEntryChoice) => {
+        if (!char) return;
+        rememberEntry(choice);
+        trackEvent('选择见面方式', { 方式: choice === 'approach' ? '靠近TA' : choice === 'invite' ? '让TA靠近' : '直接见面' });
+        if (choice !== 'direct') {
+            peekFromEntryRef.current = true;
+            void startPeek(char, choice, null, false);
+            return;
+        }
+        await enterDirectSession(char);
+    };
+
+    const enterDirectSession = async (c: CharacterProfile) => {
+        cancelPeek();
+        const started = await startDateStory(c, { openingMode: 'direct' });
+        updateCharacter(c.id, started.charPatch);
+        setActiveStory(started.story);
+        clearDateResumeAttempt();
+        dateSuspend.clear(c.id);
+        peekFromEntryRef.current = false;
+        setPeekStatus('');
+        setPeekMeta(undefined);
+        setPeekGreetingId(undefined);
+        setHasSavedOpening(false);
+        setDateMessagesReady(false);
+        suppressSessionSaveRef.current = false;
+        setMode('session');
+        trackEvent('走过去开始见面会话');
+        await loadDateMessages(DATE_SESSION_MESSAGE_LIMIT);
+    };
+
+    /**
+     * 直接見面沒開口就離開（或要開新的一場）：這場是空的，收回去，大綱和時間設定還給下一場。
+     * 回 true＝收掉了。有訊息、跳過時間的照常留著。
+     */
+    const discardEmptyDirectStory = async (c: CharacterProfile, story: DateStory | null): Promise<boolean> => {
+        if (!story || story.openingMode !== 'direct') return false;
+        const recent = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', 40).catch(() => null);
+        if (!recent) return false;
+        const live = charactersRef.current.find(x => x.id === c.id) || c;
+        if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime))) return false;
+        // 見面畫面卸載時會把手上那份角色（還掛著這場）整張存回去，先擋掉，不然下面清掉的又被寫回來
+        suppressSessionSaveRef.current = true;
+        await discardDateStory(story.id);
+        updateCharacter(c.id, {
+            activeDateStoryId: undefined,
+            savedDateState: undefined,
+            dateScenario: story.scenario,
+            dateNextStoryTime: nextStoryTimeAfter(live, story),
+        });
+        if (activeStoryRef.current?.id === story.id) setActiveStory(null);
+        trackEvent('直接见面没开口就离开');
+        return true;
     };
 
     // 劇情帶去陪伴：身份卡切好、角色換成那條線之後才開始
@@ -773,7 +876,11 @@ const DateApp: React.FC = () => {
     // 結束進行中的故事、開新的一場
     const handleStartNewSession = async (withSummary = false) => {
         if (!pendingSessionChar || finishingStory) return;
-        const story = await ensureStoryFor(pendingSessionChar);
+        let story = await ensureStoryFor(pendingSessionChar);
+        // 上次直接見面、一句都沒說：那場收回去，不用完結
+        if (story && await discardEmptyDirectStory(pendingSessionChar, story)) {
+            story = null;
+        }
         // 轉舊存檔時大綱已搬進那場故事；感知用的角色要跟著改，免得新故事的開場還讀到舊大綱
         let nextChar: CharacterProfile = story && !pendingSessionChar.activeDateStoryId ? { ...pendingSessionChar, dateScenario: undefined } : pendingSessionChar;
         if (story) {
@@ -791,7 +898,9 @@ const DateApp: React.FC = () => {
         dateSuspend.clear(pendingSessionChar.id);
         trackEvent('选择见面存档处理方式', { choice: 'new' });
         trackEvent('见面存档选重新开始');
-        startPeek(nextChar, peekMeetup || peekBridgeRef.current ? 'approach' : loadRememberedOpening(), peekMeetup, !peekMeetup && !peekBridgeRef.current);
+        // 赴約、從劇情帶過來的照舊直接「我走過去」；其他到入口選見面方式
+        if (peekMeetup || peekBridgeRef.current) startPeek(nextChar, 'approach', peekMeetup, false);
+        else openEntry(nextChar);
         setPendingSessionChar(null);
         setConfirmEndStory(false);
     };
@@ -1068,6 +1177,12 @@ const DateApp: React.FC = () => {
         // API 中斷後的重試只會帶回顯示文本；從已落庫標記恢復“繼續”的完整語義。
         const isContinueTurn = kind === 'continue'
             || (isRetry && recentCheck[0].metadata?.meetingContinue === true);
+        // 直接見面的第一幕（utils/dateEntry.ts）：這則是這場的起點，模型那頭另外說明沒有開場
+        // 直接從庫裡看（手上那一窗可能還沒讀回來）；只有直接見面開的那場才去查
+        const directStory = activeStoryRef.current?.openingMode === 'direct' ? activeStoryRef.current : null;
+        const directFirst = isRetry
+            ? recentCheck[0].metadata?.dateOpeningMode === 'direct'
+            : !!directStory && isDirectFirstTurn(directStory, await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 40).catch(() => dateMessages));
 
         let userMessageId = isRetry ? recentCheck[0]?.id : undefined;
         if (!isRetry) {
@@ -1077,7 +1192,7 @@ const DateApp: React.FC = () => {
                 role: 'user',
                 type: 'text',
                 content: storedText,
-                metadata: { source: 'date', ...(isContinueTurn ? { meetingContinue: true } : {}), ...storyTag(activeStoryRef.current) },
+                metadata: { source: 'date', ...(isContinueTurn ? { meetingContinue: true } : {}), ...(directFirst ? DIRECT_OPENING_META : {}), ...storyTag(activeStoryRef.current) },
             });
             markDateTurnDirty(char);
         }
@@ -1093,13 +1208,18 @@ const DateApp: React.FC = () => {
 
         const emojis = await DB.getEmojis();
         const modelText = isContinueTurn
-            ? buildInPersonContinueInstruction(dateUserProfile?.name, char.name)
+            ? (directFirst ? buildDirectStartInstruction(dateUserProfile?.name, char.name) : buildInPersonContinueInstruction(dateUserProfile?.name, char.name))
             : storedText;
         const useVision = apiConfig.visionApi?.enabled === true;
         const joinPlan = joinPlanFor(char);
-        const { messages, generation } = preset
+        const built = preset
             ? await buildMeetingPresetPayload({ preset: preset.doc, char: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis, userText: modelText, useVisionDescriptions: useVision, model: resolveCharacterChatApi(char, apiConfig).model, recap, clock, joinRule: joinPlan.rule })
             : { ...(await DatePrompts.buildSessionPayload({ char: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis, userText: modelText, variant: 'send', useVisionDescriptions: useVision, recap, clock, joinRule: joinPlan.rule })), generation: undefined };
+        const { generation } = built;
+        // 直接見面、你先開口的那一句：附一段說明（沒有開場、這是第一幕）；按繼續的已經換成起頭的指令
+        const messages: ApiMessage[] = directFirst && !isContinueTurn
+            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
+            : built.messages;
         const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation);
         const rawContent = reply.content;
         const parsed = parseSARModuleReply(preset
@@ -1236,14 +1356,22 @@ const DateApp: React.FC = () => {
         const rerollBase = meetingWithoutMessageJumps(char, activeStoryRef.current, [lastMsg.id]);
         const clock = makeDateClock(rerollBase.char, rerollBase.story);
         const rerollMsgs = trimHistoryThrough(preparedValidMsgs, lastUserMsg.id);
-        const rerollText = lastUserMsg.metadata?.meetingContinue === true
-            ? buildInPersonContinueInstruction(dateUserProfile?.name, char.name)
+        // 直接見面的第一幕（那則帶 dateOpeningMode 'direct'）：重擲也照第一幕寫
+        const rerollDirectFirst = lastUserMsg.metadata?.dateOpeningMode === 'direct';
+        const rerollContinue = lastUserMsg.metadata?.meetingContinue === true;
+        const rerollText = rerollContinue
+            ? (rerollDirectFirst ? buildDirectStartInstruction(dateUserProfile?.name, char.name) : buildInPersonContinueInstruction(dateUserProfile?.name, char.name))
             : lastUserMsg.content;
         const useVision = apiConfig.visionApi?.enabled === true;
         const joinPlan = joinPlanFor(char);
-        const { messages, generation } = preset
+        // 內建規則以前這裡帶的是 lastUserMsg.content：「繼續」那輪重擲時模型只看到「（繼續）」四個字，改成跟送出時同一段指令
+        const rerollBuilt = preset
             ? await buildMeetingPresetPayload({ preset: preset.doc, char: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis, userText: rerollText, useVisionDescriptions: useVision, model: resolveCharacterChatApi(char, apiConfig).model, recap, clock, joinRule: joinPlan.rule })
-            : { ...(await DatePrompts.buildSessionPayload({ char: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis, userText: lastUserMsg.content, variant: 'reroll', useVisionDescriptions: useVision, recap, clock, joinRule: joinPlan.rule })), generation: undefined };
+            : { ...(await DatePrompts.buildSessionPayload({ char: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis, userText: rerollText, variant: 'reroll', useVisionDescriptions: useVision, recap, clock, joinRule: joinPlan.rule })), generation: undefined };
+        const { generation } = rerollBuilt;
+        const messages: ApiMessage[] = rerollDirectFirst && !rerollContinue
+            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
+            : rerollBuilt.messages;
         // Reroll 略調高溫度求多樣性，但絕不低於用戶配置的基線（用預設時照預設的溫度）。
         const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation);
         const rawContent = reply.content;
@@ -1502,7 +1630,9 @@ const DateApp: React.FC = () => {
         const story = activeStoryRef.current;
         if (!char || !story || finishingStory) return;
         suppressSessionSaveRef.current = true;
-        if (!(await finishStory(char, story, withSummary, '见面菜单'))) { suppressSessionSaveRef.current = false; return; }
+        // 直接見面一句都沒說就完結：沒有東西可總結，收回去就好
+        const discarded = await discardEmptyDirectStory(char, story);
+        if (!discarded && !(await finishStory(char, story, withSummary, '见面菜单'))) { suppressSessionSaveRef.current = false; return; }
         setShowFinishModal(false);
         clearDateResumeAttempt();
         dateSuspend.clear(char.id);
@@ -1588,11 +1718,15 @@ const DateApp: React.FC = () => {
         trackEvent('见面有人加入提议', { 选择: '先不用' });
     };
 
-    const onExitSession = (finalState: DateState) => {
+    const onExitSession = async (finalState: DateState) => {
         // 用戶主動保存並退出 = 乾淨退出，撤銷恢復哨兵。
         clearDateResumeAttempt();
         if (char) dateSuspend.clear(char.id);
-        if (char) {
+        // 直接見面一句都沒說就走：這場收回去，不留空的故事和存檔
+        const discarded = char ? await discardEmptyDirectStory(char, activeStoryRef.current) : false;
+        if (char && discarded) {
+            addToast('還沒開口就走了，這場不留紀錄', 'info');
+        } else if (char) {
             updateCharacter(char.id, { savedDateState: finalState });
             addToast('進度已保存', 'success');
             if (activeStoryRef.current) noteDateEnded(char);
@@ -2085,6 +2219,24 @@ const DateApp: React.FC = () => {
         );
     }
 
+    if (mode === 'entry' && char) {
+        const greetingsOn = dateGreetingsOf(char).some(g => g.text.trim());
+        return (
+            <DateEntryPage
+                key={char.id}
+                char={char}
+                choice={entryChoice}
+                onChoice={setEntryChoice}
+                hasGreetings={greetingsOn}
+                openingSource={char.dateOpeningSource || 'generate'}
+                onOpeningSource={value => updateCharacter(char.id, { dateOpeningSource: value })}
+                onBack={handleBack}
+                onSettings={() => { setPreviousMode('entry'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'entry' }); }}
+                onConfirm={handleEntryConfirm}
+            />
+        );
+    }
+
     if (mode === 'peek') {
         return (
             <div className="h-full w-full bg-black relative flex flex-col font-sans overflow-hidden">
@@ -2097,7 +2249,12 @@ const DateApp: React.FC = () => {
                 <div className="pt-24 flex flex-col items-center z-10 shrink-0">
                      <div className="text-xs font-mono text-neutral-500 mb-2 tracking-[0.2em] font-medium">{virtualTime.day.toUpperCase()} {formatTime()}</div>
                      <h2 className="text-4xl font-light text-white tracking-[0.3em] uppercase">{char.name}</h2>
-                     {peekBridge ? <div className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400" data-testid="date-bridge-note">接著劇情《{peekBridge.title}》那一刻</div> : <div className="mt-6 grid grid-cols-2 rounded-full border border-neutral-800 bg-neutral-950 p-1 text-[11px] tracking-wider" role="radiogroup" aria-label="開場方式" data-testid="date-opening-mode">
+                     {peekBridge ? <div className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400" data-testid="date-bridge-note">接著劇情《{peekBridge.title}》那一刻</div> : !peekMeetup ? (
+                         /* 從入口選了票進來的：方式在入口選，這裡只標出來；要換按返回回到入口 */
+                         <button type="button" onClick={handleBack} className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400 hover:text-neutral-200 transition" data-testid="date-opening-label">
+                             {openingMode === 'invite' ? '讓 TA 靠近' : '靠近 TA'} · 換一種
+                         </button>
+                     ) : <div className="mt-6 grid grid-cols-2 rounded-full border border-neutral-800 bg-neutral-950 p-1 text-[11px] tracking-wider" role="radiogroup" aria-label="開場方式" data-testid="date-opening-mode">
                          {([['approach', '我走過去'], ['invite', '讓 ta 來找我']] as const).map(([value, label]) => (
                              <button
                                  key={value}
@@ -2176,6 +2333,10 @@ const DateApp: React.FC = () => {
                     char={char}
                     userProfile={dateUserProfile}
                     messages={dateMessages}
+                    sessionStoryId={activeStory?.id}
+                    onRequestReplyDrafts={requestDateReplyDrafts}
+                    onReplyDraftPicked={() => trackEvent('使用见面回复草稿')}
+                    awaitingFirstTurn={dateMessagesReady && isDirectFirstTurn(activeStory, dateMessages)}
                     peekStatus={peekStatus}
                     initialState={char.savedDateState}
                     presetRegex={activePreset?.doc.regexScripts}
