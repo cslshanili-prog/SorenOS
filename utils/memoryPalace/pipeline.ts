@@ -2,7 +2,7 @@ import type { StoryTimeMap } from '../storyTimeMap';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, type MemoryLineLabels } from './lineLabels';
 import { isSecondaryStoryMirror, mirrorWithKeys } from '../storyMirrorMeta';
-import { dateMirrorWithKeys, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy } from '../meetingCastMeta';
+import { dateMirrorWithKeys, handledByMeetingPalace, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy } from '../meetingCastMeta';
 import { loadCharacterContextMessages } from '../chatContextRange';
 /**
  * Memory Palace — 集成管線 (Pipeline)
@@ -1974,7 +1974,8 @@ async function extractAndStoreMemories(
             } catch { /* 沒有故事名就只寫「見面」 */ }
         }
         // 群聊那條已經替他寫好群記憶的話題盒卡片（plans/memory-palace-detail.md 3.1）不再拿來寫一次；水位線照樣走過它
-        const extractable = toProcess.filter(m => !handledByGroupPalace(m));
+        // 好幾個人的見面那幾段由見面那條一次替每個人寫（utils/meetingPalace.ts），這裡也不寫
+        const extractable = toProcess.filter(m => !handledByGroupPalace(m) && !handledByMeetingPalace(m));
         const windows = planExtractionWindows(extractable, charName, lineUserName, { sceneLabels });
         const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
@@ -2385,8 +2386,9 @@ export async function processNewMessages(
             .sort((a, b) => a.id - b.id);
         // 劇情裡好幾個你同場時，同一段正文在角色認識的每條線各有一份鏡像；只從主看的那份抽，別的跳過。
         // 多人見面同一套（次要副本跳過）；主角線上主角沒在場的那幾段主角沒看到，不抽（plans/meeting-merge.md）
+        // 好幾個人的見面那幾段整場交給見面那條寫（utils/meetingPalace.ts），不算進緩衝區
         const textMessages = privateMessages
-            .filter(m => isMessageSemanticallyRelevant(m) && !isSecondaryStoryMirror(m) && !isSecondaryDateMirror(m) && witnessedBy(m))
+            .filter(m => isMessageSemanticallyRelevant(m) && !isSecondaryStoryMirror(m) && !isSecondaryDateMirror(m) && witnessedBy(m) && !handledByMeetingPalace(m))
             .sort((a, b) => a.id - b.id);
 
         const totalCount = textMessages.length;

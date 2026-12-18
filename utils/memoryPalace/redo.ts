@@ -7,7 +7,7 @@
  * - `day`：舊記憶只記了是哪一天（第 1 批以前的記憶多半這樣）。那天整天都在選區裡 → 預設勾；
  *   那天只選了一部分 → 列成「同一天、對不準」、預設不勾（可能是那天沒選到的那段寫的）。
  *
- * 只挑一般的提取記憶：整合回憶、內心獨白、群聊、角色私聊、交換日記、匯入、模擬、見面總覽都不碰；
+ * 只挑一般的提取記憶：整合回憶、內心獨白、群聊、角色私聊、交換日記、匯入、模擬、見面總覽、好幾個人的見面都不碰；
  * 這段裡沒有的線（別張身份卡）也不碰。
  */
 
@@ -87,6 +87,8 @@ export function isRedoEligible(node: MemoryNode): boolean {
     if (node.groupId) return false;
     if (node.source?.overview) return false;
     if (node.source && SKIP_SOURCE_KINDS.has(node.source.kind)) return false;
+    // 好幾個人的見面一次替每個人寫的（區間總結不寫那幾段，封存了就補不回來）
+    if (node.source?.cast?.length) return false;
     return true;
 }
 

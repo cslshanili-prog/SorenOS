@@ -14,7 +14,7 @@ import { CharacterProfile, Message, DateState, AppID } from '../types';
 import { appReturn, bondLaunch, dateJumpLaunch } from '../utils/appLaunch';
 import { type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
 import DatePeekOpening from '../components/date/DatePeekOpening';
-import { dateEmotionState, patchDateEmotion, runDateEmotionEval, withStoryEmotion } from '../utils/dateEmotion';
+import { dateEmotionState, isDateEmotionIndependent, patchDateEmotion, patchMeetingGuestEmotion, runDateEmotionEval, withMeetingEmotion, withStoryEmotion } from '../utils/dateEmotion';
 import { dateEmotionTime } from '../utils/emotionDecay';
 import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
@@ -25,7 +25,7 @@ import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
 import { applyAiMeetingJump, applyMeetingJump, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
-import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene } from '../utils/dateMoment';
+import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene, type MomentLock } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
 import { deleteBlobRefIfUnreferenced, getBlobForRef, isBlobRef, migrateDataUrlToRef } from '../utils/blobRef';
@@ -35,10 +35,11 @@ import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../util
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
 import { arriveMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
-import { dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
+import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
 import { meetingArrivalNoteFor, meetingAtStage, meetingNamesLabel, planMeetingReply } from '../utils/meetingPrompt';
 import { extractCastTags } from '../utils/storyCast';
-import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
+import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, type MeetingMultiTurn, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
+import { runMeetingEval } from '../components/date/meetingEvalRun';
 import { buildNewDateStory, completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
@@ -94,7 +95,8 @@ import { deleteListItems, mergeListItems, renameListItem } from '../components/d
 import DateStorySummaryPage from '../components/date/DateStorySummaryPage';
 import MeetingAddPage, { type MeetingAddRequest } from '../components/date/MeetingAddPage';
 import CharacterCard from '../components/chat/CharacterCard';
-import type { MeetingActorView } from '../components/date/DateSession';
+import type { MeetingActorView, MeetingGuestEmotion } from '../components/date/DateSession';
+import type { EmotionState } from '../utils/emotionApply';
 import { joinProposalOf } from '../utils/companionToStoryMeta';
 import { buildJoinRule, extractJoinTags, joinCandidates, joinProposalPool, resolveJoinProposal, stripJoinTags } from '../utils/companionToStory';
 import { listDateLabel } from '../utils/dateStoryList';
@@ -412,6 +414,15 @@ const DateApp: React.FC = () => {
             partial,
             scenario: story ? story.scenario : char.dateScenario,
             firstTurn: isDirectFirstTurn(story, recent),
+            // 好幾個人的見面：知道這場有誰、現在誰在場（plans/meeting-merge.md 第 5 節）
+            meeting: story && isMultiMeeting(story) ? {
+                hostId: char.id,
+                names: Object.fromEntries(meetingCast(story).map(id => [id, id === char.id ? char.name : (rawCharacters.find(c => c.id === id)?.name || '')]).filter(([, name]) => name)),
+                onStage: meetingOnStage(story).flatMap(id => {
+                    const c = id === char.id ? char : rawCharacters.find(x => x.id === id);
+                    return c ? [c] : [];
+                }),
+            } : undefined,
         });
     };
 
@@ -990,9 +1001,11 @@ const DateApp: React.FC = () => {
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
             }
             // 這一場的原文照場景整理進記憶宮殿（plans/memory-palace-detail.md 3.3）：背景跑，不擋完結
+            // 好幾個人的見面一次替每個在場的人各寫一份（utils/meetingPalace.ts）
             void extractDateStoryToPalace({
                 char: c, story, config: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
                 userName: resolveUserProfileForChar(userProfileBase, c).name,
+                characters: rawCharacters, configFor: x => resolveDatePalaceConfig(x, memoryPalaceConfig, apiConfig),
             }).then(outcome => {
                 if (outcome === 'stored') addToast(`「${dateStoryLabel(story)}」照場景整理進記憶宮殿了`, 'success');
             });
@@ -1417,6 +1430,20 @@ const DateApp: React.FC = () => {
         return isMultiMeeting(activeStoryRef.current) ? extractCastTags(base).cleanedText : base;
     };
 
+    // 每輪之後的評估：一對一照舊（utils/dateEmotion.ts）；好幾個人的見面一次評所有在場的角色（components/date/meetingEvalRun.ts）
+    const evaluateMeetingTurn = (messages: ApiMessage[], reply: string, messageIds: number[], multi: MeetingMultiTurn | undefined, stage: string[] | undefined) => {
+        if (!char) return;
+        const story = activeStoryRef.current;
+        if (multi && story && isMultiMeeting(story)) {
+            void runMeetingEval({
+                story, gathered: multi.gathered, characters, host: char, userName: dateUserProfile?.name || '',
+                messages, reply, apiConfig, messageIds, stage, updateCharacter,
+            }).catch(() => {});
+            return;
+        }
+        void runDateEmotionEval({ char, story, userProfile: dateUserProfile, messages, reply, apiConfig, messageIds }).catch(() => {});
+    };
+
     const handleSendMessage = async (text: string, kind?: 'continue'): Promise<string> => {
         if (!char) throw new Error("No char");
         const sarModulePlan = getSARModuleRuntimePlan(char, dateUserProfile);
@@ -1527,8 +1554,8 @@ const DateApp: React.FC = () => {
             await landMeetingCast(landing);
             if (arrival) await settleArrival(arrival);
             await landReplyJump(replyId, jumpTags.raws, clock);
-            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-            void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
+            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）；好幾個人一次評所有在場的
+            evaluateMeetingTurn(messages, replyContent, [userMessageId as number, replyId], multi, landing?.stage);
             if (sarModulePlan.character) {
                 updateCharacter(char.id, previous => ({
                     vrState: { ...(previous.vrState || { enabled: false, intervalMinutes: 120 }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.character) },
@@ -1707,7 +1734,7 @@ const DateApp: React.FC = () => {
 
             // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
             // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
-            await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
+            await rollbackAffinityForMessages(affinityScopeOf(char.id, [lastMsg]), [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
             await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
             await deleteDateRow(lastMsg);
             const jumpTags = extractTimeJumpTags(parsed.canonical);
@@ -1720,8 +1747,8 @@ const DateApp: React.FC = () => {
             if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
             await landMeetingCast(landing, previousCast);
             await landReplyJump(replyId, jumpTags.raws, clock);
-            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-            void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
+            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）；好幾個人一次評所有在場的
+            evaluateMeetingTurn(messages, replyContent, [lastUserMsg.id, replyId], multi, landing?.stage);
             markDateTurnDirty(char);
             trackEvent('重掷见面回复', { 目标: '回复', 附说明: rerollNote?.trim() ? '有' : '没有' });
 
@@ -1743,7 +1770,7 @@ const DateApp: React.FC = () => {
     // 不刷的話角色到點還會提起這條已經被刪掉 / 已經改過的消息。
     const handleDeleteMessage = async (msg: Message) => {
         await deleteDateRow(msg);
-        if (char) void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
+        if (char) void rollbackAffinityForMessages(affinityScopeOf(char.id, [msg]), [msg.id], 'message').catch(() => {});
         if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
@@ -1754,7 +1781,7 @@ const DateApp: React.FC = () => {
         if (ids.length === 0) return;
         // 多人見面的段落連副本一起刪（utils/meetingMirrorRun.ts）；一對一就是照 id 刪
         await deleteDateRows(ids.map(id => dateMessages.find(m => m.id === id) || { id, metadata: undefined }));
-        if (char) void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+        if (char) void rollbackAffinityForMessages(affinityScopeOf(char.id, ids.map(id => dateMessages.find(m => m.id === id))), ids, 'message').catch(() => {});
         if (char) void undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: ids, updateCharacter }).catch(() => {});
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
@@ -1793,7 +1820,7 @@ const DateApp: React.FC = () => {
     const readerDeleteMessage = async (msg: Message) => {
         if (!char) return;
         await deleteDateRow(msg);
-        void rollbackAffinityForMessages(char.id, [msg.id], 'message').catch(() => {});
+        void rollbackAffinityForMessages(affinityScopeOf(char.id, [msg]), [msg.id], 'message').catch(() => {});
         void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
         setListMessages(prev => prev.filter(m => m.id !== msg.id));
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
@@ -1805,7 +1832,7 @@ const DateApp: React.FC = () => {
     const readerDeleteMessages = async (ids: number[]) => {
         if (!char || ids.length === 0) return;
         await deleteDateRows(ids.map(id => listMessages.find(m => m.id === id) || { id, metadata: undefined }));
-        void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+        void rollbackAffinityForMessages(affinityScopeOf(char.id, ids.map(id => listMessages.find(m => m.id === id))), ids, 'message').catch(() => {});
         void undoMeetingJumpsForMessages({ char, storyId: readerItem?.story?.id, messageIds: ids, updateCharacter }).catch(() => {});
         setListMessages(prev => prev.filter(m => !ids.includes(m.id)));
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
@@ -1816,6 +1843,18 @@ const DateApp: React.FC = () => {
 
     // 拍下這一刻（utils/dateMoment.ts）：只有用戶自己按
     const [capturingMoment, setCapturingMoment] = useState(false);
+    /** 照片裡的角色：主角用這條線的那張，其他人照角色卡（找不到的略過） */
+    const momentPeople = (ids: string[]): CharacterProfile[] => ids.flatMap(id => {
+        const c = char && id === char.id ? char : rawCharacters.find(x => x.id === id);
+        return c ? [c] : [];
+    });
+    /** 合照那則記的名單（重洗、改描述照它）；一對一沒有 */
+    const momentCastOf = (msg: Message | undefined): CharacterProfile[] | undefined => {
+        const ids = msg?.metadata?.momentCast;
+        return Array.isArray(ids) && ids.length ? momentPeople(ids.filter((id: unknown): id is string => typeof id === 'string')) : undefined;
+    };
+    const momentLockLabel = (lock: MomentLock): string =>
+        lock === 'both' ? '两张' : lock === 'all' ? '全部' : lock === 'some' ? '部分' : lock === 'none' ? '没锁' : '一张';
     const handleCaptureMoment = async () => {
         if (!char || capturingMoment) return;
         const imageConfig = apiConfig.imageGenConfig;
@@ -1826,10 +1865,14 @@ const DateApp: React.FC = () => {
             const story = activeStoryRef.current;
             const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 200);
             const clock = storyClock(makeDateClock(char, story));
+            // 好幾個人的見面是合照：拍的那一刻在場的角色＋你（plans/meeting-merge.md 第 5 節）
+            const people = story && isMultiMeeting(story) ? momentPeople(meetingOnStage(story)) : undefined;
             const result = await captureDateMoment({
                 char, user: dateUserProfile, story, messages: msgs,
                 chatApi: resolveCharacterChatApi(char, apiConfig), imageConfig,
                 timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
+                people,
+                castNames: story && isMultiMeeting(story) ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
             });
             const stored = await migrateDataUrlToRef(result.dataUrl);
             const messageId = await saveDateRow({
@@ -1838,6 +1881,7 @@ const DateApp: React.FC = () => {
                     source: 'date', dateMoment: true, aiGenerated: true,
                     imagePrompt: result.scene, visionDescription: result.scene,
                     momentLock: result.lock, ...(result.lockError ? { momentLockError: result.lockError } : {}),
+                    ...(people ? { momentCast: people.map(c => c.id) } : {}),
                     ...storyTag(story),
                 },
             }, story);
@@ -1852,7 +1896,7 @@ const DateApp: React.FC = () => {
             } catch (e) { console.warn('[DateMoment] 存資料庫失敗', e); }
             await loadDateMessages();
             addToast(`拍好了，也存進資料庫了（${describeMomentLock(result.lock, result.lockError)}）`, 'success');
-            trackEvent('拍下见面这一刻', { 锁脸: result.lock === 'both' ? '两张' : result.lock === 'none' ? '没锁' : '一张' });
+            trackEvent('拍下见面这一刻', { 锁脸: momentLockLabel(result.lock), 人数: people && people.length > 1 ? (people.length > 2 ? '4+' : '3') : '2' });
         } catch (e: any) {
             addToast(`照片沒拍成：${e?.message || '未知錯誤'}`, 'error');
         } finally {
@@ -1862,8 +1906,7 @@ const DateApp: React.FC = () => {
 
     // 拍下這一刻的照片頁（components/date/DateMomentPage.tsx）：點照片打開；重洗蓋掉見面記錄和資料庫那張，
     // 沒離開照片頁前留著上一張能換回去，離開時上一張沒人用了才刪
-    interface MomentShot { content: string; scene: string; lock?: MomentLockValue; lockError?: string }
-    type MomentLockValue = 'both' | 'char' | 'user' | 'none';
+    interface MomentShot { content: string; scene: string; lock?: MomentLock; lockError?: string }
     const [momentView, setMomentView] = useState<{ msgId: number; previous?: MomentShot } | null>(null);
     const momentMsg = momentView ? dateMessages.find(m => m.id === momentView.msgId) : undefined;
     const shotOf = (msg: Message): MomentShot => ({
@@ -1903,7 +1946,7 @@ const DateApp: React.FC = () => {
         if (!char || !momentMsg) return false;
         const imageConfig = apiConfig.imageGenConfig;
         if (!canCaptureDateMoment(imageConfig)) throw new Error('先到「系統設置 → API 配置 → 生圖」填好，並打開「開啟角色生圖」');
-        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick) });
+        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick), people: momentCastOf(momentMsg) });
         const stored = await migrateDataUrlToRef(result.dataUrl);
         const before = shotOf(momentMsg);
         await writeMomentShot(momentMsg, { content: stored, scene: result.scene, lock: result.lock, ...(result.lockError ? { lockError: result.lockError } : {}) });
@@ -1913,7 +1956,7 @@ const DateApp: React.FC = () => {
         if (dropped) void deleteBlobRefIfUnreferenced(dropped.content);
         if (result.apiFallbackFrom) addToast(`「${result.apiFallbackFrom}」沒回應，這張改用全域那組 API`, 'info');
         addToast(`洗好了（${describeMomentLock(result.lock, result.lockError)}）`, 'success');
-        trackEvent('重洗见面照片', { 方式: how === 'same' ? '同一段描述' : how === 'revised' ? 'AI改写描述' : '自己改描述', 换画风: pick.styleId || pick.apiId ? '有' : '没有' });
+        trackEvent('重洗见面照片', { 方式: how === 'same' ? '同一段描述' : how === 'revised' ? 'AI改写描述' : '自己改描述', 换画风: pick.styleId || pick.apiId ? '有' : '没有', 锁脸: momentLockLabel(result.lock) });
         return true;
     };
     const handleMomentRevert = async () => {
@@ -1927,7 +1970,7 @@ const DateApp: React.FC = () => {
     };
     const handleMomentRevise = (scene: string, instruction: string) => {
         if (!char) return Promise.reject(new Error('沒有角色'));
-        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name });
+        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name) });
     };
     const handleMomentSave = async () => {
         if (!char || !momentMsg) return;
@@ -2708,6 +2751,7 @@ const DateApp: React.FC = () => {
                             status={peekStatus}
                             seed={displaySeedOf(peekMeta)}
                             waitingLabel={openingMode === 'invite' ? `${[char.name, ...peekGuestNames].join('、')} 正在過來...` : '正在感知...'}
+                            castChars={peekGuestNames.length ? [char, ...entryGuests.flatMap(id => rawCharacters.filter(x => x.id === id))] : undefined}
                             onCancel={handleBack}
                         />
                         {!peekLoading && peekStatus && (
@@ -2752,6 +2796,22 @@ const DateApp: React.FC = () => {
             });
         })() : undefined;
         const actorCard = actorCardId ? rawCharacters.find(x => x.id === actorCardId) : undefined;
+        // 好幾個人：其他在場的人這一刻的情緒（開了線下情緒獨立的讀這場那份、改也寫這場）
+        // 好幾個人的見面：名單上每位的角色卡（主角是這條線的那張），台詞照說話的人念、觀測卡寫是誰
+        const castChars: CharacterProfile[] | undefined = activeStory && isMultiMeeting(activeStory)
+            ? meetingCast(activeStory).flatMap(id => {
+                const c = id === char.id ? char : rawCharacters.find(x => x.id === id);
+                return c ? [c] : [];
+            })
+            : undefined;
+        const guestEmotions: MeetingGuestEmotion[] | undefined = activeStory && isMultiMeeting(activeStory)
+            ? meetingOnStage(activeStory).filter(id => id !== char.id).flatMap(id => {
+                const c = rawCharacters.find(x => x.id === id);
+                if (!c) return [];
+                const storyId = activeStory.id;
+                return [{ id, char: withMeetingEmotion(c, activeStory), onChange: isDateEmotionIndependent(c) ? (patch: Partial<EmotionState>) => { void patchMeetingGuestEmotion(c, storyId, patch); } : undefined }];
+            })
+            : undefined;
         return (
             <>
                 <DateSession
@@ -2783,6 +2843,8 @@ const DateApp: React.FC = () => {
                     emotion={dateEmotionState(char, activeStory)}
                     emotionTimeAt={realNow => dateEmotionTime(char, activeStory, realNow)}
                     onEmotionChange={activeStory && dateEmotionState(char, activeStory) ? patch => { void patchDateEmotion(char, activeStory.id, patch); } : undefined}
+                    guestEmotions={guestEmotions}
+                    castChars={castChars}
                     suppressAutoSaveRef={suppressSessionSaveRef}
                     onCollectToBond={activeStory ? (ids => handleCollectToBond(ids)) : undefined}
                     onCaptureMoment={handleCaptureMoment}
@@ -2815,7 +2877,8 @@ const DateApp: React.FC = () => {
 
                 {actorCard && (
                     <CharacterCard
-                        char={actorCard}
+                        // 線下情緒獨立時看的是這場見面裡的情緒（每位一份，story.emotions）
+                        char={withMeetingEmotion(actorCard, activeStory)}
                         from="date"
                         onClose={() => setActorCardId(null)}
                         // 名片裡跳去別的 App：先把這場掛起，回來接著（跟「回桌面」同一套，docs/date-quick-leave.md）

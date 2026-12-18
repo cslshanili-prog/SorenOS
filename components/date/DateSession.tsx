@@ -3,7 +3,8 @@ import { languageLabel, resolveChatLanguage, ttsLangCode } from '../../utils/cha
 import { dateToStoryOf, joinProposalOf, joinersText } from '../../utils/companionToStoryMeta';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ArrowsClockwise, Lightbulb } from '@phosphor-icons/react';
-import { CharacterProfile, Message, DateState, UserProfile } from '../../types';
+import { CharacterProfile, Message, DateState, UserProfile, type DateObservation } from '../../types';
+import { matchPerson } from '../../utils/personMatch';
 import Modal from '../../components/os/Modal';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
@@ -50,7 +51,7 @@ import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
 import { createDisplayCache, regexUsesDepth } from '../../utils/dateDisplayCache';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
 import type { EmotionState } from '../../utils/emotionApply';
-import { extractObservation, hasObservation, isObserveActive } from '../../utils/dateObserve';
+import { extractObservations, hasObservation, isObserveActive } from '../../utils/dateObserve';
 import ObserveHUD from './ObserveHUD';
 
 import { withApiCallMeta } from '../../utils/apiCallLog';
@@ -124,6 +125,8 @@ interface DateSessionProps {
     onEmotionChange?: (patch: Partial<EmotionState>) => void;
     /** 情緒照這場見面的時鐘褪（utils/emotionDecay.ts 的 dateEmotionTime）；沒給照私聊的時鐘 */
     emotionTimeAt?: (realNow: number) => EmotionTime;
+    /** 好幾個人的見面：其他在場角色這一刻的情緒（面板能切換看每一位；時鐘照主角那個 emotionTimeAt） */
+    guestEmotions?: MeetingGuestEmotion[];
     /** 設成 true 就不再自動存檔：故事完結後離開會話，別把舊的角色資料（含存檔、進行中的故事）寫回去 */
     suppressAutoSaveRef?: React.MutableRefObject<boolean>;
     /** 拍下這一刻（utils/dateMoment.ts） */
@@ -151,6 +154,8 @@ interface DateSessionProps {
     onOpenStoryTheater?: (theaterId: string) => void;
     /** 好幾個人的見面：頂端那排演員；一對一不給 */
     actors?: MeetingActorView[];
+    /** 好幾個人的見面：名單上每位的角色卡（主角是這條線的那張）。台詞 `[@名字]` 照這份挑聲音、觀測卡照這份寫是誰 */
+    castChars?: CharacterProfile[];
     /** 點頭像：請 TA 先離開／請回來（從下一段起） */
     onToggleActor?: (id: string) => void;
     /** 長按頭像：名片 */
@@ -163,6 +168,13 @@ interface DateSessionProps {
     onRequestReplyDrafts?: (partial: string) => Promise<string[]>;
     /** 點了某個草稿放進輸入框 */
     onReplyDraftPicked?: () => void;
+}
+
+/** 好幾個人的見面裡某位客人的情緒（char 已換上 TA 在這場的那份；沒開獨立就是私聊那份，onChange 不給＝寫回角色） */
+export interface MeetingGuestEmotion {
+    id: string;
+    char: CharacterProfile;
+    onChange?: (patch: Partial<EmotionState>) => void;
 }
 
 /** 見面頂端演員列的一位（plans/meeting-merge.md 第 6 節） */
@@ -221,10 +233,12 @@ type DateVoiceFavoriteTarget = {
     originalText: string;
     sourceTimestamp: number;
     voiceTags: string[];
+    /** 好幾個人的見面：念這句的人（不是主角時才有） */
+    speakerId?: string;
 };
 
-/** 語音快取鍵：同一句台詞換了語氣標籤，合成出來的就不是同一段 */
-const voiceCacheKey = (text: string, tags: string[]) => `${tags.join(',')}|${text}`;
+/** 語音快取鍵：同一句台詞換了語氣標籤、換了人念，合成出來的就不是同一段 */
+const voiceCacheKey = (text: string, tags: string[], speakerId?: string) => `${speakerId ? `${speakerId}#` : ''}${tags.join(',')}|${text}`;
 
 const ReadingAvatar: React.FC<{ src?: string; name: string; light: boolean }> = ({ src, name, light }) => {
     const [imageFailed, setImageFailed] = useState(false);
@@ -281,6 +295,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     emotion,
     emotionTimeAt,
     onEmotionChange,
+    guestEmotions,
     suppressAutoSaveRef,
     onCaptureMoment,
     capturingMoment,
@@ -295,6 +310,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     onUndoCastChange,
     onOpenStoryTheater,
     actors,
+    castChars,
     onToggleActor,
     onActorCard,
     continueRequest = 0,
@@ -317,8 +333,16 @@ const DateSession: React.FC<DateSessionProps> = ({
     );
     const decorationDarkCard = light && appearance?.decorationDarkCard === true;
     const [showEmotion, setShowEmotion] = useState(false);
+    /** 情緒面板在看誰：null＝主角 */
+    const [emotionWho, setEmotionWho] = useState<string | null>(null);
     const emotionChar = emotion ? { ...char, ...emotion } : char;
     const emotionNow = liveBuffs(emotionChar.activeBuffs, emotionTimeAt?.(Date.now()));
+    // 好幾個人：其他在場、有開情緒的人也看得到（時鐘照這場）
+    const guestEmotionOn = (guestEmotions || []).filter(g => g.char.emotionConfig?.enabled);
+    const guestEmotionNow = guestEmotionOn.map(g => ({ g, buffs: liveBuffs(g.char.activeBuffs, emotionTimeAt?.(Date.now())) }));
+    const hostEmotionShown = !!char.emotionConfig?.enabled && emotionNow.length > 0;
+    const firstGuestEmotion = guestEmotionNow.find(x => x.buffs.length > 0);
+    const emotionGuest = emotionWho ? guestEmotionOn.find(g => g.id === emotionWho) : undefined;
 
     // Interaction State
     // 沒送出的字按角色記在記憶體裡：中途去私聊再回來，打到一半的還在
@@ -405,7 +429,11 @@ const DateSession: React.FC<DateSessionProps> = ({
     const voiceLang = char.dateVoiceLang || '';
     // 沒另外指定語種時跟著聊天語言：台詞本來就是說話語言寫的，直接念，不用再翻（plans/chat-language.md 第 4 批）
     const followLang = !voiceLang ? resolveChatLanguage(char.chatLanguage).speak : undefined;
-    const speakLangCode = voiceLang || ttsLangCode(followLang);
+    // 好幾個人的見面（plans/meeting-merge.md 第 5 節）：台詞的 `[@名字]`、觀測卡的「對象」照名單認人；認不出來＝主角
+    const castPerson = (name?: string): CharacterProfile | null =>
+        name && castChars && castChars.length > 1 ? matchPerson(name, castChars) : null;
+    /** 這一句誰念：說話的人的聲音（主角以外的人語種照自己的聊天語言，另外指定了語種就大家都照它） */
+    const voiceOf = (speakerId?: string): CharacterProfile => (speakerId && speakerId !== char.id && castChars?.find(c => c.id === speakerId)) || char;
     const [voiceFavoriteTarget, setVoiceFavoriteTarget] = useState<DateVoiceFavoriteTarget | null>(null);
     const [voiceFavoriteSaved, setVoiceFavoriteSaved] = useState(false);
     const [voiceFavoriteBusy, setVoiceFavoriteBusy] = useState(false);
@@ -418,9 +446,11 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     // 語氣標籤在翻譯之後才按服務商放回去（utils/dateVoiceTags.ts），翻譯模型看不到也改不壞它們
     // fresh：跳過共享 TTS 快取一定重新合成（「重新生成語音」、播放失敗自動重做）
-    const translateAndSpeak = async (text: string, tags: string[], fresh = false): Promise<DateSpeechResult | null> => {
+    const translateAndSpeak = async (text: string, tags: string[], fresh = false, speakerId?: string): Promise<DateSpeechResult | null> => {
         lastTtsErrorRef.current = '';
-        if (!canSynthesizeSpeech(char, apiConfig)) { lastTtsErrorRef.current = '這個角色還沒配好語音'; return null; }
+        const speaker = voiceOf(speakerId);
+        if (!canSynthesizeSpeech(speaker, apiConfig)) { lastTtsErrorRef.current = speaker.id === char.id ? '這個角色還沒配好語音' : `${speaker.name}還沒配好語音`; return null; }
+        const langCode = voiceLang || ttsLangCode(speaker.id === char.id ? followLang : resolveChatLanguage(speaker.chatLanguage).speak);
         try {
             let ttsText = cleanTextForTtsProvider(text, apiConfig);
             if (!ttsText || ttsText.length < 2) return null;
@@ -435,15 +465,15 @@ const DateSession: React.FC<DateSessionProps> = ({
                             messages: [{ role: 'system', content: `Translate the following text to ${langLabel}. Output ONLY the translation, nothing else.` }, { role: 'user', content: ttsText }],
                             temperature: 0.3,
                         }),
-                    }, { charId: char.id, charName: char.name, purpose: '見面台詞翻譯' }));
+                    }, { charId: speaker.id, charName: speaker.name, purpose: '見面台詞翻譯' }));
                     const transData = await transRes.json();
                     const translated = transData?.choices?.[0]?.message?.content?.trim();
                     if (translated) ttsText = translated;
                 } catch { /* use original */ }
             }
             const voiced = applyDateVoiceTags(ttsText, tags, apiConfig);
-            const url = await synthesizeSpeech(voiced.text, char, apiConfig, {
-                languageBoost: speakLangCode || undefined,
+            const url = await synthesizeSpeech(voiced.text, speaker, apiConfig, {
+                languageBoost: langCode || undefined,
                 groupId: apiConfig.minimaxGroupId || undefined,
                 emotion: voiced.emotion,
                 fresh,
@@ -471,16 +501,16 @@ const DateSession: React.FC<DateSessionProps> = ({
 
     // 播放失敗（這句生成時出了問題、舊鏈接過期）就跳過快取重新合成一次、合完直接播；
     // 同一句只自動做一次，再失敗才請用戶長按播放鍵「重新生成語音」。瀏覽器擋播放不算壞，不重做。
-    const playAudio = (url: string, lineKey: string, line?: { text: string; tags: string[] }) => {
+    const playAudio = (url: string, lineKey: string, line?: { text: string; tags: string[]; speakerId?: string }) => {
         void playVoiceAudio(prepareDateAudio(), url, {
             onPlaying: () => setNovelPlayingId(lineKey),
             onStopped: () => setNovelPlayingId(prev => (prev === lineKey ? null : prev)),
             onError: error => {
-                const key = line ? voiceCacheKey(line.text, line.tags) : '';
+                const key = line ? voiceCacheKey(line.text, line.tags, line.speakerId) : '';
                 if (line && shouldRegenerateAfterPlaybackError(error) && !voiceRetriedRef.current.has(key)) {
                     voiceRetriedRef.current.add(key);
                     addToast('這句語音播不出來，正在重新生成…', 'info');
-                    void regenerateDateLine(lineKey, line.text, line.tags);
+                    void regenerateDateLine(lineKey, line.text, line.tags, line.speakerId);
                     return;
                 }
                 addToast(voicePlaybackErrorMessage(error, '播放鍵', '長按播放鍵選「重新生成語音」'), 'info');
@@ -489,36 +519,36 @@ const DateSession: React.FC<DateSessionProps> = ({
     };
 
     /** 跳過快取重新合成這一句、合完直接播（長按「重新生成語音」、播放失敗自動重做都走這裡） */
-    const regenerateDateLine = async (lineKey: string, dialogueText: string, tags: string[]) => {
+    const regenerateDateLine = async (lineKey: string, dialogueText: string, tags: string[], speakerId?: string) => {
         if (novelVoiceLoading.has(lineKey)) return;
-        const key = voiceCacheKey(dialogueText, tags);
+        const key = voiceCacheKey(dialogueText, tags, speakerId);
         const old = voiceCacheRef.current[key];
         delete voiceCacheRef.current[key];
         if (old?.url.startsWith('blob:')) { try { URL.revokeObjectURL(old.url); } catch { /* ignore */ } }
         setNovelVoiceLoading(prev => new Set(prev).add(lineKey));
-        const speech = await translateAndSpeak(dialogueText, tags, true);
+        const speech = await translateAndSpeak(dialogueText, tags, true, speakerId);
         setNovelVoiceLoading(prev => { const n = new Set(prev); n.delete(lineKey); return n; });
         if (!speech) { ttsFailToast(); return; }
         voiceCacheRef.current[key] = speech;
-        playAudio(speech.url, lineKey, { text: dialogueText, tags });
+        playAudio(speech.url, lineKey, { text: dialogueText, tags, speakerId });
     };
 
     // 逐句播放：同一句（連同語氣標籤）合成過就走快取，也會命中 ttsCache 的持久快取
-    const handleNovelLinePlay = async (lineKey: string, dialogueText: string, tags: string[]) => {
+    const handleNovelLinePlay = async (lineKey: string, dialogueText: string, tags: string[], speakerId?: string) => {
         const audio = prepareDateAudio();
         if (novelPlayingId === lineKey) {
             stopVoiceAudio(audio);
             setNovelPlayingId(null);
             return;
         }
-        const line = { text: dialogueText, tags };
-        const key = voiceCacheKey(dialogueText, tags);
+        const line = { text: dialogueText, tags, speakerId };
+        const key = voiceCacheKey(dialogueText, tags, speakerId);
         const cached = voiceCacheRef.current[key];
         if (cached) { playAudio(cached.url, lineKey, line); return; }
         // 點下去的當下先解鎖播放（iOS 等合成完才 play() 會被擋）
         primeVoiceAudio(audio);
         setNovelVoiceLoading(prev => new Set(prev).add(lineKey));
-        const speech = await translateAndSpeak(dialogueText, tags);
+        const speech = await translateAndSpeak(dialogueText, tags, false, speakerId);
         setNovelVoiceLoading(prev => { const n = new Set(prev); n.delete(lineKey); return n; });
         if (!speech) { ttsFailToast(); return; }
         voiceCacheRef.current[key] = speech;
@@ -560,10 +590,11 @@ const DateSession: React.FC<DateSessionProps> = ({
                 addToast('已取消收藏語音', 'info');
                 return;
             }
-            const key = voiceCacheKey(target.originalText, target.voiceTags);
+            const key = voiceCacheKey(target.originalText, target.voiceTags, target.speakerId);
             let speech: DateSpeechResult | undefined = voiceCacheRef.current[key];
+            const speaker = voiceOf(target.speakerId);
             if (!speech) {
-                speech = await translateAndSpeak(target.originalText, target.voiceTags) || undefined;
+                speech = await translateAndSpeak(target.originalText, target.voiceTags, false, target.speakerId) || undefined;
                 if (speech) voiceCacheRef.current[key] = speech;
             }
             if (!speech) throw new Error(lastTtsErrorRef.current ? `語音合成失敗：${lastTtsErrorRef.current}` : '語音合成失敗，請稍後重試');
@@ -571,8 +602,8 @@ const DateSession: React.FC<DateSessionProps> = ({
             await saveVoiceFavorite({
                 source: 'date',
                 sourceKey: target.sourceKey,
-                charId: char.id,
-                charName: char.name,
+                charId: speaker.id,
+                charName: speaker.name,
                 sourceTimestamp: target.sourceTimestamp,
                 originalText: target.originalText,
                 spokenText: speech.spokenText !== target.originalText ? speech.spokenText : undefined,
@@ -652,10 +683,20 @@ const DateSession: React.FC<DateSessionProps> = ({
     const displayEnv = { charName: char.name, userName: userProfile.name, vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
     // 觀測協議（utils/dateObserve.ts）：只在內建規則下顯示卡片；不管開不開，正文裡的觀測塊都先剝掉
     const observeActive = isObserveActive(char, !!presetName);
-    const splitObserve = (text: string) => extractObservation(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });
-    const observeCard = (observation: ReturnType<typeof splitObserve>['observation']) => (observeActive && hasObservation(observation)
-        ? <div className="date-observe-card mb-3"><ObserveHUD observation={observation} variant="card" charName={char.name} config={char.dateObserve} /></div>
-        : null);
+    // 好幾個人的見面：每位在場角色各一塊（「對象｜名字」），一塊一張卡、卡上寫是誰
+    const splitObserve = (text: string) => {
+        const { observations, rest } = extractObservations(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });
+        return { observation: observations, rest };
+    };
+    const observeCard = (observations: DateObservation[] | null | undefined) => {
+        const list = observeActive ? (observations || []).filter(hasObservation) : [];
+        if (!list.length) return null;
+        return <>{list.map((observation, i) => (
+            <div key={i} className="date-observe-card mb-3" data-observe-who={observation.who ? (castPerson(observation.who)?.id || observation.who) : undefined}>
+                <ObserveHUD observation={observation} variant="card" charName={observation.who ? (castPerson(observation.who)?.name || observation.who) : char.name} config={char.dateObserve} />
+            </div>
+        ))}</>;
+    };
     const presetDisplay = (text: string, placement: number, msgId: number): string => (presetRegex?.length
         ? applyRegexScripts(text, presetRegex, { placement, stage: 'display', depth: depthById.get(msgId), env: displayEnv })
         : text);
@@ -1064,12 +1105,15 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 const lineKey = partIdx === 0 ? `${msg.id}-${idx}` : `${msg.id}-${partIdx}-${idx}`;
                                 // 開場那則現在也是角色自己演出來的（不再是固定的場景說明），台詞一樣能念
                                 const canVoice = voiceEnabled && line.isDialogue && !!line.spoken;
+                                // 好幾個人的見面：`[@名字]` 標的人念（認不出來＝主角）
+                                const speakerId = castPerson(line.speaker)?.id;
                                 const voiceTarget: DateVoiceFavoriteTarget = {
                                     lineKey,
                                     sourceKey: `${char.id}:${lineKey}`,
                                     originalText: line.spoken,
                                     sourceTimestamp: msg.timestamp,
                                     voiceTags: line.tags,
+                                    speakerId: speakerId && speakerId !== char.id ? speakerId : undefined,
                                 };
                                 return (
                                     <div
@@ -1087,6 +1131,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                         onContextMenu={canVoice ? (e) => { e.preventDefault(); e.stopPropagation(); void h.current.openDateVoiceFavorite(voiceTarget); } : undefined}
                                     >
                                         <p
+                                            data-speaker={voiceTarget.speakerId}
                                             // 台詞深、旁白淺一階，一眼分得出誰在說話；class 名是之後畫面美化自訂 CSS 的鉤子
                                             className={`date-line ${line.isDialogue ? 'date-line-dialogue' : 'date-line-narration'} min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-serif text-[18px] text-justify leading-loose tracking-wide pl-4 border-l-2 ${light
                                                 ? `border-stone-200 ${line.isDialogue ? 'text-stone-800' : 'text-stone-500'}`
@@ -1098,7 +1143,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                                 onClick={(e) => {
                                                     e.stopPropagation();
                                                     if (voiceFavoriteLongPressTriggered.current) { voiceFavoriteLongPressTriggered.current = false; return; }
-                                                    h.current.handleNovelLinePlay(lineKey, line.spoken, line.tags);
+                                                    h.current.handleNovelLinePlay(lineKey, line.spoken, line.tags, voiceTarget.speakerId);
                                                 }}
                                                 onTouchStart={(e) => h.current.startDateVoiceLongPress(e, voiceTarget)}
                                                 onTouchMove={(e) => h.current.endDateVoiceLongPress(e)}
@@ -1232,13 +1277,15 @@ const DateSession: React.FC<DateSessionProps> = ({
                     )}
                 </div>
             )}
-            {!isReader && char.emotionConfig?.enabled && emotionNow.length > 0 && (
+            {!isReader && (hostEmotionShown || firstGuestEmotion) && (
                 <button
-                    onClick={(e) => { e.stopPropagation(); setShowEmotion(true); }}
+                    onClick={(e) => { e.stopPropagation(); setEmotionWho(hostEmotionShown ? null : firstGuestEmotion!.g.id); setShowEmotion(true); }}
                     className={`date-emotion-line absolute top-0 left-0 z-[90] ${actors && actors.length > 1 ? 'mt-[6.5rem]' : 'mt-14'} ml-4 max-w-[45%] truncate rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/70 border-stone-200 text-stone-500' : 'bg-black/30 border-white/15 text-white/70'}`}
                     aria-label="看當下情緒"
                 >
-                    {emotionNow.slice(0, 3).map(buff => `${buff.emoji || ''}${buff.label}`).join(' · ')}
+                    {hostEmotionShown
+                        ? emotionNow.slice(0, 3).map(buff => `${buff.emoji || ''}${buff.label}`).join(' · ')
+                        : `${firstGuestEmotion!.g.char.name}：${firstGuestEmotion!.buffs.slice(0, 2).map(buff => `${buff.emoji || ''}${buff.label}`).join(' · ')}`}
                 </button>
             )}
 
@@ -1626,24 +1673,46 @@ const DateSession: React.FC<DateSessionProps> = ({
                     if (!target || voiceFavoriteBusy) return;
                     setVoiceFavoriteTarget(null);
                     // 用戶自己按的：之後再播不出來還能自動救一次
-                    voiceRetriedRef.current.delete(voiceCacheKey(target.originalText, target.voiceTags));
+                    voiceRetriedRef.current.delete(voiceCacheKey(target.originalText, target.voiceTags, target.speakerId));
                     // 重新生成會先停掉正在播的，並趁這一下點擊先解鎖播放（合完才 play() 在 iOS 會被擋）
                     const audio = prepareDateAudio();
                     stopVoiceAudio(audio);
                     setNovelPlayingId(null);
                     primeVoiceAudio(audio);
-                    void regenerateDateLine(target.lineKey, target.originalText, target.voiceTags);
+                    void regenerateDateLine(target.lineKey, target.originalText, target.voiceTags, target.speakerId);
                 }}
                 onClose={() => { if (!voiceFavoriteBusy) setVoiceFavoriteTarget(null); }}
             />
 
-            <Modal isOpen={showEmotion} title={`${char.name}此刻的情緒${emotion ? '（這場故事）' : ''}`} onClose={() => setShowEmotion(false)}>
-                <EmotionStatusPanel char={emotionChar} alwaysShow onUpdate={onEmotionChange} timeAt={emotionTimeAt} onClearBuffs={() => {
-                    const cleared = { activeBuffs: [], buffInjection: '' };
-                    if (onEmotionChange) onEmotionChange(cleared); else updateCharacter(char.id, cleared);
-                    setShowEmotion(false);
-                    addToast('情緒狀態已重置', 'info');
-                }} />
+            <Modal isOpen={showEmotion} title={emotionGuest
+                ? `${emotionGuest.char.name}此刻的情緒${emotionGuest.onChange ? '（這場故事）' : ''}`
+                : `${char.name}此刻的情緒${emotion ? '（這場故事）' : ''}`} onClose={() => setShowEmotion(false)}>
+                {guestEmotionOn.length > 0 && (
+                    // 好幾個人：切換看每一位（主角在最前面）
+                    <div className="flex flex-wrap gap-1.5 mb-3" data-testid="date-emotion-who">
+                        {[{ id: null as string | null, name: char.name }, ...guestEmotionOn.map(g => ({ id: g.id as string | null, name: g.char.name }))].map(p => (
+                            <button key={p.id ?? '__host'} type="button" onClick={() => setEmotionWho(p.id)}
+                                className={`px-3 py-1 rounded-full text-xs border ${(emotionGuest ? emotionGuest.id : null) === p.id ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}`}>
+                                {p.name}
+                            </button>
+                        ))}
+                    </div>
+                )}
+                {emotionGuest ? (
+                    <EmotionStatusPanel key={emotionGuest.id} char={emotionGuest.char} alwaysShow onUpdate={emotionGuest.onChange} timeAt={emotionTimeAt} onClearBuffs={() => {
+                        const cleared = { activeBuffs: [], buffInjection: '' };
+                        if (emotionGuest.onChange) emotionGuest.onChange(cleared); else updateCharacter(emotionGuest.id, cleared);
+                        setShowEmotion(false);
+                        addToast('情緒狀態已重置', 'info');
+                    }} />
+                ) : (
+                    <EmotionStatusPanel key="__host" char={emotionChar} alwaysShow onUpdate={onEmotionChange} timeAt={emotionTimeAt} onClearBuffs={() => {
+                        const cleared = { activeBuffs: [], buffInjection: '' };
+                        if (onEmotionChange) onEmotionChange(cleared); else updateCharacter(char.id, cleared);
+                        setShowEmotion(false);
+                        addToast('情緒狀態已重置', 'info');
+                    }} />
+                )}
             </Modal>
 
             {/* Exit Modal */}

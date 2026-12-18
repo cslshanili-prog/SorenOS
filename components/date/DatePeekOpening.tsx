@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import type { CharacterProfile } from '../../types';
+import type { CharacterProfile, DateObservation } from '../../types';
+import { matchPerson } from '../../utils/personMatch';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
-import { extractObservation, hasObservation, isObserveActive } from '../../utils/dateObserve';
+import { extractObservations, hasObservation, isObserveActive } from '../../utils/dateObserve';
 import { aiDisplayParts } from '../../utils/dateDisplayParts';
 import { affinityMacroValues } from '../../utils/affinity/presetMacros';
 import ObserveHUD from './ObserveHUD';
@@ -26,10 +27,12 @@ export interface DatePeekOpeningProps {
     seed?: number;
     /** 還沒出字時那行（「正在感知...」「TA 正在過來...」） */
     waitingLabel: string;
+    /** 好幾個人的見面：名單上每位的角色卡（觀測卡照「對象」寫是誰）；一對一不給 */
+    castChars?: CharacterProfile[];
     onCancel: () => void;
 }
 
-const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex, hasPreset, loading, status, seed, waitingLabel, onCancel }) => {
+const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex, hasPreset, loading, status, seed, waitingLabel, castChars, onCancel }) => {
     // 沒有生成中那份時（剛按下去、或這組 API 沒串流）照這一刻起算等了多久
     const [mountedAt] = useState(() => Date.now());
     const observeActive = isObserveActive(char, hasPreset);
@@ -39,10 +42,19 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [char.id, char.name, userName],
     );
-    const splitObserve = (text: string) => extractObservation(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });
-    const observeCard = (observation: ReturnType<typeof splitObserve>['observation'] | undefined) => (observeActive && observation && hasObservation(observation)
-        ? <div className="date-observe-card mb-6"><ObserveHUD observation={observation} variant="card" charName={char.name} config={char.dateObserve} /></div>
-        : null);
+    // 好幾個人的見面：每位在場角色各一張（DateSession 同一套）
+    const splitObserve = (text: string) => {
+        const { observations, rest } = extractObservations(text || '', { lenient: observeActive, custom: char.dateObserve?.custom });
+        return { observation: observations, rest };
+    };
+    const whoName = (o: DateObservation) => (o.who ? ((castChars && castChars.length > 1 ? matchPerson(o.who, castChars)?.name : '') || o.who) : char.name);
+    const observeCard = (observations: DateObservation[] | undefined) => {
+        const list = observeActive ? (observations || []).filter(hasObservation) : [];
+        if (!list.length) return null;
+        return <>{list.map((observation, i) => (
+            <div key={i} className="date-observe-card mb-6"><ObserveHUD observation={observation} variant="card" charName={whoName(observation)} config={char.dateObserve} /></div>
+        ))}</>;
+    };
 
     const liveState = useDateLiveState(char.id, 'opening');
     const live = loading ? liveState : null;

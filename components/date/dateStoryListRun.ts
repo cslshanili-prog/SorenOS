@@ -8,6 +8,7 @@ import { jumpsOf } from '../../utils/timeJump';
 import { dateSuspend } from '../../utils/dateSuspend';
 import { deleteDateRows, loadStoryMirrors, retitleMeetingMirrors } from '../../utils/meetingMirrorRun';
 import { isMultiMeeting } from '../../utils/meetingCast';
+import { affinityScopeOf } from '../../utils/meetingCastMeta';
 
 /**
  * 見面記錄清單的寫庫那一半（plans/date-story-list.md）：改名、合併、刪除。
@@ -103,7 +104,8 @@ export async function deleteListItems(char: CharacterProfile, items: DateStoryLi
             await undoMeetingJumpsForMessages({ char: working, storyId: item.story?.id, messageIds: ids, updateCharacter: localUpdate }).catch(() => 0);
             // 多人見面的段落連各角色線上的副本一起刪
             await deleteDateRows(item.messages);
-            void rollbackAffinityForMessages(char.id, ids, 'message').catch(() => {});
+            // 好幾個人的見面：那幾段可能被在場每一位算過，所有人的紀錄都看
+            void rollbackAffinityForMessages(affinityScopeOf(char.id, item.messages), ids, 'message').catch(() => {});
             messages += ids.length;
         }
         if (item.story) {

@@ -105,7 +105,7 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
  * 沒開獨立：評估結果寫回角色身上那一份（跟私聊共用）。
  * 跟私聊的 applyEmotionEvalRaw 差在：不出小屋動態（那會落進私聊）、不結算親近與信任、心聲不記到私聊訊息上。
  */
-export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile, story?: DateStory | null): Promise<null> => {
+export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile, story?: DateStory | null, timeChar: CharacterProfile = char): Promise<null> => {
     const result = parseEmotionEvalOutput(raw);
     if (!result) {
         announceEmotionFailed(char, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
@@ -119,12 +119,35 @@ export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProf
     if (!settleEmotionEval(result, chatEmotionState(char))) return null;
     try {
         // 見面裡寫回共用那份，淡掉沒有照這場見面的時鐘判斷
-        await landEmotionOnCharacter(result, char, dateEmotionTime(char, story));
+        // 好幾個人的見面：時鐘照主角（這場掛在 TA 的線上），timeChar 給主角
+        await landEmotionOnCharacter(result, char, dateEmotionTime(timeChar, story));
     } catch (e: any) {
         announceEmotionFailed(char, `見面的情緒評估結果落庫失敗：${e?.message || '未知錯誤'}`);
     }
     return null;
 };
+
+/**
+ * 好幾個人的見面：主角以外的人開了「線下情緒獨立」，評估結果寫進 story.emotions[自己]（還沒有就從私聊那份起）。
+ * 時鐘照主角（host）。
+ */
+export const applyMeetingGuestEmotionRaw = async (raw: string, guest: CharacterProfile, host: CharacterProfile, storyId: string): Promise<null> => {
+    const result = parseEmotionEvalOutput(raw);
+    if (!result) {
+        announceEmotionFailed(guest, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
+        return null;
+    }
+    const seed = chatEmotionState(guest);
+    await patchDateStory(storyId, prev => {
+        const next = settleEmotionEval(result, prev.emotions?.[guest.id] ?? seed, dateEmotionTime(host, prev));
+        return next ? { emotions: { ...(prev.emotions || {}), [guest.id]: next } } : {};
+    });
+    return null;
+};
+
+/** 改好幾個人那場裡某位客人的情緒（面板刪條、改總結、重置） */
+export const patchMeetingGuestEmotion = (guest: CharacterProfile, storyId: string, patch: Partial<EmotionState>) =>
+    patchDateStory(storyId, prev => ({ emotions: { ...(prev.emotions || {}), [guest.id]: { ...(prev.emotions?.[guest.id] ?? chatEmotionState(guest)), ...patch } } }));
 
 /** 改故事那份情緒（面板刪條、改總結、重置） */
 export const patchDateEmotion = (char: CharacterProfile, storyId: string, patch: Partial<EmotionState>) =>

@@ -84,3 +84,44 @@ describe('解析', () => {
         expect(drafts[1].length).toBe(151);
     });
 });
+
+describe('好幾個人的見面：幫我回覆知道在場有誰（plans/meeting-merge.md 第 5 節）', () => {
+    const shen = { name: '沈晏', briefPersona: '話少的調酒師' } as CharacterProfile;
+    const meeting = { names: { c1: '阿澈', c2: '沈晏' }, hostId: 'c1', onStage: [char, shen] };
+
+    it('歷史：角色那邊標「見面正文」、在場的人換了插一行、說話的人標籤剝掉', () => {
+        const history = dateDraftHistory([
+            msg('user', '「晚安。」', { dateOnStage: ['c1', 'c2'] }),
+            msg('assistant', '[@阿澈][soft] 「來了？」', { dateOnStage: ['c1', 'c2'] }),
+            msg('user', '', { meetingContinue: true, dateOnStage: ['c2'] }),
+            msg('assistant', '阿澈走了。', { dateOnStage: ['c2'] }),
+        ], '阿澈', '小雨', meeting);
+        expect(history).toEqual([
+            '〔這時在場：阿澈、沈晏，還有小雨〕',
+            '小雨：「晚安。」',
+            '見面正文：「來了？」',
+            '〔這時在場：沈晏，還有小雨〕',
+            '小雨：（沒說話，讓大家繼續）',
+            '見面正文：阿澈走了。',
+        ]);
+    });
+
+    it('提示詞：寫出在場的每一位、每位是怎樣的人、誰都不替他們寫', () => {
+        const prompt = buildDateReplyDraftPrompt({ char, user, history: ['見面正文：「來了？」'], meeting });
+        expect(prompt).toContain('在場的有 阿澈、沈晏 和 小雨');
+        expect(prompt).toContain('【阿澈 是怎樣的人】');
+        expect(prompt).toContain('【沈晏 是怎樣的人】');
+        expect(prompt).toContain('不要替 阿澈、沈晏 任何一位寫');
+        expect(prompt).toContain('小雨 認為和 阿澈 的關係：曖昧中');
+        // 主角先走了：只剩沈晏，不寫主角那邊的關係
+        const onlyShen = buildDateReplyDraftPrompt({ char, user, history: [], meeting: { ...meeting, onStage: [shen] } });
+        expect(onlyShen).toContain('在場的有 沈晏 和 小雨');
+        expect(onlyShen).not.toContain('曖昧中');
+    });
+
+    it('沒帶 meeting 時跟以前一字不差', () => {
+        const a = buildDateReplyDraftPrompt({ char, user, history: ['阿澈：「來了？」'] });
+        expect(a).toContain(`這是面對面的線下見面（不是手機聊天），你寫的是 小雨 這一輪的輸入。`);
+        expect(a).not.toContain('見面正文');
+    });
+});

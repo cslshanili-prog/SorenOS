@@ -197,10 +197,20 @@ ${uname}的台詞、動作和決定由${uname}自己寫。你寫角色們的動�
 `;
 }
 
+/**
+ * 好幾個人同場又開了語音：台詞最前面標說話的人 `[@名字]`，畫面藏掉、照那個人的聲音念（utils/dateVoiceTags.ts 解析）。
+ * 接在語氣標籤規則（DATE_VOICE_GUIDE 或用戶自訂的那份）後面，一對一不帶。
+ */
+export const MEETING_VOICE_SPEAKER_RULE = `   - **好幾個人同場**：每句台詞最前面先標說話的人 \`[@名字]\`（名字照在場名單寫），再接語氣標籤。這個標籤畫面上看不到，只用來挑誰的聲音念，旁白照樣要讓人看得出是誰說的。
+   - 例：\`[@阿澈][teasing] 「你再遲到一分鐘，這杯就歸我了。」\``;
+
+/** 好幾個人的見面的語音規則：語氣標籤那份＋說話的人 */
+export const meetingVoiceGuide = (guide: string): string => `${guide}\n${MEETING_VOICE_SPEAKER_RULE}`;
+
 /** 每輪貼在用戶這句後面的提醒（多人版，對應 datePrompts.buildDateTurnNote） */
 export const buildMeetingTurnNote = (variant: 'send' | 'reroll', voice: boolean, focusHint: string, names: string[], timeLine = ''): string => {
     const focusLine = focusHint ? ` 本輪線索：${focusHint}。` : '';
-    const voiceTag = voice ? '、開頭帶英文語氣標籤' : '';
+    const voiceTag = voice ? '、開頭先標說話的人 [@名字] 再帶英文語氣標籤' : '';
     const timePart = timeLine ? ` ${timeLine}` : '';
     const who = ` 在場的是${quote(names)}，台詞要看得出是誰說的；不用每個人都開口。`;
     return variant === 'send'

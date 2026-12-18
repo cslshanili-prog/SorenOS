@@ -70,6 +70,8 @@ export interface MemorySource {
     lastMsgId?: number;
     /** 整場的總覽（見面完結時另外送的故事總覽），不是照場景寫的一件事 */
     overview?: boolean;
+    /** 好幾個人的見面：這場的角色（一次替每個人各寫一份的，plans/meeting-merge.md 第 3 節；照新寫法重整一段不碰） */
+    cast?: string[];
 }
 
 export interface MemoryEntity {

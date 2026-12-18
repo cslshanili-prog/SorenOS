@@ -202,7 +202,7 @@
 
 - 資料：`DateStory` 多 `cast`／`offstageIds`／`castAuto`／`returnKnowledge`／`emotions`（`types.ts`）。名單、在場、加人、誰不在場的純邏輯在 `utils/meetingCast.ts`（`meetingCast` 主角第一位、`segmentStage` 一對一回 undefined、`joinMeeting`、`setMeetingOffstage` 不能把最後一位請走）；讀訊息上的欄位在零依賴的 `utils/meetingCastMeta.ts`（`isDateMirror`、`isMeetingRow`、`meetingStoryIdOf`、`witnessedBy`、`dateSceneNote`…）。
 - 存法：見面裡寫、改、刪、重擲一律走 `utils/meetingMirrorRun.ts`（`saveDateRow`／`editDateRowContent`／`deleteDateRow(s)`），一對一就是原本那一行 DB 呼叫；多人那場正本記 `dateOnStage`、`dateSceneNote`、`dateMirrorIds`，副本照 `storyMirrorTargets` 那套決定落哪幾條線（`utils/meetingMirror.ts` 的 `meetingMirrorTargets`），正本和副本在同一個交易裡寫（`DB.saveMessageWithMirrors`）。只有你說的、角色那段會有副本；改名、合併、刪除見面記錄時副本跟著（`components/date/dateStoryListRun.ts`）。
-- 讀：`viewMeetingHistory` 先拿掉這條線的角色沒在場的段落（正在進行的那場不擋）、正則也套在副本上；私聊歷史標 `[約會｜同場還有…]`／`[見面：〈標題〉｜…]`；記憶整理（`meetingRowLabel`＋人稱邊界）、記憶宮殿管線（主看的副本才抽、沒在場的不抽）、見面完結整理、羈絆片段（沒在場的不寫、副本跳回主角那場的正本）、事件卡、故事時間線（被找去的那場照主角那場的時鐘，`DB.getDateStoriesJoinedBy`）、清理指定範圍（刪副本時從正本拆掉）、上下文統計、私聊畫面（副本不顯示）都接了。跳回原文一律 `resolveDateJump`（羈絆、記憶宮殿）。
+- 讀：`viewMeetingHistory` 先拿掉這條線的角色沒在場的段落（正在進行的那場不擋）、正則也套在副本上；私聊歷史標 `[約會｜同場還有…]`／`[見面：〈標題〉｜…]`；記憶整理（`meetingRowLabel`＋人稱邊界）、記憶宮殿管線（主看的副本才抽、沒在場的不抽；第 4 批起多人段落改由完結時一次寫每個人，水位線不碰）、見面完結整理、羈絆片段（沒在場的不寫、副本跳回主角那場的正本）、事件卡、故事時間線（被找去的那場照主角那場的時鐘，`DB.getDateStoriesJoinedBy`）、清理指定範圍（刪副本時從正本拆掉）、上下文統計、私聊畫面（副本不顯示）都接了。跳回原文一律 `resolveDateJump`（羈絆、記憶宮殿）。
 - 見面記錄：被找去的多人見面也列在那個角色的見面記錄裡（`loadJoinedMeetings`；列上疊頭像、寫「和A、B」、標「A那場」），只能讀、導出、收存（收存換成自己線上的副本 id），改名、合併、刪除在主角那邊；合併時名單取聯集。
 - 測試：`utils/meetingCast.test.ts`、`utils/meetingCastReaders.test.ts`。畫面還沒有開多人見面的入口（第 3 批），所以這批沒有新的埋點。
 
@@ -228,6 +228,20 @@
 - 見面記錄的疊頭像第 1 批就做了（自己那場和被找去的都疊），這批不用動。
 - 測試：`utils/meetingCast.test.ts`、`utils/meetingPrompt.test.ts`、`utils/dateEntry.test.ts` 加了這批的純邏輯，接線在 `utils/meetingScreen.wiring.test.ts`、`utils/companionToStory.wiring.test.ts`。瀏覽器實跑：票券頁加人 → 直接見面 → AI 讓人離開＋撤回 → 點頭像請走、下一段交代 → 加人頁接著寫 → 重新生成照記的再交代 → 長按名片 → 這場見面的設定。埋點多「开始多人见面」「见面入口选一起的人」「打开见面加人」「见面加人」「见面这场设定」，「见面名单变化」多來源「你」「撤回」，「选择见面方式」多人數；「打开见面转成剧情」「见面转成剧情」停發。
 - 還沒做（第 4 批）：每輪之後（情緒、好感、記憶、語音、觀測、合照、幫我回覆、羈絆）照舊只算主角。
+
+**第 4 批做完（2026-12-18）**：
+
+- **情緒與好感一次評**：多人那輪結束後只送一次（主角的情緒 API），在場每位的情緒（開了情緒評估的）、對在場的你的好感（認識你、建好檔的）、對其他在場角色的好感（角色之間建好檔的方向）寫在同一份 JSON 的 `members` 裡。提示詞與解析在 `utils/meetingEval.ts`（`buildMeetingEvalPrompt`、`parseMeetingEval`：成員可以是陣列或照名字的物件，名字照完全相同 → 正規化 → 唯一包含認，沒寫名字照順序），規則本體跟一個角色那份同一套：情緒評估的提示詞搬進 `utils/emotionEvalPrompt.ts`（`emotionEvalRules` 等，`emotionEvalPrompt.test.ts` 的快照鎖著搬家前後一字不差），好感那段 `utils/affinity/prompt.ts` 的 `buildAffinityEvalBlock`＋`utils/affinity/evalRun.ts` 的 `affinitySectionInput`。跑法與落地在 `components/date/meetingEvalRun.ts`（`planMeetingEval`／`runMeetingEval`）：情緒照原本那套分別寫（主角照一對一；其他人開了線下情緒獨立寫 `story.emotions[自己]`，沒開寫回自己身上），對你的好感照那位看你的那條線（`landAffinityFromEval`），角色之間照 `pairTarget`、手機聯絡人的好感跟著改。一對一照舊走 `runDateEmotionEval`。
+- **撤回**：好感事件記這一輪的正本 id；重新生成、刪除、見面記錄刪一場時照 `utils/meetingCastMeta.ts` 的 `affinityScopeOf`（多人的正本＝`null`，誰算過都撤）呼叫 `rollbackAffinityForMessages`。
+- **每位的線下情緒**：見面畫面的情緒那行在主角沒有時顯示第一位有情緒的人；點開的面板多一排人（`data-testid="date-emotion-who"`，主角第一位），切到誰就是誰的 `EmotionStatusPanel`，改刪照 `patchMeetingGuestEmotion`（線下情緒獨立時寫這場、不然寫回角色身上）。演員長按的名片也照這場的情緒（`withMeetingEmotion`）。
+- **記憶一次寫每個人**：多人那幾段（正本和副本，`handledByMeetingPalace`；「聽說」那種除外）一律不進水位線、區間整理，改在完結時（或 OSContext 的到期補整理）由 `utils/meetingPalace.ts` 的 `extractMeetingToPalace` 一次寫每個在場過的人：照場景切、一次請求寫好幾個人各自的記憶（`extractPerspectives`，`setting.kind: 'date'`，一次最多 6 人）、每個人只拿自己在場的段落（主角也是：主角沒在場的段落不算）、每位照自己認識的卡標 `personaKey`／`withPersonaKeys`、來源記 `source.cast`（重整一段不碰這種記憶）；在有人加進來之前的一對一段落如果主角的水位線還沒整理過也一起寫、寫完記成手動範圍。`utils/dateStoryPalace.ts` 的 `extractDateStoryToPalace` 是多人就轉過去（同一個鎖）。批次 1～3 測試時已經被水位線整理過的多人段落可能重寫一份，可以接受。
+- **總結與完結**：多人那場的段落總結、整場回顧寫出有誰在場（`utils/dateSummary.ts` 的 `summaryCastOf`、`formatMeetingTranscript`：角色寫的段落標【見面正文】、在場的人換了插〔這時在場：…〕，`DEFAULT_MEETING_SUMMARY_PROMPT`＋`MEETING_SUMMARY_CAST_RULE`；完結的 `DEFAULT_MEETING_FINAL_PROMPT`）。一對一一字不差（沒帶名單時走原本那串）。完結的總覽送進宮殿只送主角（其他人已經有自己那份記憶）。
+- **語音照說話的人**：開了語音的多人見面教台詞前先標 `[@名字]`（`utils/meetingPrompt.ts` 的 `MEETING_VOICE_SPEAKER_RULE`，接在語氣標籤規則後面，用戶自訂的語音提示詞也接；每輪提醒也帶），`utils/dateVoiceTags.ts` 的 `parseDateLine` 認出 `speaker`、畫面藏掉；`DateSession` 照名單（`castChars`，`matchPerson`）挑那個人的聲音，認不出來或沒標＝主角；另外指定了語種就大家照它，沒指定就照說話那位自己的聊天語言；快取、重新生成、收藏都帶說話的人（收藏記在那個人名下）。
+- **觀測卡每位一張**：多人的觀測協議改成在場的每一位各一塊、第一行「對象｜名字」（`utils/dateObserve.ts` 的 `buildMeetingObserveBlock`，看哪些維度照主角的觀測設定，`{name}` 換成 TA）；`extractObservations` 把成對的塊全部剝掉、一塊一張（掉了定界符時回退層遇到新的「對象」就換下一張），`DateSession` 和感知頁一張一張畫、卡上寫是誰（`DateObservation.who`）。一對一照舊只有一塊。
+- **合照**：多人見面拍下這一刻是合照：拍的那一刻在場的角色（照名單）＋你，人物一～人物 N 是角色、最後是你（`utils/dateMoment.ts` 的 `buildMeetingMomentSceneMessages`、`buildMeetingMomentImagePrompt`、`personLabel`），參考圖照順序送、鎖臉取最強那張（`strongestFaceLock`），鎖臉多 `all`／`some` 兩種說法；誰在照片裡記在那則的 `metadata.momentCast`，重洗、改描述照它。只有主角一位時跟一對一一字不差。
+- **幫我回覆知道在場有誰**：`utils/dateReplyDrafts.ts` 帶 `meeting`（名單、主角、現在在場的人）：歷史裡角色那邊標「見面正文」、在場的人換了插一行，提示詞寫出在場的每一位、每位是怎樣的人、不替其中任何一位寫，只有主角在場時才帶主角那邊的關係；說話的人標籤也剝掉。沒帶 `meeting` 一字不差。
+- **羈絆**：每位在場角色的關係底線（含角色之間）第 2 批就照 `meetingBondLock` 貼在最後；羈絆片段第 1 批就照在場寫，這批沒有要動的。
+- 測試：`utils/meetingEval.test.ts`、`utils/emotionEvalPrompt.test.ts`、`utils/meetingPalace.test.ts`，`dateSummary`／`dateStoryFinish`／`dateVoiceTags`／`dateObserve`／`dateMoment`／`dateReplyDrafts`／`meetingPrompt`／`meetingMultiPayload` 的測試加了多人那份。埋點多「见面多人评估」「见面多人记忆」，「拍下见面这一刻」多人數、鎖臉多「全部」「部分」，「重洗见面照片」多鎖臉。
 
 每一批都要：
 

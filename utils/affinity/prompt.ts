@@ -122,6 +122,15 @@ ${evalBody(input, '這一輪真的有了新依據才寫，在上述 JSON 裡額�
 `;
 }
 
+/**
+ * 好幾個人一次評（見面多人，plans/meeting-merge.md 第 5 節）：同一段要求，標題和「寫在哪」由呼叫端給
+ * （寫在那一位的 affinity，或那一位的 pairs 底下）。
+ */
+export function buildAffinityEvalBlock(input: EvalSectionInput, heading: string, fieldIntro: string): string {
+    return `### ${heading}
+${evalBody(input, fieldIntro)}`;
+}
+
 /** 沒開情緒評估的角色：單獨跑一次同一段 */
 export function buildAffinityOnlyPrompt(input: EvalSectionInput & { context: string; history: string; historyTitle?: string; sceneNote?: string }): string {
     return `${input.context}

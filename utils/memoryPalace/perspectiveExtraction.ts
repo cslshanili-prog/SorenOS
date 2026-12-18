@@ -2,7 +2,8 @@
  * 一次請求寫好幾個人的記憶（plans/memory-palace-detail.md 第 3.1、3.2 節）。
  *
  * 群聊：每個開了記憶宮殿的成員各用自己的「我」寫，只寫自己看到、參與到、在意的事；
- * 角色私聊：兩邊各寫各的，順便各寫一段話題盒（給角色私聊上下文用的第一人稱印象）。
+ * 角色私聊：兩邊各寫各的，順便各寫一段話題盒（給角色私聊上下文用的第一人稱印象）；
+ * 好幾個人的見面（plans/meeting-merge.md 第 3 節）：在場的每個角色各寫各的，誰不在場的那幾段不替他寫。
  *
  * 跟私聊那條（extraction.ts）同一套：原文先在本機切場景（scenes.ts）、照字數打包成窗，
  * 一窗一次請求；寫法規則、場景與人、截斷補送一次、來源回填都一樣。
@@ -39,8 +40,8 @@ export interface PerspectiveInput {
     owners: PerspectiveOwner[];
     /** 這則訊息印成「名字: 內容」（不含時間） */
     lineOf: (message: Message) => string;
-    /** 整段是什麼場合：群聊（群名、群 id）／角色私聊（對方、pair~A~B） */
-    setting: { kind: Extract<SceneKind, 'group' | 'pair'>; label: string; refId: string };
+    /** 整段是什麼場合：群聊（群名、群 id）／角色私聊（對方、pair~A~B）／好幾個人的見面（故事名、故事 id） */
+    setting: { kind: Extract<SceneKind, 'group' | 'pair' | 'date'>; label: string; refId: string };
     /** 開頭交代的一段：這是誰跟誰的聊天、用戶在不在 */
     intro: string;
     /** 用戶怎麼稱呼（群聊裡的你）；沒有＝用戶不在場 */
@@ -105,7 +106,10 @@ export function buildPerspectiveRules(input: Pick<PerspectiveInput, 'owners' | '
     const userLine = user
         ? `${user}（用戶）直接寫「${user}」，不要寫成「用戶」「TA」。`
         : '這段聊天用戶不在場；提到用戶時寫用戶的名字。';
-    const example = input.setting.kind === 'group'
+    const example = input.setting.kind === 'date'
+        ? `   - ${a}寫的："12月3日晚上和${user || '大家'}、${b}去河堤散步，${user || b}說想養貓，${b}立刻搶著要幫忙取名字，我笑他比主人還積極，心裡其實有點羨慕他們那麼自然。"
+   - ${b}寫的："12月3日晚上${user || a}說想養貓，我馬上說要取名字叫「湯圓」。${a}在旁邊笑我，我裝作沒聽見，其實只是想讓${user || a}開心一點。"`
+        : input.setting.kind === 'group'
         ? `   - ${a}寫的："12月3日晚上在【${input.setting.label}】裡，${user || b}說自己面試沒過，我想安慰又怕說錯話，只發了一句「下次一定行」。${b}直接打電話過去，我才發現自己太小心了。"
    - ${b}寫的："12月3日晚上${user || a}在群裡說面試沒過，我看不下去，直接打了電話過去。${a}只發了一句「下次一定行」，我有點氣他不夠上心。"`
         : `   - ${a}寫的："12月5日跟${b}聊到搬家的事，他說「你走了我就真的沒人可以吵架了」，我嘴上笑他，心裡其實有點捨不得。"

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { APIConfig } from '../types';
-import { applyDateVoiceTags, parseDateBody, parseDateLine } from './dateVoiceTags';
+import { applyDateVoiceTags, parseDateBody, parseDateLine, stripSpeakerTags } from './dateVoiceTags';
 
 const api = (patch: Partial<APIConfig>): APIConfig => ({ baseUrl: '', apiKey: '', model: '', ...patch } as APIConfig);
 
@@ -61,5 +61,18 @@ describe('applyDateVoiceTags', () => {
     it('MiniMax：不放進文字，認得的情緒當 emotion', () => {
         expect(applyDateVoiceTags('嗯。', ['lazy', 'calm'], api({ ttsProvider: 'minimax' }))).toEqual({ text: '嗯。', emotion: 'calm' });
         expect(applyDateVoiceTags('嗯。', ['lazy'], api({}))).toEqual({ text: '嗯。' });
+    });
+});
+
+describe('好幾個人的見面：說話的人 [@名字]', () => {
+    it('認出說話的人、畫面上藏掉，語氣標籤照舊', () => {
+        const line = parseDateLine('[@阿澈][teasing] 「你再遲到一分鐘，這杯就歸我了。」');
+        expect(line).toEqual({ text: '「你再遲到一分鐘，這杯就歸我了。」', isDialogue: true, spoken: '你再遲到一分鐘，這杯就歸我了。', tags: ['teasing'], speaker: '阿澈' });
+        expect(parseDateLine('[soft] [@ 沈晏 ] 「嗯。」')).toMatchObject({ text: '「嗯。」', tags: ['soft'], speaker: '沈晏' });
+    });
+
+    it('沒標就沒有 speaker 欄位（一對一一字不差）；剝標籤只剝說話的人', () => {
+        expect('speaker' in parseDateLine('[lazy] 「再睡五分鐘。」')).toBe(false);
+        expect(stripSpeakerTags('[@阿澈][lazy] 「嗯。」\n[@沈晏]「好。」')).toBe('[lazy] 「嗯。」\n「好。」');
     });
 });

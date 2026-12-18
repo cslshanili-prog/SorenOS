@@ -40,6 +40,9 @@ const isObserveMarkerLine = (line: string): boolean => OBSERVE_MARKER_LINE_RE.te
 /** 單條字段行：容忍 markdown 列表符 / 加粗 / 中英 key / 全半角豎線 / 中英冒號 */
 const OBSERVE_FIELD_RE = /^\s*(?:[-*>•·]\s*)?\*{0,2}\s*([时時][间間]|地[点點]|地[区區]|[场場]所|位置|[状狀][态態]|心境|情[绪緒]|[细細][节節]|[动動]作|[举舉][动動]|time|place|location|site|position|status|state|mood|detail|trace|action)\s*\*{0,2}\s*[｜|:：]\s*(.+?)\s*$/i;
 
+/** 好幾個人的見面：這塊是誰（「對象｜阿澈」） */
+const OBSERVE_WHO_RE = /^\s*(?:[-*>•·]\s*)?\*{0,2}\s*([对對]象|who)\s*\*{0,2}\s*[｜|:：]\s*(.+?)\s*$/i;
+
 /** 默認四維的 key（不含 extra） */
 type ObserveDefaultKey = 'time' | 'place' | 'state' | 'detail';
 
@@ -156,6 +159,62 @@ ${OBSERVE_CLOSE}
 };
 
 /**
+ * 好幾個人的見面的觀測塊提示詞（plans/meeting-merge.md 第 5 節）：在場的每一位各一塊，第一行「對象」寫是誰。
+ * 要觀察哪些維度照主角的觀測設定（這場見面的設定），提示裡的 {name} 換成「TA」。
+ */
+export const buildMeetingObserveBlock = (host: CharacterProfile, names: string[]): string => {
+    const fields = resolveObserveFields(host.dateObserve, 'TA');
+    if (fields.length === 0 || names.length === 0) return '';
+    const lines = fields.map(f => `${f.label}｜（${f.hint}）`).join('\n');
+    const who = names.map(n => `「${n}」`).join('、');
+    return `
+### 👁 觀測協議（OBSERVE，必須嚴格執行）
+這一段在場的角色有${who}。在你**整段回覆的最前面**，替每一位在場的角色各輸出一段「觀測塊」（照名單順序，一位一塊），讓用戶全方位觀察每個人此刻的狀態。
+觀測塊**不受**上面「格式」那幾條約束——它是獨立的元信息，不算正文；全部輸出完才是正常的散文正文。
+
+每一塊的格式**必須**逐字如下（第一行「對象」寫這塊是誰，名字照名單原樣寫；其餘每個字段都要給，每項一句話、簡潔有畫面）：
+${OBSERVE_OPEN}
+對象｜（名字）
+${lines}
+${OBSERVE_CLOSE}
+
+硬性要求：
+- 每一位在場的角色各一塊，不要把好幾個人寫進同一塊；不在場的人不寫。
+- 每一塊開頭那行 \`${OBSERVE_OPEN}\` 和結尾那行 \`${OBSERVE_CLOSE}\` **兩行定界符都必須原樣保留**，各自單獨佔一行。
+- 每個字段各佔一行，用全角豎線 \`｜\` 分隔標籤和內容；標籤必須原樣用「對象」、${fields.map(f => `「${f.label}」`).join('、')}，不要加序號、不要用 markdown 加粗。
+- 觀測塊全部放在整段回覆的最開頭，輸出完**另起一行**再照上面的格式寫正文。`;
+};
+
+/**
+ * 好幾個人的見面：每一塊觀測。嚴格層把成對的塊全部剝掉（一對一也照這條路，只有一塊時跟以前一樣）；
+ * 沒有成對的塊時才走回退層（開頭連續的字段行，遇到新的「對象」就換下一張）。
+ */
+export const extractObservations = (
+    text: string,
+    opts: { lenient?: boolean; custom?: DateObserveCustomField[] } = {},
+): { observations: DateObservation[]; rest: string } => {
+    if (!text) return { observations: [], rest: text };
+    const customFields = (opts.custom || []).filter(c => c.enabled !== false && (c.label || '').trim());
+
+    // ── 嚴格層：成對定界塊，一塊一張 ──
+    const found: DateObservation[] = [];
+    const stripped = text.replace(new RegExp(OBSERVE_BLOCK_RE.source, 'gi'), (whole: string, body: string) => {
+        const observation = parseObserveBody(body, customFields);
+        if (!hasObservation(observation)) return whole;
+        found.push(observation);
+        return '';
+    });
+    if (found.length) return { observations: found, rest: stripStrayMarkers(stripped) };
+
+    // ── 回退層：僅在開關開時啟用，掃開頭的連續字段行 ──
+    if (opts.lenient) {
+        const fallback = scanLeadingFields(text, customFields);
+        if (fallback) return fallback;
+    }
+    return { observations: [], rest: text };
+};
+
+/**
  * 從模型輸出裡剝出觀測塊。返回結構化數據 + 去掉觀測塊後的正文。
  *
  * 魯棒性分兩層（針對模型掉格式）：
@@ -169,27 +228,8 @@ export const extractObservation = (
     text: string,
     opts: { lenient?: boolean; custom?: DateObserveCustomField[] } = {},
 ): { observation: DateObservation | null; rest: string } => {
-    if (!text) return { observation: null, rest: text };
-
-    const customFields = (opts.custom || []).filter(c => c.enabled !== false && (c.label || '').trim());
-
-    // ── 嚴格層：成對定界塊 ──
-    const m = text.match(OBSERVE_BLOCK_RE);
-    if (m && m.index !== undefined) {
-        const observation = parseObserveBody(m[1], customFields);
-        if (hasObservation(observation)) {
-            const rest = stripStrayMarkers(text.slice(0, m.index) + text.slice(m.index + m[0].length));
-            return { observation, rest };
-        }
-    }
-
-    // ── 回退層：僅在開關開時啟用，掃開頭的連續字段行 ──
-    if (opts.lenient) {
-        const fallback = scanLeadingFields(text, customFields);
-        if (fallback) return fallback;
-    }
-
-    return { observation: null, rest: text };
+    const { observations, rest } = extractObservations(text, opts);
+    return { observation: observations[0] || null, rest };
 };
 
 /** 通用字段行（任意短 key｜value），用於匹配自定義維度的 label */
@@ -220,6 +260,12 @@ const countObserveDims = (obs: DateObservation): number =>
 const parseObserveBody = (body: string, customFields: DateObserveCustomField[] = []): DateObservation => {
     const obs: DateObservation = {};
     for (const raw of body.split('\n')) {
+        const who = raw.match(OBSERVE_WHO_RE);
+        if (who) {
+            const name = cleanObserveValue(who[2]);
+            if (name && !obs.who) obs.who = name;
+            continue;
+        }
         const mm = raw.match(OBSERVE_FIELD_RE);
         if (mm) {
             const key = mapObserveKey(mm[1]);
@@ -237,18 +283,27 @@ const parseObserveBody = (body: string, customFields: DateObserveCustomField[] =
  * 回退掃描：跳過開頭的空行/孤立標記行，連續吃字段行，遇到第一行"非字段非標記非空"的
  * 內容（正文/台詞/[emotion] 行）即停。命中 ≥2 個不同維度才算數。
  */
-const scanLeadingFields = (text: string, customFields: DateObserveCustomField[] = []): { observation: DateObservation; rest: string } | null => {
+const scanLeadingFields = (text: string, customFields: DateObserveCustomField[] = []): { observations: DateObservation[]; rest: string } | null => {
     const lines = text.split('\n');
     let i = 0;
     while (i < lines.length && !lines[i].trim()) i++;          // 跳開頭空行
     if (i < lines.length && isObserveMarkerLine(lines[i])) i++; // 跳一行孤立開標記
-    const obs: DateObservation = {};
+    const all: DateObservation[] = [];
+    let obs: DateObservation = {};
     let lastConsumed = i - 1;
-    const maxScan = i + 12; // 只看開頭一小段，絕不深入正文
+    let maxScan = i + 12; // 只看開頭一小段，絕不深入正文（好幾個人時每多一張再多看一段）
     for (let j = i; j < lines.length && j < maxScan; j++) {
         const t = lines[j].trim();
         if (!t) { continue; }                       // 字段間空行：跳過但不推進 lastConsumed
         if (isObserveMarkerLine(lines[j])) { lastConsumed = j; continue; } // 閉合/重複標記
+        const who = t.match(OBSERVE_WHO_RE);
+        if (who) {
+            // 新的「對象」：前一張收起來、換下一張
+            if (obs.who || countObserveDims(obs) > 0) { all.push(obs); obs = {}; maxScan = j + 12; }
+            obs.who = cleanObserveValue(who[2]) || undefined;
+            lastConsumed = j;
+            continue;
+        }
         const mm = t.match(OBSERVE_FIELD_RE);
         if (mm) {
             const key = mapObserveKey(mm[1]);
@@ -262,9 +317,11 @@ const scanLeadingFields = (text: string, customFields: DateObserveCustomField[] 
         setCustomValue(obs, cf.id, cf.value);
         lastConsumed = j;
     }
-    if (countObserveDims(obs) < 2) return null;
+    all.push(obs);
+    const observations = all.filter(hasObservation);
+    if (observations.reduce((n, o) => n + countObserveDims(o), 0) < 2) return null;
     const rest = lines.slice(lastConsumed + 1).join('\n').trim();
-    return { observation: obs, rest };
+    return { observations, rest };
 };
 
 /** 去掉正文裡殘留的孤立定界標記行（嚴格層剝塊後可能留下空標記/代碼圍欄） */
