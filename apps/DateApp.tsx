@@ -14,8 +14,7 @@ import { CharacterProfile, Message, DateState, AppID } from '../types';
 import { appReturn, bondLaunch, dateJumpLaunch } from '../utils/appLaunch';
 import { DatePrompts, buildDateOpeningInstruction, type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
 import { buildMeetingPresetPayload } from '../utils/meetingPresetSession';
-import { extractObservation, hasObservation, isObserveActive } from '../utils/dateObserve';
-import ObserveHUD from '../components/date/ObserveHUD';
+import DatePeekOpening from '../components/date/DatePeekOpening';
 import { dateEmotionState, patchDateEmotion, runDateEmotionEval, withStoryEmotion } from '../utils/dateEmotion';
 import { dateEmotionTime } from '../utils/emotionDecay';
 import { rollbackAffinityForMessages } from '../utils/affinity/store';
@@ -40,7 +39,6 @@ import StChatImport, { type StChatImportHandle } from '../components/date/StChat
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
 import { dateGreetingsOf } from '../utils/greetings';
 import type { DateStory, DateStoryTime, UserProfile } from '../types';
-import { cleanDisplayText } from '../utils/meetingPreset/display';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../utils/meetingPreset/regex';
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
 import { keepSameRegexScripts } from '../utils/meetingPreset/edit';
@@ -52,6 +50,10 @@ import { incrementDigestRound, runCognitiveDigestion } from '../utils/memoryPala
 import { getRoomLabel } from '../utils/memoryPalace/types';
 import { safeFetchJson } from '../utils/safeApi';
 import { appendDateRerollNote, contentFromDateRaw, dateReplyMeta, readDateReply, type DateReply } from '../utils/dateReply';
+import { beginDateLive, clearDateLive, finishDateLive, pushDateLive, settleDateLive, type DateLiveKind } from '../utils/dateLive';
+import { newDisplaySeed } from '../utils/meetingPreset/seed';
+import { isStreamRejection, markDateStreamUnsupported, shouldStreamDate } from '../utils/dateStream';
+import { displaySeedOf } from '../utils/dateDisplayParts';
 import Modal from '../components/os/Modal';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
 import TokenImg from '../components/os/TokenImg';
@@ -71,7 +73,7 @@ import { materializeVisionDescriptions } from '../utils/visionApi';
 import { shareOrDownloadBlob, shareOrDownloadFile } from '../utils/shareExport';
 import { buildInPersonContinueInstruction } from '../utils/meetingContinue';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
-import { dateSuspend, dateInflight, type DateQuickLeaveTarget } from '../utils/dateSuspend';
+import { dateSuspend, dateInflight, datePeekRuns, type DateQuickLeaveTarget, type DatePeekContext, type DatePeekOutcome, type SuspendedDate } from '../utils/dateSuspend';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import {
     advanceSARModuleAfterReply,
@@ -99,6 +101,9 @@ import { updateBond } from '../utils/bond/store';
 import { withOutputEvent } from '../utils/bond/output';
 import { bondFinalLock } from '../utils/bond/prompt';
 /** 上次自己選的開場方式（赴約那次臨時用的「我走過去」不算；直接見面不寫開場，感知時當成我走過去）。 */
+/** 生成中顯示這一則（utils/dateLive.ts）：開場還是回覆、亂數種子、誰（感知時可能還不是目前選的角色）、這輪要不要藏正文 */
+interface DateLiveRequest { kind: DateLiveKind; seed: number; char?: CharacterProfile; hide?: boolean }
+
 const loadRememberedOpening = (): DateOpeningMode => (loadRememberedEntry() === 'invite' ? 'invite' : 'approach');
 
 const DateApp: React.FC = () => {
@@ -148,6 +153,8 @@ const DateApp: React.FC = () => {
     const [previousMode, setPreviousMode] = useState<'select' | 'entry' | 'peek'>('select');
     const modeRef = useRef(mode);
     modeRef.current = mode;
+    const previousModeRef = useRef(previousMode);
+    previousModeRef.current = previousMode;
 
     // 全局更新彈窗等入口可直接落到「劇情」。peek 讓首次渲染就顯示目標頁，
     // subscribe 則覆蓋 DateApp 已經打開的情況；應用後立即消費，絕不汙染下次普通打開。
@@ -184,7 +191,7 @@ const DateApp: React.FC = () => {
 
     const [peekStatus, setPeekStatus] = useState<string>('');
     // 開場用預設生成時的原文、思考、預設名（utils/dateReply.ts），存開場那則時一起寫進 metadata
-    const [peekMeta, setPeekMeta] = useState<Record<string, string> | undefined>(undefined);
+    const [peekMeta, setPeekMeta] = useState<Record<string, any> | undefined>(undefined);
     const [peekLoading, setPeekLoading] = useState(false);
     
     // 見面記錄（plans/date-story-list.md）：整條線的見面訊息＋故事，一場一列；點一場用見面畫面讀
@@ -221,6 +228,9 @@ const DateApp: React.FC = () => {
     const peekRequestRef = useRef(0);
     // 開場生成中的那個請求：離開、重新感知、換開場方式時真的中止它（不只是丟掉結果），免得白燒一次
     const peekAbortRef = useRef<AbortController | null>(null);
+    // 這次感知是誰的、在什麼情境下開的：走開時掛起（開場照樣寫完，utils/dateSuspend.ts 的 datePeekRuns），回來照它擺回去
+    const peekCharIdRef = useRef<string | null>(null);
+    const peekContextRef = useRef<DatePeekContext | null>(null);
     // 從角色的見面邀請卡赴約時帶過來的約定；這一次見面的開場都照它寫，換角色就清掉
     const [peekMeetup, setPeekMeetup] = useState<DateMeetup | null>(null);
     // 從劇情帶過來（plans/story-to-companion.md）：這一次的開場接著劇情那一刻。startPeek 是非同步的、會被好幾處叫，用 ref 讀最新的
@@ -281,6 +291,16 @@ const DateApp: React.FC = () => {
             const current = sessionCharRef.current;
             if (modeRef.current === 'session' && current) {
                 dateSuspend.suspend({ charId: current.id, charName: current.name, cameFromChat: cameFromChatRef.current });
+                return;
+            }
+            // 感知頁（或從感知頁點進見面設定）走開：開場是模型在寫的就不中止，掛起來，寫好了頂端那條會說
+            const inPeek = modeRef.current === 'peek' || (modeRef.current === 'settings' && previousModeRef.current === 'peek');
+            const peekCharId = peekCharIdRef.current;
+            const peekCtx = peekContextRef.current;
+            const peekChar = peekCharId ? charactersRef.current.find(c => c.id === peekCharId) : undefined;
+            if (inPeek && peekChar && peekCtx && datePeekRuns.get(peekChar.id)) {
+                dateSuspend.suspend({ charId: peekChar.id, charName: peekChar.name, cameFromChat: cameFromChatRef.current, phase: 'peek', peek: peekCtx });
+                trackEvent('见面开场离开不中止', { 开场: datePeekRuns.get(peekChar.id)?.outcome ? '已写好' : '还在写' });
             }
         };
     }, []);
@@ -420,6 +440,10 @@ const DateApp: React.FC = () => {
         peekRequestRef.current += 1;
         peekAbortRef.current?.abort();
         peekAbortRef.current = null;
+        // 走開又回來的那次：請求掛在 datePeekRuns，從那裡中止
+        if (peekCharIdRef.current) datePeekRuns.cancel(peekCharIdRef.current);
+        peekCharIdRef.current = null;
+        peekContextRef.current = null;
         setPeekLoading(false);
     };
 
@@ -446,50 +470,85 @@ const DateApp: React.FC = () => {
 
     // peek / send / reroll 共用的 LLM 調用（提示詞構建統一在 utils/datePrompts.ts）
     // 見面跟私聊用同一個模型：角色設了專屬「對話模型」就用它，沒設才落到全局 API
-    // 生成中的那一則（開了串流才有）：正文和原生思考邊到邊顯示，收完就清掉
-    const [liveReply, setLiveReply] = useState<{ text: string; reasoning: string } | null>(null);
-    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal): Promise<DateReply> => {
-        const chatApi = char ? resolveCharacterChatApi(char, apiConfig) : apiConfig;
-        const stream = apiConfig.stream ?? false;
-        setLiveReply(null);
+    // 生成中的那一則放在 utils/dateLive.ts（照角色存、離開再回來還看得到），畫面照寫完的樣子顯示；
+    // 寫完不清，等正式那則落庫換上去（呼叫的地方 settleDateLive）
+    // 見面預設串流（utils/dateStream.ts）：中轉不收就當場改成不串流再送一次、記住這組 API
+    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest): Promise<DateReply> => {
+        const target = live?.char ?? char;
+        const chatApi = target ? resolveCharacterChatApi(target, apiConfig) : apiConfig;
+        const seed = live?.seed ?? newDisplaySeed();
+        const liveId = live && target ? target.id : null;
         // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
-        const bondLock = char ? bondFinalLock(bondForChar(char), resolveUserProfileForChar(userProfileBase, char).name) : '';
+        const bondLock = target ? bondFinalLock(bondForChar(target), resolveUserProfileForChar(userProfileBase, target).name) : '';
         if (bondLock) messages = [...messages, { role: 'system', content: bondLock } as ApiMessage];
+        const startedAt = Date.now();
+        let firstTokenAt: number | undefined;
+        let firstReasoningAt: number | undefined;
+        const send = (stream: boolean) => safeFetchJson(`${chatApi.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${chatApi.apiKey}` },
+            ...(signal ? { signal } : {}),
+            body: JSON.stringify({
+                model: chatApi.model,
+                messages,
+                // 用自訂預設時，生成參數照預設（沒填的項目照舊）
+                temperature: generation?.temperature ?? temperature,
+                ...(generation?.topP !== undefined ? { top_p: generation.topP } : {}),
+                ...(generation?.frequencyPenalty ? { frequency_penalty: generation.frequencyPenalty } : {}),
+                ...(generation?.presencePenalty ? { presence_penalty: generation.presencePenalty } : {}),
+                // max_tokens 是 Claude 原生 API 的必填字段；缺了它，糯米機/Csy 等
+                // OpenAI→Claude 中轉會被上游打回，再包成 502 / bad_response_status_code。
+                // 與私聊 (useChatAI.ts) 對齊，統一帶 8000（預設有填就照預設）。
+                max_tokens: generation?.maxTokens || 8000,
+                stream,
+                ...(stream ? { stream_options: { include_usage: true } } : {}),
+            })
+        }, 0, 0, { appName: '見面', charId: target?.id, charName: target?.name, purpose: live?.kind === 'opening' ? '見面開場' : '見面回覆' }, stream ? {
+            onDelta: (_delta, full) => {
+                if (firstTokenAt === undefined) firstTokenAt = Date.now();
+                if (liveId) pushDateLive(liveId, { text: full });
+            },
+            onReasoningDelta: (_delta, full) => {
+                if (firstReasoningAt === undefined) firstReasoningAt = Date.now();
+                if (liveId) pushDateLive(liveId, { reasoning: full });
+            },
+        } : undefined);
+        let stream = shouldStreamDate(chatApi);
+        if (liveId) beginDateLive({ charId: liveId, kind: live!.kind, seed, hide: live!.hide, streaming: stream, now: startedAt });
         try {
-            const data = await safeFetchJson(`${chatApi.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${chatApi.apiKey}` },
-                ...(signal ? { signal } : {}),
-                body: JSON.stringify({
-                    model: chatApi.model,
-                    messages,
-                    // 用自訂預設時，生成參數照預設（沒填的項目照舊）
-                    temperature: generation?.temperature ?? temperature,
-                    ...(generation?.topP !== undefined ? { top_p: generation.topP } : {}),
-                    ...(generation?.frequencyPenalty ? { frequency_penalty: generation.frequencyPenalty } : {}),
-                    ...(generation?.presencePenalty ? { presence_penalty: generation.presencePenalty } : {}),
-                    // max_tokens 是 Claude 原生 API 的必填字段；缺了它，糯米機/Csy 等
-                    // OpenAI→Claude 中轉會被上游打回，再包成 502 / bad_response_status_code。
-                    // 與私聊 (useChatAI.ts) 對齊，統一帶 8000（預設有填就照預設）。
-                    max_tokens: generation?.maxTokens || 8000,
-                    stream,
-                })
-            }, 0, 0, { appName: '見面', charId: char?.id, charName: char?.name, purpose: '見面回覆' }, stream ? {
-                onDelta: (_delta, full) => setLiveReply(prev => ({ text: full, reasoning: prev?.reasoning || '' })),
-                onReasoningDelta: (_delta, full) => setLiveReply(prev => ({ text: prev?.text || '', reasoning: full })),
-            } : undefined);
+            let data: any;
+            try {
+                data = await send(stream);
+            } catch (e) {
+                // 中轉不收串流：還沒出字就被 4xx 擋下（那一次沒生成，不會重複扣費），改成不串流再送一次
+                if (!stream || !isStreamRejection(e, firstTokenAt !== undefined || firstReasoningAt !== undefined, !!signal?.aborted)) throw e;
+                console.warn('[見面] 串流被拒，改成不串流再送一次', e);
+                stream = false;
+                if (liveId) beginDateLive({ charId: liveId, kind: live!.kind, seed, hide: live!.hide, streaming: false, now: startedAt });
+                data = await send(false);
+                markDateStreamUnsupported(chatApi);
+                trackEvent('见面串流退回', { 结果: '改成不串流' });
+            }
             // 思考型渠道會把正文塞進 reasoning_content、content 留空——直接取 content
             // 會拿到空串且不報錯：感知頁黑屏卡死（無按鈕可退），會話裡則落庫空消息。
             // 原文和原生思考另外留著（utils/dateReply.ts），畫面上看得到預設有沒有在跑
             const reply = readDateReply(data);
             if (!reply.content) throw new Error('模型返回了空回覆，請重試或檢查渠道/模型設置');
-            return reply;
-        } finally {
-            setLiveReply(null);
+            if (liveId) finishDateLive(liveId, { text: reply.raw || reply.content, reasoning: reply.reasoning });
+            return {
+                ...reply,
+                seed,
+                timing: {
+                    elapsedMs: Date.now() - startedAt,
+                    ...(firstTokenAt !== undefined ? { firstTokenMs: firstTokenAt - startedAt } : {}),
+                    ...(firstReasoningAt !== undefined ? { firstReasoningMs: firstReasoningAt - startedAt } : {}),
+                },
+            };
+        } catch (e) {
+            if (liveId) clearDateLive(liveId, seed);
+            throw e;
         }
     };
-    const callLLM = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal): Promise<string> =>
-        (await callLLMReply(messages, temperature, generation, signal)).content;
 
     /**
      * 角色選了自訂預設：開場也照預設跑（以前開場一律走內建的感知提示詞，預設要的格式、結構都不會出現）。
@@ -506,7 +565,9 @@ const DateApp: React.FC = () => {
         temperature: number;
         signal?: AbortSignal;
         bridge?: DateBridgeMeta | null;
-    }): Promise<{ content: string; meta: Record<string, string> }> => {
+        /** 生成中顯示（感知頁、重擲開場） */
+        live?: DateLiveRequest;
+    }): Promise<{ content: string; meta: Record<string, any> }> => {
         const instruction = buildDateOpeningInstruction({ charName: input.char.name, userName: input.userProfile.name, openingMode: input.openingMode, meetup: input.meetup, bridge: input.bridge });
         const pending = { id: -1, charId: input.char.id, role: 'user', type: 'text', content: instruction, timestamp: Date.now(), metadata: { source: 'date' } } as Message;
         const emojis = await DB.getEmojis();
@@ -515,8 +576,8 @@ const DateApp: React.FC = () => {
             userText: instruction, useVisionDescriptions: apiConfig.visionApi?.enabled === true,
             model: resolveCharacterChatApi(input.char, apiConfig).model, clock: input.clock,
         });
-        const reply = await callLLMReply(messages, input.temperature, generation, input.signal);
-        const env = { charName: input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char) };
+        const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined);
+        const env = { charName: input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char), ...(typeof reply.seed === 'number' ? { randomSeed: reply.seed } : {}) };
         const content = applyRegexScripts(reply.content, input.preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env });
         return { content, meta: dateReplyMeta(reply, content, input.preset.doc.name) };
     };
@@ -697,7 +758,12 @@ const DateApp: React.FC = () => {
             void resumeSuspended(target, true);
             return;
         }
-        if (suspended) { dateSuspend.clear(); setResuming(false); }
+        if (suspended) {
+            // 換了別人：掛著的那次開場沒有路回去了，還在寫就中止
+            if (suspended.phase === 'peek') datePeekRuns.cancel(suspended.charId);
+            dateSuspend.clear();
+            setResuming(false);
+        }
         if (target) handleCharClick(target, meetup);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [dateAutoStartCharId]);
@@ -763,6 +829,12 @@ const DateApp: React.FC = () => {
         if (resumeStartedRef.current) return;
         resumeStartedRef.current = true;
         try {
+            // 掛在感知頁那一步（開場正在寫／寫好了還沒走過去）：回到感知頁
+            const suspended = dateSuspend.get();
+            if (suspended?.charId === target.id && suspended.phase === 'peek' && suspended.peek) {
+                await resumePeek(target, suspended, fromChat);
+                return;
+            }
             const story = await ensureStoryFor(target);
             if (!mountedRef.current) return;
             setActiveStory(story);
@@ -913,6 +985,10 @@ const DateApp: React.FC = () => {
     // --- 關鍵修復: 進入 Session 時立即歸檔開場白 ---
     const handleEnterSession = async () => {
         if (!char) return;
+        // 開場用掉了：感知那次不用再留著等人回來
+        datePeekRuns.forget(char.id);
+        peekCharIdRef.current = null;
+        peekContextRef.current = null;
 
         // 1. 如果有開場白且未保存，立即保存到數據庫
         // 這確保了 user 發送第一句話時，AI 能在歷史記錄裡讀到這個開場
@@ -967,6 +1043,13 @@ const DateApp: React.FC = () => {
     };
 
     // --- Peek (Generation) Logic ---
+    /** 感知寫出來的結果擺上畫面（正文或失敗訊息、開場那則要帶的 metadata、開場白庫挑的那條） */
+    const applyPeekOutcome = (outcome: DatePeekOutcome) => {
+        setPeekStatus(outcome.status);
+        setPeekMeta(outcome.meta);
+        setPeekGreetingId(outcome.greetingId);
+    };
+
     const startPeek = async (
         c: CharacterProfile,
         selectedOpening: DateOpeningMode = openingMode,
@@ -977,6 +1060,8 @@ const DateApp: React.FC = () => {
         const requestId = ++peekRequestRef.current;
         // 上一次還在跑（重新感知、生成到一半換開場方式）就中止它
         peekAbortRef.current?.abort();
+        if (peekCharIdRef.current) datePeekRuns.cancel(peekCharIdRef.current);
+        datePeekRuns.cancel(c.id);
         const abort = new AbortController();
         peekAbortRef.current = abort;
         if (selectedOpening !== openingMode) {
@@ -995,58 +1080,125 @@ const DateApp: React.FC = () => {
         // 開場白庫：選了「用開場白」又有寫，就直接用，不叫模型（赴約那次照舊讓模型寫，才接得上邀約）
         const source = sourceOverride ?? c.dateOpeningSource;
         const bridge = peekBridgeRef.current;
+        peekCharIdRef.current = c.id;
+        peekContextRef.current = {
+            openingMode: selectedOpening === 'invite' ? 'invite' : 'approach',
+            meetup, bridge, bridgeTime: peekBridgeTimeRef.current,
+            rejoin: peekRejoinRef.current, fromEntry: peekFromEntryRef.current,
+        };
         const greeting = source === 'greeting' && !meetup && !bridge ? pickGreeting(dateGreetingsOf(c), peekGreetingId) : undefined;
         if (greeting) {
-            setPeekGreetingId(greeting.id);
-            setPeekStatus(expandGreeting(greeting.text, c.name, resolveUserProfileForChar(userProfileBase, c).name));
+            // 開場白不花時間也不花錢：走開就算了，不掛起
+            peekCharIdRef.current = null;
+            applyPeekOutcome({ status: expandGreeting(greeting.text, c.name, resolveUserProfileForChar(userProfileBase, c).name), greetingId: greeting.id });
             setPeekLoading(false);
             return;
         }
         setPeekGreetingId(undefined);
         setPeekMeta(undefined);
 
-        try {
-            const msgs = await loadCharacterContextMessages(c);
-            // 接回原本那場（plans/companion-to-story.md 第 5 節）：帶著那場的大綱和情緒寫
-            const rejoinStory = peekRejoinRef.current ? activeStoryRef.current : null;
-            const peekChar = rejoinStory ? withStoryEmotion(withStoryScenario(c, rejoinStory), rejoinStory) : c;
-            // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
-            const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(rejoinStory ? { skipStoryId: rejoinStory.id } : {}) });
-            const preset = await loadPresetFor(c);
-            if (preset) {
-                const opening = await generatePresetOpening({
-                    preset, char: peekChar, userProfile: resolveUserProfileForChar(userProfileBase, c), msgs: preparedMsgs,
-                    openingMode: selectedOpening, meetup: meetup || undefined, clock: peekClockFor(c),
-                    temperature: apiConfig.temperature ?? 0.85,
-                    signal: abort.signal,
+        // 開場交給 datePeekRuns：走開見面不中止，寫好了留著，回來接上（按返回、「不等了」才中止）
+        const seed = newDisplaySeed();
+        const live: DateLiveRequest = { kind: 'opening', seed, char: c };
+        const run = (async (): Promise<DatePeekOutcome> => {
+            try {
+                const msgs = await loadCharacterContextMessages(c);
+                // 接回原本那場（plans/companion-to-story.md 第 5 節）：帶著那場的大綱和情緒寫
+                const rejoinStory = peekRejoinRef.current ? activeStoryRef.current : null;
+                const peekChar = rejoinStory ? withStoryEmotion(withStoryScenario(c, rejoinStory), rejoinStory) : c;
+                // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
+                const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(rejoinStory ? { skipStoryId: rejoinStory.id } : {}) });
+                const preset = await loadPresetFor(c);
+                if (preset) {
+                    const opening = await generatePresetOpening({
+                        preset, char: peekChar, userProfile: resolveUserProfileForChar(userProfileBase, c), msgs: preparedMsgs,
+                        openingMode: selectedOpening, meetup: meetup || undefined, clock: peekClockFor(c),
+                        temperature: apiConfig.temperature ?? 0.85,
+                        signal: abort.signal,
+                        bridge,
+                        live,
+                    });
+                    return { status: opening.content, meta: opening.meta };
+                }
+                const emojis = await DB.getEmojis();
+                const { messages } = DatePrompts.buildPeekPayload({
+                    char: peekChar,
+                    // 這裡不能用上面的 dateUserProfile：c 是剛傳入的目標角色，setActiveCharacterId(c.id)
+                    // 還沒被 React 提交，char/dateUserProfile 這一輪渲染仍是切換前的舊值。
+                    userProfile: resolveUserProfileForChar(userProfileBase, c),
+                    allMsgs: preparedMsgs,
+                    emojis,
+                    useVisionDescriptions: apiConfig.visionApi?.enabled === true,
+                    openingMode: selectedOpening,
+                    meetup: meetup || undefined,
+                    // 新故事的開場：時間照「下一場故事」的設定
+                    clock: peekClockFor(c),
                     bridge,
                 });
-                if (requestId === peekRequestRef.current) { setPeekStatus(opening.content); setPeekMeta(opening.meta); }
-                return;
+                const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal, live);
+                return { status: reply.content, meta: dateReplyMeta(reply, reply.content) };
+            } catch (e: any) {
+                // 按了返回、換了開場方式：中止的不算失敗，交給呼叫的那頭丟掉
+                if (abort.signal.aborted) throw e;
+                return { status: `(無法感知狀態: ${e?.message || e})`, failed: true };
+            } finally {
+                // 寫完了（或失敗）：生成中那份交給畫面換成寫好的樣子；感知頁不靠落庫收
+                settleDateLive(c.id, seed);
             }
-            const emojis = await DB.getEmojis();
-            const { messages } = DatePrompts.buildPeekPayload({
-                char: peekChar,
-                // 這裡不能用上面的 dateUserProfile：c 是剛傳入的目標角色，setActiveCharacterId(c.id)
-                // 還沒被 React 提交，char/dateUserProfile 這一輪渲染仍是切換前的舊值。
-                userProfile: resolveUserProfileForChar(userProfileBase, c),
-                allMsgs: preparedMsgs,
-                emojis,
-                useVisionDescriptions: apiConfig.visionApi?.enabled === true,
-                openingMode: selectedOpening,
-                meetup: meetup || undefined,
-                // 新故事的開場：時間照「下一場故事」的設定
-                clock: peekClockFor(c),
-                bridge,
-            });
-            const content = await callLLM(messages, apiConfig.temperature ?? 0.85, undefined, abort.signal);
-            if (requestId === peekRequestRef.current) setPeekStatus(content);
-
-        } catch (e: any) {
-            if (requestId === peekRequestRef.current) setPeekStatus(`(無法感知狀態: ${e.message})`);
+        })();
+        datePeekRuns.track(c.id, run, abort);
+        try {
+            const outcome = await run;
+            if (requestId === peekRequestRef.current && mountedRef.current) applyPeekOutcome(outcome);
+        } catch {
+            /* 中止了：新的那次自己會擺 */
         } finally {
-            if (requestId === peekRequestRef.current) setPeekLoading(false);
+            if (requestId === peekRequestRef.current && mountedRef.current) setPeekLoading(false);
         }
+    };
+
+    /** 回到掛著的感知頁：情境照原樣擺回去，開場寫好了直接擺上，還在寫就接著等；那次不見了（重新整理過）就重新感知 */
+    const resumePeek = async (target: CharacterProfile, suspended: SuspendedDate, fromChat: boolean) => {
+        const ctx = suspended.peek!;
+        setCameFromChat(fromChat);
+        setMeetSurface('companion');
+        setActiveCharacterId(target.id);
+        setOpeningMode(ctx.openingMode);
+        setPeekMeetup((ctx.meetup as DateMeetup | null) ?? null);
+        setPeekBridge((ctx.bridge as DateBridgeMeta | null) ?? null, ctx.bridgeTime as DateStoryTime | undefined);
+        peekRejoinRef.current = ctx.rejoin;
+        peekFromEntryRef.current = ctx.fromEntry;
+        if (ctx.rejoin) {
+            const story = await loadActiveDateStory(target).catch(() => null);
+            if (!mountedRef.current) return;
+            setActiveStory(story);
+        }
+        dateSuspend.clear(target.id);
+        trackEvent('回到挂起的见面开场', { 开场: datePeekRuns.get(target.id)?.outcome ? '已写好' : datePeekRuns.get(target.id) ? '还在写' : '重新感知' });
+        const existing = datePeekRuns.get(target.id);
+        if (!existing) {
+            void startPeek(target, ctx.openingMode, (ctx.meetup as DateMeetup | null) ?? null, false);
+            return;
+        }
+        const requestId = ++peekRequestRef.current;
+        peekCharIdRef.current = target.id;
+        peekContextRef.current = ctx;
+        peekAbortRef.current = null;
+        setHasSavedOpening(false);
+        setMode('peek');
+        if (existing.outcome) {
+            applyPeekOutcome(existing.outcome);
+            setPeekLoading(false);
+            return;
+        }
+        setPeekStatus('');
+        setPeekMeta(undefined);
+        setPeekGreetingId(undefined);
+        setPeekLoading(true);
+        existing.promise.then(
+            outcome => { if (requestId === peekRequestRef.current && mountedRef.current) applyPeekOutcome(outcome); },
+            () => { /* 中止了 */ },
+        ).finally(() => { if (requestId === peekRequestRef.current && mountedRef.current) setPeekLoading(false); });
     };
 
     // 與聊天側 useChatAI 完全一致的 Memory Palace 後台流程：
@@ -1225,55 +1377,62 @@ const DateApp: React.FC = () => {
         const messages: ApiMessage[] = directFirst && !isContinueTurn
             ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
             : built.messages;
-        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation);
-        const rawContent = reply.content;
-        const parsed = parseSARModuleReply(preset
-            ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: regexEnv })
-            : rawContent, sarModulePlan);
-        const sarModuleEvents = createSARModuleEventMeta(sarModulePlan);
-        const userSurface = sarModulePlan.user?.phase === 'active' && parsed.userSurface
-            ? createSARModuleSurfaceMeta(sarModulePlan.user, parsed.userSurface)
-            : undefined;
-        if (userMessageId && (sarModuleEvents.length > 0 || userSurface)) {
-            await DB.updateMessageMetadata(userMessageId, previous => ({
-                ...(previous || {}),
-                ...(userSurface ? { sarModuleSurface: userSurface } : {}),
-                ...(sarModuleEvents.length > 0 ? { sarModuleEvents } : {}),
-            }));
+        // 這則的亂數種子：生成中、存檔、顯示的 {{random}} 都一樣（utils/dateLiveView.ts）
+        const seed = newDisplaySeed();
+        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation, undefined, { kind: 'reply', seed, hide: sarModulePlan.requiresEnvelope });
+        try {
+            const rawContent = reply.content;
+            const parsed = parseSARModuleReply(preset
+                ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: { ...regexEnv, randomSeed: seed } })
+                : rawContent, sarModulePlan);
+            const sarModuleEvents = createSARModuleEventMeta(sarModulePlan);
+            const userSurface = sarModulePlan.user?.phase === 'active' && parsed.userSurface
+                ? createSARModuleSurfaceMeta(sarModulePlan.user, parsed.userSurface)
+                : undefined;
+            if (userMessageId && (sarModuleEvents.length > 0 || userSurface)) {
+                await DB.updateMessageMetadata(userMessageId, previous => ({
+                    ...(previous || {}),
+                    ...(userSurface ? { sarModuleSurface: userSurface } : {}),
+                    ...(sarModuleEvents.length > 0 ? { sarModuleEvents } : {}),
+                }));
+            }
+            const assistantSurface = sarModulePlan.character?.phase === 'active' && parsed.assistantSurface
+                ? createSARModuleSurfaceMeta(sarModulePlan.character, parsed.assistantSurface)
+                : undefined;
+
+            // 3. Save AI Response（時間跳轉的標籤先剝掉，落庫後再跳）
+            const jumpTags = extractTimeJumpTags(parsed.canonical);
+            const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
+            const replyContent = joinTags.cleaned;
+            const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
+            if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
+            await landReplyJump(replyId, jumpTags.raws, clock);
+            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
+            void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
+            if (sarModulePlan.character) {
+                updateCharacter(char.id, previous => ({
+                    vrState: { ...(previous.vrState || { enabled: false, intervalMinutes: 120 }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.character) },
+                }));
+            }
+            if (sarModulePlan.user) {
+                updateUserProfile(previous => ({
+                    vrState: { ...(previous.vrState || { enabled: false }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.user) },
+                }));
+            }
+            markDateTurnDirty(char);
+
+            // Refresh local state
+            setDateMessages(await loadRecentDateMessages(char.id));
+
+            // Memory Palace 後台流程（不阻塞返回，與聊天側一致）
+            runMemoryPalacePostHook(char);
+            void maybeAutoSummarize(char);
+
+            return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
+        } finally {
+            // 正式那則換上去了（或落庫失敗）：生成中那份收掉
+            settleDateLive(char.id, seed);
         }
-        const assistantSurface = sarModulePlan.character?.phase === 'active' && parsed.assistantSurface
-            ? createSARModuleSurfaceMeta(sarModulePlan.character, parsed.assistantSurface)
-            : undefined;
-
-        // 3. Save AI Response（時間跳轉的標籤先剝掉，落庫後再跳）
-        const jumpTags = extractTimeJumpTags(parsed.canonical);
-        const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
-        const replyContent = joinTags.cleaned;
-        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
-        if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
-        await landReplyJump(replyId, jumpTags.raws, clock);
-        // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [userMessageId as number, replyId] }).catch(() => {});
-        if (sarModulePlan.character) {
-            updateCharacter(char.id, previous => ({
-                vrState: { ...(previous.vrState || { enabled: false, intervalMinutes: 120 }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.character) },
-            }));
-        }
-        if (sarModulePlan.user) {
-            updateUserProfile(previous => ({
-                vrState: { ...(previous.vrState || { enabled: false }), sarModule: advanceSARModuleAfterReply(previous.vrState?.sarModule, sarModulePlan.user) },
-            }));
-        }
-        markDateTurnDirty(char);
-
-        // Refresh local state
-        setDateMessages(await loadRecentDateMessages(char.id));
-
-        // Memory Palace 後台流程（不阻塞返回，與聊天側一致）
-        runMemoryPalacePostHook(char);
-        void maybeAutoSummarize(char);
-
-        return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
     };
 
     const handleReroll = async (rerollNote?: string): Promise<string> => {
@@ -1309,40 +1468,48 @@ const DateApp: React.FC = () => {
                 trackEvent('重掷见面回复', { 目标: '开场白' });
                 setPeekGreetingId(nextGreeting.id);
                 setPeekStatus(content);
-                const freshMsgs = await DB.getMessagesByCharId(lineArgOf(char), true);
-                setDateMessages(freshMsgs.filter(m => m.metadata?.source === 'date').sort((a,b) => a.timestamp - b.timestamp));
+                setDateMessages(await loadRecentDateMessages(char.id));
                 return content;
             }
-            const openingPreset = await loadPresetFor(char);
-            const presetOpening = openingPreset ? await generatePresetOpening({
-                preset: openingPreset, char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current), userProfile: dateUserProfile, msgs: preparedValidMsgs,
-                openingMode: rerollOpening, meetup: lastMsg.metadata?.dateMeetup, clock: makeDateClock(char, activeStoryRef.current),
-                temperature: Math.max(apiConfig.temperature ?? 0.85, 0.9),
-                bridge: bridgeOf(lastMsg),
-            }) : null;
-            const { messages } = presetOpening ? { messages: [] as ApiMessage[] } : DatePrompts.buildPeekPayload({
-                char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current),
-                userProfile: dateUserProfile,
-                allMsgs: preparedValidMsgs,
-                emojis,
-                useVisionDescriptions: apiConfig.visionApi?.enabled === true,
-                openingMode: rerollOpening,
-                meetup: lastMsg.metadata?.dateMeetup,
-                clock: makeDateClock(char, activeStoryRef.current),
-                bridge: bridgeOf(lastMsg),
-            });
-            const content = presetOpening ? presetOpening.content : await callLLM(messages, Math.max(apiConfig.temperature ?? 0.85, 0.9));
-            // 生成成功後才動庫：先刪舊開場、再帶 isOpening 落新開場，請求失敗時原劇情不丟
-            await DB.deleteMessage(lastMsg.id);
-            await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...(presetOpening?.meta || {}), ...(lastMsg.metadata?.dateRejoin === true ? { dateRejoin: true } : { isOpening: true }), ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateBridge ? { dateBridge: lastMsg.metadata.dateBridge } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } });
-            markDateTurnDirty(char);
-            trackEvent('重掷见面回复', { 目标: '开场白' });
-            // 閱讀模式空會話時頂部渲染的開場 & 退出快照裡的 peekStatus 同步成新開場
-            setPeekStatus(content);
+            // 生成中照最後的樣子顯示（見面畫面讀 'reply' 那份），寫完等新開場落庫才收
+            const openingSeed = newDisplaySeed();
+            const openingLive: DateLiveRequest = { kind: 'reply', seed: openingSeed };
+            try {
+                const openingPreset = await loadPresetFor(char);
+                const presetOpening = openingPreset ? await generatePresetOpening({
+                    preset: openingPreset, char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current), userProfile: dateUserProfile, msgs: preparedValidMsgs,
+                    openingMode: rerollOpening, meetup: lastMsg.metadata?.dateMeetup, clock: makeDateClock(char, activeStoryRef.current),
+                    temperature: Math.max(apiConfig.temperature ?? 0.85, 0.9),
+                    bridge: bridgeOf(lastMsg),
+                    live: openingLive,
+                }) : null;
+                const { messages } = presetOpening ? { messages: [] as ApiMessage[] } : DatePrompts.buildPeekPayload({
+                    char: withStoryEmotion(withStoryScenario(char, activeStoryRef.current), activeStoryRef.current),
+                    userProfile: dateUserProfile,
+                    allMsgs: preparedValidMsgs,
+                    emojis,
+                    useVisionDescriptions: apiConfig.visionApi?.enabled === true,
+                    openingMode: rerollOpening,
+                    meetup: lastMsg.metadata?.dateMeetup,
+                    clock: makeDateClock(char, activeStoryRef.current),
+                    bridge: bridgeOf(lastMsg),
+                });
+                const builtinReply = presetOpening ? null : await callLLMReply(messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), undefined, undefined, openingLive);
+                const content = presetOpening ? presetOpening.content : builtinReply!.content;
+                const openingMeta = presetOpening ? presetOpening.meta : dateReplyMeta(builtinReply!, content);
+                // 生成成功後才動庫：先刪舊開場、再帶 isOpening 落新開場，請求失敗時原劇情不丟
+                await DB.deleteMessage(lastMsg.id);
+                await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content, metadata: { source: 'date', ...openingMeta, ...(lastMsg.metadata?.dateRejoin === true ? { dateRejoin: true } : { isOpening: true }), ...(rerollOpening === 'invite' ? { dateOpeningMode: 'invite' } : {}), ...(lastMsg.metadata?.dateMeetup ? { dateMeetup: lastMsg.metadata.dateMeetup } : {}), ...(lastMsg.metadata?.dateBridge ? { dateBridge: lastMsg.metadata.dateBridge } : {}), ...(lastMsg.metadata?.dateStoryId ? { dateStoryId: lastMsg.metadata.dateStoryId } : {}) } });
+                markDateTurnDirty(char);
+                trackEvent('重掷见面回复', { 目标: '开场白' });
+                // 閱讀模式空會話時頂部渲染的開場 & 退出快照裡的 peekStatus 同步成新開場
+                setPeekStatus(content);
 
-            const freshMsgs = await DB.getMessagesByCharId(lineArgOf(char), true);
-            setDateMessages(freshMsgs.filter(m => m.metadata?.source === 'date').sort((a,b) => a.timestamp - b.timestamp));
-            return content;
+                setDateMessages(await loadRecentDateMessages(char.id));
+                return content;
+            } finally {
+                settleDateLive(char.id, openingSeed);
+            }
         }
 
         const validDateMsgs = preparedValidMsgs.filter(m => m.metadata?.source === 'date');
@@ -1378,52 +1545,57 @@ const DateApp: React.FC = () => {
             ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, char.name) }]
             : rerollBuilt.messages;
         // Reroll 略調高溫度求多樣性，但絕不低於用戶配置的基線（用預設時照預設的溫度）。
-        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation);
-        const rawContent = reply.content;
         const sarPlan = getSARModuleRuntimePlan(char, dateUserProfile);
-        const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
-        const parsed = parseSARModuleReply(preset
-            ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: regexEnv })
-            : rawContent, sarPlan);
-        const sarModuleEvents = createSARModuleEventMeta(sarPlan);
-        const userSurface = sarPlan.user?.phase === 'active' && parsed.userSurface
-            ? createSARModuleSurfaceMeta(sarPlan.user, parsed.userSurface)
-            : undefined;
-        if (sarModuleEvents.length > 0 || userSurface) {
-            await DB.updateMessageMetadata(lastUserMsg.id, previous => ({
-                ...(previous || {}),
-                ...(userSurface ? { sarModuleSurface: userSurface } : {}),
-                ...(sarModuleEvents.length > 0 ? { sarModuleEvents } : {}),
-            }));
+        const seed = newDisplaySeed();
+        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation, undefined, { kind: 'reply', seed, hide: sarPlan.requiresEnvelope });
+        try {
+            const rawContent = reply.content;
+            const regexEnv = { charName: char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), randomSeed: seed };
+            const parsed = parseSARModuleReply(preset
+                ? applyRegexScripts(rawContent, preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env: regexEnv })
+                : rawContent, sarPlan);
+            const sarModuleEvents = createSARModuleEventMeta(sarPlan);
+            const userSurface = sarPlan.user?.phase === 'active' && parsed.userSurface
+                ? createSARModuleSurfaceMeta(sarPlan.user, parsed.userSurface)
+                : undefined;
+            if (sarModuleEvents.length > 0 || userSurface) {
+                await DB.updateMessageMetadata(lastUserMsg.id, previous => ({
+                    ...(previous || {}),
+                    ...(userSurface ? { sarModuleSurface: userSurface } : {}),
+                    ...(sarModuleEvents.length > 0 ? { sarModuleEvents } : {}),
+                }));
+            }
+            const assistantSurface = sarPlan.character?.phase === 'active' && parsed.assistantSurface
+                ? createSARModuleSurfaceMeta(sarPlan.character, parsed.assistantSurface)
+                : undefined;
+
+            // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
+            // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
+            await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
+            await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
+            await DB.deleteMessage(lastMsg.id);
+            const jumpTags = extractTimeJumpTags(parsed.canonical);
+            const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
+            const replyContent = joinTags.cleaned;
+            const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
+            if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
+            await landReplyJump(replyId, jumpTags.raws, clock);
+            // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
+            void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
+            markDateTurnDirty(char);
+            trackEvent('重掷见面回复', { 目标: '回复', 附说明: rerollNote?.trim() ? '有' : '没有' });
+
+            // Sync
+            setDateMessages(await loadRecentDateMessages(char.id));
+
+            // Memory Palace 後台流程（Reroll 也算一輪新輸出）
+            runMemoryPalacePostHook(char);
+            void maybeAutoSummarize(char);
+
+            return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
+        } finally {
+            settleDateLive(char.id, seed);
         }
-        const assistantSurface = sarPlan.character?.phase === 'active' && parsed.assistantSurface
-            ? createSARModuleSurfaceMeta(sarPlan.character, parsed.assistantSurface)
-            : undefined;
-
-        // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
-        // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
-        await rollbackAffinityForMessages(char.id, [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
-        await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
-        await DB.deleteMessage(lastMsg.id);
-        const jumpTags = extractTimeJumpTags(parsed.canonical);
-        const joinTags = takeJoinTags(jumpTags.cleaned, joinPlan.pool);
-        const replyContent = joinTags.cleaned;
-        const replyId = await DB.saveMessage({ ...lineMsgFields(char), role: 'assistant', type: 'text', content: replyContent, metadata: { source: 'date', ...dateReplyMeta(reply, replyContent, preset?.doc.name), ...(assistantSurface ? { sarModuleSurface: assistantSurface } : {}), ...storyTag(activeStoryRef.current), ...joinTags.meta } });
-        if (joinTags.meta.dateJoinProposal) trackEvent('见面有人加入提议', { 选择: '出现' });
-        await landReplyJump(replyId, jumpTags.raws, clock);
-        // 這則回覆落庫後評估一次：情緒（線下情緒獨立時只寫進這場故事）＋好感度（utils/dateEmotion.ts）
-        void runDateEmotionEval({ char, story: activeStoryRef.current, userProfile: dateUserProfile, messages, reply: replyContent, apiConfig, messageIds: [lastUserMsg.id, replyId] }).catch(() => {});
-        markDateTurnDirty(char);
-        trackEvent('重掷见面回复', { 目标: '回复', 附说明: rerollNote?.trim() ? '有' : '没有' });
-
-        // Sync
-        setDateMessages(await loadRecentDateMessages(char.id));
-
-        // Memory Palace 後台流程（Reroll 也算一輪新輸出）
-        runMemoryPalacePostHook(char);
-        void maybeAutoSummarize(char);
-
-        return parsed.assistantSurface ? stripJoinTags(stripTimeJumpTags(parsed.assistantSurface)) : replyContent;
     };
 
     // --- Editing & Deletion ---
@@ -1455,7 +1627,9 @@ const DateApp: React.FC = () => {
         if (rawEdit) {
             // 改的是模型原文（含思維鏈、結構標籤）：存回原文，正文照收到回覆時那套換出來
             const preset = char ? await loadPresetFor(char) : null;
-            const env = { charName: char?.name || '', userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
+            // 原本那則的亂數種子照用：改原文重跑正則，{{random}} 抽到的跟當初一樣
+            const editSeed = displaySeedOf(editTargetMsg.metadata);
+            const env = { charName: char?.name || '', userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), ...(editSeed !== undefined ? { randomSeed: editSeed } : {}) };
             const content = contentFromDateRaw(editContent, preset?.doc.regexScripts, env);
             await DB.updateMessage(editTargetMsg.id, content);
             await DB.updateMessageMetadata(editTargetMsg.id, prev => ({ ...(prev || {}), dateRaw: editContent }));
@@ -2292,29 +2466,31 @@ const DateApp: React.FC = () => {
                         </div>
                     </div>
                 )}
-                {peekLoading && (
-                    /* 這塊往上拉了 80px（-mt-20），會疊在上面那排開場方式上：本身不收點擊，只有裡面的按鈕收 */
-                    <div className="flex-1 flex flex-col items-center justify-center -mt-20 z-10 pointer-events-none"><div className="w-12 h-[1px] bg-neutral-800 mb-12"></div><div className="w-[1px] h-12 bg-gradient-to-b from-transparent via-white to-transparent animate-pulse mb-6"></div><p className="text-sm font-light text-neutral-500 italic tracking-widest">{openingMode === 'invite' ? `${char.name} 正在過來...` : '正在感知...'}</p><button type="button" onClick={handleBack} data-testid="date-peek-cancel" className="pointer-events-auto mt-10 h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button></div>
-                )}
-                {!peekLoading && peekStatus && (
-                    <div className="flex-1 min-h-0 flex flex-col px-8 pb-10 z-10 animate-fade-in">
-                        <div className="flex-1 overflow-y-auto no-scrollbar mb-8 mask-image-gradient pt-8"><div className="min-h-full flex flex-col justify-center">{(() => {
-                            // 觀測協議只在內建規則下顯示卡片；觀測塊不管開不開都先剝掉
-                            const observeActive = isObserveActive(char, !!activePreset);
-                            const { observation, rest } = extractObservation(peekStatus, { lenient: observeActive, custom: char.dateObserve?.custom });
-                            return <>
-                                {observeActive && hasObservation(observation) && <div className="mb-6"><ObserveHUD observation={observation} variant="card" charName={char.name} config={char.dateObserve} /></div>}
-                                <p className="text-neutral-300 text-[15px] leading-8 tracking-wide text-justify font-light select-none whitespace-pre-wrap">{activePreset ? cleanDisplayText(rest) : rest}</p>
-                            </>;
-                        })()}</div></div>
-                        <div className="shrink-0 flex flex-col items-center gap-6">
-                             <div className="w-full flex gap-3">
-                                 {/* 修改這裡：調用 handleEnterSession 確保開場白被保存 */}
-                                 <button onClick={handleEnterSession} className="flex-1 h-14 bg-white text-black rounded-full font-bold tracking-[0.1em] text-sm shadow-[0_0_20px_rgba(255,255,255,0.1)] active:scale-95 transition-transform hover:bg-neutral-200">{openingMode === 'invite' ? '回應 ta (Meet)' : '走過去 (Approach)'}</button>
-                                 <button onClick={() => { trackEvent('重新感知一次角色状态'); startPeek(char); }} className="w-14 h-14 bg-neutral-800 text-white rounded-full flex items-center justify-center border border-neutral-700 shadow-lg active:scale-90 transition-transform"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg></button>
-                             </div>
-                             <div className="flex flex-col items-center gap-3 text-[10px] text-neutral-600 font-medium tracking-wider"><button onClick={() => { setPreviousMode('peek'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'peek' }); }} className="hover:text-neutral-400 transition-colors">見面設定</button><button onClick={handleBack} className="hover:text-neutral-400 transition-colors">悄悄離開</button></div>
-                        </div>
+                {(peekLoading || peekStatus) && (
+                    <div className={peekLoading ? 'contents' : 'flex-1 min-h-0 flex flex-col px-8 pb-10 z-10 animate-fade-in'}>
+                        <DatePeekOpening
+                            char={char}
+                            userName={dateUserProfile.name || ''}
+                            regex={activePreset?.doc.regexScripts ?? null}
+                            hasPreset={!!activePreset}
+                            loading={peekLoading}
+                            status={peekStatus}
+                            seed={displaySeedOf(peekMeta)}
+                            waitingLabel={openingMode === 'invite' ? `${char.name} 正在過來...` : '正在感知...'}
+                            onCancel={handleBack}
+                        />
+                        {!peekLoading && peekStatus && (
+                            <>
+                                <div className="shrink-0 flex flex-col items-center gap-6">
+                                     <div className="w-full flex gap-3">
+                                         {/* 修改這裡：調用 handleEnterSession 確保開場白被保存 */}
+                                         <button onClick={handleEnterSession} className="flex-1 h-14 bg-white text-black rounded-full font-bold tracking-[0.1em] text-sm shadow-[0_0_20px_rgba(255,255,255,0.1)] active:scale-95 transition-transform hover:bg-neutral-200">{openingMode === 'invite' ? '回應 ta (Meet)' : '走過去 (Approach)'}</button>
+                                         <button onClick={() => { trackEvent('重新感知一次角色状态'); startPeek(char); }} className="w-14 h-14 bg-neutral-800 text-white rounded-full flex items-center justify-center border border-neutral-700 shadow-lg active:scale-90 transition-transform"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg></button>
+                                     </div>
+                                     <div className="flex flex-col items-center gap-3 text-[10px] text-neutral-600 font-medium tracking-wider"><button onClick={() => { setPreviousMode('peek'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'peek' }); }} className="hover:text-neutral-400 transition-colors">見面設定</button><button onClick={handleBack} className="hover:text-neutral-400 transition-colors">悄悄離開</button></div>
+                                </div>
+                            </>
+                        )}
                     </div>
                 )}
                 {/* 兜底：感知結束但 peekStatus 為空（歷史上模型空回覆會走到這）——
@@ -2354,7 +2530,6 @@ const DateApp: React.FC = () => {
                     onQuickLeave={handleQuickLeave}
                     externalTyping={resumeTyping}
                     onEditMessage={(msg) => { setEditTargetMsg(msg); setEditContent(typeof msg.metadata?.dateRaw === 'string' ? msg.metadata.dateRaw : msg.content); setIsEditModalOpen(true); }}
-                    liveReply={liveReply}
                     presetName={activePreset?.doc.name}
                     onDeleteMessage={handleDeleteMessage}
                     onDeleteMessages={handleDeleteMessages}

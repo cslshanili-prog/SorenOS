@@ -2,7 +2,7 @@ import React from 'react';
 import { Heart, PhoneCall } from '@phosphor-icons/react';
 import { AppID } from '../../types';
 import { useOS } from '../../context/OSContext';
-import { useSuspendedDate } from '../../utils/dateSuspend';
+import { suspendedDateLabel, useSuspendedDate } from '../../utils/dateSuspend';
 
 /**
  * 頂端「通話中 · TA」「見面中 · TA」：點一下回到掛著的那通電話／那場見面。
@@ -38,7 +38,7 @@ const SuspendedSessionBars: React.FC = () => {
             {showDate && (
                 <button type="button" onClick={() => openApp(AppID.Date)} className={`${pill} bg-amber-400 text-amber-950 ring-1 ring-amber-200/70`} data-suspended-bar="date" aria-label={`回到和${suspendedDate!.charName}的見面`}>
                     <Heart size={13} weight="fill" className="animate-pulse" />
-                    <span className="max-w-[10rem] truncate">見面中 · {suspendedDate!.charName}</span>
+                    <span className="max-w-[12rem] truncate">{suspendedDateLabel(suspendedDate!)}</span>
                     <span className="opacity-70">返回</span>
                 </button>
             )}

@@ -12,6 +12,7 @@
 
 import type { MeetingRegexScript } from './types';
 import { expandMacros, type MacroEnv } from './macros';
+import { mixSeed, seededRng } from './seed';
 
 export type RegexStage = 'store' | 'prompt' | 'display';
 
@@ -40,9 +41,22 @@ export const parseStRegex = (input: string): RegExp | null => {
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/**
+ * 一次巨集展開用的環境：變數各自一份；有種子時亂數照「哪條正則、第幾個命中」算（-1 是找的那串本身），
+ * 同一則回覆跑幾次 `{{random}}`、`{{roll}}` 都一樣（plans/date-performance.md 第 6 節）。
+ */
+const scratchEnv = (env: MacroEnv, script: MeetingRegexScript, matchIndex: number): MacroEnv => ({
+    ...env,
+    vars: { ...env.vars },
+    globalVars: { ...env.globalVars },
+    ...(typeof env.randomSeed === 'number'
+        ? { rng: seededRng(mixSeed(env.randomSeed, script.id || script.scriptName || '', matchIndex)) }
+        : {}),
+});
+
 const findPattern = (script: MeetingRegexScript, env?: MacroEnv): string => {
     if (!env || !script.substituteRegex) return script.findRegex;
-    const scratch = { ...env, vars: { ...env.vars }, globalVars: { ...env.globalVars } };
+    const scratch = scratchEnv(env, script, -1);
     if (Number(script.substituteRegex) === 2) {
         // 「跳脫後替換」：名字裡的特殊符號不能被當成正則語法
         const escaped = script.findRegex
@@ -57,7 +71,9 @@ export const runRegexScript = (script: MeetingRegexScript, text: string, env?: M
     if (!text || script.disabled || !script.findRegex) return text;
     const regex = parseStRegex(findPattern(script, env));
     if (!regex) return text;
+    let matchIndex = 0;
     return text.replace(regex, (...args: any[]) => {
+        const index = matchIndex++;
         const hasGroups = typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
         const groups = hasGroups ? args[args.length - 1] : undefined;
         const replaced = script.replaceString
@@ -67,7 +83,7 @@ export const runRegexScript = (script: MeetingRegexScript, text: string, env?: M
                 if (typeof captured !== 'string' || !captured) return '';
                 return script.trimStrings.reduce((acc, trim) => (trim ? acc.split(trim).join('') : acc), captured);
             });
-        return env ? expandMacros(replaced, { ...env, vars: { ...env.vars }, globalVars: { ...env.globalVars } }) : replaced;
+        return env ? expandMacros(replaced, scratchEnv(env, script, index)) : replaced;
     });
 };
 

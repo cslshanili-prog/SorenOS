@@ -265,7 +265,7 @@ export interface StreamHooks {
 async function readBodyWithStreaming(
     response: Response,
     hooks: StreamHooks,
-    timing?: { firstDeltaMs?: number },
+    timing?: { firstDeltaMs?: number; firstReasoningMs?: number },
     startedAt?: number,
 ): Promise<any> {
     if (!response.body?.getReader) return safeResponseJson(response);
@@ -290,6 +290,7 @@ async function readBodyWithStreaming(
             try { hooks.onDelta?.(delta.content, asm.content); } catch { /* 回調異常不攔截流 */ }
         }
         if (delta.reasoning) {
+            if (timing && startedAt && timing.firstReasoningMs == null) timing.firstReasoningMs = Date.now() - startedAt;
             try { hooks.onReasoningDelta?.(delta.reasoning, asm.reasoningContent); } catch { /* 回調異常不攔截流 */ }
         }
     };
@@ -432,7 +433,7 @@ export async function safeFetchJson(
                 throw new Error(`API Error ${response.status}: ${errMsg}`);
             }
 
-            const timing: { firstDeltaMs?: number } = {};
+            const timing: { firstDeltaMs?: number; firstReasoningMs?: number } = {};
             const data = streamHooks
                 ? await readBodyWithStreaming(response, streamHooks, timing, attemptStartedAt)
                 : await safeResponseJson(response);
@@ -463,6 +464,10 @@ export async function safeFetchJson(
                     response: data,
                     meta: logMeta,
                     durationMs: totalMs,
+                    // 串流的才量得到第一個字、第一段思考多久出來（API 調用記錄的「首字」）
+                    ...(streamHooks ? { streamed: true } : {}),
+                    ...(timing.firstDeltaMs != null ? { firstTokenMs: timing.firstDeltaMs } : {}),
+                    ...(timing.firstReasoningMs != null ? { firstReasoningMs: timing.firstReasoningMs } : {}),
                 });
             }
             return data;

@@ -22,6 +22,20 @@ export interface DateReply {
     raw: string;
     /** 渠道另外給的原生思考 */
     reasoning: string;
+    /** 這則的亂數種子（生成中和寫完的 {{random}} 一樣，plans/date-performance.md 第 6 節） */
+    seed?: number;
+    /** 這則等了多久 */
+    timing?: DateReplyTiming;
+}
+
+/** 一則見面回覆的耗時（毫秒，從送出算起） */
+export interface DateReplyTiming {
+    /** 整則寫完 */
+    elapsedMs: number;
+    /** 第一個正文字（串流才有） */
+    firstTokenMs?: number;
+    /** 第一段原生思考（串流、渠道有給才有） */
+    firstReasoningMs?: number;
 }
 
 const partsToText = (value: unknown): string => {
@@ -42,10 +56,15 @@ export const readDateReply = (data: any): DateReply => {
 };
 
 /** 存進 metadata 的那幾欄：原文跟正文一樣就不重存 */
-export const dateReplyMeta = (reply: Pick<DateReply, 'raw' | 'reasoning'>, content: string, presetName?: string) => ({
+export const dateReplyMeta = (reply: Pick<DateReply, 'raw' | 'reasoning'> & Partial<Pick<DateReply, 'seed' | 'timing'>>, content: string, presetName?: string) => ({
     ...(reply.raw && reply.raw.trim() !== content.trim() ? { dateRaw: reply.raw } : {}),
     ...(reply.reasoning ? { dateReasoning: reply.reasoning } : {}),
     ...(presetName ? { datePresetName: presetName } : {}),
+    ...(typeof reply.seed === 'number' ? { dateDisplaySeed: reply.seed } : {}),
+    ...(reply.timing ? {
+        dateElapsedMs: reply.timing.elapsedMs,
+        ...(typeof reply.timing.firstTokenMs === 'number' ? { dateFirstTokenMs: reply.timing.firstTokenMs } : {}),
+    } : {}),
 });
 
 /** 原文 → content：跟收到回覆時同一套（拿掉思考標籤——跟 extractContent 同一份 utils/thinkTags.ts——再跑「存檔」正則） */
