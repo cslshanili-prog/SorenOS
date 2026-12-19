@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, isQuotaExhausted, mayBeQuotaStatus, preferredSlotForApp, markApiDown, nextCandidates,
-    requestApiIdentity, rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry,
+    __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, failureScope, getFailoverOverride, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, isQuotaExhausted, mayBeQuotaStatus, preferredSlotForApp, markApiDown, markApiUp, nextCandidates,
+    requestApiIdentity, rewriteRequestForApi, sameApi, sameApiModel, setFailoverOverride, shouldToastSwitch, type ChainEntry,
 } from './apiFailover';
 import { buildCharChatCredRow, buildCharEmotionCredRow, buildCharMemoryCredRow } from './amsgLlmCredentials';
 
@@ -173,5 +173,96 @@ describe('換家紀錄認對是哪一個（2026-12-06 用戶回報：同一家�
         expect(failureReason(undefined, Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }))).toBe('逾時（signal timed out）');
         expect(failureReason(undefined, new Error('timeout after 120000ms'))).toBe('逾時（timeout after 120000ms）');
         expect(failureReason(undefined, new TypeError('Failed to fetch'))).toBe('網路錯誤（Failed to fetch）');
+    });
+});
+
+describe('冷卻分範圍：整把 Key／只是那個模型（2026-12-19 網友回報：沒排進鏈的預設整排亮「剛掛過」「正在代班」）', () => {
+    const relay = { baseUrl: 'https://api.relay.test/v1', apiKey: 'sk-same' };
+    const X: ChainEntry = { presetId: 'x', name: '中轉-大模型', ...relay, model: 'big' };
+    const Y: ChainEntry = { presetId: 'y', name: '中轉-小模型', ...relay, model: 'small' };
+    const now = 1_000_000;
+
+    it('什麼失敗冷卻哪個範圍：連不上、額度、401／402／403 整把 Key；429、5xx、408、逾時、沒這個模型只躲那個模型', () => {
+        expect(failureScope({ err: new TypeError('Failed to fetch') })).toBe('key');
+        expect(failureScope({ err: new Error('timeout after 120000ms') })).toBe('model');
+        expect(failureScope({ err: Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }) })).toBe('model');
+        expect(failureScope({ status: 503 })).toBe('model');
+        expect(failureScope({ status: 429 })).toBe('model');
+        expect(failureScope({ status: 408 })).toBe('model');
+        expect(failureScope({ status: 404 })).toBe('model');
+        expect(failureScope({ status: 403, quota: true })).toBe('key');
+        expect(failureScope({ status: 402 })).toBe('key');
+        expect(failureScope({ status: 401, keyRejected: true })).toBe('key');
+    });
+
+    it('網址、Key、模型都對上才算同一個；開思考加的 -thinking 不算另一個模型', () => {
+        expect(sameApiModel(X, { ...relay, model: 'big' })).toBe(true);
+        expect(sameApiModel(X, Y)).toBe(false);
+        expect(sameApi(X, Y)).toBe(true);
+        expect(sameApiModel(X, { ...relay, model: 'big-thinking' })).toBe(true);
+        expect(sameApiModel(X, { ...relay, apiKey: 'other', model: 'big' })).toBe(false);
+    });
+
+    it('只是那個模型 503：同一家的別的模型不算冷卻、照樣排得進候選', () => {
+        markApiDown(X, now, 5 * 60_000, 'model');
+        expect(isApiDown(X, now + 1)).toBe(true);
+        expect(isApiDown({ ...relay, model: 'big-thinking' }, now + 1)).toBe(true);
+        expect(isApiDown(Y, now + 1)).toBe(false);
+        expect(isApiDown(relay, now + 1)).toBe(false);
+        expect(apiCooldownMinutes(X, now + 1)).toBe(5);
+        expect(apiCooldownMinutes(Y, now + 1)).toBe(0);
+        // 鏈裡排了同一家的別的模型：以前被當成「剛失敗的那家」跳過，現在輪得到
+        expect(nextCandidates([X, Y, C], X, now + 1).map(e => e.presetId)).toEqual(['y', 'c']);
+    });
+
+    it('整把 Key 不能用（連不上、額度用完）：同一把 Key 的模型一起躲', () => {
+        markApiDown(X, now, 5 * 60_000, 'key');
+        expect(isApiDown(Y, now + 1)).toBe(true);
+        expect(apiCooldownMinutes(Y, now + 1)).toBe(5);
+        expect(nextCandidates([X, Y, C], X, now + 1).map(e => e.presetId)).toEqual(['c']);
+        // 冷卻到了就回來
+        expect(nextCandidates([X, Y, C], X, now + 6 * 60_000).map(e => e.presetId)).toEqual(['y', 'c']);
+    });
+
+    it('讀不出原請求的模型：只能整把 Key 記、整把 Key 跳過', () => {
+        markApiDown(relay, now, 5 * 60_000, 'model');
+        expect(isApiDown(Y, now + 1)).toBe(true);
+        __resetFailoverState();
+        expect(nextCandidates([X, Y, C], relay, now).map(e => e.presetId)).toEqual(['c']);
+    });
+
+    it('打通了：清掉那把 Key 和那個模型的冷卻', () => {
+        markApiDown(Y, now, 5 * 60_000, 'model');
+        markApiDown(X, now, 5 * 60_000, 'model');
+        markApiUp(Y);
+        expect(isApiDown(Y, now + 1)).toBe(false);
+        expect(isApiDown(X, now + 1)).toBe(true);
+    });
+
+    it('換家記號：只是那個模型出事，雲端憑據行只有同一個模型的才換；整把 Key 出事，同一把 Key 的都換', () => {
+        setFailoverOverride('chat', X, C, now, 5 * 60_000, 'model');
+        expect(applyFailoverOverride('chat', { ...relay, model: 'big' }, now + 1)).toEqual(C);
+        expect(applyFailoverOverride('chat', { ...relay, model: 'small' }, now + 1)).toEqual({ ...relay, model: 'small' });
+        expect(getFailoverOverride('chat', now + 1)?.scope).toBe('model');
+        setFailoverOverride('chat', X, C, now, 5 * 60_000, 'key');
+        expect(applyFailoverOverride('chat', { ...relay, model: 'small' }, now + 1)).toEqual(C);
+    });
+
+    it('好幾個槽同一家同一把 Key、只差模型：先認模型也對上的那個槽', () => {
+        const slots = { chat: { ...relay, model: 'big' }, memory: { ...relay, model: 'small' }, meter: null, amsg: null };
+        const chains = { chat: [B], memory: [C] };
+        expect(identifySlot({ ...relay, model: 'small' }, slots, chains)).toBe('memory');
+        expect(identifySlot({ ...relay, model: 'big-thinking' }, slots, chains)).toBe('chat');
+        // 模型對上的槽沒排鏈：照舊用同一組有排鏈的那個
+        expect(identifySlot({ ...relay, model: 'small' }, slots, { chat: [B], memory: [] })).toBe('chat');
+        // 都不是槽主用的、只在鏈裡：模型對上的那條鏈先
+        const inChains = { chat: [{ ...X }], memory: [{ ...Y }] };
+        expect(identifySlot({ ...relay, model: 'small' }, { chat: MAIN, memory: null }, inChains)).toBe('memory');
+        // 沒帶模型：照舊
+        expect(identifySlot(relay, slots, chains)).toBe('chat');
+    });
+
+    it('預設名字：開思考加的 -thinking 認得出是同一個預設', () => {
+        expect(presetNameForRequest([{ name: '大模型', config: X }, { name: '小模型', config: Y }], relay, 'big-thinking')).toBe('大模型');
     });
 });

@@ -134,11 +134,12 @@ const ApiCenterPanel: React.FC = () => {
     const saveChain = (slot: ChatFailoverSlot, ids: string[]) => updateApiConfig({ failoverChains: { ...chains, [slot]: ids } });
     const emb = memoryPalaceConfig.embedding;
     const rr = memoryPalaceConfig.rerank;
-    const retrievalCards: Array<{ slot: RetrievalFailoverSlot; title: string; who: string; api: { baseUrl: string; apiKey: string }; line: string }> = [
+    const retrievalCards: Array<{ slot: RetrievalFailoverSlot; title: string; who: string; api: { baseUrl: string; apiKey: string; model: string }; line: string }> = [
         { slot: 'embedding', title: '向量化 API', who: '記憶宮殿把記憶和你說的話變成向量、找相關的記憶。掛了或 Key 失效，角色就想不起以前的事（不會報錯）。', api: emb, line: emb.baseUrl ? `${emb.model} · ${emb.dimensions} 維` : '' },
         { slot: 'rerank', title: '重排 API', who: '記憶宮殿召回後再排一次順序（有開才用）。', api: rr, line: rr.baseUrl ? `${rr.model}${rr.enabled ? '' : '（沒開）'}` : '' },
     ];
-    const mainApi = { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey };
+    // 帶模型：冷卻和「這格現在用的」都照網址＋Key＋模型認（同一家同一把 Key 只差模型的預設不是同一個）
+    const mainApi = { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model };
     const save = (key: SlotKey, next: SecondaryApi | undefined) => {
         if (key === 'memory') updateMemoryPalaceConfig({ lightLLM: { baseUrl: next?.baseUrl || '', apiKey: next?.apiKey || '', model: next?.model || '' } });
         else if (key === 'meter') updateApiConfig({ meterApi: next });
