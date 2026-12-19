@@ -12,6 +12,7 @@ import {
 import type { DateLiveState } from '../../utils/dateLive';
 import type { AiDisplayPart } from '../../utils/dateDisplayParts';
 import DecorationFrame, { LiveDecorationFrame } from './DecorationFrame';
+import { cardKeyPrefix as cardKeyPrefixOf, cardStateKey } from '../../utils/decorationCardState';
 
 /**
  * 見面回覆看得到「有沒有照預設在跑」（utils/dateReply.ts）：
@@ -91,6 +92,8 @@ export const Elapsed: React.FC<{ since: number; until?: number }> = ({ since, un
 /**
  * 一則回覆的段落（文字行＋裝飾卡片），生成中那則和感知頁的開場共用；列表裡的每一則還多了語音鍵，在 DateSession 自己畫。
  * live：生成中那則，卡片用 LiveDecorationFrame（一邊寫一邊長、兩張輪流換，不閃）；final：寫完了，最後一份馬上換上。
+ * cardKeyPrefix：這則的卡片照什麼記點開過的樣子（utils/decorationCardState.ts 的 cardKeyPrefix，種子優先），
+ * 生成中點開的區塊換下一張、寫完落進列表都還開著。
  */
 export const DateReplyParts: React.FC<{
     parts: AiDisplayPart[];
@@ -98,7 +101,8 @@ export const DateReplyParts: React.FC<{
     decorationDarkCard: boolean;
     live?: boolean;
     final?: boolean;
-}> = ({ parts, light, decorationDarkCard, live, final }) => {
+    cardKeyPrefix?: string;
+}> = ({ parts, light, decorationDarkCard, live, final, cardKeyPrefix }) => {
     let htmlIndex = -1;
     return (
         <>
@@ -106,12 +110,13 @@ export const DateReplyParts: React.FC<{
                 if (part.type === 'html') {
                     htmlIndex += 1;
                     const cardLight = light && !decorationDarkCard;
+                    const stateKey = cardStateKey(cardKeyPrefix, htmlIndex);
                     return (
                         // 生成中照第幾張卡片認（前面多長出一段字，卡片還是同一張，不會拆掉重建）
                         <div key={live ? `live-card-${htmlIndex}` : `html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
                             {live
-                                ? <LiveDecorationFrame html={part.html} light={cardLight} final={final} />
-                                : <DecorationFrame html={part.html} light={cardLight} />}
+                                ? <LiveDecorationFrame html={part.html} light={cardLight} final={final} stateKey={stateKey} />
+                                : <DecorationFrame html={part.html} light={cardLight} stateKey={stateKey} />}
                         </div>
                     );
                 }
@@ -179,7 +184,7 @@ export const DateLiveReply: React.FC<DateLiveReplyProps> = ({ live, parts, obser
                 )}
             </div>
             {observation}
-            {parts && <DateReplyParts parts={parts} light={light} decorationDarkCard={decorationDarkCard} live final={!!live.doneAt} />}
+            {parts && <DateReplyParts parts={parts} light={light} decorationDarkCard={decorationDarkCard} live final={!!live.doneAt} cardKeyPrefix={cardKeyPrefixOf({ seed: live.seed })} />}
         </div>
     );
 };
