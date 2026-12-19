@@ -194,7 +194,7 @@
 ### 7.3 這場是演的（5c）
 
 - **資料**：`DateStory.fiction?: true`（開場前在票券頁決定，開始後不能改）、`carryMemory?: boolean`（演員帶不帶自己的記憶，沒設＝不帶）、`playMemoryAuto?: boolean`（演後筆記自動寫，沒設＝開）。
-- **正本放演戲線程** `meet-play:<故事 id>`（`utils/meetingPlay.ts` 的 `playThreadId`），不放任何人的線、不寫副本。見面裡寫一律走 `saveDateRow`（演的那場自動改寫到線程），讀的地方照故事讀（`meetingThreadOf(story)`）。
+- **正本放演戲線程** `meet-play:<故事 id>`（`utils/meetingCast.ts` 的 `playThreadId`），不放任何人的線、不寫副本。見面裡寫一律走 `saveDateRow`（演的那場自動改寫到線程），讀的地方照故事讀（`meetingThreadOf(story)`）。
 - **在場的你**可以選：身份卡、原創人物（面具，跟劇情共用 `story_theater_masks`）、你演某個角色（不能同時是演員）。
 - **提示詞**：最前面一段「這場是演的」：大家在演一齣戲，戲裡的身份、情節、關係都是演的；在場的人物照戲裡的設定稱呼。
   - 不帶記憶：每位只帶名字、人設（身份、內在認知）、世界觀、對話範例與招牌台詞；不帶召回、最近私聊、印象、羈絆、好感、關係、情緒。
@@ -203,9 +203,15 @@
 
 ### 7.4 演後筆記與收尾（5d）
 
-- **演後筆記**：每位演員在你離開見面、完結時、累積 12 段時寫一則「一起演過的戲」（照搬 `utils/storyPlayMemory.ts`，私聊與記憶的讀法已經有了：`source: 'story_theater_memory'`＋`theaterPlayRecap`），落在 TA 認識的在場身份卡那條線（照 `storyMirrorTargets`；面具、你演的角色、旁觀時落主線）。寫到哪記在那則的 `theaterRecapThrough`；`theaterId` 寫 `meet-play:<故事 id>`。見面設定多「演後筆記」那列（自動開關、現在寫一則、各演員寫到哪）。
-- **見面記錄**：演的那場在主角和每位演員的見面記錄裡都列出來（讀演戲線程）；刪除連線程一起刪；導出照常。
-- **埋點**：`见面在场的你`（人數、來源）、`开始演戏见面`（演員人數、你是誰、帶不帶記憶）、`见面演后笔记`（結果、觸發）。
+- **演後筆記**：每位演員寫一則「一起演過的戲」（照搬劇情的 `utils/storyPlayMemory.ts`，私聊與記憶的讀法已經有了：`source: 'story_theater_memory'`＋`theaterPlayRecap`）。
+  - **什麼時候寫**：你離開見面（保存並退出、回桌面、去私聊）、完結時、還沒寫進去的累積到 12 段時（`MEETING_PLAY_NOTE_EVERY`）；`playMemoryAuto` 關掉就只在你按「現在寫一則」時寫。
+  - **一次寫完所有演員**：同一個請求寫每位演員的筆記，照 `【筆記：名字】` 分開（按次收費）。每位帶自己還沒寫進去的段落（`theaterRecapThrough` 之後、TA 在場的）、上次寫的那則（接著寫，不重複）；段落太長時只留最新的，前面的換成這場的段落總結。
+  - **落哪條線**：照 `storyMirrorTargets`（TA 認識的在場身份卡那幾條線；面具、你演的角色、旁觀、都不認識時落主線）。用戶那邊那句照 TA 認識的卡寫（`playYouLine`：認識的在場、不認識的、你私下認識的人演了誰、旁觀當導演），不能透露 TA 不認識的卡是誰。
+  - **存法**：隱藏的 assistant 訊息，`theaterId` 寫 `meet-play:<故事 id>`、`theaterTitle` 是這場的名字、寫到哪記 `theaterRecapThrough`。**不帶 `dateStoryId`**（不然見面記錄、故事時間線、讀見面歷史會把它當成見面的一段）。讀進度走索引 `DB.getMessagesBySourceAllLines(角色, 'story_theater_memory')`，不掃整條私聊。
+  - 純邏輯在 `utils/meetingPlayMemory.ts`（段落、誰要寫、進度、提示詞、解析），跑法在 `components/date/meetingPlayNotesRun.ts`（`writeMeetingPlayNotes`、`loadMeetingPlayNotesState`、同一場不會同時跑兩次），DateApp 的 `autoPlayNotes` 接離開、完結、每輪之後。
+  - 見面設定「這場見面」的演的那區多「演後筆記」（`components/date/MeetingPlayNotesPanel.tsx`）：自動開關、各演員寫過幾則、還有幾段沒寫進去、點開看最近那則、「現在寫一則」。
+- **見面記錄**：演的那場在主角和每位演員的見面記錄裡都列出來（讀演戲線程，`utils/meetingMirrorRun.ts` 的 `loadPlayThreadRows`），標「演的」；演員那邊跟被找去的那場一樣只能讀。不能跟別場合併（線程不同）。刪除連演戲線程、每位演員寫的演後筆記一起刪（`deletePlayLeftovers`）。導出照常。
+- **埋點**：`见面在场的你`（人數、來源）、`开始演戏见面`（演員人數、你是誰、帶不帶記憶）、`见面演后笔记`（結果、觸發）、`见面这场设定` 多「演后笔记自动」。
 
 ## 8. 舊劇情搬家、劇情退場（第 6 批）
 
@@ -283,6 +289,15 @@
 - **幫我回覆知道在場有誰**：`utils/dateReplyDrafts.ts` 帶 `meeting`（名單、主角、現在在場的人）：歷史裡角色那邊標「見面正文」、在場的人換了插一行，提示詞寫出在場的每一位、每位是怎樣的人、不替其中任何一位寫，只有主角在場時才帶主角那邊的關係；說話的人標籤也剝掉。沒帶 `meeting` 一字不差。
 - **羈絆**：每位在場角色的關係底線（含角色之間）第 2 批就照 `meetingBondLock` 貼在最後；羈絆片段第 1 批就照在場寫，這批沒有要動的。
 - 測試：`utils/meetingEval.test.ts`、`utils/emotionEvalPrompt.test.ts`、`utils/meetingPalace.test.ts`，`dateSummary`／`dateStoryFinish`／`dateVoiceTags`／`dateObserve`／`dateMoment`／`dateReplyDrafts`／`meetingPrompt`／`meetingMultiPayload` 的測試加了多人那份。埋點多「见面多人评估」「见面多人记忆」，「拍下见面这一刻」多人數、鎖臉多「全部」「部分」，「重洗见面照片」多鎖臉。
+
+**第 5 批做完（2026-12-19）**：
+
+- **5a 在場的你**：`DateStory.presence`（沒有＝這條線那張卡，`[]`＝旁觀），讀一律 `utils/meetingPresence.ts`；`isGroupMeeting`＝好幾個角色 ‖ 設過在場的你 ‖ 演的，三樣都沒有一字不差（`meetingPromptParity.test.ts` 沒動）。每段記 `datePresent`／`dateWriters`；多人提示詞每位照自己認識的卡看你（主看最近寫過的那張）、旁觀寫作者；主角別條線也認識的在場卡也收副本。
+- **5b 畫面與每輪之後**：在場的你選人頁 `MeetingPresencePickerPage`（身份卡多選、一張都不選＝旁觀），票券頁、見面畫面（「你」頭像、這段是誰、旁觀提示）、見面設定都開它；好感各算各（一張寫 `affinity`、兩張以上寫 `users`，旁觀不評對你的）；記憶、總結、合照、幫我回覆、見面記錄、上下文統計照在場的你。
+- **5c 這場是演的**：正本放演戲線程 `meet-play:<故事 id>`、不寫副本；提示詞最前面「這場是演的」，不帶記憶只給人設、世界觀、說話方式，帶記憶包成戲外記憶；不評情緒好感、不進記憶宮殿；票券頁「這場：真的見面／演一場戲」與「演員的記憶」，在場的你能選你演的角色和原創人物。
+- **5d 演後筆記與收尾**：見 7.4。一次請求寫完所有演員；離開、完結、累積 12 段自動，見面設定能手動寫、看各演員寫到哪；見面記錄列演的那場（主角和演員都列）、標「演的」、不能合併、刪除連線程和筆記。
+- 測試：`utils/meetingPresence.test.ts`、`meetingPresenceAfter.test.ts`、`meetingPresenceScreen.test.ts`、`meetingPlay.test.ts`、`meetingPlayPrompt.test.ts`、`meetingPlayScreen.test.ts`、`meetingPlayMemory.test.ts`。瀏覽器實跑：演一場戲（兩位演員、你演一個角色＋原創人物＋面具）→ 一輪不寫筆記 → 「現在寫一則」一次請求兩份、落兩位主線 → 再演一輪、離開時接著寫 → 見面記錄標「演的」、演員那邊列得出來 → 合併不給按 → 刪除後線程、筆記、故事都沒了。
+- 還沒做（第 6 批）：舊劇情搬進見面記錄、劇情分頁與劇情專用預設退場。
 
 每一批都要：
 

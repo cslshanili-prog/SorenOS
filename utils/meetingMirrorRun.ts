@@ -12,7 +12,7 @@
 import type { CharacterProfile, DateStory, Message, UserProfile } from '../types';
 import { DB } from './db';
 import { withLineFields } from './chatLine';
-import { hasMeetingPresence, isFictionMeeting, isGroupMeeting, meetingCast, playThreadId, segmentStage } from './meetingCast';
+import { hasMeetingPresence, isFictionMeeting, isGroupMeeting, meetingCast, meetingThreadOf, playThreadId, segmentStage } from './meetingCast';
 import {
     DATE_MIRROR_SOURCE, dateCentralIdOf, dateMirrorIdsOf, dateOnStageOf, datePresentOf, dateWritersOf, isDateMirror, isMultiMeetingRow,
     meetingStoryIdOf, stampPersonaKeys,
@@ -246,22 +246,33 @@ export async function resolveDateJump(target: { charId: string; messageId: numbe
  * 這個角色被找去的多人見面（見面記錄裡也列出來）：那幾場和主角線上的正本。
  * 讀主角所有線上的見面訊息再照那場挑（那場掛在哪條線上照 story 本身，不用另外對線）。
  * 給了 view（看的是哪條線、那條線是哪張卡）：自己當主角、掛在別條線上，這張卡也在場過的那場也列出來
- * （plans/meeting-merge.md 7.2：設過在場的你、現在的名單有這張卡，或哪一段記了它在場）；演的那場不在這裡。
+ * （plans/meeting-merge.md 7.2：設過在場的你、現在的名單有這張卡，或哪一段記了它在場）。
+ * 演的那場（7.4）的訊息在演戲線程裡，照那場讀（loadPlayThreadRows）。
  */
 export async function loadJoinedMeetings(charId: string, view?: { line: { personaKey?: string }; cardKey?: string }): Promise<{ stories: DateStory[]; messages: Message[] }> {
     const guestOf = await DB.getDateStoriesJoinedBy(charId).catch(() => [] as DateStory[]);
     const others = view?.cardKey
         ? (await DB.getDateStories().catch(() => [] as DateStory[]))
-            .filter(s => s.charId === charId && !s.fiction && (s.personaKey || undefined) !== (view.line.personaKey || undefined))
+            .filter(s => s.charId === charId && (s.personaKey || undefined) !== (view.line.personaKey || undefined))
         : [];
     if (!guestOf.length && !others.length) return { stories: [], messages: [] };
-    const hosts = [...new Set([...guestOf.map(s => s.charId), ...(others.length ? [charId] : [])])];
-    const rows = (await Promise.all(hosts.map(h => DB.getMessagesBySourceAllLines(h, 'date').catch(() => [] as Message[])))).flat();
+    const realHosts = [...new Set([...guestOf.filter(s => !isFictionMeeting(s)).map(s => s.charId), ...(others.some(s => !isFictionMeeting(s)) ? [charId] : [])])];
+    const rows = [
+        ...(await Promise.all(realHosts.map(h => DB.getMessagesBySourceAllLines(h, 'date').catch(() => [] as Message[])))).flat(),
+        ...await loadPlayThreadRows([...guestOf, ...others]),
+    ];
     const ownOther = view?.cardKey ? ownOtherLineMeetings(others, rows, view.cardKey) : [];
     const stories = ownOther.length ? [...guestOf, ...ownOther] : guestOf;
     if (!stories.length) return { stories: [], messages: [] };
     const ids = new Set(stories.map(s => s.id));
     return { stories, messages: rows.filter(m => ids.has(meetingStoryIdOf(m) || '')) };
+}
+
+/** 演的那場的訊息（演戲線程裡的；不是演的那場略過）。見面記錄、被找去的那場都用它 */
+export async function loadPlayThreadRows(stories: DateStory[]): Promise<Message[]> {
+    const plays = stories.filter(isFictionMeeting);
+    if (!plays.length) return [];
+    return (await Promise.all(plays.map(s => DB.getRecentMessagesByCharIdAndSource(meetingThreadOf(s), 'date', Number.MAX_SAFE_INTEGER).catch(() => [] as Message[])))).flat();
 }
 
 /** 主角在別條線上、這張卡也在場過的那場：現在的在場名單有它，或哪一段記了它在場（設過又改回來的那場照段落算） */

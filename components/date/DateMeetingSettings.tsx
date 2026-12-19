@@ -8,6 +8,8 @@ import { trackEvent } from '../../utils/analytics';
 import { useOS } from '../../context/OSContext';
 import { MeetingPresencePickerPage, PresenceFace } from './MeetingPresencePicker';
 import { useMeetingMasks } from './meetingMasks';
+import MeetingPlayNotesPanel from './MeetingPlayNotesPanel';
+import { meetingPlayNotesAutoOn } from '../../utils/meetingPlayMemory';
 
 /**
  * 見面設定「這場見面」（plans/meeting-merge.md 第 6 節）：跟著進行中的這場走，存在 DateStory 上。
@@ -61,7 +63,7 @@ const DateMeetingSettings: React.FC<{
     const knowledge = story.returnKnowledge === 'gist' ? 'gist' : 'told';
     const recent = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
 
-    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊' | '演员记忆') => {
+    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊' | '演员记忆' | '演后笔记自动') => {
         try {
             await patchDateStory(story.id, patch);
             trackEvent('见面这场设定', { 设定: setting, 人数: multi ? '多人' : '一对一' });
@@ -83,7 +85,7 @@ const DateMeetingSettings: React.FC<{
                     <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 space-y-3" data-testid="date-meeting-fiction">
                         <div>
                             <div className="text-sm text-amber-800 font-bold">這場是演的</div>
-                            <p className="text-[10px] text-amber-700/80 mt-0.5 leading-relaxed">大家在演一齣戲：戲裡的身份、情節、關係都是演的，不寫進任何人的記憶、不評情緒和好感。開始之後不能改成真的見面。</p>
+                            <p className="text-[10px] text-amber-700/80 mt-0.5 leading-relaxed">大家在演一齣戲：戲裡的身份、情節、關係都是演的，不當成誰的真實經歷、不評情緒和好感（演員只會記得「一起演過這齣戲」，見下面的演後筆記）。開始之後不能改成真的見面。</p>
                         </div>
                         <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
@@ -100,6 +102,12 @@ const DateMeetingSettings: React.FC<{
                                 <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${carry ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
                             </button>
                         </div>
+                        <MeetingPlayNotesPanel
+                            char={char}
+                            story={story}
+                            addToast={addToast}
+                            onToggleAuto={() => void save({ playMemoryAuto: meetingPlayNotesAutoOn(story) ? false : undefined }, '演后笔记自动')}
+                        />
                     </div>
                 )}
 

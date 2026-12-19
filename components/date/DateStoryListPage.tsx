@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowsDownUp, BookOpen, CaretLeft, Check, Export, ListChecks, PencilSimple, Stack, Trash } from '@phosphor-icons/react';
 import Modal from '../os/Modal';
 import { joinedHostOf, listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
-import { meetingCast, meetingWithLabel } from '../../utils/meetingCast';
+import { isFictionMeeting, meetingCast, meetingWithLabel } from '../../utils/meetingCast';
 import type { DateStory } from '../../types';
 
 /**
@@ -11,6 +11,7 @@ import type { DateStory } from '../../types';
  * 寫庫在 components/date/dateStoryListRun.ts，這頁只管畫面和確認。
  * 多人見面（plans/meeting-merge.md）：列上疊著其他人的頭像、寫「和A、B」；被找去的那場（掛在主角線上）
  * 只能讀、導出，改名、合併、刪除都在主角的見面記錄裡做。
+ * 演的那場（plans/meeting-merge.md 7.4）：主角和每位演員的見面記錄都列，標「演的」；不能跟別場合併（訊息在演戲線程裡）。
  */
 
 export interface StoryListPerson { name: string; avatar?: string }
@@ -176,7 +177,8 @@ const DateStoryListPage: React.FC<Props> = ({
                             <button className={`${topButton} bg-slate-100 text-slate-600`} disabled={!chosen.length || busy} onClick={exportSelected}>
                                 <Export size={14} />導出
                             </button>
-                            <button className={`${topButton} bg-indigo-50 text-indigo-600`} disabled={chosen.length < 2 || busy}
+                            <button className={`${topButton} bg-indigo-50 text-indigo-600`} disabled={chosen.length < 2 || busy || chosen.some(i => isFictionMeeting(i.story))}
+                                title={chosen.some(i => isFictionMeeting(i.story)) ? '演的那場不能合併' : undefined}
                                 onClick={() => setConfirm({ kind: 'merge', keys: [...selected] })} data-testid="date-story-merge">
                                 <Stack size={14} />合併
                             </button>
@@ -255,6 +257,9 @@ const DateStoryListPage: React.FC<Props> = ({
                                             active ? 'bg-emerald-500 text-white' : item.status === 'ongoing' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500'
                                         }`}>{storyStatusText(item.status)}</span>
                                     )}
+                                    {isFictionMeeting(item.story) && (
+                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-600" data-testid="date-story-play">演的</span>
+                                    )}
                                     {host && (
                                         <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{host === viewerId ? `${(item.story && lineNameOf?.(item.story)) || '另一張卡'}那條線` : `${nameOf(host) || '別人'}那場`}</span>
                                     )}
@@ -329,6 +334,9 @@ const DateStoryListPage: React.FC<Props> = ({
                         )}
                         {confirmItems.some(i => othersOf(i).length > 0) && (
                             <p className="text-[11px] text-slate-500">有幾場是好幾個人一起的：同場的人那邊的這幾段也會一起拿掉。</p>
+                        )}
+                        {confirmItems.some(i => isFictionMeeting(i.story)) && (
+                            <p className="text-[11px] text-amber-600">演的那場：演員寫的演後筆記（「一起演過的戲」）也一起刪。</p>
                         )}
                         <p className="text-[11px] text-slate-400">已經整理進記憶宮殿的記憶不會跟著刪。</p>
                     </div>

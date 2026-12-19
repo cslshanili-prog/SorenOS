@@ -7,7 +7,8 @@ import { undoMeetingJumpsForMessages } from '../../utils/timeJumpRun';
 import { jumpsOf } from '../../utils/timeJump';
 import { dateSuspend } from '../../utils/dateSuspend';
 import { deleteDateRows, loadStoryMirrors, retitleMeetingMirrors } from '../../utils/meetingMirrorRun';
-import { isGroupMeeting } from '../../utils/meetingCast';
+import { isFictionMeeting, isGroupMeeting } from '../../utils/meetingCast';
+import { deletePlayLeftovers } from './meetingPlayNotesRun';
 import { affinityScopeOf } from '../../utils/meetingCastMeta';
 
 /**
@@ -63,6 +64,8 @@ export async function renameListItem(char: CharacterProfile, item: DateStoryList
  * 私聊時鐘上記著「在哪場跳的」跳轉，跟著改指合完那場。
  */
 export async function mergeListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<DateStory | null> {
+    // 演的那場的訊息在演戲線程裡，接不進別場（清單頁也不給按）
+    if (items.some(item => isFictionMeeting(item.story))) return null;
     const plan = planStoryMerge(items, char.activeDateStoryId, { ...blankStory(char), status: 'completed' });
     if (!plan) return null;
     await DB.saveDateStory(plan.story);
@@ -91,7 +94,7 @@ export async function mergeListItems(char: CharacterProfile, items: DateStoryLis
 /**
  * 刪除：訊息、故事一起刪，好感度照訊息撤回、這幾場裡跳過的時間撤回。
  * 刪到進行中的那場：角色回到沒有進行中的故事（存檔清掉、掛著的見面放掉），下次見面就是新的一場。
- * 已經整理進記憶宮殿的記憶不動（要刪去宮殿刪）。
+ * 已經整理進記憶宮殿的記憶不動（要刪去宮殿刪）。演的那場連演戲線程、演後筆記一起刪。
  */
 export async function deleteListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<{ messages: number; stories: number }> {
     let messages = 0;
@@ -110,10 +113,12 @@ export async function deleteListItems(char: CharacterProfile, items: DateStoryLi
         }
         if (item.story) {
             // 多人見面：還留在別人線上、沒掛在正本上的副本也收掉
-            if (isGroupMeeting(item.story)) {
+            if (isGroupMeeting(item.story) && !isFictionMeeting(item.story)) {
                 const left = await loadStoryMirrors(item.story).catch(() => []);
                 if (left.length) await DB.deleteMessages(left.map(m => m.id));
             }
+            // 演的那場（plans/meeting-merge.md 7.4）：演戲線程裡剩下的、演員寫的演後筆記一起刪
+            if (isFictionMeeting(item.story)) await deletePlayLeftovers(item.story, item.messages).catch(e => console.warn('[見面記錄] 演戲線程沒清乾淨', e));
             await DB.deleteDateStory(item.story.id);
             stories++;
             if (item.story.id === working.activeDateStoryId) {

@@ -33,12 +33,14 @@ import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
-import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
+import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, loadPlayThreadRows, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
 import { arriveMeeting, isFictionMeeting, isGroupMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingThreadOf, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
 import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
 import { meetingArrivalNoteFor, meetingAtStage, meetingNamesLabel, planMeetingReply } from '../utils/meetingPrompt';
 import { extractCastTags } from '../utils/storyCast';
 import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, meetingPresentFor, meetingTurnIsGroup, type MeetingMultiTurn, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
+import { writeMeetingPlayNotes, type MeetingPlayNotesTrigger } from '../components/date/meetingPlayNotesRun';
+import { MEETING_PLAY_NOTE_EVERY, meetingPlayNotesAutoOn } from '../utils/meetingPlayMemory';
 import { isPersonaSelection, presentStamps, type StoryPresent } from '../utils/storyPresence';
 import { runMeetingEval } from '../components/date/meetingEvalRun';
 import { buildNewDateStory, completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
@@ -1053,11 +1055,29 @@ const DateApp: React.FC = () => {
         void updateBond(bondId, b => withOutputEvent(b, { kind: 'date_end', at: Date.now() })).catch(() => undefined);
     };
 
+    /**
+     * 演的那場的演後筆記（plans/meeting-merge.md 7.4，components/date/meetingPlayNotesRun.ts）：自動開著才寫，背景跑、不擋畫面。
+     * 離開、完結寫所有還沒寫的；演的過程中某位累積 12 段沒寫就先補（minPending）。所有演員一次請求寫完、用主角的對話 API。
+     */
+    const autoPlayNotes = (story: DateStory | null | undefined, trigger: MeetingPlayNotesTrigger, minPending = 1) => {
+        if (!story || !meetingPlayNotesAutoOn(story)) return;
+        const host = rawCharacters.find(c => c.id === story.charId);
+        if (!host) return;
+        void writeMeetingPlayNotes({
+            story, characters: rawCharacters, profileBase: userProfileBase, masks: meetingMasks,
+            api: resolveCharacterChatApi(host, apiConfig), trigger, minPending,
+        }).then(out => {
+            // 演到一半補的那次不打擾；離開、完結的那次說一聲
+            if (out.done.length && trigger !== '累积') addToast(`${out.done.join('、')}寫好了這場戲的演後筆記`, 'success');
+        }).catch(() => undefined);
+    };
+
     /** 見面選單「回桌面」「去私聊」：先掛起，再走 */
     const handleQuickLeave = (target: DateQuickLeaveTarget) => {
         if (!char) return;
         dateSuspend.suspend({ charId: char.id, charName: char.name, cameFromChat });
         leavingOnPurposeRef.current = true;
+        autoPlayNotes(activeStoryRef.current, '离开');
         trackEvent('见面快速离开', { 去向: target.kind === 'home' ? '桌面' : target.kind === 'chat' ? '私聊' : '所有消息' });
         if (target.kind === 'home') { closeApp(); return; }
         if (target.kind === 'chat') {
@@ -1107,6 +1127,7 @@ const DateApp: React.FC = () => {
             });
             trackEvent('完结线下故事', { 方式: withSummary ? '完结并总结' : '直接结束', 入口: entry });
             noteDateEnded(c);
+            if (isFictionMeeting(story)) autoPlayNotes(story, '完结');
             if (activeStoryRef.current?.id === story.id) setActiveStory(null);
             return true;
         } catch (e: any) {
@@ -1541,8 +1562,8 @@ const DateApp: React.FC = () => {
     const evaluateMeetingTurn = (messages: ApiMessage[], reply: string, messageIds: number[], multi: MeetingMultiTurn | undefined, stage: string[] | undefined) => {
         if (!char) return;
         const story = activeStoryRef.current;
-        // 演的那場不評估：戲裡的情緒和好感不是角色真的（plans/meeting-merge.md 7.3）
-        if (story && isFictionMeeting(story)) return;
+        // 演的那場不評估：戲裡的情緒和好感不是角色真的（plans/meeting-merge.md 7.3）；某位累積 12 段沒寫進演後筆記就先補一則（7.4）
+        if (story && isFictionMeeting(story)) { autoPlayNotes(story, '累积', MEETING_PLAY_NOTE_EVERY); return; }
         if (multi && story && isGroupMeeting(story)) {
             void runMeetingEval({
                 story, gathered: multi.gathered, characters, host: char, userName: multi.gathered.present ? multi.gathered.identityName : (dateUserProfile?.name || ''),
@@ -2303,6 +2324,7 @@ const DateApp: React.FC = () => {
             updateCharacter(char.id, { savedDateState: finalState });
             addToast('進度已保存', 'success');
             if (activeStoryRef.current) noteDateEnded(char);
+            autoPlayNotes(activeStoryRef.current, '离开');
         }
         // 來自聊天：退出見面回聊天
         if (cameFromChat) { returnToChat(); return; }
@@ -2371,7 +2393,10 @@ const DateApp: React.FC = () => {
             // 主角自己在別條線上、這條線的卡也在場過的那場也列（plans/meeting-merge.md 7.2）
             loadJoinedMeetings(c.id, { line: lineOf(c), cardKey: entryLineKey(c) }).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
         ]);
-        const msgs = joined.messages.length ? [...ownMsgs, ...joined.messages] : ownMsgs;
+        // 演的那場（plans/meeting-merge.md 7.4）：訊息在演戲線程裡，不在這條線上
+        const playRows = await loadPlayThreadRows(ownStories);
+        const own = playRows.length ? [...ownMsgs, ...playRows] : ownMsgs;
+        const msgs = joined.messages.length ? [...own, ...joined.messages] : own;
         const stories = joined.stories.length ? [...ownStories, ...joined.stories] : ownStories;
         setListMessages(msgs);
         setListStories(stories);
