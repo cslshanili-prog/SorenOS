@@ -6,7 +6,7 @@
  */
 import { buildJoinRule, joinProposalPool } from './companionToStory';
 import { prepareMeetingHistory } from './meetingHistoryView';
-import type { APIConfig as ApiConfig, CharacterProfile, GroupProfile, UserProfile } from '../types';
+import type { APIConfig as ApiConfig, CharacterProfile, GroupProfile, Message, UserProfile } from '../types';
 import { DB } from './db';
 import { buildChatRequestPayload } from './chatRequestPayload';
 import { loadCharacterContextRange, type ContextRangeSnapshot } from './chatContextRange';
@@ -16,7 +16,7 @@ import { globalWorldbookEntries, withGlobalWorldbooks } from './globalWorldbooks
 import { inspectWorldbookRows, summarizeChatInsight, summarizeSceneInsight, summarizeScheduleInsight, contentChars, type ContextInsight, type HistoryInsight, type LoggedCall, type RawPart } from './contextInsight';
 import { DatePrompts } from './datePrompts';
 import { buildMeetingPresetPayload } from './meetingPresetSession';
-import { hasMeetingPresence, meetingGuests } from './meetingCast';
+import { hasMeetingPresence, isFictionMeeting, meetingGuests, meetingThreadOf } from './meetingCast';
 import { meetingGroupPrompt, meetingLinePersonaKey, resolveMeetingPresence } from './meetingPresence';
 import { buildMultiMeetingPresetPayload, buildMultiSessionPayload, type MeetingGathered, type MeetingMultiBase } from './meetingMultiPayload';
 import { loadActiveDateStory, withStoryScenario } from './dateStory';
@@ -129,8 +129,13 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     const c = copyOf(char);
     const loaded = await loadCharacterContextRange(c);
     const story = await loadActiveDateStory(c).catch(() => null);
+    // 演的那場（plans/meeting-merge.md 7.3）：這場的訊息在演戲線程，補進來；原創人物從面具表讀
+    const fiction = isFictionMeeting(story);
+    const playRows = fiction && story ? await DB.getRecentMessagesByCharIdAndSource(meetingThreadOf(story), 'date', 2000).catch(() => [] as Message[]) : [];
+    const masks = fiction ? await DB.getStoryTheaterMasks().catch(() => []) : [];
+    const withPlay = playRows.length ? [...loaded.messages, ...playRows.sort((a, b) => a.timestamp - b.timestamp || a.id - b.id)] : loaded.messages;
     // 見面送出去前會把以前完結、整理過的那幾場收起來（utils/meetingHistoryView.ts），統計也看收過的
-    const range = { ...loaded, messages: await prepareMeetingHistory(loaded.messages, c, userProfile.name, { regex: false, skipStoryId: story?.id }) };
+    const range = { ...loaded, messages: await prepareMeetingHistory(withPlay, c, userProfile.name, { regex: false, skipStoryId: story?.id }) };
     const storyChar = copyOf(withStoryEmotion(withStoryScenario(c, story), story));
     const recap = buildDateRecap(story);
     const clock = makeDateClock(c, story);
@@ -141,13 +146,13 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     // 好幾個人的那場、設過在場的你、旁觀（plans/meeting-merge.md 第 4 節、7.1）：照多人版組（components/date/meetingTurnRun.ts 同一套）
     const profileBase = deps.profileBase || userProfile;
     const lineKey = story ? meetingLinePersonaKey(story, c, profileBase) : undefined;
-    const present = story && hasMeetingPresence(story) ? resolveMeetingPresence(story, lineKey, profileBase, deps.characters || [], []) : undefined;
+    const present = story && hasMeetingPresence(story) ? resolveMeetingPresence(story, lineKey, profileBase, deps.characters || [], masks) : undefined;
     if (story && meetingGroupPrompt(story, present, lineKey)) {
         const characters = deps.characters || [];
         const base: MeetingMultiBase = {
             story, host: storyChar,
             guests: meetingGuests(story).map(id => characters.find(x => x.id === id)).filter((x): x is CharacterProfile => !!x),
-            characters, userProfile, profileBase, allMsgs: range.messages, emojis, present,
+            characters, userProfile, profileBase, allMsgs: range.messages, emojis, present, masks,
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true,
             joinSuggest: c.dateJoinSuggest !== false,
         };

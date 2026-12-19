@@ -176,6 +176,8 @@ interface DateSessionProps {
     presence?: StoryPresent[];
     /** 點「你」的頭像：開在場的你選人頁（從下一段起） */
     onOpenPresence?: () => void;
+    /** 這場是演的（plans/meeting-merge.md 7.3）：演員列最前面標「演戲中」 */
+    playing?: { carryMemory: boolean };
     /** 點了某個草稿放進輸入框 */
     onReplyDraftPicked?: () => void;
 }
@@ -329,6 +331,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     onReplyDraftPicked,
     presence,
     onOpenPresence,
+    playing,
 }) => {
     const isReader = !!reader;
     const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
@@ -694,7 +697,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         [presence, writerPick, sessionMessages],
     );
     // 頂端那排：好幾個角色、或設過在場的你
-    const topBarShown = (!!actors && actors.length > 1) || !!presence;
+    const topBarShown = (!!actors && actors.length > 1) || !!presence || !!playing;
     const toggleWriter = (key: string) => {
         if (!activeWriterKeys) return;
         setWriterPick(activeWriterKeys.includes(key) ? activeWriterKeys.filter(k => k !== key) : [...activeWriterKeys, key]);
@@ -1308,12 +1311,17 @@ const DateSession: React.FC<DateSessionProps> = ({
                         <button type="button" data-testid="date-you" aria-label={`在場的你：${meetingYouLabel(presence)}，點了改`}
                             onClick={e => { e.stopPropagation(); onOpenPresence?.(); }}
                             className={`shrink-0 flex flex-col items-center gap-0.5 px-1 ${actors && actors.length > 1 ? `ml-1 pl-1.5 border-l ${light ? 'border-stone-200' : 'border-white/15'}` : ''}`}>
-                            <span className="h-9 flex items-center">
+                            <span className="relative h-9 flex items-center">
+                                {/* 這場是演的：「你」上面掛一個「戲」 */}
+                                {playing && (
+                                    <span data-testid="date-playing" title={playing.carryMemory ? '這場是演的：演員帶著自己的記憶' : '這場是演的：戲裡的事不算真的發生過'}
+                                        className={`absolute bottom-0 -left-0.5 z-10 w-4 h-4 rounded-full bg-amber-300 text-amber-900 text-[9px] font-bold grid place-items-center border ${light ? 'border-white' : 'border-black'}`}>戲</span>
+                                )}
                                 {presence.length === 0
                                     ? <span className={`w-9 h-9 rounded-full grid place-items-center text-[10px] font-bold border border-dashed ${light ? 'border-stone-400 text-stone-500' : 'border-white/40 text-white/70'}`}>旁觀</span>
                                     : <span className="flex">{presence.slice(0, 3).map((p, i) => <span key={p.key} className={i > 0 ? '-ml-3' : ''}><PresenceFace name={p.name} avatar={p.avatar} className={`w-9 h-9 border-2 ${light ? 'border-white' : 'border-black'}`} /></span>)}</span>}
                             </span>
-                            <span className={`max-w-[5rem] truncate text-[9px] ${light ? 'text-stone-500' : 'text-white/60'}`}>{presence.length === 0 ? '你在旁觀' : presence.length === 1 ? (presence[0].name || '你') : `你 ×${presence.length}`}</span>
+                            <span className={`max-w-[5rem] truncate text-[9px] ${playing ? (light ? 'text-amber-700' : 'text-amber-200/80') : light ? 'text-stone-500' : 'text-white/60'}`}>{presence.length === 0 ? (playing ? '你當導演' : '你在旁觀') : presence.length === 1 ? (presence[0].name || '你') : `你 ×${presence.length}`}</span>
                         </button>
                     )}
                 </div>

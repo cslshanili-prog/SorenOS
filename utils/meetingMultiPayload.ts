@@ -38,11 +38,12 @@ import { withLineFields } from './chatLine';
 import { personaKeyForChar, personaNameForKey, profileForPersonaKey, resolveUserProfileForChar } from './userPersona';
 import type { StoryPresent } from './storyPresence';
 import {
-    asTheaterWriterRows, lastMeetingPresent, meetingIdentityName, meetingLinePersonaKey, meetingPresenceChangeNote,
+    asTheaterWriterRows, lastMeetingPresent, meetingIdentityName, meetingLinePersonaKey, meetingPlayedCharacterIds, meetingPresenceChangeNote,
     meetingPresentPersonaKeys, meetingWriterMarker, resolveMeetingPresence,
 } from './meetingPresence';
 import { formatPersonaLinksBlock } from './personaLinks';
-import { hasMeetingPresence, meetingCast, meetingCastAuto, meetingOnStage, meetingReturnKnowledge } from './meetingCast';
+import { hasMeetingPresence, isFictionMeeting, meetingCast, meetingCastAuto, meetingOnStage, meetingReturnKnowledge } from './meetingCast';
+import { meetingOffstageEnvelope, meetingPlayActorIntro, meetingPlayFrame, playCarriesMemory } from './meetingPlay';
 import { meetingStoryIdOf } from './meetingCastMeta';
 import { withMeetingEmotion } from './dateEmotion';
 import { affinityMacroValues, presetMentionsAffinity, withAffinityStatusLine } from './affinity/presetMacros';
@@ -152,6 +153,8 @@ export interface MeetingActorContext {
         blocked: string;
         links: string;
         language: string;
+        /** 演的那場、帶記憶：包好的「戲外記憶」（現實裡的記憶、關係、最近的私下往來、情緒）；其他情況是空的 */
+        offstage: string;
     };
 }
 
@@ -188,6 +191,8 @@ export interface MeetingGathered {
     identityName: string;
     /** 在場的你這一輪換了：說一次（貼在這一輪最後）；沒換回空字串 */
     presenceNote: string;
+    /** 演的那場：最前面那段「這場是演的」；不是演的回空字串 */
+    playFrame: string;
 }
 
 /**
@@ -260,7 +265,11 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
 
     // 名單：主角第一位；拿不到角色卡的人不寫
     const guestById = new Map(input.guests.filter(g => g.id !== hostId).map(g => [g.id, g]));
-    const castIds = meetingCast(story).filter(id => id === hostId || guestById.has(id));
+    // 演的那場（plans/meeting-merge.md 7.3）：你演的角色不當演員；不帶記憶時只給人設
+    const fiction = isFictionMeeting(story);
+    const carry = !fiction || playCarriesMemory(story);
+    const played = meetingPlayedCharacterIds(story);
+    const castIds = meetingCast(story).filter(id => (id === hostId || guestById.has(id)) && !played.includes(id));
     const onStageIds = meetingOnStage(story).filter(id => castIds.includes(id));
     const stageIds = onStageIds.length ? onStageIds : [hostId];
     const cardOf = (id: string) => (id === hostId ? host : guestById.get(id));
@@ -349,12 +358,13 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
     const limit = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
     const cut = (loaded: Message[]) => (limit === undefined ? loaded : limit === 0 ? [] : loaded.slice(-limit));
     const recents = await Promise.all(actorsRaw.map(async actor => {
+        if (!carry) return [] as Message[];
         const recent = cut(await deps.loadRecent(actor.view, story).catch(() => [] as Message[]));
         await deps.recall(actor.view, rows.length ? rows : recent, actor.profile.name, rawClock, input.inspect === true).catch(() => {});
         return recent;
     }));
     // 它也認識、也在場的其他卡：那條線最近的私下往來（召回只有一份，跨線本來就在裡面）
-    const extraRecents = await Promise.all(actorsRaw.map(actor => Promise.all(actor.extraKeys.map(async key => {
+    const extraRecents = await Promise.all(actorsRaw.map(actor => Promise.all((carry ? actor.extraKeys : []).map(async key => {
         const lineActor = storyActorLineView(actor.base, key);
         return { key, lineActor, recent: cut(await deps.loadRecent(lineActor, story).catch(() => [] as Message[])) };
     }))));
@@ -368,7 +378,9 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         const worldview = (view.worldview || '').trim();
         const skipWorldview = !!worldview && seenWorldviews.includes(worldview);
         if (worldview) seenWorldviews.push(worldview);
-        const intro = present
+        const intro = !carry
+            ? meetingPlayActorIntro(view.name)
+            : present
             ? meetingActorIntro(view.name, profile.name, actor.knowsUser ? profile.name : undefined, !actor.knowsUser)
             : meetingActorIntro(view.name, profile.name, actor.knowsUser ? presentName : undefined);
         const sections = ContextBuilder.buildCoreSections(view, profile, true, undefined, {
@@ -419,6 +431,33 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         const pairs = pairLines.length ? `### 【${view.name}】怎麼看在場的其他人\n${pairLines.map(line => (line.startsWith('-') ? line : `- ${line}`)).join('\n')}` : '';
         const blocked = buildBlockedMeetingNote(view, profile.name).trim();
         const language = buildDateLanguageRule(view.chatLanguage, view.dateTranslation).split('{{char}}').join(view.name).trim();
+        if (fiction) {
+            // 演的那場：人設照帶；帶記憶時其餘全部包進「戲外記憶」，不帶就都不給
+            const persona = [
+                sections.header, sections.identity, sections.selfInsights, sections.worldview,
+                sections.dialogueExamples, sections.signatureLines,
+            ].join('').trim();
+            const memory = [
+                sections.impression, sections.bond, sections.affinity, sections.relations,
+                sections.roomPlates, sections.memoryBank, sections.memoryPalace, sections.emotionBuff,
+            ].join('').trim();
+            const offstage = carry ? meetingOffstageEnvelope({
+                owner: view.name,
+                content: [memory, links.trim(), recent, presence, pairs, blocked].filter(Boolean).join('\n\n'),
+                originalUserName: profile.name,
+                presentNames: present?.map(p => p.name),
+                absent: !actor.knowsUser,
+            }) : '';
+            const bare: CoreContextSections = {
+                ...sections, impression: '', bond: '', affinity: '', relations: '', roomPlates: '', memoryBank: '', memoryPalace: '', emotionBuff: '',
+            };
+            return {
+                view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser,
+                sections: bare,
+                block: [persona, offstage].filter(Boolean).join('\n\n'),
+                parts: { recent: '', presence: '', pairs: '', blocked: '', links: '', language, offstage },
+            };
+        }
         const core = [
             sections.header, sections.identity, sections.selfInsights, sections.worldview,
             sections.dialogueExamples, sections.signatureLines,
@@ -432,7 +471,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
                 knownKeys: actor.known,
                 lineViews: Object.fromEntries(actor.known.map(key => [key, key === actor.focal ? view : withMeetingEmotion({ ...storyActorLineView(actor.base, key) }, story)])),
             } : {}),
-            sections, block, parts: { recent, presence, pairs, blocked, links, language },
+            sections, block, parts: { recent, presence, pairs, blocked, links, language, offstage: '' },
         };
     });
 
@@ -443,16 +482,18 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         cast: castRefs, onStage: stageIds, hostId, rows: textRows,
         knowledge: meetingReturnKnowledge(story), teachTags: meetingCastAuto(story),
     });
-    const knownPeopleNote = buildStoryKnownPeopleNote(stageChars, profileBase);
+    // 不帶記憶的戲：演員之間現實裡認不認識不說
+    const knownPeopleNote = carry ? buildStoryKnownPeopleNote(stageChars, profileBase) : '';
     const joinPool = input.joinSuggest === false || !input.characters ? [] : meetingJoinPool(
         stageIds.map(id => input.characters!.find(c => c.id === id) || stageChars.find(c => c.id === id)).filter((c): c is CharacterProfile => !!c),
         input.characters,
-        castIds,
+        [...castIds, ...played],
     );
+    const playFrame = fiction ? meetingPlayFrame({ actors: onStageNames, you: present?.map(p => p.name), carry }) : '';
     return {
         hostId, castRefs, onStage, onStageNames, rows, history, scan, worldbookBooks, worldbook, userBlock, hostTime,
         castNote, knownPeopleNote, joinPool, joinRule: buildMeetingJoinRule(joinPool), clock: rawClock, timeOn,
-        ...(present ? { present, you } : {}), identityName, presenceNote,
+        ...(present ? { present, you } : {}), identityName, presenceNote, playFrame,
     };
 }
 
@@ -523,6 +564,7 @@ export async function buildMultiSessionPayload(input: MeetingMultiBase & {
     const shared = [
         g.worldbook.before,
         `[System: Roleplay Configuration · 好幾個人的見面]\n\n`,
+        g.playFrame ? `${g.playFrame}\n\n` : '',
         g.hostTime,
         g.worldbook.after,
         g.worldbook.beforeExamples,
@@ -566,7 +608,7 @@ export async function buildMultiPeekPayload(input: MeetingMultiBase & {
     const timeStr = getRealTimeStr(host, clock?.now);
     const preset = getStylePreset(host.dateStyleConfig);
     const extra = buildExtraStyleBlock(host.dateStyleConfig);
-    const shared = [g.worldbook.before, `[System: Roleplay Configuration · 好幾個人的見面]\n\n`, g.hostTime, g.worldbook.after, g.worldbook.beforeExamples, g.worldbook.afterExamples, g.userBlock].join('');
+    const shared = [g.worldbook.before, `[System: Roleplay Configuration · 好幾個人的見面]\n\n`, g.playFrame ? `${g.playFrame}\n\n` : '', g.hostTime, g.worldbook.after, g.worldbook.beforeExamples, g.worldbook.afterExamples, g.userBlock].join('');
     const actors = g.onStage.map(a => a.block).join('\n\n---\n\n');
     const tail = [g.knownPeopleNote, g.worldbook.notesTop.trim(), g.worldbook.notesBottom.trim()].filter(Boolean).join('\n\n');
     const recentText = g.history.length ? flattenHistoryToText(g.history) : '';
@@ -643,9 +685,9 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         charPersonality: perActor(g, a => a.sections.selfInsights),
         worldInfoAfter: join(perActor(g, a => a.sections.worldview), g.worldbook.after, g.worldbook.notesTop, g.worldbook.notesBottom),
         dialogueExamples: join(g.worldbook.beforeExamples, perActor(g, a => join(a.sections.dialogueExamples, a.sections.signatureLines)), g.worldbook.afterExamples),
-        scenario: join(scenarioBase, `這場見面在場的角色：${quote(g.onStageNames)}。`),
+        scenario: join(g.playFrame, scenarioBase, `這場見面在場的角色：${quote(g.onStageNames)}。`),
         personaDescription: join(g.userBlock, perActor(g, a => join(a.parts.links, a.parts.presence))),
-        memory: perActor(g, a => join(a.sections.roomPlates, a.sections.memoryBank, a.sections.memoryPalace, a.parts.recent)),
+        memory: perActor(g, a => join(a.sections.roomPlates, a.sections.memoryBank, a.sections.memoryPalace, a.parts.recent, a.parts.offstage)),
         recap: input.recap || '',
         emotion: perActor(g, a => a.sections.emotionBuff),
         time: !timeOn ? ''
@@ -678,7 +720,8 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         }))
         .filter(message => message.content.trim());
     const last = (role: string) => [...presetHistory].reverse().find(message => message.role === role)?.content;
-    const affinityEntries = g.onStage.map(a => ({ name: a.view.name, values: affinityMacroValues(a.view) }));
+    // 不帶記憶的戲：好感巨集與狀態欄不給（戲裡的不算數，現實的也不帶）
+    const affinityEntries = isFictionMeeting(input.story) && !playCarriesMemory(input.story) ? [] : g.onStage.map(a => ({ name: a.view.name, values: affinityMacroValues(a.view) }));
     const affinity = meetingAffinityMacroValues(affinityEntries);
     const { messages: assembled } = assembleMeetingPreset({
         doc: preset,

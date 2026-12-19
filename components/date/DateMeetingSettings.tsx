@@ -2,11 +2,12 @@ import React, { useState } from 'react';
 import { CaretRight } from '@phosphor-icons/react';
 import type { CharacterProfile, DateStory, StoryTheaterMaskSelection } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
-import { isMultiMeeting, meetingCast, meetingCastAuto } from '../../utils/meetingCast';
+import { isFictionMeeting, isMultiMeeting, meetingCast, meetingCastAuto } from '../../utils/meetingCast';
 import { meetingLinePersonaKey, meetingPresenceSelections, meetingYouLabel, presenceToStore, resolveMeetingPresence } from '../../utils/meetingPresence';
 import { trackEvent } from '../../utils/analytics';
 import { useOS } from '../../context/OSContext';
 import { MeetingPresencePickerPage, PresenceFace } from './MeetingPresencePicker';
+import { useMeetingMasks } from './meetingMasks';
 
 /**
  * 見面設定「這場見面」（plans/meeting-merge.md 第 6 節）：跟著進行中的這場走，存在 DateStory 上。
@@ -30,11 +31,15 @@ const DateMeetingSettings: React.FC<{
 }> = ({ char, story, Section, addToast }) => {
     const { characters, userProfileBase } = useOS();
     const [picking, setPicking] = useState(false);
+    const masks = useMeetingMasks();
     if (!story) return null;
     const multi = isMultiMeeting(story);
+    // 這場是演的（plans/meeting-merge.md 7.3）：開始之後不能改；演員帶不帶記憶可以改
+    const fiction = isFictionMeeting(story);
+    const carry = story.carryMemory === true;
     // 在場的你（plans/meeting-merge.md 7.2）：沒設過＝這條線那張卡
     const lineKey = meetingLinePersonaKey(story, char, userProfileBase);
-    const present = resolveMeetingPresence(story, lineKey, userProfileBase, characters, []);
+    const present = resolveMeetingPresence(story, lineKey, userProfileBase, characters, masks);
     const presenceSet = Array.isArray(story.presence);
     const castChars = meetingCast(story).flatMap(id => {
         const c = id === char.id ? char : characters.find(x => x.id === id);
@@ -56,7 +61,7 @@ const DateMeetingSettings: React.FC<{
     const knowledge = story.returnKnowledge === 'gist' ? 'gist' : 'told';
     const recent = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
 
-    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊') => {
+    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊' | '演员记忆') => {
         try {
             await patchDateStory(story.id, patch);
             trackEvent('见面这场设定', { 设定: setting, 人数: multi ? '多人' : '一对一' });
@@ -74,6 +79,30 @@ const DateMeetingSettings: React.FC<{
                     {multi ? '跟著現在這場走，換一場見面要重設。' : '現在是一對一；先設好，之後在見面裡「加人」就照這份。換一場見面要重設。'}
                 </p>
 
+                {fiction && (
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 space-y-3" data-testid="date-meeting-fiction">
+                        <div>
+                            <div className="text-sm text-amber-800 font-bold">這場是演的</div>
+                            <p className="text-[10px] text-amber-700/80 mt-0.5 leading-relaxed">大家在演一齣戲：戲裡的身份、情節、關係都是演的，不寫進任何人的記憶、不評情緒和好感。開始之後不能改成真的見面。</p>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                                <div className="text-sm text-slate-700 font-bold">演員帶著自己的記憶</div>
+                                <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">開著：演員記得現實裡跟你的事（召回、最近私聊、印象、關係），但知道那是戲外的事。關著：只帶人設、世界觀和說話方式。從下一段起。</p>
+                            </div>
+                            <button
+                                type="button"
+                                data-testid="date-meeting-carry"
+                                aria-pressed={carry}
+                                onClick={() => void save({ carryMemory: carry ? undefined : true }, '演员记忆')}
+                                className={`w-12 h-7 rounded-full transition-colors relative shrink-0 ${carry ? 'bg-primary' : 'bg-slate-200'}`}
+                            >
+                                <div className={`absolute top-0.5 left-0 w-6 h-6 bg-white rounded-full shadow-md transition-transform ${carry ? 'translate-x-5' : 'translate-x-0.5'}`}></div>
+                            </button>
+                        </div>
+                    </div>
+                )}
+
                 <button type="button" data-testid="date-meeting-presence" onClick={() => setPicking(true)}
                     className="w-full flex items-center justify-between gap-3 text-left active:opacity-70">
                     <div className="min-w-0">
@@ -83,7 +112,7 @@ const DateMeetingSettings: React.FC<{
                                 ? '旁觀：你不在場，寫的是旁白和指示，角色們過自己的時間。'
                                 : present.length >= 2
                                     ? `${meetingYouLabel(present)}同時在場，每段選是誰寫的；角色照自己認識的卡看你們。`
-                                    : `${present[0].name}${presenceSet && present[0].personaKey !== lineKey ? '（不是這條線那張卡）' : ''}。可以多選幾張身份卡，或一張都不選＝旁觀。`}
+                                    : `${present[0].name}${presenceSet && present[0].personaKey !== lineKey ? (present[0].personaKey ? '（不是這條線那張卡）' : '（戲裡的人物）') : ''}。${fiction ? '可以選身份卡、你演的角色或原創人物，好幾個一起；一個都不選＝旁觀。' : '可以多選幾張身份卡，或一張都不選＝旁觀。'}`}
                         </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -120,7 +149,7 @@ const DateMeetingSettings: React.FC<{
                     </div>
                 </div>
 
-                <div>
+                {(!fiction || carry) && <div>
                     <div className="text-sm text-slate-700 font-bold">每位帶幾則最近私聊</div>
                     <p className="text-[10px] text-slate-400 mt-0.5 mb-2 leading-relaxed">好幾個人的時候，每位角色（主角也是）的檔案裡帶幾則 TA 跟你最近的私聊（這場以外）。照各自設定＝照那個角色自己聊天設定的上下文範圍。</p>
                     <div className="flex flex-wrap gap-2">
@@ -129,7 +158,7 @@ const DateMeetingSettings: React.FC<{
                                 onClick={() => void save({ actorRecentLimit: option.value }, '最近私聊')}>{option.label}</button>
                         ))}
                     </div>
-                </div>
+                </div>}
             </div>
             {picking && (
                 <MeetingPresencePickerPage
@@ -139,6 +168,9 @@ const DateMeetingSettings: React.FC<{
                     lineKey={lineKey}
                     initial={meetingPresenceSelections(story, lineKey)}
                     started
+                    fiction={fiction}
+                    carryMemory={carry}
+                    characters={characters}
                     onCancel={() => setPicking(false)}
                     onDone={selections => void savePresence(selections)}
                 />

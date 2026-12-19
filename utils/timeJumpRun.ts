@@ -6,6 +6,7 @@
  * - 見面跟著私聊、私聊是自定義或靜止（故事裡的時間線）→ 私聊一起跳（寫進 `chatTime`），回私聊角色也知道過了多久
  * - 見面跟著私聊、私聊照現實走 → 只跳這場（不把私聊拉離現實）
  * - 時間關著 → 不能跳
+ * - 演的那場（plans/meeting-merge.md 7.3）→ 只跳這場，戲裡過了多久不算私聊的；這場沒自己設時間時從私聊現在那份抄一份再跳
  * 私聊設定裡按的跳轉直接寫 `chatTime`；劇情寫 `StoryTheaterEntry.time`（關著不能跳）。
  */
 
@@ -21,18 +22,18 @@ export type MeetingJumpHost = 'story' | 'chat' | 'none';
 /** 見面裡的跳轉存在哪 */
 export const meetingJumpHost = (
     char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime' | 'chatTime'>,
-    story: Pick<DateStory, 'time'> | null | undefined,
+    story: (Pick<DateStory, 'time'> & Partial<Pick<DateStory, 'fiction'>>) | null | undefined,
 ): MeetingJumpHost => {
     if (!story || isStoryTimeOff(char, story)) return 'none';
-    if (story.time) return 'story';
+    if (story.time || story.fiction === true) return 'story';
     const chat = char.chatTime;
     if (chat && chat.source !== 'off' && !isDefaultStoryTime(chat)) return 'chat';
     return 'story';
 };
 
 /** 一場見面的時間設定加一次跳轉後長什麼樣（沒自己設、跟著現實的，從真實＋流動開始） */
-const storyTimeWithJump = (story: Pick<DateStory, 'time'>, jump: StoryTimeJump): DateStoryTime =>
-    withJump(story.time, jump);
+const storyTimeWithJump = (story: Pick<DateStory, 'time'>, jump: StoryTimeJump, base?: DateStoryTime): DateStoryTime =>
+    withJump(story.time ?? base, jump);
 
 /** 拿掉之後只剩真實＋流動的話就還原成「沒設」（跟著私聊），跟原本一樣 */
 const normalizeMeetingTime = (time: DateStoryTime | undefined): DateStoryTime | undefined =>
@@ -63,7 +64,9 @@ export const applyMeetingJump = async (args: {
     if (host === 'chat') {
         updateCharacter(char.id, { chatTime: withJump(char.chatTime, jump) });
     } else {
-        await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump) }));
+        // 演的那場跟著私聊的時鐘時：抄私聊現在那份當起點（跳之前的時間跟原本一樣，之後只動這場）
+        const base = story.fiction === true && !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
+        await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump, base) }));
     }
     return { jump, host };
 };

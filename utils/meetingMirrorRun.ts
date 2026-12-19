@@ -12,7 +12,7 @@
 import type { CharacterProfile, DateStory, Message, UserProfile } from '../types';
 import { DB } from './db';
 import { withLineFields } from './chatLine';
-import { hasMeetingPresence, isGroupMeeting, meetingCast, segmentStage } from './meetingCast';
+import { hasMeetingPresence, isFictionMeeting, isGroupMeeting, meetingCast, playThreadId, segmentStage } from './meetingCast';
 import {
     DATE_MIRROR_SOURCE, dateCentralIdOf, dateMirrorIdsOf, dateOnStageOf, datePresentOf, dateWritersOf, isDateMirror, isMultiMeetingRow,
     meetingStoryIdOf, stampPersonaKeys,
@@ -86,6 +86,9 @@ async function loadActors(ids: string[], profileBase: UserProfile): Promise<Map<
  */
 export async function saveDateRow(row: NewRow, story: StoryRef | null | undefined, opts: { stage?: string[] } = {}): Promise<number> {
     if (!story || !isGroupMeeting(story)) return DB.saveMessage(row);
+    // 演的那場（plans/meeting-merge.md 7.3）：正本放演戲線程，不放任何人的線、不寫副本
+    const fiction = isFictionMeeting(story);
+    if (fiction) row = playThreadRow(row, story.id);
     const carried = dateOnStageOf({ metadata: row.metadata });
     const stage = opts.stage || carried || segmentStage(story);
     if (!stage) return DB.saveMessage(row);
@@ -106,7 +109,7 @@ export async function saveDateRow(row: NewRow, story: StoryRef | null | undefine
     const presentPersonaKeys = !presence ? meetingPersonaKeys(story, host, profileBase) : stampPersonaKeys(stamps.datePresent);
     const writerKeys = presence && row.role === 'user' ? (stamps.dateWriters ? stampPersonaKeys(stamps.dateWriters) : presentPersonaKeys) : undefined;
     const storyMsgs = presence ? asTheaterWriterRows(recent) : undefined;
-    const hostLine = presence && host && stage.includes(story.charId)
+    const hostLine = !fiction && presence && host && stage.includes(story.charId)
         ? meetingHostLine({ host: host as MeetingActor, profileBase, presentPersonaKeys, role: row.role, writerKeys, storyMsgs, hostLinePersonaKey })
         : null;
 
@@ -116,7 +119,7 @@ export async function saveDateRow(row: NewRow, story: StoryRef | null | undefine
         timestamp,
         metadata: { ...stripMeetingMeta(row.metadata), ...centralMeetingMeta(stage, note, undefined, hostLine?.writerLabel) },
     };
-    const targets = meetingMirrorTargets({
+    const targets = fiction ? [] : meetingMirrorTargets({
         stage,
         hostId: story.charId,
         actors: actors as ReadonlyMap<string, MeetingActor>,
@@ -130,8 +133,15 @@ export async function saveDateRow(row: NewRow, story: StoryRef | null | undefine
         // centralId 由 DB 在同一個事務裡補上
         row: mirrorRow({ ...central, timestamp } as Message, 0, target, story) as NewRow,
     }));
+    if (!mirrors.length) return DB.saveMessage(central);
     const { id } = await DB.saveMessageWithMirrors(central, mirrors, { centralIdField: 'dateCentralId', mirrorIdsField: 'dateMirrorIds' });
     return id;
+}
+
+/** 演的那場的一列：搬到演戲線程（charId 換成 meet-play:<故事 id>，不帶 personaKey） */
+export function playThreadRow<T extends { charId: string; personaKey?: string }>(row: T, storyId: string): T {
+    const { personaKey: _line, ...rest } = row;
+    return { ...rest, charId: playThreadId(storyId) } as T;
 }
 
 /** 這幾則正本連同副本的 id（多人的段落才讀庫拿最新的副本清單） */

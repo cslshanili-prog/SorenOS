@@ -36,6 +36,8 @@ export interface DatePeekContext {
     guests?: string[];
     /** 入口選的在場的你（plans/meeting-merge.md 7.2）：沒有＝這條線那張卡一位；[]＝旁觀 */
     presence?: unknown[];
+    /** 入口選了「演一場戲」（plans/meeting-merge.md 7.3）：演員帶不帶自己的記憶 */
+    play?: { carryMemory: boolean };
 }
 
 /** 感知頁寫出來的開場：正文（或失敗訊息）＋要寫進開場那則的 metadata */

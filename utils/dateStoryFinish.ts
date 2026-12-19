@@ -14,6 +14,7 @@ import { completeDateStory, patchDateStory, dateStoryLabel } from './dateStory';
 import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, type DateSummaryApi } from './dateSummary';
 import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
+import { isFictionMeeting } from './meetingCast';
 import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
@@ -93,6 +94,8 @@ export const sendDateFinalToPalace = async (input: {
     config: DatePalaceConfig;
     happenedAt: number;
 }): Promise<DatePalaceOutcome> => {
+    // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3；演員記得的是演後筆記）
+    if (isFictionMeeting(input.story)) return 'skipped';
     const text = input.story.finalSummary?.text;
     if (!text?.trim()) return 'skipped';
     const result = await importDateStorySummary({
