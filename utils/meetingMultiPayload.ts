@@ -139,6 +139,8 @@ export interface MeetingActorContext {
     knowsUser: boolean;
     /** 設過在場的你時：它認識、在場的卡（身份鍵，含檔案照著寫的那位） */
     knownKeys?: string[];
+    /** 設過在場的你時：每張它認識、在場的卡那條線上的它（好感各算各：每條線各評一份） */
+    lineViews?: Record<string, CharacterProfile>;
     sections: CoreContextSections;
     /** 檔案塊（內建規則用；已含最近的私下往來、在場的人、角色之間、拉黑說明） */
     block: string;
@@ -308,6 +310,8 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         /** 原本的角色卡（補過線欄位），照別條線看用 */
         base: CharacterProfile;
         known: string[]; extraKeys: string[]; strangers: string[];
+        /** 檔案照著寫的那張卡（view 就在這條線上） */
+        focal?: string;
     };
     const actorsRaw: RawActor[] = stageIds.map(id => {
         if (id === hostId) {
@@ -316,14 +320,14 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             if (!present) return { view: { ...host }, profile: userProfile, isHost: true, knowsUser: true, base, known: presentKeys, extraKeys: [], strangers: [] };
             const { known, strangers } = memberPresence(base, presentKeys);
             const knowsUser = !!lineKey && known.includes(lineKey);
-            return { view: { ...host }, profile: userProfile, isHost: true, knowsUser, base, known, extraKeys: known.filter(k => k !== lineKey), strangers };
+            return { view: { ...host }, profile: userProfile, isHost: true, knowsUser, base, known, extraKeys: known.filter(k => k !== lineKey), strangers, focal: lineKey };
         }
         const actor = withLineFields(profileBase, guestById.get(id)!);
         const seen = storyActorPresence(actor, presentKeys, writerRows);
         const view = withMeetingEmotion({ ...storyActorLineView(actor, seen.focalKey) }, story);
         return {
             view, profile: resolveUserProfileForChar(profileBase, view), isHost: false, knowsUser: !!seen.focalKey,
-            base: actor, known: seen.known, extraKeys: seen.extraKeys, strangers: seen.strangers,
+            base: actor, known: seen.known, extraKeys: seen.extraKeys, strangers: seen.strangers, focal: seen.focalKey,
         };
     });
     const stageChars = actorsRaw.map(a => a.view);
@@ -423,7 +427,11 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         ].join('');
         const block = [core.trim(), links.trim(), recent, presence, pairs, blocked].filter(Boolean).join('\n\n');
         return {
-            view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser, ...(present ? { knownKeys: actor.known } : {}),
+            view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser,
+            ...(present ? {
+                knownKeys: actor.known,
+                lineViews: Object.fromEntries(actor.known.map(key => [key, key === actor.focal ? view : withMeetingEmotion({ ...storyActorLineView(actor.base, key) }, story)])),
+            } : {}),
             sections, block, parts: { recent, presence, pairs, blocked, links, language },
         };
     });

@@ -1484,7 +1484,7 @@ const DateApp: React.FC = () => {
         const story = activeStoryRef.current;
         if (multi && story && isGroupMeeting(story)) {
             void runMeetingEval({
-                story, gathered: multi.gathered, characters, host: char, userName: dateUserProfile?.name || '',
+                story, gathered: multi.gathered, characters, host: char, userName: multi.gathered.present ? multi.gathered.identityName : (dateUserProfile?.name || ''),
                 messages, reply, apiConfig, messageIds, stage, updateCharacter,
             }).catch(() => {});
             return;

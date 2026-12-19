@@ -103,3 +103,48 @@ describe('讀好幾個人那份評估', () => {
         expect(parseMeetingEval('{"foo": 1}', ids)).toBeNull();
     });
 });
+
+describe('好幾個你、旁觀（plans/meeting-merge.md 7.2）', () => {
+    const many: MeetingEvalMember = {
+        id: 'a', name: '林知夏', towardOthers: [],
+        towardUsers: [
+            { key: 'pA', name: '小雨', input: section('林知夏', '小雨') },
+            { key: 'pB', name: '阿夜', input: section('林知夏', '阿夜') },
+        ],
+    };
+    it('認識兩張在場的卡：各一段，寫在 users、鍵是名字', () => {
+        expect(meetingEvalNeeded([many])).toBe(true);
+        const prompt = buildMeetingEvalPrompt({ ...base, userName: '小雨、阿夜', members: [many] });
+        expect(prompt).toContain('林知夏對小雨的看法變化（用戶這一方的人；寫在「林知夏」那份的 users 裡，鍵是「小雨」）');
+        expect(prompt).toContain('林知夏對阿夜的看法變化（用戶這一方的人；寫在「林知夏」那份的 users 裡，鍵是「阿夜」）');
+        expect(prompt).toContain('"users": { "用戶這一方的名字"');
+        expect(prompt).toContain('affinity、users、pairs 只寫');
+    });
+    it('users 照名字對回身份鍵，沒教過的不收', () => {
+        const raw = '{"members":[{"name":"林知夏","users":{"阿夜":{"affinity":{"events":[{"tag":"care"}]}},"路人":{"affinity":{}},"「小雨」":{"events":[]}}}]}';
+        const out = parseMeetingEval(raw, [many])!;
+        const got = out.get('a')!;
+        expect([...got.users.keys()].sort()).toEqual(['pA', 'pB']);
+        expect(got.users.get('pB')).toEqual({ affinity: { events: [{ tag: 'care' }] } });
+        // 直接寫 { events } 也收
+        expect(got.users.get('pA')).toEqual({ affinity: { events: [] } });
+    });
+    it('旁觀：你寫的段落標「作者」，情緒不寫用戶', () => {
+        const members: MeetingEvalMember[] = [
+            { id: 'a', name: '林知夏', emotion: { buffs: [], hasInjection: false }, towardOthers: [{ id: 'b', name: '沈晏', input: section('林知夏', '沈晏') }] },
+        ];
+        const prompt = buildMeetingEvalPrompt({ ...base, userName: '作者', spectate: true, members });
+        expect(prompt).toContain('用戶不在場，只當作者');
+        expect(prompt).toContain('[作者]: 大家好');
+        expect(prompt).toContain('2. 用戶不在場：');
+        expect(prompt).not.toContain('"users"');
+    });
+    it('沒有好幾個你時跟以前一字不差', () => {
+        const members: MeetingEvalMember[] = [{ id: 'a', name: '林知夏', emotion: { buffs: [], hasInjection: false }, towardUser: section('林知夏', '小雨'), towardOthers: [] }];
+        const prompt = buildMeetingEvalPrompt({ ...base, members });
+        expect(prompt).toContain('"affinity": { … }, "pairs": { "另一位的名字": { "affinity": { … } } }');
+        expect(prompt).toContain('- affinity、pairs 只寫上面列出的那幾段');
+        expect(prompt).not.toContain('users');
+        expect(prompt).toContain('2. 以 TA 的身份感受小雨此刻的真實情緒');
+    });
+});

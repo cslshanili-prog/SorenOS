@@ -84,14 +84,14 @@ describe('幫我回覆：好幾個你、旁觀', () => {
         ]);
     });
     it('旁觀：寫作者的旁白與指示，不寫出你', () => {
-        const prompt = buildDateReplyDraftPrompt({ char, user: { name: '小雨' }, history: [], meeting: base([]) });
+        const prompt = buildDateReplyDraftPrompt({ char, user: { name: '小雨', bio: '' }, history: [], meeting: base([]) });
         expect(prompt).toContain('用戶不在場、只當作者');
         expect(prompt).toContain('不要寫出一個用戶或「你」');
         expect(prompt).not.toContain('小雨');
     });
     it('兩位在場：只寫選中的那位，不替另一位寫', () => {
         const prompt = buildDateReplyDraftPrompt({
-            char, user: { name: '小雨' }, history: [],
+            char, user: { name: '小雨', bio: '' }, history: [],
             meeting: base([{ name: '小雨', line: true }, { name: '阿夜', bio: '夜班記者' }], [{ name: '阿夜', bio: '夜班記者' }]),
         });
         expect(prompt).toContain('「阿夜」下一輪');
@@ -100,12 +100,12 @@ describe('幫我回覆：好幾個你、旁觀', () => {
         expect(prompt).toContain('夜班記者');
     });
     it('換成別張卡（只有一位、不是這條線那張）也照那張寫', () => {
-        const prompt = buildDateReplyDraftPrompt({ char, user: { name: '小雨' }, history: [], meeting: base([{ name: '阿夜' }]) });
+        const prompt = buildDateReplyDraftPrompt({ char, user: { name: '小雨', bio: '' }, history: [], meeting: base([{ name: '阿夜' }]) });
         expect(prompt).toContain('用戶這一方在場的是 阿夜');
     });
     it('只有這條線那張卡：照原本的多人寫法（不多帶在場的你）', () => {
-        const withLine = buildDateReplyDraftPrompt({ char, user: { name: '小雨' }, history: [], meeting: base([{ name: '小雨', line: true }]) });
-        const without = buildDateReplyDraftPrompt({ char, user: { name: '小雨' }, history: [], meeting: base(undefined) });
+        const withLine = buildDateReplyDraftPrompt({ char, user: { name: '小雨', bio: '' }, history: [], meeting: base([{ name: '小雨', line: true }]) });
+        const without = buildDateReplyDraftPrompt({ char, user: { name: '小雨', bio: '' }, history: [], meeting: base(undefined) });
         expect(withLine).toBe(without);
     });
 });

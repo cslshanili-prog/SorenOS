@@ -31,8 +31,12 @@ import { mirrorPairContact } from '../affinity/pairSettleRun';
 type FnUpdater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
 
 interface PlannedMember extends MeetingEvalMember {
-    /** 照它看你的那條線的角色卡（好感落在這上面） */
+    /** 照它看你的那條線的角色卡（檔案照著寫的那張；情緒照它） */
     view: CharacterProfile;
+    /** 對你的好感落在哪條線（towardUser 那段；好幾個你時是 towardUsers 各自的鍵 → 那條線上的它） */
+    userViews: Record<string, CharacterProfile>;
+    /** towardUser 那段是哪張卡（設過在場的你才有） */
+    userKey?: string;
     /** 原樣的角色卡（情緒、手機聯絡人） */
     raw: CharacterProfile;
     isHost: boolean;
@@ -41,7 +45,7 @@ interface PlannedMember extends MeetingEvalMember {
 /** 這一輪誰要評什麼（沒開、沒建檔的不評；角色之間沒建檔的方向會發建檔請求，這次先不評） */
 export function planMeetingEval(input: {
     story: DateStory;
-    gathered: Pick<MeetingGathered, 'onStage'>;
+    gathered: Pick<MeetingGathered, 'onStage'> & Partial<Pick<MeetingGathered, 'present'>>;
     characters: CharacterProfile[];
     host: CharacterProfile;
     userName: string;
@@ -58,15 +62,35 @@ export function planMeetingEval(input: {
         const emotion = !skipEmotion && shouldEvaluateDateEmotion(view)
             ? { buffs: buffsForEvaluation(view.activeBuffs, time), hasInjection: !!(view.buffInjection || '').trim(), scheduleStyle: view.scheduleStyle }
             : undefined;
-        const towardUser = actor.knowsUser ? affinitySectionInput(view, actor.profile.name || input.userName) : null;
+        // 對在場的你：沒設過照它認識的那張卡；設過了每張它認識、這段在場的卡各一份（那條線的好感度），旁觀不評
+        const present = input.gathered.present;
+        let towardUser: ReturnType<typeof affinitySectionInput> = null;
+        let userKey: string | undefined;
+        const userViews: Record<string, CharacterProfile> = {};
+        const towardUsers: NonNullable<MeetingEvalMember['towardUsers']> = [];
+        if (!present) {
+            towardUser = actor.knowsUser ? affinitySectionInput(view, actor.profile.name || input.userName) : null;
+        } else {
+            const cards = (actor.knownKeys || []).flatMap(key => {
+                const card = present.find(p => p.personaKey === key);
+                const lineView = actor.lineViews?.[key];
+                const sectionInput = card && lineView ? affinitySectionInput(lineView, card.name) : null;
+                return card && lineView && sectionInput ? [{ key, name: card.name, view: lineView, input: sectionInput }] : [];
+            });
+            for (const card of cards) userViews[card.key] = card.view;
+            if (cards.length === 1) { towardUser = cards[0].input; userKey = cards[0].key; }
+            else if (cards.length >= 2) towardUsers.push(...cards.map(({ key, name, input }) => ({ key, name, input })));
+        }
         const towardOthers = actors
             .filter(other => other.view.id !== view.id)
             .map(other => ({ id: other.view.id, name: other.view.name, input: affinitySectionInput(view, other.view.name, pairTarget(view.id, other.view.id)) }))
             .filter((o): o is { id: string; name: string; input: NonNullable<typeof o.input> } => !!o.input);
         return {
-            id: view.id, name: view.name, view, raw, isHost: actor.isHost,
+            id: view.id, name: view.name, view, raw, isHost: actor.isHost, userViews,
+            ...(userKey ? { userKey } : {}),
             ...(emotion ? { emotion } : {}),
             ...(towardUser ? { towardUser } : {}),
+            ...(towardUsers.length ? { towardUsers } : {}),
             towardOthers,
         };
     });
@@ -95,7 +119,7 @@ async function askOnce(prompt: string, api: { baseUrl: string; apiKey: string; m
 
 export async function runMeetingEval(input: {
     story: DateStory;
-    gathered: Pick<MeetingGathered, 'onStage'>;
+    gathered: Pick<MeetingGathered, 'onStage'> & Partial<Pick<MeetingGathered, 'present'>>;
     /** 全部角色（原樣） */
     characters: CharacterProfile[];
     /** 主角（原樣、照主角那條線） */
@@ -118,7 +142,8 @@ export async function runMeetingEval(input: {
     const api = { baseUrl: meter.baseUrl, apiKey: meter.apiKey, model: meter.model, stream: (own as any)?.stream ?? !!apiConfig.stream };
     if (!api.baseUrl) return;
     const { systemPrompt, history } = splitForEmotionEval(input.messages, input.reply);
-    const prompt = buildMeetingEvalPrompt({ members, userName: input.userName, systemPrompt, history });
+    const spectate = !!input.gathered.present && input.gathered.present.length === 0;
+    const prompt = buildMeetingEvalPrompt({ members, userName: input.userName, systemPrompt, history, spectate });
     const feeling = members.filter(m => m.emotion);
     const size = members.length >= 3 ? '3+' : String(members.length);
     feeling.forEach(m => announceChatGen(CHAT_GEN_EVENTS.emotionStart, { charId: m.id, charName: m.name }));
@@ -150,7 +175,14 @@ export async function runMeetingEval(input: {
                 }
             }
             if (member.towardUser && result.affinity) {
-                await landAffinityFromEval(JSON.stringify(result.affinity), member.view, { scene: 'date', messageIds });
+                const lineView = (member.userKey && member.userViews[member.userKey]) || member.view;
+                await landAffinityFromEval(JSON.stringify(result.affinity), lineView, { scene: 'date', messageIds });
+            }
+            // 好幾個你：每張卡那條線各落一份
+            for (const you of member.towardUsers || []) {
+                const got = result.users.get(you.key);
+                const lineView = member.userViews[you.key];
+                if (got && lineView) await landAffinityFromEval(JSON.stringify(got), lineView, { scene: 'date', messageIds });
             }
             for (const other of member.towardOthers) {
                 const pair = result.pairs.get(other.id);
