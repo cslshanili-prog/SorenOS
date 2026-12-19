@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, CaretLeft, Check, PencilSimple, Plus, Trash } from '@phosphor-icons/react';
 import type { RetrievalApiPreset } from '../../types';
 import { useOS } from '../../context/OSContext';
-import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, sameApi, type RetrievalFailoverSlot } from '../../utils/apiFailover';
+import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, sameApiModel, type RetrievalFailoverSlot } from '../../utils/apiFailover';
 import { chainIdsOfSlot, newRetrievalPresetId, presetsOfSlot, removeRetrievalPreset, retrievalPatch, retrievalPresetBlock } from '../../utils/retrievalFailover';
 
 /**
@@ -37,7 +37,7 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
     };
     const toggle = (p: RetrievalApiPreset, inChain: boolean) => saveChain(inChain ? chain.filter(x => x !== p.id) : [...chain, p.id]);
     const override = getFailoverOverride(slot);
-    const currentMatched = presets.find(p => sameApi(p, current) && p.model.trim() === current.model.trim());
+    const currentMatched = presets.find(p => sameApiModel(p, current));
 
     const startNew = (from?: Partial<Draft>) => {
         setTestMsg(null);
@@ -103,12 +103,12 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
     const status = (p: RetrievalApiPreset) => {
         const m = apiCooldownMinutes(p);
         if (m > 0) return <span className="text-[10px] font-bold text-rose-500">剛掛過，{m} 分內先跳過</span>;
-        if (override && sameApi(override.to, p)) return <span className="text-[10px] font-bold text-emerald-600">正在代班</span>;
+        if (override && sameApiModel(override.to, p)) return <span className="text-[10px] font-bold text-emerald-600">正在代班</span>;
         return null;
     };
     const row = (p: RetrievalApiPreset, i: number, inChain: boolean) => {
         const block = retrievalPresetBlock(slot, p, current);
-        const isCurrent = sameApi(current, p) && p.model.trim() === current.model.trim();
+        const isCurrent = sameApiModel(current, p);
         return (
             <div key={p.id} data-retrieval-preset={p.id} className={`flex items-center gap-2 rounded-2xl border px-3 py-2.5 ${inChain ? 'bg-white border-slate-200' : 'bg-white/60 border-dashed border-slate-200'} ${block && !inChain ? 'opacity-70' : ''}`}>
                 <button type="button" aria-label={inChain ? `拿掉 ${p.name}` : `加入 ${p.name}`} disabled={!!block && !inChain} onClick={() => toggle(p, inChain)}
@@ -206,7 +206,7 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
                         </div>
                     )}
                 </section>
-                <p className="text-[10px] text-slate-400 leading-relaxed px-1">「剛掛過」：剛剛失敗，5 分鐘內先跳過它。「正在代班」：現在用的那組掛了，這段時間改用它。什麼都沒標＝這次開 App 以來沒失敗過。</p>
+                <p className="text-[10px] text-slate-400 leading-relaxed px-1">「剛掛過」：剛剛失敗，這段時間先跳過它（429、5xx、逾時只躲那個模型；連不上、Key 被拒是整把 Key 一起躲）。「正在代班」：現在用的那組掛了，這段時間改用它。什麼都沒標＝這次開 App 以來沒失敗過。</p>
             </div>
         </div>
     );

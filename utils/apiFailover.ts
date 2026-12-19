@@ -4,7 +4,8 @@
  * 接在 OSContext 的全局 fetch 攔截器上：一條 /chat/completions 請求失敗（網路錯、逾時、408／429／5xx、額度用完）
  * 就認出它是哪個槽的（主 API／記憶／情緒日程／主動消息），換鏈裡下一個健康的預設再發一次（URL、Key、model 一起換）。
  * 401／403 和其他 4xx 不算掛（Key 錯或請求體有問題，換家一樣錯）；但回應寫著額度／餘額用完（402，或 401／403 帶額度字眼）算掛。
- * 掛掉的記冷卻，這段時間直接跳過。
+ * 掛掉的記冷卻，這段時間直接跳過。冷卻分兩種範圍（CooldownScope，2026-12-19）：Key 本身不能用（網路錯、額度用完、401／402／403）
+ * 整把 Key 一起躲；只是那個模型出事（429、5xx、逾時、沒這個模型）只躲那個模型，同一家的別的模型照樣能排、輪得到。
  *
  * 換過家之後，雲端那幾行憑據要跟著指到活著的那家：amsgLlmCredentials 的建行函數經 applyFailoverOverride 問一聲。
  *
@@ -52,6 +53,21 @@ export const normalizeBase = (url: string): string => fixSiliconflowHost((url ||
 export const apiKeyOf = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>): string => `${normalizeBase(api.baseUrl)}|${(api.apiKey || '').trim()}`;
 export const sameApi = (a: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined, b: Pick<SlotApi, 'baseUrl' | 'apiKey'> | null | undefined): boolean =>
     !!a && !!b && apiKeyOf(a) === apiKeyOf(b);
+
+/** 網址＋Key，模型可有可無（請求的身分、預設、槽都能傳進來） */
+export type ApiRef = Pick<SlotApi, 'baseUrl' | 'apiKey'> & { model?: string };
+/**
+ * 比模型用的名字：去掉前後空白，也去掉 Soren 自己在開思考時加的 `-thinking` 後綴
+ * （主 API 選的是 claude-x，開思考時請求體寫 claude-x-thinking——是同一個預設）。
+ */
+export const modelKeyOf = (api: { model?: string } | null | undefined): string => (api?.model || '').trim().replace(/-thinking$/, '');
+export const apiModelKeyOf = (api: ApiRef): string => `${apiKeyOf(api)}|${modelKeyOf(api)}`;
+/**
+ * 網址、Key、模型都對上才算同一個（2026-12-19）：同一家中轉、同一把 Key 底下常有好幾個預設只差模型，
+ * 只比網址和 Key 的話，鏈頁上「這格現在用的」「剛掛過」「正在代班」會整排一起亮，換家也會把它們當成同一個跳過。
+ */
+export const sameApiModel = (a: ApiRef | null | undefined, b: ApiRef | null | undefined): boolean =>
+    !!a && !!b && sameApi(a, b) && modelKeyOf(a) === modelKeyOf(b);
 
 /** 這種失敗值得換家嗎：網路錯／逾時、408、429、5xx 算；4xx 其他（含 401／403）不算（額度用完另外看 isQuotaExhausted） */
 export const isFailoverWorthy = (status: number | undefined, networkError = false): boolean => {
@@ -177,7 +193,7 @@ export const requestApiIdentity = (url: string, headers: HeadersInit | undefined
  * 主 API 沒排鏈、朋友圈排了，朋友圈的請求就換不了家（2026-12-11）。
  */
 export const identifySlot = (
-    api: Pick<SlotApi, 'baseUrl' | 'apiKey'>,
+    api: ApiRef,
     slots: Partial<Record<FailoverSlot, SlotApi | null>>,
     chains: Partial<Record<FailoverSlot, ChainEntry[]>>,
     prefer?: FailoverSlot | null,
@@ -190,9 +206,16 @@ export const identifySlot = (
     // 只在傳進來的槽裡找（攔截器照端點只傳那一種的槽：/embeddings 不會被認成主 API）
     const among = FAILOVER_SLOTS.filter(slot => slot in slots || slot in chains);
     const owners = among.filter(owns);
-    const ownerWithChain = owners.find(hasChain);
-    if (ownerWithChain) return ownerWithChain;
-    if (owners.length) return owners[0];
+    // 好幾個槽用同一家同一把 Key、只差模型（主 API 用大模型、記憶副 API 用小模型）：先認模型也對上的那個（2026-12-19），
+    // 不然記憶副 API 的請求會被認成主 API、用主 API 那條鏈
+    const exact = modelKeyOf(api) ? owners.filter(slot => sameApiModel(slots[slot], api)) : [];
+    const pick = exact.find(hasChain) || owners.find(hasChain) || exact[0] || owners[0];
+    if (pick) return pick;
+    if (modelKeyOf(api)) {
+        for (const slot of among) {
+            if ((chains[slot] || []).some(e => sameApiModel(e, api))) return slot;
+        }
+    }
     for (const slot of among) {
         if (inChain(slot)) return slot;
     }
@@ -205,34 +228,72 @@ export const preferredSlotForApp = (appName: string | undefined): FailoverSlot |
 
 // ── 冷卻與換家記號（記憶體，重開頁面歸零） ──
 
-const downUntil = new Map<string, number>();
-const overrides = new Map<FailoverSlot, { from: SlotApi; to: SlotApi; until: number }>();
+/**
+ * 冷卻的範圍（2026-12-19，網友回報：鏈頁上沒排進鏈的預設整排亮「剛掛過」「正在代班」）。
+ * 以前冷卻只認網址＋Key：同一家中轉一個模型回 503，同一把 Key 底下所有模型一起躲 5 分鐘，鏈裡排了同一家的別的模型也被跳過。
+ *   - `key`：這把 Key 本身不能用了——網路錯（連不上）、額度或餘額用完、401／402／403。同一家同一把 Key 的模型一起躲。
+ *   - `model`：只是這個模型出事——429 太密、5xx、逾時、這家沒這個模型。同一家的別的模型照樣能試。
+ */
+export type CooldownScope = 'key' | 'model';
+/** 這次失敗該冷卻哪個範圍 */
+export const failureScope = (f: { status?: number; err?: unknown; quota?: boolean; keyRejected?: boolean }): CooldownScope => {
+    if (f.quota || f.keyRejected) return 'key';
+    if (f.status) return f.status === 401 || f.status === 402 || f.status === 403 ? 'key' : 'model';
+    return isTimeoutError(f.err) ? 'model' : 'key';
+};
+
+const keyDownUntil = new Map<string, number>();
+const modelDownUntil = new Map<string, number>();
+const overrides = new Map<FailoverSlot, { from: SlotApi; to: SlotApi; until: number; scope: CooldownScope }>();
 const toasted = new Map<FailoverSlot, string>();
 
-export const markApiDown = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS): void => { downUntil.set(apiKeyOf(api), now + cooldownMs); };
-export const markApiUp = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>): void => { downUntil.delete(apiKeyOf(api)); };
-export const isApiDown = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>, now = Date.now()): boolean => (downUntil.get(apiKeyOf(api)) || 0) > now;
-/** 還要冷卻幾分鐘（給介面看；0＝活著） */
-export const apiCooldownMinutes = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>, now = Date.now()): number => Math.max(0, Math.ceil(((downUntil.get(apiKeyOf(api)) || 0) - now) / 60_000));
-
-/** 鏈裡還能試的（跳過剛失敗的那家和冷卻中的），照順序 */
-export const nextCandidates = (chain: ChainEntry[], failed: Pick<SlotApi, 'baseUrl' | 'apiKey'>, now = Date.now()): ChainEntry[] =>
-    chain.filter(e => e.baseUrl.trim() && e.apiKey.trim() && e.model.trim() && !sameApi(e, failed) && !isApiDown(e, now));
-
-/** 換家成功後記一筆：這個槽從 from 換到 to，冷卻期內別處（憑據行）也照 to */
-export const setFailoverOverride = (slot: FailoverSlot, from: SlotApi, to: SlotApi, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS): void => {
-    overrides.set(slot, { from, to, until: now + cooldownMs });
+/** 記冷卻；不知道是哪個模型（請求體讀不出 model）就只能整把 Key 一起記 */
+export const markApiDown = (api: ApiRef, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS, scope: CooldownScope = 'key'): void => {
+    if (scope === 'model' && modelKeyOf(api)) modelDownUntil.set(apiModelKeyOf(api), now + cooldownMs);
+    else keyDownUntil.set(apiKeyOf(api), now + cooldownMs);
 };
-export const getFailoverOverride = (slot: FailoverSlot, now = Date.now()): { from: SlotApi; to: SlotApi } | null => {
+/** 打通了：這把 Key 沒壞，這個模型也活著 */
+export const markApiUp = (api: ApiRef): void => {
+    keyDownUntil.delete(apiKeyOf(api));
+    if (modelKeyOf(api)) modelDownUntil.delete(apiModelKeyOf(api));
+};
+const downUntilOf = (api: ApiRef): number => Math.max(
+    keyDownUntil.get(apiKeyOf(api)) || 0,
+    modelKeyOf(api) ? modelDownUntil.get(apiModelKeyOf(api)) || 0 : 0,
+);
+/** 還在冷卻嗎：整把 Key 在躲，或帶了模型、這個模型在躲 */
+export const isApiDown = (api: ApiRef, now = Date.now()): boolean => downUntilOf(api) > now;
+/** 還要冷卻幾分鐘（給介面看；0＝活著）。傳預設進來（帶模型）：整把 Key 在躲、或就是這個模型在躲才算 */
+export const apiCooldownMinutes = (api: ApiRef, now = Date.now()): number => Math.max(0, Math.ceil((downUntilOf(api) - now) / 60_000));
+
+/**
+ * 鏈裡還能試的，照順序：跳過剛失敗的那一個（網址、Key、模型都一樣；讀不出模型就整把 Key）和冷卻中的。
+ * 同一家同一把 Key 的別的模型照樣能試——除非這次是整把 Key 出事（那它也記了冷卻，會被跳過）。
+ */
+export const nextCandidates = (chain: ChainEntry[], failed: ApiRef, now = Date.now()): ChainEntry[] =>
+    chain.filter(e => e.baseUrl.trim() && e.apiKey.trim() && e.model.trim()
+        && !(modelKeyOf(failed) ? sameApiModel(e, failed) : sameApi(e, failed))
+        && !isApiDown(e, now));
+
+/** 換家成功後記一筆：這個槽從 from 換到 to，冷卻期內別處（憑據行）也照 to；scope 跟原來那家的冷卻範圍一樣 */
+export const setFailoverOverride = (slot: FailoverSlot, from: SlotApi, to: SlotApi, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS, scope: CooldownScope = 'key'): void => {
+    overrides.set(slot, { from, to, until: now + cooldownMs, scope });
+};
+export const getFailoverOverride = (slot: FailoverSlot, now = Date.now()): { from: SlotApi; to: SlotApi; scope: CooldownScope } | null => {
     const o = overrides.get(slot);
     if (!o) return null;
     if (o.until <= now) { overrides.delete(slot); return null; }
-    return { from: o.from, to: o.to };
+    return { from: o.from, to: o.to, scope: o.scope };
 };
-/** 建憑據行、挑 API 時問一聲：這組要是剛掛了而且換過家，就給換到的那家 */
+/**
+ * 建憑據行、挑 API 時問一聲：這組要是剛掛了而且換過家，就給換到的那家。
+ * 整把 Key 出事：同一把 Key 的都換；只是那個模型出事：模型也對上才換（同一家的別的模型照用）。
+ */
 export const applyFailoverOverride = <T extends SlotApi>(slot: FailoverSlot, api: T, now = Date.now()): T | SlotApi => {
     const o = getFailoverOverride(slot, now);
-    return o && sameApi(o.from, api) ? o.to : api;
+    if (!o) return api;
+    const hit = o.scope === 'model' && modelKeyOf(o.from) ? sameApiModel(o.from, api) : sameApi(o.from, api);
+    return hit ? o.to : api;
 };
 
 /** 同一個槽同一天只 toast 一次 */
@@ -243,7 +304,7 @@ export const shouldToastSwitch = (slot: FailoverSlot, dayKey: string): boolean =
 };
 
 /** 只給測試：清掉所有記憶體狀態 */
-export const __resetFailoverState = (): void => { downUntil.clear(); overrides.clear(); toasted.clear(); };
+export const __resetFailoverState = (): void => { keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); };
 
 // ── 改寫請求 ──
 
@@ -289,14 +350,18 @@ export const presetNameForRequest = (
     presets: Array<{ name: string; config: SlotApi }>,
     api: Pick<SlotApi, 'baseUrl' | 'apiKey'>,
     model: string,
-): string | undefined => presets.find(p => sameApi(p.config, api) && (p.config.model || '').trim() === model.trim())?.name;
+): string | undefined => presets.find(p => sameApiModel(p.config, { ...api, model }))?.name;
+
+const errMessageOf = (err: unknown): string => String((err as { message?: string } | null | undefined)?.message || err || '').trim();
+/** 逾時（safeApi 丟的 timeout、AbortSignal.timeout 的 TimeoutError）；其他丟出來的錯當成網路錯 */
+export const isTimeoutError = (err: unknown): boolean =>
+    (err as { name?: string } | null | undefined)?.name === 'TimeoutError' || /timeout|timed out|逾時|超時/i.test(errMessageOf(err));
 
 /** 原來那家為什麼被換掉：HTTP 狀態、逾時或網路錯 */
 export const failureReason = (status?: number, err?: unknown): string => {
     if (status) return `HTTP ${status}`;
-    const name = (err as { name?: string } | null | undefined)?.name || '';
-    const message = String((err as { message?: string } | null | undefined)?.message || err || '').trim();
-    if (name === 'TimeoutError' || /timeout|timed out|逾時|超時/i.test(message)) return `逾時${message ? `（${message.slice(0, 80)}）` : ''}`;
+    const message = errMessageOf(err);
+    if (isTimeoutError(err)) return `逾時${message ? `（${message.slice(0, 80)}）` : ''}`;
     return `網路錯誤${message ? `（${message.slice(0, 80)}）` : ''}`;
 };
 
