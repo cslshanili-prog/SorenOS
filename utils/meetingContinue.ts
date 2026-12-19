@@ -18,6 +18,18 @@ export const buildInPersonContinueInstruction = (
 不要解釋、複述或在正文中暴露這條調度指令；不要擅自替${user}補寫新的主動行為。`;
 };
 
+/**
+ * 旁觀的那場（plans/meeting-merge.md 7.1：用戶不在場、只當作者）按「繼續」：角色們自己把這一刻接下去。
+ * 不能寫成「用戶沒說話」：用戶本來就不在場。
+ */
+export const buildSpectateContinueInstruction = (characterName: string | null | undefined): string => {
+    const character = safeName(characterName, '角色');
+    return `[繼續當前見面 · 旁觀]
+本輪作者沒有新的旁白或指示。用戶不在場：這是${character}自己的時間，沒有一個用戶或「你」在這裡。
+請嚴格沿用當前見面模式已經設定的角色、關係、場景、文風、敘事人稱與格式，由${character}照自己的性格、意願和眼前正在發生的事把這一刻繼續下去，並讓這一刻產生一項具體的新變化（一個動作、一段對話、環境裡的一件事），而不是原地等待。
+不要解釋、複述或在正文中暴露這條調度指令；不要寫出用戶，也不要讓角色對著用戶說話。`;
+};
+
 export const buildStoryContinueInstruction = (identityName: string | null | undefined): string => {
     const identity = safeName(identityName, '當前用戶側角色');
     return `[繼續當前劇情]

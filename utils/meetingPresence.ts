@@ -94,12 +94,13 @@ export const meetingPlayedCharacterIds = (story: Pick<DateStory, 'presence' | 'f
     story.fiction === true ? (story.presence || []).flatMap(s => (s.type === 'character' ? [s.id] : [])) : [];
 
 /**
- * 票券頁選好的在場的你要不要存：只有這條線那張卡一位（還沒開始）＝不存（一對一）；其他（好幾位、旁觀、換了別張卡）存陣列。
+ * 選好的在場的你要不要存：只有這條線那張卡一位＝不存（一對一）；其他（好幾位、旁觀、換了別張卡）存陣列。
+ * keepArray：這場已經設過（開始之後再改）＝一律存陣列，歷史裡已經有好幾個你的段落，之後照好幾個你的寫法。
  * 選的一律點名寫（不寫舊的 { type: 'user' }）。
  */
-export function presenceToStore(selections: StoryTheaterMaskSelection[], lineKey: string | undefined, profileBase: UserProfile): StoryTheaterMaskSelection[] | undefined {
+export function presenceToStore(selections: StoryTheaterMaskSelection[], lineKey: string | undefined, profileBase: UserProfile, keepArray = false): StoryTheaterMaskSelection[] | undefined {
     const pinned = selections.map(s => (s.type === 'user' ? { type: 'persona', key: globalPersonaKey(profileBase) } as StoryTheaterMaskSelection : s));
-    if (pinned.length === 1 && lineKey && selectionKey(pinned[0], profileBase) === `persona:${lineKey}`) return undefined;
+    if (!keepArray && pinned.length === 1 && lineKey && selectionKey(pinned[0], profileBase) === `persona:${lineKey}`) return undefined;
     return pinned;
 }
 

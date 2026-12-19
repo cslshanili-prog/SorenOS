@@ -39,7 +39,7 @@ describe('見面畫面的名單', () => {
     });
     it('票券頁加人、見面設定有「這場見面」', () => {
         expect(entry).toContain('data-testid="date-entry-guests"');
-        expect(entry).toContain('entryChoicesFor(multi)');
+        expect(entry).toContain('entryChoicesFor(multi, spectate)');
         expect(settings).toContain('<DateMeetingSettings');
     });
 });

@@ -1,8 +1,12 @@
-import React from 'react';
-import type { DateStory } from '../../types';
+import React, { useState } from 'react';
+import { CaretRight } from '@phosphor-icons/react';
+import type { CharacterProfile, DateStory, StoryTheaterMaskSelection } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
-import { isMultiMeeting, meetingCastAuto } from '../../utils/meetingCast';
+import { isMultiMeeting, meetingCast, meetingCastAuto } from '../../utils/meetingCast';
+import { meetingLinePersonaKey, meetingPresenceSelections, meetingYouLabel, presenceToStore, resolveMeetingPresence } from '../../utils/meetingPresence';
 import { trackEvent } from '../../utils/analytics';
+import { useOS } from '../../context/OSContext';
+import { MeetingPresencePickerPage, PresenceFace } from './MeetingPresencePicker';
 
 /**
  * 見面設定「這場見面」（plans/meeting-merge.md 第 6 節）：跟著進行中的這場走，存在 DateStory 上。
@@ -18,12 +22,36 @@ const RECENT_OPTIONS: { value: number | undefined; label: string }[] = [
 ];
 
 const DateMeetingSettings: React.FC<{
+    /** 這場的主角（這條線的那張角色卡） */
+    char: CharacterProfile;
     story: DateStory | null;
     Section: React.FC<{ title: string; defaultOpen?: boolean; children: React.ReactNode }>;
     addToast: (message: string, type?: 'success' | 'error' | 'info') => void;
-}> = ({ story, Section, addToast }) => {
+}> = ({ char, story, Section, addToast }) => {
+    const { characters, userProfileBase } = useOS();
+    const [picking, setPicking] = useState(false);
     if (!story) return null;
     const multi = isMultiMeeting(story);
+    // 在場的你（plans/meeting-merge.md 7.2）：沒設過＝這條線那張卡
+    const lineKey = meetingLinePersonaKey(story, char, userProfileBase);
+    const present = resolveMeetingPresence(story, lineKey, userProfileBase, characters, []);
+    const presenceSet = Array.isArray(story.presence);
+    const castChars = meetingCast(story).flatMap(id => {
+        const c = id === char.id ? char : characters.find(x => x.id === id);
+        return c ? [c] : [];
+    });
+    const savePresence = async (selections: StoryTheaterMaskSelection[]) => {
+        setPicking(false);
+        const stored = presenceToStore(selections, lineKey, userProfileBase, presenceSet);
+        if (!presenceSet && !stored) return;
+        try {
+            await patchDateStory(story.id, { presence: stored });
+            trackEvent('见面在场的你', { 人数: !stored || stored.length === 1 ? '1' : stored.length === 0 ? '旁观' : stored.length === 2 ? '2' : '3+', 来源: '设定' });
+            addToast(stored && stored.length === 0 ? '從下一段起旁觀：你寫的是旁白和指示' : '在場的你改好了，從下一段起', 'success');
+        } catch (e: any) {
+            addToast(`沒存成：${e?.message || e}`, 'error');
+        }
+    };
     const castAuto = meetingCastAuto(story);
     const knowledge = story.returnKnowledge === 'gist' ? 'gist' : 'told';
     const recent = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
@@ -45,6 +73,26 @@ const DateMeetingSettings: React.FC<{
                 <p className="text-[10px] text-slate-400 leading-relaxed">
                     {multi ? '跟著現在這場走，換一場見面要重設。' : '現在是一對一；先設好，之後在見面裡「加人」就照這份。換一場見面要重設。'}
                 </p>
+
+                <button type="button" data-testid="date-meeting-presence" onClick={() => setPicking(true)}
+                    className="w-full flex items-center justify-between gap-3 text-left active:opacity-70">
+                    <div className="min-w-0">
+                        <div className="text-sm text-slate-700 font-bold">在場的你</div>
+                        <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">
+                            {present.length === 0
+                                ? '旁觀：你不在場，寫的是旁白和指示，角色們過自己的時間。'
+                                : present.length >= 2
+                                    ? `${meetingYouLabel(present)}同時在場，每段選是誰寫的；角色照自己認識的卡看你們。`
+                                    : `${present[0].name}${presenceSet && present[0].personaKey !== lineKey ? '（不是這條線那張卡）' : ''}。可以多選幾張身份卡，或一張都不選＝旁觀。`}
+                        </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                        {present.length === 0
+                            ? <span className="text-[11px] font-bold text-slate-400">旁觀</span>
+                            : present.slice(0, 3).map(p => <PresenceFace key={p.key} name={p.name} avatar={p.avatar} className="w-6 h-6 -ml-1 first:ml-0 ring-2 ring-white" />)}
+                        <CaretRight size={14} className="text-slate-300" />
+                    </div>
+                </button>
 
                 <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -83,6 +131,18 @@ const DateMeetingSettings: React.FC<{
                     </div>
                 </div>
             </div>
+            {picking && (
+                <MeetingPresencePickerPage
+                    host={char}
+                    cast={castChars}
+                    profileBase={userProfileBase}
+                    lineKey={lineKey}
+                    initial={meetingPresenceSelections(story, lineKey)}
+                    started
+                    onCancel={() => setPicking(false)}
+                    onDone={selections => void savePresence(selections)}
+                />
+            )}
         </Section>
     );
 };

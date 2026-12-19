@@ -32,6 +32,9 @@ import VoiceFavoriteActionSheet from '../voice/VoiceFavoriteActionSheet';
 import { playVoiceAudio, primeVoiceAudio, shouldRegenerateAfterPlaybackError, stopVoiceAudio, voicePlaybackErrorMessage } from '../../utils/voicePlayback';
 import { getVoiceFavorite, removeVoiceFavorite, saveVoiceFavorite } from '../../utils/voiceFavorites';
 import { MEETING_CONTINUE_DISPLAY_TEXT } from '../../utils/meetingContinue';
+import type { StoryPresent } from '../../utils/storyPresence';
+import { meetingDefaultWriterKeys, meetingWriterName, meetingWriters, meetingYouLabel } from '../../utils/meetingPresence';
+import { PresenceFace } from './MeetingPresencePicker';
 import { currentSessionMessages } from '../../utils/dateEntry';
 import { VOICE_LANGUAGE_OPTIONS, voiceLanguageAnalyticsValue, voiceLanguageLabel, voiceLanguagePromptLabel } from '../../utils/voiceLanguage';
 import { trackEvent } from '../../utils/analytics';
@@ -99,7 +102,8 @@ interface DateSessionProps {
     awaitingFirstTurn?: boolean;
     peekStatus: string;  // Initial text from the Peek phase
     initialState?: DateState; // Resume state
-    onSendMessage: (text: string, kind?: 'continue') => Promise<string>; // Returns AI content
+    /** writers：在場兩位以上時這段是誰寫的（身份鍵 'persona:…'，plans/meeting-merge.md 7.2） */
+    onSendMessage: (text: string, kind?: 'continue', writers?: string[]) => Promise<string>; // Returns AI content
     /** note：使用者寫的重新生成說明（附說明重 Roll） */
     onReroll: (note?: string) => Promise<string>;
     /** 這個角色現在用的自訂預設（沒用就是內建規則） */
@@ -166,8 +170,12 @@ interface DateSessionProps {
     continueRequest?: number;
     /** 上面蓋著別的全螢幕頁（加人、名片）：返回鍵先給它，回 true 就算處理了 */
     backOverride?: () => boolean;
-    /** 「幫我回覆」（utils/dateReplyDrafts.ts）：partial 是輸入框裡已經打的字，回三個草稿 */
-    onRequestReplyDrafts?: (partial: string) => Promise<string[]>;
+    /** 「幫我回覆」（utils/dateReplyDrafts.ts）：partial 是輸入框裡已經打的字，回三個草稿；writers 是這段選好的執筆者 */
+    onRequestReplyDrafts?: (partial: string, writers?: string[]) => Promise<string[]>;
+    /** 在場的你（plans/meeting-merge.md 7.2）：這場設過才給；[]＝旁觀 */
+    presence?: StoryPresent[];
+    /** 點「你」的頭像：開在場的你選人頁（從下一段起） */
+    onOpenPresence?: () => void;
     /** 點了某個草稿放進輸入框 */
     onReplyDraftPicked?: () => void;
 }
@@ -319,6 +327,8 @@ const DateSession: React.FC<DateSessionProps> = ({
     backOverride,
     onRequestReplyDrafts,
     onReplyDraftPicked,
+    presence,
+    onOpenPresence,
 }) => {
     const isReader = !!reader;
     const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
@@ -373,7 +383,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         const req = ++replyDraftReqRef.current;
         setReplyDrafts(prev => ({ loading: true, drafts: prev?.drafts || [] }));
         try {
-            const drafts = await onRequestReplyDrafts(input.trim());
+            const drafts = await onRequestReplyDrafts(input.trim(), activeWriterKeys);
             if (req !== replyDraftReqRef.current) return;
             setReplyDrafts(drafts.length
                 ? { loading: false, drafts }
@@ -676,6 +686,19 @@ const DateSession: React.FC<DateSessionProps> = ({
     );
     // 直接見面、還沒有任何一則：留空送出＝「繼續」，讓 TA 先開口
     const awaitingFirstTurn = awaitingFirstTurnProp && !isReader && sessionMessages.length === 0;
+    // 在場的你（plans/meeting-merge.md 7.2）：旁觀＝[]；兩位以上時送出前選「這段是誰」，沒點過照上一段你寫的那幾位
+    const spectating = !!presence && presence.length === 0;
+    const [writerPick, setWriterPick] = useState<string[] | null>(null);
+    const activeWriterKeys = React.useMemo(
+        () => (presence && presence.length >= 2 ? meetingWriters(presence, writerPick ?? meetingDefaultWriterKeys(presence, sessionMessages)).map(p => p.key) : undefined),
+        [presence, writerPick, sessionMessages],
+    );
+    // 頂端那排：好幾個角色、或設過在場的你
+    const topBarShown = (!!actors && actors.length > 1) || !!presence;
+    const toggleWriter = (key: string) => {
+        if (!activeWriterKeys) return;
+        setWriterPick(activeWriterKeys.includes(key) ? activeWriterKeys.filter(k => k !== key) : [...activeWriterKeys, key]);
+    };
 
     // 正則的 depth 從最後一則往回數，最後一則是 0
     const depthById = React.useMemo(
@@ -803,8 +826,10 @@ const DateSession: React.FC<DateSessionProps> = ({
         setIsTyping(true);
 
         try {
-            await onSendMessage(text, kind);
+            await onSendMessage(text, kind, kind === 'continue' ? undefined : activeWriterKeys);
             setPendingRetryText('');
+            // 下一段的預設照這段記下的
+            setWriterPick(null);
         } catch (e: any) {
             // onSendMessage 內部含 API 調用 + 回覆後處理, 拋錯不一定是網絡。用中性文案, 不誤導成"連接中斷"。
             setPendingRetryText(text);
@@ -1062,7 +1087,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                         <div className="flex min-w-0 items-start justify-end gap-3">
                             <p
                                 className={`date-line-user min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-serif text-[16px] text-right leading-loose tracking-wide italic pr-4 ${light ? 'text-stone-400 border-r-2 border-stone-300/50' : 'text-slate-400 border-r-2 border-slate-600/50'}`}
-                            >{userDisplayText(msg, shown)} <span className="date-line-name text-[10px] uppercase font-sans not-italic ml-2 opacity-50">{userProfile.name}</span></p>
+                            >{userDisplayText(msg, shown)} <span className="date-line-name text-[10px] uppercase font-sans not-italic ml-2 opacity-50">{meetingWriterName(msg) || userProfile.name}</span></p>
                             {char.dateReadingShowAvatars && (
                                 <ReadingAvatar
                                     // userProfile 傳進來時已經按角色分身份卡解析過（resolveUserProfileForChar），
@@ -1267,24 +1292,36 @@ const DateSession: React.FC<DateSessionProps> = ({
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
                 </button>
             )}
-            {/* 好幾個人的見面：左上一排演員（點＝離開／回來、長按＝名片、＋＝加人） */}
-            {!isReader && actors && actors.length > 1 && (
+            {/* 好幾個人的見面：左上一排演員（點＝離開／回來、長按＝名片、＋＝加人）；設過在場的你，旁邊多一格「你」 */}
+            {!isReader && topBarShown && (
                 <div className={`date-actors absolute top-0 left-0 z-[95] mt-12 ml-2 max-w-[56%] flex items-start gap-0.5 overflow-x-auto no-scrollbar rounded-2xl px-1 pt-1 pb-0.5 ${light ? 'bg-white/90' : 'bg-black/80'}`} data-testid="date-actors" onClick={e => e.stopPropagation()}>
-                    {actors.map(actor => (
+                    {actors && actors.length > 1 && actors.map(actor => (
                         <MeetingActorChip key={actor.id} actor={actor} light={light}
                             onTap={() => onToggleActor?.(actor.id)}
                             onHold={() => onActorCard?.(actor.id)} />
                     ))}
-                    {onAddPeople && (
+                    {actors && actors.length > 1 && onAddPeople && (
                         <button type="button" aria-label="加人" data-testid="date-actors-add" onClick={e => { e.stopPropagation(); onAddPeople(); }}
                             className={`shrink-0 mt-0.5 w-9 h-9 rounded-full flex items-center justify-center border border-dashed text-lg ${light ? 'border-stone-400 text-stone-500 bg-white/60' : 'border-white/40 text-white/70 bg-black/25'}`}>＋</button>
+                    )}
+                    {presence && (
+                        <button type="button" data-testid="date-you" aria-label={`在場的你：${meetingYouLabel(presence)}，點了改`}
+                            onClick={e => { e.stopPropagation(); onOpenPresence?.(); }}
+                            className={`shrink-0 flex flex-col items-center gap-0.5 px-1 ${actors && actors.length > 1 ? `ml-1 pl-1.5 border-l ${light ? 'border-stone-200' : 'border-white/15'}` : ''}`}>
+                            <span className="h-9 flex items-center">
+                                {presence.length === 0
+                                    ? <span className={`w-9 h-9 rounded-full grid place-items-center text-[10px] font-bold border border-dashed ${light ? 'border-stone-400 text-stone-500' : 'border-white/40 text-white/70'}`}>旁觀</span>
+                                    : <span className="flex">{presence.slice(0, 3).map((p, i) => <span key={p.key} className={i > 0 ? '-ml-3' : ''}><PresenceFace name={p.name} avatar={p.avatar} className={`w-9 h-9 border-2 ${light ? 'border-white' : 'border-black'}`} /></span>)}</span>}
+                            </span>
+                            <span className={`max-w-[5rem] truncate text-[9px] ${light ? 'text-stone-500' : 'text-white/60'}`}>{presence.length === 0 ? '你在旁觀' : presence.length === 1 ? (presence[0].name || '你') : `你 ×${presence.length}`}</span>
+                        </button>
                     )}
                 </div>
             )}
             {!isReader && (hostEmotionShown || firstGuestEmotion) && (
                 <button
                     onClick={(e) => { e.stopPropagation(); setEmotionWho(hostEmotionShown ? null : firstGuestEmotion!.g.id); setShowEmotion(true); }}
-                    className={`date-emotion-line absolute top-0 left-0 z-[90] ${actors && actors.length > 1 ? 'mt-[6.5rem]' : 'mt-14'} ml-4 max-w-[45%] truncate rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/70 border-stone-200 text-stone-500' : 'bg-black/30 border-white/15 text-white/70'}`}
+                    className={`date-emotion-line absolute top-0 left-0 z-[90] ${topBarShown ? 'mt-[6.5rem]' : 'mt-14'} ml-4 max-w-[45%] truncate rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/70 border-stone-200 text-stone-500' : 'bg-black/30 border-white/15 text-white/70'}`}
                     aria-label="看當下情緒"
                 >
                     {hostEmotionShown
@@ -1398,6 +1435,14 @@ const DateSession: React.FC<DateSessionProps> = ({
                             <button onClick={() => { closeMenu(); onAddPeople(); }} className={menuButton} data-date-menu-add>
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 0 0 3.741-.479 3 3 0 0 0-4.682-2.72m.94 3.198.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0 1 12 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 0 1 6 18.719m12 0a5.971 5.971 0 0 0-.941-3.197m0 0A5.995 5.995 0 0 0 12 12.75a5.995 5.995 0 0 0-5.058 2.772m0 0a3 3 0 0 0-4.681 2.72 8.986 8.986 0 0 0 3.74.477m.94-3.197a5.971 5.971 0 0 0-.94 3.197M15 6.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 3a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-13.5 0a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z" /></svg>
                                 加人
+                            </button>
+                        )}
+
+                        {/* 在場的你（好幾張卡、旁觀；plans/meeting-merge.md 7.2）：從下一段起 */}
+                        {!isReader && onOpenPresence && (
+                            <button onClick={() => { closeMenu(); onOpenPresence(); }} className={menuButton} data-date-menu-presence>
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z" /></svg>
+                                在場的你
                             </button>
                         )}
 
@@ -1606,6 +1651,28 @@ const DateSession: React.FC<DateSessionProps> = ({
                         </div>
                     </div>
                 )}
+                {!isTyping && (activeWriterKeys || spectating) && (
+                    <div className={`date-writer-row absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-lg flex items-center gap-1.5 overflow-x-auto no-scrollbar pointer-events-auto ${replyDrafts ? 'hidden' : ''}`}
+                        onClick={e => e.stopPropagation()} role={activeWriterKeys ? 'group' : undefined} aria-label={activeWriterKeys ? '這段是誰寫的' : undefined}
+                        data-testid={activeWriterKeys ? 'date-writer-picker' : 'date-spectate-note'}>
+                        {activeWriterKeys && presence ? (<>
+                            <span className={`shrink-0 text-[10px] font-bold ${light ? 'text-stone-500' : 'text-white/60'}`}>這段是誰</span>
+                            {presence.map(p => {
+                                const on = activeWriterKeys.includes(p.key);
+                                return (
+                                    <button key={p.key} type="button" aria-pressed={on} onMouseDown={e => e.preventDefault()} onClick={() => toggleWriter(p.key)}
+                                        data-testid="date-writer" data-writer-key={p.key}
+                                        className={`shrink-0 h-7 pl-0.5 pr-2.5 rounded-full border flex items-center gap-1.5 text-[11px] font-bold backdrop-blur-md transition ${on ? (light ? 'bg-stone-700 border-stone-700 text-white' : 'bg-white border-white text-black') : (light ? 'bg-white/80 border-stone-300 text-stone-500' : 'bg-black/40 border-white/20 text-white/70')}`}>
+                                        <PresenceFace name={p.name} avatar={p.avatar} className="w-6 h-6" />
+                                        <span className="max-w-[6rem] truncate">{p.name}</span>
+                                    </button>
+                                );
+                            })}
+                        </>) : (
+                            <span className={`rounded-full px-3 py-1 text-[11px] backdrop-blur-md border ${light ? 'bg-white/80 border-stone-200 text-stone-500' : 'bg-black/40 border-white/15 text-white/70'}`}>旁觀中：你寫的是旁白和指示，角色們過自己的時間</span>
+                        )}
+                    </div>
+                )}
                 {(
                     <div className={`date-input-bar w-[calc(100%-1.5rem)] min-w-0 max-w-lg backdrop-blur-xl rounded-2xl p-2 flex items-end gap-2 shadow-2xl pointer-events-auto ${light ? 'bg-stone-100 border border-stone-300' : 'bg-white/10 border border-white/20'}`} style={{ marginBottom: 'calc(var(--safe-bottom, 0px) + 0.75rem)' }} onClick={(e) => e.stopPropagation()}>
                         {/* iOS Safari 不理 autocomplete="off"，會照欄位的標籤、提示字猜這格是什麼；沒有標籤時拿提示字猜，「輸入對話」的「話」很可能被當成電話，
@@ -1620,7 +1687,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                             </button>
                         )}
                         <label htmlFor="date-message-input" className="sr-only">Message</label>
-                        <textarea id="date-message-input" ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : "想說些什麼…"} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
+                        <textarea id="date-message-input" ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={isTyping ? "等待回應..." : spectating ? "寫旁白、指示，或想看到的事…" : "想說些什麼…"} disabled={isTyping} rows={1} autoComplete="off" data-testid="date-input" className={`date-input min-w-0 flex-1 bg-transparent px-3 sm:px-4 py-3 outline-none font-light resize-none min-h-[3.5rem] max-h-36 overflow-y-auto overscroll-contain no-scrollbar leading-tight select-text ${light ? 'text-stone-800 placeholder:text-stone-400' : 'text-white placeholder:text-white/30'}`} />
                         {(() => {
                             const retryText = pendingRetryText || getPendingReplyText(messages);
                             const canRetry = !input.trim() && !isTyping && !!retryText;
