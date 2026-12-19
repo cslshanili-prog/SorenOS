@@ -7,6 +7,7 @@ import { aiDisplayParts } from '../../utils/dateDisplayParts';
 import { affinityMacroValues } from '../../utils/affinity/presetMacros';
 import ObserveHUD from './ObserveHUD';
 import { DateLiveReply, DateReplyParts, Elapsed } from './DateReplyTrace';
+import { cardKeyPrefix } from '../../utils/decorationCardState';
 import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
 import { useStickToBottom } from './useStickToBottom';
 
@@ -120,7 +121,7 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
         <div data-decoration-root className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar mb-8 mask-image-gradient pt-8" data-testid="date-peek-opening">
             <div className="min-h-full flex flex-col justify-center">
                 {observeCard(finished.observation)}
-                <DateReplyParts parts={finished.parts} light={false} decorationDarkCard={false} />
+                <DateReplyParts parts={finished.parts} light={false} decorationDarkCard={false} cardKeyPrefix={cardKeyPrefix({ seed })} />
             </div>
         </div>
     );

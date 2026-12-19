@@ -50,6 +50,7 @@ import { buildDateAppearanceCss, resolveDateBackdrop, scopeDateCss } from '../..
 import { applyRegexScripts, REGEX_PLACEMENT } from '../../utils/meetingPreset/regex';
 import { cleanDisplayText } from '../../utils/meetingPreset/display';
 import { aiDisplayParts, displaySeedOf } from '../../utils/dateDisplayParts';
+import { cardKeyPrefix, cardOrdinalOf, cardStateKey } from '../../utils/decorationCardState';
 import { useDateLiveSeed } from './useDateLive';
 import DateLiveSlot from './DateLiveSlot';
 import { useStickToBottom } from './useStickToBottom';
@@ -1130,7 +1131,9 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 {parts.map((part, partIdx) => part.type === 'html'
                                     ? (
                                         <div key={`html-${partIdx}`} className={`date-decoration-card ${decorationDarkCard ? 'rounded-2xl bg-[#1c1b22] px-3 py-px my-3' : ''}`}>
-                                            <DecorationFrame html={part.html} light={light && !decorationDarkCard} />
+                                            {/* 點開過的區塊照這則的種子＋第幾張卡記著：生成中點開的落進來還開著，捲遠了再回來也是 */}
+                                            <DecorationFrame html={part.html} light={light && !decorationDarkCard}
+                                                stateKey={cardStateKey(cardKeyPrefix({ seed: displaySeedOf(msg.metadata), id: msg.id }), cardOrdinalOf(parts, partIdx))} />
                                         </div>
                                     )
                                     : part.lines.map((line, idx) => {
