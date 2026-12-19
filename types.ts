@@ -3271,6 +3271,17 @@ export interface DateStory {
    * 誰走了，寫完就清掉、記在那則回覆的 metadata.dateArrival（重新生成照它）。純邏輯 utils/meetingCast.ts。
    */
   arrival?: MeetingArrival;
+  /**
+   * 在場的你（plans/meeting-merge.md 7.1，口徑跟劇情同一套 utils/storyPresence.ts）：沒有＝這條線的那張卡一位（跟以前一樣）；
+   * []＝旁觀（你只當作者）。設過就算：之後照「好幾個你」的寫法。不是演的那場只能選身份卡。讀一律走 utils/meetingPresence.ts。
+   */
+  presence?: StoryTheaterMaskSelection[];
+  /** 這場是演的（plans/meeting-merge.md 7.3）：開場前決定、開始後不能改；正本放演戲線程 meet-play:<id>、不寫副本、不評估、不進記憶 */
+  fiction?: true;
+  /** 演的那場：演員帶不帶自己的記憶（沒設＝不帶，只帶名字、人設、世界觀） */
+  carryMemory?: boolean;
+  /** 演的那場：演員自動寫「一起演過的戲」的演後筆記（沒設＝開） */
+  playMemoryAuto?: boolean;
 }
 
 /** 你剛改的名單、還沒寫到的（DateStory.arrival／訊息的 metadata.dateArrival） */

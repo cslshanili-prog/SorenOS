@@ -12,22 +12,62 @@
 import type { CharacterProfile, DateStory, Message, UserProfile } from '../types';
 import { DB } from './db';
 import { withLineFields } from './chatLine';
-import { personaKeyForChar } from './userPersona';
-import { meetingCast, segmentStage } from './meetingCast';
-import { DATE_MIRROR_SOURCE, dateCentralIdOf, dateMirrorIdsOf, dateOnStageOf, isDateMirror, isMultiMeetingRow, meetingStoryIdOf } from './meetingCastMeta';
+import { hasMeetingPresence, isGroupMeeting, meetingCast, segmentStage } from './meetingCast';
 import {
-    centralMeetingMeta, hostSceneNote, meetingMirrorTargets, meetingTitleOf, mirrorRow, planMirrorSync, stripMeetingMeta,
+    DATE_MIRROR_SOURCE, dateCentralIdOf, dateMirrorIdsOf, dateOnStageOf, datePresentOf, dateWritersOf, isDateMirror, isMultiMeetingRow,
+    meetingStoryIdOf, stampPersonaKeys,
+} from './meetingCastMeta';
+import {
+    centralMeetingMeta, hostSceneNote, meetingHostLine, meetingMirrorTargets, meetingTitleOf, mirrorRow, planMirrorSync, stripMeetingMeta,
     type MeetingActor,
 } from './meetingMirror';
+import { asTheaterWriterRows, meetingDefaultWriterKeys, meetingLinePersonaKey, meetingWriters, resolveMeetingPresence } from './meetingPresence';
+import { presentStamps } from './storyPresence';
+import type { DatePresentStamp } from './meetingCastMeta';
 
 type NewRow = Omit<Message, 'id' | 'timestamp'> & { timestamp?: number };
-type StoryRef = Pick<DateStory, 'id' | 'charId' | 'personaKey' | 'title' | 'cast' | 'offstageIds'>;
+type StoryRef = Pick<DateStory, 'id' | 'charId' | 'personaKey' | 'title' | 'cast' | 'offstageIds'> & Partial<Pick<DateStory, 'presence' | 'fiction'>>;
 
-/** 這場的你（第 5 批之前：主角那條線的那張卡） */
+/** 這場的你（沒設過在場的你：主角那條線的那張卡） */
 export const meetingPersonaKeys = (story: Pick<DateStory, 'personaKey'>, host: CharacterProfile | undefined, profileBase: UserProfile): string[] => {
-    const key = story.personaKey || host?.primaryPersonaKey || (host ? personaKeyForChar(profileBase, host) : undefined);
+    const key = meetingLinePersonaKey(story, host, profileBase);
     return key ? [key] : [];
 };
+
+/**
+ * 設過在場的你時，這段要記的在場（datePresent）與執筆（dateWriters）；帶進來的有就照帶進來的。
+ * - 在場：你寫的那段照這場現在選的；角色寫的那段照它回的那則（最近一則你寫的），開場照現在選的。
+ * - 執筆：你寫的才有，「繼續」那輪不記；沒帶就照「這段是誰」的預設（上一段寫的那幾位裡還在場的）。
+ */
+async function presenceStampsFor(
+    row: NewRow,
+    story: StoryRef,
+    recent: Message[],
+    lineKey: string | undefined,
+    profileBase: UserProfile,
+): Promise<{ datePresent: DatePresentStamp[]; dateWriters?: DatePresentStamp[] }> {
+    const meta = { metadata: row.metadata, role: row.role } as Pick<Message, 'metadata' | 'role'>;
+    const [characters, masks] = story.fiction
+        ? await Promise.all([DB.getAllCharacters().catch(() => [] as CharacterProfile[]), DB.getStoryTheaterMasks().catch(() => [])])
+        : [[] as CharacterProfile[], []];
+    const present = resolveMeetingPresence(story, lineKey, profileBase, characters, masks);
+    let datePresent = datePresentOf(meta);
+    if (!datePresent && row.role === 'assistant' && !row.metadata?.isOpening) {
+        const lastUser = [...recent].reverse().find(m => m.role === 'user');
+        datePresent = datePresentOf(lastUser);
+    }
+    datePresent ??= presentStamps(present);
+    if (row.role !== 'user' || row.metadata?.meetingContinue === true) return { datePresent };
+    const dateWriters = dateWritersOf(meta) ?? presentStamps(meetingWriters(present, meetingDefaultWriterKeys(present, recent)));
+    return { datePresent, dateWriters };
+}
+
+/** 這場在這一段之前最近幾則（找最近執筆的是誰） */
+async function recentStoryRows(row: NewRow, storyId: string): Promise<Message[]> {
+    const line = { charId: row.charId, ...(row.personaKey ? { personaKey: row.personaKey } : {}) };
+    const rows = await DB.getRecentMessagesByCharIdAndSource(line, 'date', 60).catch(() => [] as Message[]);
+    return rows.filter(m => meetingStoryIdOf(m) === storyId);
+}
 
 /** 讀這場的角色檔案（補好關係線欄位） */
 async function loadActors(ids: string[], profileBase: UserProfile): Promise<Map<string, CharacterProfile>> {
@@ -45,7 +85,7 @@ async function loadActors(ids: string[], profileBase: UserProfile): Promise<Map<
  * stage：重擲時照那段開始時的名單；沒給用 row 裡記的、再沒有就照這場現在的名單。
  */
 export async function saveDateRow(row: NewRow, story: StoryRef | null | undefined, opts: { stage?: string[] } = {}): Promise<number> {
-    if (!story || meetingCast(story).length <= 1) return DB.saveMessage(row);
+    if (!story || !isGroupMeeting(story)) return DB.saveMessage(row);
     const carried = dateOnStageOf({ metadata: row.metadata });
     const stage = opts.stage || carried || segmentStage(story);
     if (!stage) return DB.saveMessage(row);
@@ -53,18 +93,37 @@ export async function saveDateRow(row: NewRow, story: StoryRef | null | undefine
     const actors = await loadActors([...new Set([story.charId, ...stage])], profileBase);
     const nameOf = (id: string) => actors.get(id)?.name;
     const timestamp = typeof row.timestamp === 'number' ? row.timestamp : Date.now();
+    const host = actors.get(story.charId);
+
+    // 在場的你：設過就照這段記的（沒記就這裡補上）；沒設過是主角那條線那張卡
+    const presence = hasMeetingPresence(story);
+    const hostLinePersonaKey = presence ? (meetingLinePersonaKey(story, host, profileBase) ?? '') : undefined;
+    const recent = presence ? await recentStoryRows(row, story.id) : [];
+    const stamps: { datePresent?: DatePresentStamp[]; dateWriters?: DatePresentStamp[] } = presence
+        ? await presenceStampsFor(row, story, recent, hostLinePersonaKey || undefined, profileBase)
+        : {};
+    if (presence) row = { ...row, metadata: { ...(row.metadata || {}), ...stamps } };
+    const presentPersonaKeys = !presence ? meetingPersonaKeys(story, host, profileBase) : stampPersonaKeys(stamps.datePresent);
+    const writerKeys = presence && row.role === 'user' ? (stamps.dateWriters ? stampPersonaKeys(stamps.dateWriters) : presentPersonaKeys) : undefined;
+    const storyMsgs = presence ? asTheaterWriterRows(recent) : undefined;
+    const hostLine = presence && host && stage.includes(story.charId)
+        ? meetingHostLine({ host: host as MeetingActor, profileBase, presentPersonaKeys, role: row.role, writerKeys, storyMsgs, hostLinePersonaKey })
+        : null;
+
+    const note = [hostSceneNote(stage, story.charId, nameOf), hostLine?.note || ''].filter(Boolean).join('；');
     const central: NewRow = {
         ...row,
         timestamp,
-        metadata: { ...stripMeetingMeta(row.metadata), ...centralMeetingMeta(stage, hostSceneNote(stage, story.charId, nameOf)) },
+        metadata: { ...stripMeetingMeta(row.metadata), ...centralMeetingMeta(stage, note, undefined, hostLine?.writerLabel) },
     };
     const targets = meetingMirrorTargets({
         stage,
         hostId: story.charId,
         actors: actors as ReadonlyMap<string, MeetingActor>,
         profileBase,
-        presentPersonaKeys: meetingPersonaKeys(story, actors.get(story.charId), profileBase),
+        presentPersonaKeys,
         role: row.role,
+        ...(presence ? { writerKeys, storyMsgs, hostLinePersonaKey } : {}),
     });
     const mirrors = targets.map(target => ({
         key: target.key,
@@ -117,9 +176,9 @@ export async function editDateRowContent(message: Pick<Message, 'id' | 'metadata
     ]);
 }
 
-/** 這場在各角色線上的副本 */
+/** 這場在各角色線上的副本（主角別條線的也算：設過在場的你時主角也可能有） */
 export async function loadStoryMirrors(story: Pick<DateStory, 'id' | 'charId' | 'cast'>): Promise<Message[]> {
-    const ids = meetingCast(story).filter(id => id !== story.charId);
+    const ids = meetingCast(story);
     const lists = await Promise.all(ids.map(id => DB.getMessagesBySourceAllLines(id, DATE_MIRROR_SOURCE).catch(() => [] as Message[])));
     return lists.flat().filter(m => m.metadata?.dateStoryId === story.id);
 }
@@ -131,7 +190,7 @@ export async function loadStoryMirrors(story: Pick<DateStory, 'id' | 'charId' | 
 export async function syncMeetingMirrors(storyId: string | undefined): Promise<void> {
     if (!storyId) return;
     const story = await DB.getDateStory(storyId).catch(() => undefined);
-    if (!story || meetingCast(story).length <= 1) return;
+    if (!story || !isGroupMeeting(story)) return;
     const mirrors = await loadStoryMirrors(story);
     if (!mirrors.length) return;
     const centrals = new Map<number, Message>();
@@ -144,8 +203,8 @@ export async function syncMeetingMirrors(storyId: string | undefined): Promise<v
 }
 
 /** 改名：副本記的名字跟著改 */
-export async function retitleMeetingMirrors(story: Pick<DateStory, 'id' | 'charId' | 'cast' | 'title'>): Promise<void> {
-    if (meetingCast(story).length <= 1) return;
+export async function retitleMeetingMirrors(story: Pick<DateStory, 'id' | 'charId' | 'cast' | 'title'> & Partial<Pick<DateStory, 'presence' | 'fiction'>>): Promise<void> {
+    if (!isGroupMeeting(story)) return;
     const mirrors = await loadStoryMirrors(story);
     if (!mirrors.length) return;
     const title = meetingTitleOf(story);

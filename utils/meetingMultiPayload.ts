@@ -10,9 +10,9 @@
  * 純文字的部分在 utils/meetingPrompt.ts；一對一不走這裡（utils/datePrompts.ts、utils/meetingPresetSession.ts）。
  */
 
-import type { CharacterProfile, DateStory, Emoji, Message, UserProfile } from '../types';
+import type { CharacterProfile, DateStory, Emoji, Message, StoryTheaterMask, UserProfile } from '../types';
 import { ChatPrompts } from './chatPrompts';
-import { ContextBuilder, ANTI_FILLER_BLOCK, type CoreContextSections } from './context';
+import { ContextBuilder, ANTI_FILLER_BLOCK, formatUserProfileBlock, type CoreContextSections } from './context';
 import {
     buildDateHistory, buildDateTurnTimeLine, buildExtraStyleBlock, DATE_FORMAT_RULES, DATE_VOICE_GUIDE, DIG_DEEPER_BLOCK,
     flattenHistoryToText, getRealTimeStr, getStylePreset, isDateTimeAwarenessOn, isDigDeeperOn, pickFocusHint, type ApiMessage,
@@ -32,11 +32,17 @@ import { resolveCharCalendar } from './worldCalendar';
 import { formatWorldbookSection, injectWorldbookDepthEntries, resolveWorldbookDepthEntries, resolveWorldbookEntries, splitWorldbookSections, type WorldbookScanMessage } from './worldbook';
 import { withGlobalWorldbooks } from './globalWorldbooks';
 import { dedupeTheaterWorldbooks } from './storyTheater';
-import { buildStoryKnownPeopleNote, storyActorLineView, storyActorPresence } from './storyActorView';
+import { buildStoryKnownPeopleNote, storyActorLineView, storyActorPresence, storyPresentLinkLines } from './storyActorView';
+import { memberPresence } from './groupChat/presence';
 import { withLineFields } from './chatLine';
-import { personaKeyForChar, personaNameForKey, resolveUserProfileForChar } from './userPersona';
+import { personaKeyForChar, personaNameForKey, profileForPersonaKey, resolveUserProfileForChar } from './userPersona';
+import type { StoryPresent } from './storyPresence';
+import {
+    asTheaterWriterRows, lastMeetingPresent, meetingIdentityName, meetingLinePersonaKey, meetingPresenceChangeNote,
+    meetingPresentPersonaKeys, meetingWriterMarker, resolveMeetingPresence,
+} from './meetingPresence';
 import { formatPersonaLinksBlock } from './personaLinks';
-import { meetingCast, meetingCastAuto, meetingOnStage, meetingReturnKnowledge } from './meetingCast';
+import { hasMeetingPresence, meetingCast, meetingCastAuto, meetingOnStage, meetingReturnKnowledge } from './meetingCast';
 import { meetingStoryIdOf } from './meetingCastMeta';
 import { withMeetingEmotion } from './dateEmotion';
 import { affinityMacroValues, presetMentionsAffinity, withAffinityStatusLine } from './affinity/presetMacros';
@@ -48,7 +54,8 @@ import type { MeetingPresetDoc, MeetingPresetGeneration, MeetingPresetSlot } fro
 import {
     buildMeetingCastNote, buildMeetingJoinRule, buildMeetingTurnNote, meetingAffinityMacroValues, meetingAffinityStatusLine,
     meetingJoinPool, meetingMeetupLine, meetingMultiRules, meetingNamesLabel, meetingOpeningTask, meetingPerceptionRule,
-    meetingActorIntro, meetingPovBlock, meetingProseIntro, meetingStrangerNote, meetingTranscriptMarkers, meetingVoiceGuide, type MeetingActorRef, type MeetingOpeningMode,
+    meetingActorIntro, meetingPovBlock, meetingPresenceNote, meetingProseIntro, meetingStrangerNote, meetingTranscriptMarkers, meetingVoiceGuide,
+    type MeetingActorRef, type MeetingOpeningMode, type MeetingYou,
 } from './meetingPrompt';
 
 const join = (...parts: string[]) => parts.filter(part => part && part.trim()).map(part => part.trim()).join('\n\n');
@@ -112,6 +119,13 @@ export interface MeetingMultiBase {
     joinSuggest?: boolean;
     /** 剛加進來、這一段要交代到場的人（meetingArrivalNote 寫好的那句）；貼在這一輪最後 */
     arrival?: string;
+    /**
+     * 這場在場的你（設過「在場的你」才看，plans/meeting-merge.md 7.1；照 resolveMeetingPresence 算好的）。
+     * 沒給又設過：這裡照 characters／masks 自己算。沒設過＝這條線那張卡一位，跟以前一樣。
+     */
+    present?: StoryPresent[];
+    /** 原創人物（演的那場才用得到） */
+    masks?: StoryTheaterMask[];
     deps?: Partial<MeetingMultiDeps>;
 }
 
@@ -121,8 +135,10 @@ export interface MeetingActorContext {
     /** 它那條線上的你 */
     profile: UserProfile;
     isHost: boolean;
-    /** 它認識在場的你（這場那張卡） */
+    /** 它認識在場的你（這場那張卡；設過在場的你時是：它檔案照著寫的那位在場） */
     knowsUser: boolean;
+    /** 設過在場的你時：它認識、在場的卡（身份鍵，含檔案照著寫的那位） */
+    knownKeys?: string[];
     sections: CoreContextSections;
     /** 檔案塊（內建規則用；已含最近的私下往來、在場的人、角色之間、拉黑說明） */
     block: string;
@@ -162,10 +178,51 @@ export interface MeetingGathered {
     joinRule: string;
     clock: DateClock | null;
     timeOn: boolean;
+    /** 設過在場的你才有：這場在場的你（空的是旁觀） */
+    present?: StoryPresent[];
+    /** 給寫法函式看的在場的你（沒設過＝undefined，照舊） */
+    you?: MeetingYou;
+    /** 提示詞裡用戶側叫什麼（{{user}}）：沒設過照這條線那張卡的名字；好幾位用頓號接；旁觀是「作者」 */
+    identityName: string;
+    /** 在場的你這一輪換了：說一次（貼在這一輪最後）；沒換回空字串 */
+    presenceNote: string;
+}
+
+/**
+ * 設過在場的你時共用的「互動對象」那段：一位照私聊的寫法（### 互動對象 (User)），好幾位各一小段，旁觀寫用戶只當作者。
+ * lineBlock：主角那條線的那張卡的寫法（含節假日那行）；在場的只有那張卡時直接用它。
+ */
+export function buildMeetingPresentBlock(present: StoryPresent[], profileBase: UserProfile, lineKey?: string, lineBlock?: string): string {
+    if (present.length === 0) {
+        return [
+            '### 用戶（作者）',
+            '- 這場見面沒有用戶那一方的人物在場。用戶只當作者：給出的是旁白與導演指示，不是故事裡某個人說的話或做的事。',
+            '- 不要在故事裡憑空寫出一個「用戶」或「你」；照作者給的方向，讓在場的角色過自己的這一段。',
+        ].join('\n') + '\n\n';
+    }
+    const blockOf = (p: StoryPresent): string => {
+        if (p.personaKey) return p.personaKey === lineKey && lineBlock ? lineBlock : formatUserProfileBlock(profileForPersonaKey(profileBase, p.personaKey));
+        // 原創人物、你演的角色（演的那場）
+        const lines = [
+            `- 名字: ${p.name || '未命名'}`,
+            ...(p.aliases?.length ? [`- 別名: ${p.aliases.join('、')}`] : []),
+            `- 設定/備註: ${p.description || '無'}`,
+            ...(p.coreInstruction?.trim() ? [`- 核心性格與行動邊界: ${p.coreInstruction.trim()}`] : []),
+            ...(p.worldview?.trim() ? [`- 所屬世界觀: ${p.worldview.trim()}`] : []),
+        ];
+        return `### 互動對象 (User)\n${lines.join('\n')}\n\n`;
+    };
+    if (present.length === 1) return blockOf(present[0]);
+    const body = (p: StoryPresent) => blockOf(p).replace(/^### 互動對象 \(User\)\n/, '').trim();
+    return [
+        `### 在場的你（用戶這一方，共 ${present.length} 位，是不同的人）`,
+        ...present.flatMap(p => [`#### 「${p.name || '未命名'}」`, body(p)]),
+        '- 以上每一位都由用戶自己寫，不是你要生成的角色。用戶這一段沒寫到的那幾位照樣在場：可以被看見、被搭話，但他們怎麼回應、做什麼決定，留給用戶寫。',
+    ].join('\n') + '\n\n';
 }
 
 /** 這一位的「最近的私下往來」：照見面那把時鐘、照私聊的格式，寫成一段文字 */
-function renderActorRecent(view: CharacterProfile, profile: UserProfile, msgs: Message[], emojis: Emoji[], vision: boolean, clock: DateClock | null, knowsUser: boolean, presentName: string): string {
+function renderActorRecent(view: CharacterProfile, profile: UserProfile, msgs: Message[], emojis: Emoji[], vision: boolean, clock: DateClock | null, knowsUser: boolean, presentLabel: string | null): string {
     if (msgs.length === 0) return '';
     const timed = applyClockToHistory(msgs, view, clock);
     const formatted = timed.messages.map(message => (message.role === 'user' && message.type === 'text' && message.metadata?.source === 'date' && typeof message.content === 'string'
@@ -178,7 +235,9 @@ function renderActorRecent(view: CharacterProfile, profile: UserProfile, msgs: M
     const lines = apiMessages.map(m => `${m.role === 'user' ? who : m.role === 'assistant' ? view.name : '系統'}：${flattenContent(m.content)}`);
     const whose = knowsUser
         ? `以下只屬於「${view.name}」和「${who}」之間（私聊、通話、其他時候的見面），同場的其他人不知道，除非誰在現場說出來。`
-        : `以下是「${view.name}」跟 TA 私下認識的「${who}」之間的事；「${who}」不在這場見面，在場的「${presentName}」不是 TA。`;
+        : presentLabel
+            ? `以下是「${view.name}」跟 TA 私下認識的「${who}」之間的事；「${who}」不在這場見面，在場的${presentLabel}不是 TA。`
+            : `以下是「${view.name}」跟 TA 私下認識的「${who}」之間的事；「${who}」不在這場見面。`;
     return `### 【${view.name}】最近的私下往來（這場見面以外，${apiMessages.length} 則）\n${whose}\n${lines.join('\n')}`;
 }
 
@@ -213,8 +272,21 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         .map(m => (m.metadata?.dateSceneNote ? { ...m, metadata: { ...m.metadata, dateSceneNote: undefined } } : m));
     const textRows = rows.filter(m => !m.type || m.type === 'text');
     const markers = meetingTranscriptMarkers(textRows, hostId, names);
+
+    // 在場的你（設過才看；沒設＝這條線那張卡一位，跟以前一樣）
+    const lineKey = meetingLinePersonaKey(story, host, profileBase);
+    const present = hasMeetingPresence(story)
+        ? (input.present ?? resolveMeetingPresence(story, lineKey, profileBase, input.characters || [], input.masks || []))
+        : undefined;
+    const you: MeetingYou | undefined = present ? { names: present.map(p => p.name) } : undefined;
+    const identityName = present ? meetingIdentityName(present) : userName;
+    // 這一輪的那則（送出／重擲時最後一則）不算「上一段」
+    const priorRows = opts.opening ? rows : rows.slice(0, -1);
+    const presenceNote = present ? meetingPresenceChangeNote(lastMeetingPresent(priorRows), present) : '';
+
     const decorate = (m: Message): Message => {
-        const marker = markers.get(m.id);
+        // 名單變了那句＋（好幾個你、旁觀時）這段是誰寫的
+        const marker = [markers.get(m.id) || '', present ? meetingWriterMarker(m) : ''].filter(Boolean).join('\n');
         return marker && typeof m.content === 'string' ? { ...m, content: `${marker}\n${m.content}` } : m;
     };
     // buildDateHistory 會把最後一則當成本輪要重發的那則排掉；開場沒有那則，補一個不會送出去的佔位
@@ -228,21 +300,38 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
 
     // 角色卡：主角照原樣（已在主角的線上）；其他人照它認識的卡看在場的你
     const personaKey = story.personaKey || host.primaryPersonaKey || personaKeyForChar(profileBase, host);
-    const presentKeys = personaKey ? [personaKey] : [];
+    const presentKeys = present ? meetingPresentPersonaKeys(present) : (personaKey ? [personaKey] : []);
     const presentName = userName || (personaKey ? personaNameForKey(profileBase, personaKey) : '') || '對方';
-    const actorsRaw = stageIds.map(id => {
-        if (id === hostId) return { view: { ...host }, profile: userProfile, isHost: true, knowsUser: true };
+    const writerRows = present ? asTheaterWriterRows(rows) : [];
+    type RawActor = {
+        view: CharacterProfile; profile: UserProfile; isHost: boolean; knowsUser: boolean;
+        /** 原本的角色卡（補過線欄位），照別條線看用 */
+        base: CharacterProfile;
+        known: string[]; extraKeys: string[]; strangers: string[];
+    };
+    const actorsRaw: RawActor[] = stageIds.map(id => {
+        if (id === hostId) {
+            // 主角那份一律照這場那條線（正本在那裡）；設過在場的你時，看那張卡在不在、還認識誰
+            const base = withLineFields(profileBase, input.characters?.find(c => c.id === hostId) || host);
+            if (!present) return { view: { ...host }, profile: userProfile, isHost: true, knowsUser: true, base, known: presentKeys, extraKeys: [], strangers: [] };
+            const { known, strangers } = memberPresence(base, presentKeys);
+            const knowsUser = !!lineKey && known.includes(lineKey);
+            return { view: { ...host }, profile: userProfile, isHost: true, knowsUser, base, known, extraKeys: known.filter(k => k !== lineKey), strangers };
+        }
         const actor = withLineFields(profileBase, guestById.get(id)!);
-        const seen = storyActorPresence(actor, presentKeys, []);
+        const seen = storyActorPresence(actor, presentKeys, writerRows);
         const view = withMeetingEmotion({ ...storyActorLineView(actor, seen.focalKey) }, story);
-        return { view, profile: resolveUserProfileForChar(profileBase, view), isHost: false, knowsUser: !!seen.focalKey };
+        return {
+            view, profile: resolveUserProfileForChar(profileBase, view), isHost: false, knowsUser: !!seen.focalKey,
+            base: actor, known: seen.known, extraKeys: seen.extraKeys, strangers: seen.strangers,
+        };
     });
     const stageChars = actorsRaw.map(a => a.view);
 
     // 世界書：在場每位掛的（含全局）去重掃一次；各自的核心裡跳過
     const worldbookBooks = dedupeTheaterWorldbooks(stageChars);
     const allBookIds = new Set(stageChars.flatMap(c => withGlobalWorldbooks(c.mountedWorldbooks).map(book => book.id)));
-    const resolved = splitWorldbookSections(resolveWorldbookEntries(worldbookBooks, scan, meetingNamesLabel(onStageNames), userName));
+    const resolved = splitWorldbookSections(resolveWorldbookEntries(worldbookBooks, scan, meetingNamesLabel(onStageNames), identityName));
     const worldbook = {
         before: formatWorldbookSection(resolved.beforeCharacter, '世界書 · 角色設定前'),
         after: formatWorldbookSection(resolved.afterCharacter, '擴展設定集 (Worldbooks)'),
@@ -254,12 +343,18 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
 
     // 每位最近的私下往來＋記憶召回（同時跑）；召回的線索是這場的經過，開場還沒有就用它自己最近的
     const limit = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
+    const cut = (loaded: Message[]) => (limit === undefined ? loaded : limit === 0 ? [] : loaded.slice(-limit));
     const recents = await Promise.all(actorsRaw.map(async actor => {
-        const loaded = await deps.loadRecent(actor.view, story).catch(() => [] as Message[]);
-        const recent = limit === undefined ? loaded : limit === 0 ? [] : loaded.slice(-limit);
+        const recent = cut(await deps.loadRecent(actor.view, story).catch(() => [] as Message[]));
         await deps.recall(actor.view, rows.length ? rows : recent, actor.profile.name, rawClock, input.inspect === true).catch(() => {});
         return recent;
     }));
+    // 它也認識、也在場的其他卡：那條線最近的私下往來（召回只有一份，跨線本來就在裡面）
+    const extraRecents = await Promise.all(actorsRaw.map(actor => Promise.all(actor.extraKeys.map(async key => {
+        const lineActor = storyActorLineView(actor.base, key);
+        return { key, lineActor, recent: cut(await deps.loadRecent(lineActor, story).catch(() => [] as Message[])) };
+    }))));
+    const presentLabel = present && present.length ? present.map(p => `「${p.name}」`).join('') : null;
 
     const seenWorldviews: string[] = [];
     let userBlock = '';
@@ -269,11 +364,14 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         const worldview = (view.worldview || '').trim();
         const skipWorldview = !!worldview && seenWorldviews.includes(worldview);
         if (worldview) seenWorldviews.push(worldview);
+        const intro = present
+            ? meetingActorIntro(view.name, profile.name, actor.knowsUser ? profile.name : undefined, !actor.knowsUser)
+            : meetingActorIntro(view.name, profile.name, actor.knowsUser ? presentName : undefined);
         const sections = ContextBuilder.buildCoreSections(view, profile, true, undefined, {
             skipUserProfile: !actor.isHost,
             skipWorldview,
             skipWorldbookIds: allBookIds,
-            headerOverride: `### 【${view.name}】\n${meetingActorIntro(view.name, profile.name, actor.knowsUser ? presentName : undefined)}`,
+            headerOverride: `### 【${view.name}】\n${intro}`,
         }, {
             // 時間只算主角那份（放在共用的地方）；其他人不重複
             skipTimeAwareness: actor.isHost ? (!timeOn || !!clock) : true,
@@ -287,8 +385,32 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             userBlock = links && sections.userProfile.endsWith(`\n${links}`) ? sections.userProfile.slice(0, -(links.length + 1)) : sections.userProfile;
             hostTime = sections.timeAwareness;
         }
-        const recent = renderActorRecent(view, profile, recents[index], input.emojis, input.useVisionDescriptions === true, rawClock, actor.knowsUser, presentName);
-        const presence = actor.knowsUser ? '' : meetingStrangerNote(view.name, presentName, profile.name);
+        const recentOwn = renderActorRecent(view, profile, recents[index], input.emojis, input.useVisionDescriptions === true, rawClock, actor.knowsUser, present ? presentLabel : `「${presentName}」`);
+        // 設過在場的你：它也認識的其他在場卡，各補那條線的印象、長期記憶與最近的私下往來
+        const extras = extraRecents[index].map(({ lineActor, recent: lineRecent }) => {
+            const lineProfile = resolveUserProfileForChar(profileBase, lineActor);
+            const lineSections = ContextBuilder.buildCoreSections(lineActor, lineProfile, true, undefined, {
+                skipUserProfile: true, skipWorldview: true, skipWorldbookIds: allBookIds,
+            }, { skipTimeAwareness: true, conversational: false, emotionTime: emotionTimeOf(rawClock), memoryTime: memoryTimeOf(rawClock) });
+            // 這條線沒有記憶時那段只是一句佔位，不放
+            const about = [lineSections.impression, lineSections.bond, lineSections.affinity, lineSections.memoryBank.includes('暫無特定記憶') ? '' : lineSections.memoryBank]
+                .join('').trim().split('\n').filter(Boolean).map(line => `  ${line}`).join('\n');
+            const block = renderActorRecent(lineActor, lineProfile, lineRecent, input.emojis, input.useVisionDescriptions === true, rawClock, true, presentLabel);
+            return { name: lineProfile.name, about, block };
+        });
+        const recent = [recentOwn, ...extras.map(e => e.block)].filter(Boolean).join('\n\n');
+        const presence = present
+            ? meetingPresenceNote({
+                actorName: view.name,
+                focalName: actor.knowsUser ? profile.name : undefined,
+                multi: present.length >= 2,
+                extras: extras.map(e => ({ name: e.name, about: e.about })),
+                strangerNames: actor.strangers.map(key => personaNameForKey(profileBase, key)),
+                absentKnownName: actor.knowsUser ? undefined : profile.name,
+                spectate: present.length === 0,
+                linkLines: storyPresentLinkLines(actor.base, profileBase, presentKeys),
+            })
+            : actor.knowsUser ? '' : meetingStrangerNote(view.name, presentName, profile.name);
         const pairLines = stageChars.filter(other => other.id !== view.id).flatMap(other => pairAffinityLines(view, other.id, other.name));
         const pairs = pairLines.length ? `### 【${view.name}】怎麼看在場的其他人\n${pairLines.map(line => (line.startsWith('-') ? line : `- ${line}`)).join('\n')}` : '';
         const blocked = buildBlockedMeetingNote(view, profile.name).trim();
@@ -300,8 +422,14 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             sections.roomPlates, sections.memoryBank, sections.memoryPalace, sections.emotionBuff,
         ].join('');
         const block = [core.trim(), links.trim(), recent, presence, pairs, blocked].filter(Boolean).join('\n\n');
-        return { view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser, sections, block, parts: { recent, presence, pairs, blocked, links, language } };
+        return {
+            view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser, ...(present ? { knownKeys: actor.known } : {}),
+            sections, block, parts: { recent, presence, pairs, blocked, links, language },
+        };
     });
+
+    // 設過在場的你：共用的「互動對象」換成在場的你（只有這條線那張卡時就是原本那段）
+    if (present) userBlock = buildMeetingPresentBlock(present, profileBase, lineKey, userBlock);
 
     const castNote = buildMeetingCastNote({
         cast: castRefs, onStage: stageIds, hostId, rows: textRows,
@@ -316,6 +444,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
     return {
         hostId, castRefs, onStage, onStageNames, rows, history, scan, worldbookBooks, worldbook, userBlock, hostTime,
         castNote, knownPeopleNote, joinPool, joinRule: buildMeetingJoinRule(joinPool), clock: rawClock, timeOn,
+        ...(present ? { present, you } : {}), identityName, presenceNote,
     };
 }
 
@@ -332,6 +461,10 @@ const meetingTimeLine = (host: CharacterProfile, rawClock: DateClock | null): st
 const MEETING_SCENE_LINES = `- **Location**: 大家現在**面對面**，在同一個地方。
 - **Context**: 參考這場的經過。如果剛剛才看到開場白（Opening），請自然接話。`;
 
+/** 旁觀時的場景那兩行：沒有「面對面」的你 */
+const MEETING_SPECTATE_SCENE_LINES = `- **Location**: 在場的角色現在在同一個地方；用戶這一方沒有人在場。
+- **Context**: 參考這場的經過。如果剛剛才看到開場（Opening），請自然接下去。`;
+
 /** 好幾個人同場的散文塊（對應 datePrompts 的 buildMeetingProseBlock）：文風、人稱、大綱、前情、字數照主角 */
 function buildMultiProseBlock(host: CharacterProfile, g: MeetingGathered, userName: string, recap: string): string {
     const styleConfig = host.dateStyleConfig;
@@ -340,19 +473,25 @@ function buildMultiProseBlock(host: CharacterProfile, g: MeetingGathered, userNa
     const language = languages.length ? `\n${languages.join('\n\n')}\n` : '';
     const voice = host.dateVoiceEnabled ? `\n${meetingVoiceGuide(getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE)}\n` : '';
     const dig = isDigDeeperOn(styleConfig) ? `${DIG_DEEPER_BLOCK}\n` : '';
-    return `${meetingProseIntro(g.onStageNames, userName)}
+    return `${meetingProseIntro(g.onStageNames, userName, g.you)}
 
 ${DATE_FORMAT_RULES}
 
-${meetingMultiRules(userName)}
+${meetingMultiRules(userName, g.you)}
 ${language}${voice}
 ${preset.block}
 
-${dig}${meetingPovBlock(styleConfig, g.onStageNames, userName)}${buildExtraStyleBlock(styleConfig)}${meetingPerceptionRule(userName)}
+${dig}${meetingPovBlock(styleConfig, g.onStageNames, userName, g.you)}${buildExtraStyleBlock(styleConfig)}${meetingPerceptionRule(userName, g.you)}
 ${buildScenarioBlock(host, userName)}${recap}${buildLengthLine(host)}### 場景上下文
-${meetingTimeLine(host, g.clock)}${MEETING_SCENE_LINES}
+${meetingTimeLine(host, g.clock)}${g.you && g.you.names.length === 0 ? MEETING_SPECTATE_SCENE_LINES : MEETING_SCENE_LINES}
 ${isObserveOn(host) ? buildMeetingObserveBlock(host, g.onStageNames) : ''}`;
 }
+
+/** 這一輪那則（最後一則你寫的）是誰寫的那句；只有一位在場、沒記回空字串 */
+const currentWriterMarker = (g: MeetingGathered): string => {
+    const last = g.rows[g.rows.length - 1];
+    return last && last.role === 'user' ? meetingWriterMarker(last) : '';
+};
 
 /** 這一輪在場每位被踩中的固定台詞（只拿說出口的部分比對） */
 const fixedLinesFor = (g: MeetingGathered, userText: string, userName: string): string =>
@@ -372,7 +511,7 @@ export async function buildMultiSessionPayload(input: MeetingMultiBase & {
 }): Promise<{ messages: ApiMessage[]; gathered: MeetingGathered; inspection?: MeetingSessionInspection }> {
     const g = await gatherMeeting(input, input.userText);
     const host = input.host;
-    const userName = input.userProfile?.name || '';
+    const userName = g.you ? g.identityName : (input.userProfile?.name || '');
     const shared = [
         g.worldbook.before,
         `[System: Roleplay Configuration · 好幾個人的見面]\n\n`,
@@ -389,9 +528,10 @@ export async function buildMultiSessionPayload(input: MeetingMultiBase & {
     const sar = ContextBuilder.buildSARModuleContext(host, input.userProfile, 'date');
     const systemPrompt = `${shared}${actors}\n\n${tail}\n\n${prose}\n${rules}\n${sar}`;
 
-    const note = buildMeetingTurnNote(input.variant, !!host.dateVoiceEnabled, isDigDeeperOn(host.dateStyleConfig) ? pickFocusHint() : '', g.onStageNames, buildDateTurnTimeLine(host, g.clock));
+    const note = buildMeetingTurnNote(input.variant, !!host.dateVoiceEnabled, isDigDeeperOn(host.dateStyleConfig) ? pickFocusHint() : '', g.onStageNames, buildDateTurnTimeLine(host, g.clock), g.you);
     const fixed = fixedLinesFor(g, input.userText, userName);
-    const turn = `${formatDateUserInput(input.userText)}\n\n${note}${fixed ? `\n${fixed}` : ''}${input.arrival ? `\n${input.arrival}` : ''}`;
+    const writer = g.you ? currentWriterMarker(g) : '';
+    const turn = `${writer ? `${writer}\n` : ''}${formatDateUserInput(input.userText)}\n\n${note}${fixed ? `\n${fixed}` : ''}${input.arrival ? `\n${input.arrival}` : ''}${g.presenceNote ? `\n\n${g.presenceNote}` : ''}`;
     const messages: ApiMessage[] = [
         { role: 'system', content: systemPrompt },
         ...injectWorldbookDepthEntries(
@@ -411,7 +551,8 @@ export async function buildMultiPeekPayload(input: MeetingMultiBase & {
 }): Promise<{ messages: ApiMessage[]; gathered: MeetingGathered }> {
     const g = await gatherMeeting(input, '', { opening: true });
     const host = input.host;
-    const userName = input.userProfile?.name || '對方';
+    const userName = (g.you ? g.identityName : input.userProfile?.name) || '對方';
+    const spectate = !!g.you && g.you.names.length === 0;
     const invite = input.openingMode === 'invite';
     const clock = storyClock(g.clock);
     const timeStr = getRealTimeStr(host, clock?.now);
@@ -422,18 +563,18 @@ export async function buildMultiPeekPayload(input: MeetingMultiBase & {
     const tail = [g.knownPeopleNote, g.worldbook.notesTop.trim(), g.worldbook.notesBottom.trim()].filter(Boolean).join('\n\n');
     const recentText = g.history.length ? flattenHistoryToText(g.history) : '';
     const scenario = buildScenarioBlock(host, userName);
-    const meetup = meetingMeetupLine(input.meetup, host.name, g.onStageNames, userName, invite);
+    const meetup = spectate ? '' : meetingMeetupLine(input.meetup, host.name, g.onStageNames, userName, invite);
     const blockedNotes = g.onStage.map(a => a.parts.blocked).filter(Boolean).join('\n');
     const instructions = `
 ### 場景：感知 (Sense Presence)
 ${g.timeOn ? `當前時間: ${timeStr}${clock ? `（${describeClockNote(clock) || '故事裡的時間'}）` : ''}\n` : ''}
 ### 任務
-${meetingOpeningTask(input.openingMode, g.onStageNames, userName)}
+${meetingOpeningTask(input.openingMode, g.onStageNames, userName, g.you)}
 請用**第三人稱**描寫一段話，在場的角色有${quote(g.onStageNames)}，每個人照自己的檔案，有自己的樣子和心思；台詞要看得出是誰說的。${meetup ? `\n${meetup}` : ''}${scenario ? `\n${scenario}` : ''}
 
 ### 邏輯檢查
-1. **上下文連貫性**: 每位角色只知道自己檔案裡的事（自己的記憶、自己跟${userName}的私下往來）；參考各自最近的私下往來決定此刻的狀態和情緒。
-2. **狀態一致性**: 不要寫成同一個人換名字，也不要大家一起圍著${userName}附和。
+1. **上下文連貫性**: 每位角色只知道自己檔案裡的事（自己的記憶、${g.you ? '自己私下跟誰的往來' : `自己跟${userName}的私下往來`}）；參考各自最近的私下往來決定此刻的狀態和情緒。
+2. **狀態一致性**: 不要寫成同一個人換名字，${spectate ? '也不要寫出一個「用戶」或「你」在現場' : `也不要大家一起圍著${userName}附和`}。
 ${blockedNotes ? `${blockedNotes}\n` : ''}3. **描寫風格**: ${preset.peekHint}。${isObserveOn(host) ? '先按下方「觀測協議」替每位在場的角色各輸出一塊觀測，再開始描寫內容（描寫本身不要加任何前綴）。' : '不要輸出任何前綴，直接輸出描寫內容。'}
 ${extra ? `\n${extra}` : ''}${isObserveOn(host) ? `\n${buildMeetingObserveBlock(host, g.onStageNames)}` : ''}`;
     const castNote = g.castNote ? `\n\n${g.castNote}` : '';
@@ -479,7 +620,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
     const { preset, userText } = input;
     const g = await gatherMeeting(input, userText, { opening: input.opening });
     const host = input.host;
-    const userName = input.userProfile?.name || '';
+    const userName = g.you ? g.identityName : (input.userProfile?.name || '');
     const clock = storyClock(g.clock);
     const timeOn = isDateTimeOn(g.clock) && host.dateTimeAwarenessEnabled !== false;
     const names = meetingNamesLabel(g.onStageNames);
@@ -508,15 +649,18 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         soren: join(
             perActor(g, a => join(a.sections.impression, a.sections.bond, a.sections.affinity, a.sections.relations, a.parts.pairs, a.parts.blocked)),
             g.knownPeopleNote,
-            meetingMultiRules(userName),
+            meetingMultiRules(userName, g.you),
+            // 好幾個你、旁觀：你寫的段落怎麼讀（標了誰寫的、作者的指示）
+            g.you && g.you.names.length !== 1 ? meetingPerceptionRule(userName, g.you) : '',
             g.castNote,
             sar, fixed, languages.join('\n\n'), timeOn ? TIME_JUMP_RULE : '', g.joinRule,
         ),
     };
 
     const turnTime = clock && timeOn ? `\n\n(${clockTurnNote(clock, resolveCharTimeZone(host), resolveCharCalendar(host))})` : '';
+    const writer = g.you && !input.opening ? currentWriterMarker(g) : '';
     const withDepth = injectWorldbookDepthEntries(
-        [...g.history, { role: 'user', content: `${userText}${turnTime}${input.arrival ? `\n\n${input.arrival}` : ''}` }],
+        [...g.history, { role: 'user', content: `${writer ? `${writer}\n` : ''}${userText}${turnTime}${input.arrival ? `\n\n${input.arrival}` : ''}${g.presenceNote ? `\n\n${g.presenceNote}` : ''}` }],
         resolveWorldbookDepthEntries(g.worldbookBooks, g.scan, names, userName),
     );
     const presetHistory = withDepth

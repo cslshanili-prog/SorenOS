@@ -34,7 +34,7 @@ import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
-import { arriveMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
+import { arriveMeeting, isGroupMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
 import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
 import { meetingArrivalNoteFor, meetingAtStage, meetingNamesLabel, planMeetingReply } from '../utils/meetingPrompt';
 import { extractCastTags } from '../utils/storyCast';
@@ -1189,8 +1189,9 @@ const DateApp: React.FC = () => {
                 // 入口選了一起見面的人、還沒開場：照名單擬一場還沒存的故事來寫開場（走過去時才真的開）
                 const draftCast = !ongoing ? guestCastFor(c, guests) : {};
                 const draftStory = draftCast.cast ? buildNewDateStory(c, Date.now(), draftCast) : null;
-                const multiStory = ongoing && isMultiMeeting(ongoing) ? ongoing : draftStory;
-                const storyForPeek = rejoinStory ?? (ongoing && isMultiMeeting(ongoing) ? ongoing : null);
+                // 好幾個角色、好幾個你、旁觀（plans/meeting-merge.md 7.1）都照那場寫
+                const multiStory = ongoing && isGroupMeeting(ongoing) ? ongoing : draftStory;
+                const storyForPeek = rejoinStory ?? (ongoing && isGroupMeeting(ongoing) ? ongoing : null);
                 const peekChar = storyForPeek ? withStoryEmotion(withStoryScenario(c, storyForPeek), storyForPeek) : c;
                 // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
                 const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(storyForPeek ? { skipStoryId: storyForPeek.id } : {}) });
@@ -1434,7 +1435,7 @@ const DateApp: React.FC = () => {
     const evaluateMeetingTurn = (messages: ApiMessage[], reply: string, messageIds: number[], multi: MeetingMultiTurn | undefined, stage: string[] | undefined) => {
         if (!char) return;
         const story = activeStoryRef.current;
-        if (multi && story && isMultiMeeting(story)) {
+        if (multi && story && isGroupMeeting(story)) {
             void runMeetingEval({
                 story, gathered: multi.gathered, characters, host: char, userName: dateUserProfile?.name || '',
                 messages, reply, apiConfig, messageIds, stage, updateCharacter,
@@ -1624,7 +1625,7 @@ const DateApp: React.FC = () => {
             try {
                 // 好幾個人的那場：開場照這段開始時的名單寫 TA 們一起
                 const openingStage = dateOnStageOf(lastMsg);
-                const openingStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current)
+                const openingStory = activeStoryRef.current && isGroupMeeting(activeStoryRef.current)
                     ? (openingStage ? meetingAtStage(activeStoryRef.current, openingStage) : activeStoryRef.current)
                     : null;
                 const openingPreset = await loadPresetFor(char);
@@ -1687,7 +1688,7 @@ const DateApp: React.FC = () => {
         // 好幾個人的見面：照被換掉那段開始時的名單重寫（那段讓人離開／回來的不算，成功後名單一起改回）
         const previousCast = dateCastChangeOf(lastMsg);
         const rerollStage = previousCast?.before ?? dateOnStageOf(lastMsg);
-        const rerollStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current) && rerollStage
+        const rerollStory = activeStoryRef.current && isGroupMeeting(activeStoryRef.current) && rerollStage
             ? meetingAtStage(activeStoryRef.current, rerollStage)
             : activeStoryRef.current;
         const rerollLabel = castLabelFor(char, rerollStory);
