@@ -7,7 +7,7 @@ import { undoMeetingJumpsForMessages } from '../../utils/timeJumpRun';
 import { jumpsOf } from '../../utils/timeJump';
 import { dateSuspend } from '../../utils/dateSuspend';
 import { deleteDateRows, loadStoryMirrors, retitleMeetingMirrors } from '../../utils/meetingMirrorRun';
-import { isMultiMeeting } from '../../utils/meetingCast';
+import { isGroupMeeting } from '../../utils/meetingCast';
 import { affinityScopeOf } from '../../utils/meetingCastMeta';
 
 /**
@@ -70,7 +70,7 @@ export async function mergeListItems(char: CharacterProfile, items: DateStoryLis
     // 多人見面合進來：各角色線上的副本也改標到合完那場
     for (const item of items) {
         const story = item.story;
-        if (!story || story.id === plan.story.id || !isMultiMeeting(story)) continue;
+        if (!story || story.id === plan.story.id || !isGroupMeeting(story)) continue;
         const mirrors = await loadStoryMirrors(story).catch(() => []);
         if (mirrors.length) await DB.patchMessages(mirrors.map(m => ({ id: m.id, fields: { metadata: { ...(m.metadata || {}), dateStoryId: plan.story.id } } })));
     }
@@ -110,7 +110,7 @@ export async function deleteListItems(char: CharacterProfile, items: DateStoryLi
         }
         if (item.story) {
             // 多人見面：還留在別人線上、沒掛在正本上的副本也收掉
-            if (isMultiMeeting(item.story)) {
+            if (isGroupMeeting(item.story)) {
                 const left = await loadStoryMirrors(item.story).catch(() => []);
                 if (left.length) await DB.deleteMessages(left.map(m => m.id));
             }

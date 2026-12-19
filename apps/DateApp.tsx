@@ -80,7 +80,7 @@ import type { StoryBridgeRequest } from '../components/date/story/StoryBridgePag
 import { materializeVisionDescriptions } from '../utils/visionApi';
 import { shareOrDownloadBlob, shareOrDownloadFile } from '../utils/shareExport';
 import { buildInPersonContinueInstruction, buildSpectateContinueInstruction } from '../utils/meetingContinue';
-import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
+import { globalPersonaKey, personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { dateSuspend, dateInflight, datePeekRuns, type DateQuickLeaveTarget, type DatePeekContext, type DatePeekOutcome, type SuspendedDate } from '../utils/dateSuspend';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import {
@@ -370,8 +370,13 @@ const DateApp: React.FC = () => {
     const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
     const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
     // 被找去的多人見面（plans/meeting-merge.md）：原文在主角線上，讀的時候照主角那場（角色、預設、時間）
-    const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id) : undefined;
-    const readerHost = readerHostId ? characters.find(c => c.id === readerHostId) : undefined;
+    const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id, lineOf(char)) : undefined;
+    // 主角那場掛的那條線（主角別條線那場、被找去的那場都照它：預設、時間跟著那條線）
+    const readerHost = useMemo(() => {
+        const raw = readerHostId ? rawCharacters.find(c => c.id === readerHostId) : undefined;
+        return raw && readerItem?.story ? lineView(raw, { charId: raw.id, ...(readerItem.story.personaKey ? { personaKey: readerItem.story.personaKey } : {}) }) : raw;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readerHostId, rawCharacters, readerItem?.story?.id, readerItem?.story?.personaKey]);
     const readerJumps = useMemo(
         () => {
             const owner = readerHost || char;
@@ -1904,6 +1909,21 @@ const DateApp: React.FC = () => {
         const ids = msg?.metadata?.momentCast;
         return Array.isArray(ids) && ids.length ? momentPeople(ids.filter((id: unknown): id is string => typeof id === 'string')) : undefined;
     };
+    /** 合照裡的你：設過在場的你才有（記在那則的 momentYou，'persona:<鍵>'）；只剩這條線那張卡＝照舊一位你，不記 */
+    const momentYouKeysFor = (story: DateStory | null | undefined): string[] | undefined => {
+        if (!char || !story) return undefined;
+        const present = meetingPresentFor(turnEnv(), story, char);
+        if (!present) return undefined;
+        const line = meetingLinePersonaKey(story, char, userProfileBase);
+        if (present.length === 1 && present[0].personaKey === line) return undefined;
+        return present.flatMap(p => (p.personaKey ? [p.key] : []));
+    };
+    const momentYousOf = (keys: string[] | undefined): UserProfile[] | undefined =>
+        keys ? keys.flatMap(key => (key.startsWith('persona:') ? [profileForPersonaKey(userProfileBase, key.slice('persona:'.length))] : [])) : undefined;
+    const momentYouOf = (msg: Message | undefined): UserProfile[] | undefined => {
+        const keys = msg?.metadata?.momentYou;
+        return Array.isArray(keys) ? momentYousOf(keys.filter((k: unknown): k is string => typeof k === 'string')) : undefined;
+    };
     const momentLockLabel = (lock: MomentLock): string =>
         lock === 'both' ? '两张' : lock === 'all' ? '全部' : lock === 'some' ? '部分' : lock === 'none' ? '没锁' : '一张';
     const handleCaptureMoment = async () => {
@@ -1916,14 +1936,19 @@ const DateApp: React.FC = () => {
             const story = activeStoryRef.current;
             const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 200);
             const clock = storyClock(makeDateClock(char, story));
-            // 好幾個人的見面是合照：拍的那一刻在場的角色＋你（plans/meeting-merge.md 第 5 節）
-            const people = story && isMultiMeeting(story) ? momentPeople(meetingOnStage(story)) : undefined;
+            // 好幾個人的見面是合照：拍的那一刻在場的角色＋你（plans/meeting-merge.md 第 5 節）；
+            // 設過在場的你：每位你都入鏡，旁觀只拍角色（7.2）
+            const groupShot = !!story && meetingTurnIsGroup(turnEnv(), story, char);
+            const people = groupShot && story ? momentPeople(meetingOnStage(story)) : undefined;
+            const youKeys = groupShot ? momentYouKeysFor(story) : undefined;
+            const yous = momentYousOf(youKeys);
             const result = await captureDateMoment({
                 char, user: dateUserProfile, story, messages: msgs,
                 chatApi: resolveCharacterChatApi(char, apiConfig), imageConfig,
                 timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
                 people,
-                castNames: story && isMultiMeeting(story) ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
+                castNames: groupShot && story ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
+                ...(yous ? { yous } : {}),
             });
             const stored = await migrateDataUrlToRef(result.dataUrl);
             const messageId = await saveDateRow({
@@ -1933,6 +1958,7 @@ const DateApp: React.FC = () => {
                     imagePrompt: result.scene, visionDescription: result.scene,
                     momentLock: result.lock, ...(result.lockError ? { momentLockError: result.lockError } : {}),
                     ...(people ? { momentCast: people.map(c => c.id) } : {}),
+                    ...(youKeys ? { momentYou: youKeys } : {}),
                     ...storyTag(story),
                 },
             }, story);
@@ -1947,7 +1973,8 @@ const DateApp: React.FC = () => {
             } catch (e) { console.warn('[DateMoment] 存資料庫失敗', e); }
             await loadDateMessages();
             addToast(`拍好了，也存進資料庫了（${describeMomentLock(result.lock, result.lockError)}）`, 'success');
-            trackEvent('拍下见面这一刻', { 锁脸: momentLockLabel(result.lock), 人数: people && people.length > 1 ? (people.length > 2 ? '4+' : '3') : '2' });
+            const shotTotal = (people?.length || 1) + (yous ? yous.length : 1);
+            trackEvent('拍下见面这一刻', { 锁脸: momentLockLabel(result.lock), 人数: shotTotal <= 1 ? '1' : shotTotal === 2 ? '2' : shotTotal === 3 ? '3' : '4+' });
         } catch (e: any) {
             addToast(`照片沒拍成：${e?.message || '未知錯誤'}`, 'error');
         } finally {
@@ -1997,7 +2024,7 @@ const DateApp: React.FC = () => {
         if (!char || !momentMsg) return false;
         const imageConfig = apiConfig.imageGenConfig;
         if (!canCaptureDateMoment(imageConfig)) throw new Error('先到「系統設置 → API 配置 → 生圖」填好，並打開「開啟角色生圖」');
-        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick), people: momentCastOf(momentMsg) });
+        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick), people: momentCastOf(momentMsg), yous: momentYouOf(momentMsg) });
         const stored = await migrateDataUrlToRef(result.dataUrl);
         const before = shotOf(momentMsg);
         await writeMomentShot(momentMsg, { content: stored, scene: result.scene, lock: result.lock, ...(result.lockError ? { lockError: result.lockError } : {}) });
@@ -2021,7 +2048,7 @@ const DateApp: React.FC = () => {
     };
     const handleMomentRevise = (scene: string, instruction: string) => {
         if (!char) return Promise.reject(new Error('沒有角色'));
-        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name) });
+        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name), yous: momentYouOf(momentMsg)?.map(u => u.name || '對方') });
     };
     const handleMomentSave = async () => {
         if (!char || !momentMsg) return;
@@ -2283,7 +2310,8 @@ const DateApp: React.FC = () => {
             DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', Number.MAX_SAFE_INTEGER).catch(() => [] as Message[]),
             DB.getDateStories(lineArgOf(c)).catch(() => [] as DateStory[]),
             // 被找去的多人見面：那場在主角線上，這裡也列出來（只能讀）
-            loadJoinedMeetings(c.id).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
+            // 主角自己在別條線上、這條線的卡也在場過的那場也列（plans/meeting-merge.md 7.2）
+            loadJoinedMeetings(c.id, { line: lineOf(c), cardKey: entryLineKey(c) }).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
         ]);
         const msgs = joined.messages.length ? [...ownMsgs, ...joined.messages] : ownMsgs;
         const stories = joined.stories.length ? [...ownStories, ...joined.stories] : ownStories;
@@ -2353,7 +2381,7 @@ const DateApp: React.FC = () => {
     };
 
     const renameStoryItem = async (item: DateStoryListItem, title: string) => {
-        if (!char || joinedHostOf(item, char.id)) return;
+        if (!char || joinedHostOf(item, char.id, lineOf(char))) return;
         const key = await renameListItem(char, item, title);
         await reloadStoryList(char);
         setReaderKey(current => (current === item.key ? key : current));
@@ -2362,7 +2390,7 @@ const DateApp: React.FC = () => {
 
     const mergeStoryItems = async (items: DateStoryListItem[]): Promise<string | null> => {
         // 被找去的多人見面只在主角那邊合併、刪除
-        if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id))) return null;
+        if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id, lineOf(char)))) return null;
         setHistoryBusy(true);
         try {
             const story = await mergeListItems(char, items, updateCharacter);
@@ -2387,7 +2415,7 @@ const DateApp: React.FC = () => {
 
     const deleteStoryItems = async (items: DateStoryListItem[]) => {
         if (!char) return;
-        items = items.filter(i => !joinedHostOf(i, char.id));
+        items = items.filter(i => !joinedHostOf(i, char.id, lineOf(char)));
         if (!items.length) return;
         setHistoryBusy(true);
         try {
@@ -2414,7 +2442,7 @@ const DateApp: React.FC = () => {
             const single = ordered.length === 1 ? ordered[0] : null;
             if (format === 'st' && single) {
                 const result = await shareOrDownloadFile({
-                    content: buildStChatJsonl({ charName: (joinedHostOf(single, char.id) && characters.find(c => c.id === joinedHostOf(single, char.id))?.name) || char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
+                    content: buildStChatJsonl({ charName: (joinedHostOf(single, char.id, lineOf(char)) && characters.find(c => c.id === joinedHostOf(single, char.id, lineOf(char)))?.name) || char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
                     fileName: exportFileName(`${char.name}_${single.title}`, 'SillyTavern', 'jsonl'),
                     mimeType: 'application/jsonl',
                     shareTitle: `${char.name}的見面故事`,
@@ -2426,7 +2454,7 @@ const DateApp: React.FC = () => {
             const result = await shareOrDownloadFile({
                 // 被找去的那場：角色那段是主角那場寫的，標主角
                 content: formatStoryListExport(char.name, ordered, undefined, item => {
-                    const host = joinedHostOf(item, char.id);
+                    const host = joinedHostOf(item, char.id, lineOf(char));
                     return host ? characters.find(c => c.id === host)?.name || char.name : char.name;
                 }),
                 fileName: makeDateHistoryFileName(char.name, scope === 'all' ? '全部' : single ? single.title : `${ordered.length}場`),
@@ -2712,6 +2740,8 @@ const DateApp: React.FC = () => {
                 <DateStoryListPage
                     charName={char.name}
                     viewerId={char.id}
+                    viewerLine={lineOf(char)}
+                    lineNameOf={story => personaNameForKey(userProfileBase, meetingLinePersonaKey(story, char, userProfileBase) || globalPersonaKey(userProfileBase))}
                     people={listPeople}
                     items={storyItems}
                     loading={listLoading}

@@ -235,14 +235,38 @@ export async function resolveDateJump(target: { charId: string; messageId: numbe
 /**
  * 這個角色被找去的多人見面（見面記錄裡也列出來）：那幾場和主角線上的正本。
  * 讀主角所有線上的見面訊息再照那場挑（那場掛在哪條線上照 story 本身，不用另外對線）。
+ * 給了 view（看的是哪條線、那條線是哪張卡）：自己當主角、掛在別條線上，這張卡也在場過的那場也列出來
+ * （plans/meeting-merge.md 7.2：設過在場的你、現在的名單有這張卡，或哪一段記了它在場）；演的那場不在這裡。
  */
-export async function loadJoinedMeetings(charId: string): Promise<{ stories: DateStory[]; messages: Message[] }> {
-    const stories = await DB.getDateStoriesJoinedBy(charId).catch(() => [] as DateStory[]);
+export async function loadJoinedMeetings(charId: string, view?: { line: { personaKey?: string }; cardKey?: string }): Promise<{ stories: DateStory[]; messages: Message[] }> {
+    const guestOf = await DB.getDateStoriesJoinedBy(charId).catch(() => [] as DateStory[]);
+    const others = view?.cardKey
+        ? (await DB.getDateStories().catch(() => [] as DateStory[]))
+            .filter(s => s.charId === charId && !s.fiction && (s.personaKey || undefined) !== (view.line.personaKey || undefined))
+        : [];
+    if (!guestOf.length && !others.length) return { stories: [], messages: [] };
+    const hosts = [...new Set([...guestOf.map(s => s.charId), ...(others.length ? [charId] : [])])];
+    const rows = (await Promise.all(hosts.map(h => DB.getMessagesBySourceAllLines(h, 'date').catch(() => [] as Message[])))).flat();
+    const ownOther = view?.cardKey ? ownOtherLineMeetings(others, rows, view.cardKey) : [];
+    const stories = ownOther.length ? [...guestOf, ...ownOther] : guestOf;
     if (!stories.length) return { stories: [], messages: [] };
     const ids = new Set(stories.map(s => s.id));
-    const hosts = [...new Set(stories.map(s => s.charId))];
-    const rows = (await Promise.all(hosts.map(h => DB.getMessagesBySourceAllLines(h, 'date').catch(() => [] as Message[])))).flat();
     return { stories, messages: rows.filter(m => ids.has(meetingStoryIdOf(m) || '')) };
+}
+
+/** 主角在別條線上、這張卡也在場過的那場：現在的在場名單有它，或哪一段記了它在場（設過又改回來的那場照段落算） */
+export function ownOtherLineMeetings(others: DateStory[], rows: Array<Pick<Message, 'metadata'>>, cardKey: string): DateStory[] {
+    if (!others.length) return [];
+    const stampKey = `persona:${cardKey}`;
+    const listed = new Set(others.filter(s => s.presence?.some(sel => sel.type === 'persona' && sel.key === cardKey)).map(s => s.id));
+    const pending = new Set(others.map(s => s.id).filter(id => !listed.has(id)));
+    if (pending.size) {
+        for (const m of rows) {
+            const id = meetingStoryIdOf(m);
+            if (id && pending.has(id) && datePresentOf(m)?.some(p => p.key === stampKey)) { listed.add(id); pending.delete(id); }
+        }
+    }
+    return others.filter(s => listed.has(s.id));
 }
 
 /** 被找去的那場：正本的 id 換成這個角色線上副本的 id（收存到羈絆用；沒在場的段落沒有副本，略過） */

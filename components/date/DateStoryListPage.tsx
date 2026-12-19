@@ -3,6 +3,7 @@ import { ArrowsDownUp, BookOpen, CaretLeft, Check, Export, ListChecks, PencilSim
 import Modal from '../os/Modal';
 import { joinedHostOf, listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
 import { meetingCast, meetingWithLabel } from '../../utils/meetingCast';
+import type { DateStory } from '../../types';
 
 /**
  * 見面記錄（plans/date-story-list.md）：一場故事一列，點進去用見面畫面讀（唯讀）。
@@ -75,6 +76,10 @@ interface Props {
     charName: string;
     /** 這份記錄是誰的（多人見面裡誰是「其他人」、哪幾場是被找去的） */
     viewerId?: string;
+    /** 看的是哪條線：主角自己在別條線上那場（這張卡也在場過）也當成「別人那場」，只能讀（plans/meeting-merge.md 7.2） */
+    viewerLine?: { personaKey?: string };
+    /** 那場掛的那條線是哪張卡（標「X那條線」用） */
+    lineNameOf?: (story: DateStory) => string | undefined;
     /** 頭像與名字（多人見面那幾列用） */
     people?: ReadonlyMap<string, StoryListPerson>;
     items: DateStoryListItem[];
@@ -94,9 +99,9 @@ interface Props {
 }
 
 const DateStoryListPage: React.FC<Props> = ({
-    charName, viewerId, people, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
+    charName, viewerId, viewerLine, lineNameOf, people, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
 }) => {
-    const hostOf = (item: DateStoryListItem) => (viewerId ? joinedHostOf(item, viewerId) : undefined);
+    const hostOf = (item: DateStoryListItem) => (viewerId ? joinedHostOf(item, viewerId, viewerLine) : undefined);
     const nameOf = (id: string) => people?.get(id)?.name;
     /** 頭像疊起來：這場除了自己以外的人，最多三位 */
     const othersOf = (item: DateStoryListItem) => (item.story && viewerId ? meetingCast(item.story).filter(id => id !== viewerId) : []);
@@ -251,7 +256,7 @@ const DateStoryListPage: React.FC<Props> = ({
                                         }`}>{storyStatusText(item.status)}</span>
                                     )}
                                     {host && (
-                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{nameOf(host) || '別人'}那場</span>
+                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{host === viewerId ? `${(item.story && lineNameOf?.(item.story)) || '另一張卡'}那條線` : `${nameOf(host) || '別人'}那場`}</span>
                                     )}
                                 </div>
                                 <div className={`mt-0.5 text-[11px] ${active ? 'text-emerald-600/80' : 'text-slate-400'}`}>

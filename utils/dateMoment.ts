@@ -54,9 +54,9 @@ const NUMERALS = ['一', '二', '三', '四', '五', '六', '七', '八', '九',
 /** 人物一、人物二…（超過十位照數字寫） */
 export const personLabel = (index: number): string => `人物${NUMERALS[index] ?? String(index + 1)}`;
 
-/** 合照：畫面裡誰是人物幾（角色照順序，最後一位是你） */
-const castLine = (names: string[], userName: string): string =>
-    [...names, userName || '對方'].map((name, i) => `${personLabel(i)}是${name}`).join('，');
+/** 合照：畫面裡誰是人物幾（角色照順序，最後是你；好幾個你照順序排在後面，旁觀時沒有你） */
+const castLine = (names: string[], userName: string, yous?: string[]): string =>
+    [...names, ...(yous ?? [userName || '對方'])].map((name, i) => `${personLabel(i)}是${name}`).join('，');
 
 /** 好幾個人的見面的合照畫面描述 */
 export const buildMeetingMomentSceneMessages = (input: {
@@ -67,14 +67,16 @@ export const buildMeetingMomentSceneMessages = (input: {
     timeText?: string;
     /** 這場見面的經過（formatMeetingTranscript） */
     transcript: string;
+    /** 設過在場的你（plans/meeting-merge.md 7.2）：入鏡的你的名字（[]＝旁觀，只拍角色）；沒給＝你一位 */
+    yous?: string[];
 }): ApiMessage[] => {
-    const total = input.names.length + 1;
-    const userLabel = personLabel(input.names.length);
+    const total = input.names.length + (input.yous ? input.yous.length : 1);
+    const userLabel = personLabel(total - 1);
     return [
         {
             role: 'system',
             content: [
-                `你是一位攝影師，替一場線下故事拍下「此刻」這一幕。這是一張 ${total} 個人的合照：${castLine(input.names, input.userName)}。`,
+                `你是一位攝影師，替一場線下故事拍下「此刻」這一幕。這是一張 ${total} 個人的${total > 1 ? '合照' : '照片'}：${castLine(input.names, input.userName, input.yous)}。`,
                 input.scenario?.trim() ? `故事大綱：${input.scenario.trim()}` : '',
                 input.timeText ? `故事裡現在是：${input.timeText}` : '',
                 `根據最近的劇情，用一段話（100–260 字）寫出這張照片的畫面，給生圖模型看：地點、光線和天氣、每個人的位置、姿勢、動作和表情、劇情裡提到的穿著、鏡頭的距離和角度。`,
@@ -110,21 +112,26 @@ export const buildMomentImagePrompt = (input: {
     return lines.filter(Boolean).join('\n');
 };
 
-/** 合照的生圖提示詞：人物一～人物 N 是角色、最後一位是你；參考圖照有圖的人的順序編號 */
+type MomentYouLook = { appearance?: string; gender?: string; ref: boolean };
+
+/** 合照的生圖提示詞：人物一～人物 N 是角色、後面是你（好幾個你照順序；users 是空的＝旁觀）；參考圖照有圖的人的順序編號 */
 export const buildMeetingMomentImagePrompt = (input: {
     scene: string;
     people: Array<{ appearance?: string; ref: boolean }>;
-    user: { appearance?: string; gender?: string; ref: boolean };
+    user?: MomentYouLook;
+    /** 設過在場的你：每位入鏡的你（照順序）；給了就不看 user */
+    users?: MomentYouLook[];
 }): string => {
     let refNo = 0;
     const refNote = (has: boolean) => (has ? `長相照第 ${++refNo} 張參考圖` : '');
+    const yous = input.users ?? (input.user ? [input.user] : []);
     const lines = [
         input.scene.trim(),
         ...input.people.map((p, i) => `${personLabel(i)}：${[p.appearance?.trim(), refNote(p.ref)].filter(Boolean).join('；') || '照劇情自然發揮'}`),
-        `${personLabel(input.people.length)}：${[genderWord(input.user.gender), input.user.appearance?.trim(), refNote(input.user.ref)].filter(Boolean).join('；') || '照劇情自然發揮'}`,
+        ...yous.map((u, i) => `${personLabel(input.people.length + i)}：${[genderWord(u.gender), u.appearance?.trim(), refNote(u.ref)].filter(Boolean).join('；') || '照劇情自然發揮'}`),
     ];
-    const total = input.people.length + 1;
-    const withRef = input.people.filter(p => p.ref).length + (input.user.ref ? 1 : 0);
+    const total = input.people.length + yous.length;
+    const withRef = input.people.filter(p => p.ref).length + yous.filter(u => u.ref).length;
     if (withRef > 0 && withRef < total) lines.push('沒有參考圖的人別套用別人的長相，每個人長得都不一樣。');
     lines.push(`畫面裡剛好 ${total} 個人。`);
     lines.push('風格：像當下隨手拍下的一張照片，構圖自然，畫面裡沒有文字。');
@@ -169,12 +176,14 @@ export const captureDateMoment = async (input: {
     people?: CharacterProfile[];
     /** 好幾個人的見面：名單 id → 名字（經過裡標在場的人用） */
     castNames?: Record<string, string>;
+    /** 設過在場的你：入鏡的你（每張卡照它自己的長相；[]＝旁觀，只拍角色）；沒給＝user 一位 */
+    yous?: UserProfile[];
     fetchImpl?: typeof fetch;
 }): Promise<DateMomentResult> => {
     const recent = (input.story ? storyMessages(input.messages, input.story) : input.messages.filter(m => m.metadata?.source === 'date' && (m.type || 'text') === 'text'))
         .slice(-MOMENT_CONTEXT_MESSAGES);
     if (!recent.length) throw new Error('還沒有劇情可以拍');
-    const group = isGroupShot(input.char, input.people);
+    const group = isGroupShot(input.char, input.people, input.yous);
     const scene = await callDateSummaryLLM(input.chatApi, group
         ? buildMeetingMomentSceneMessages({
             names: group.map(c => c.name),
@@ -182,6 +191,7 @@ export const captureDateMoment = async (input: {
             scenario: input.story?.scenario,
             timeText: input.timeText,
             transcript: formatMeetingTranscript(recent, input.castNames || Object.fromEntries(group.map(c => [c.id, c.name])), input.char.id, input.user.name),
+            ...(input.yous ? { yous: input.yous.map(u => u.name || '對方') } : {}),
         })
         : buildMomentSceneMessages({
             charName: input.char.name,
@@ -190,12 +200,14 @@ export const captureDateMoment = async (input: {
             timeText: input.timeText,
             messages: recent,
         }), input.fetchImpl);
-    return paintDateMoment({ char: input.char, user: input.user, scene, imageConfig: input.imageConfig, people: group || undefined });
+    return paintDateMoment({ char: input.char, user: input.user, scene, imageConfig: input.imageConfig, people: group || undefined, ...(input.yous ? { yous: input.yous } : {}) });
 };
 
-/** 是不是合照：照片裡有兩位以上的角色，或那一位不是主角 */
-const isGroupShot = (host: CharacterProfile, people?: CharacterProfile[]): CharacterProfile[] | null =>
-    people && people.length && (people.length > 1 || people[0].id !== host.id) ? people : null;
+/** 是不是合照：照片裡有兩位以上的角色，或那一位不是主角，或設過在場的你（yous 給了） */
+const isGroupShot = (host: CharacterProfile, people?: CharacterProfile[], yous?: UserProfile[]): CharacterProfile[] | null => {
+    if (people && people.length && (people.length > 1 || people[0].id !== host.id)) return people;
+    return yous ? (people && people.length ? people : [host]) : null;
+};
 
 /** 這一次換哪套畫風、哪組 API（照片頁的下拉；沒給照設定） */
 export type MomentStyleOptions = Pick<GenerateImageOptions, 'styleId' | 'apiId'>;
@@ -211,11 +223,13 @@ export const paintDateMoment = async (input: {
     style?: MomentStyleOptions;
     /** 合照：照片裡的角色（照名單順序）；一位主角或沒給＝一對一 */
     people?: CharacterProfile[];
+    /** 設過在場的你：入鏡的你（[]＝旁觀）；沒給＝user 一位 */
+    yous?: UserProfile[];
 }): Promise<DateMomentResult & { apiFallbackFrom?: string }> => {
     const scene = input.scene.trim();
     if (!scene) throw new Error('畫面描述是空的');
-    const group = isGroupShot(input.char, input.people);
-    if (group) return paintGroupMoment({ ...input, scene, people: group });
+    const group = isGroupShot(input.char, input.people, input.yous);
+    if (group) return paintGroupMoment({ ...input, scene, people: group, users: input.yous ?? [input.user] });
     // 合照一定有人，參考圖照送（不看「非自拍不帶參考圖」那個開關）
     const charRef = await resolveCharacterReferenceImage(input.char, { forceReference: true });
     const userRef = await resolveCharacterReferenceImage({ imageGenCharConfig: input.user.imageGenConfig }, { forceReference: true });
@@ -245,30 +259,31 @@ export const paintDateMoment = async (input: {
     };
 };
 
-/** 合照：每個角色＋你的參考圖照順序送，鎖臉取最強那張 */
+/** 合照：每個角色＋每位入鏡的你的參考圖照順序送，鎖臉取最強那張 */
 const paintGroupMoment = async (input: {
     char: CharacterProfile;
-    user: UserProfile;
     scene: string;
     imageConfig: ImageGenApiConfig;
     style?: MomentStyleOptions;
     people: CharacterProfile[];
+    /** 入鏡的你（照順序；旁觀是空的） */
+    users: UserProfile[];
 }): Promise<DateMomentResult & { apiFallbackFrom?: string }> => {
     const charRefs = await Promise.all(input.people.map(c => resolveCharacterReferenceImage(c, { forceReference: true })));
-    const userRef = await resolveCharacterReferenceImage({ imageGenCharConfig: input.user.imageGenConfig }, { forceReference: true });
+    const userRefs = await Promise.all(input.users.map(u => resolveCharacterReferenceImage({ imageGenCharConfig: u.imageGenConfig }, { forceReference: true })));
     const prompt = buildMeetingMomentImagePrompt({
         scene: input.scene,
         people: input.people.map((c, i) => ({ appearance: c.imageGenCharConfig?.characterPrompt, ref: !!charRefs[i] })),
-        user: { appearance: input.user.imageGenConfig?.characterPrompt, gender: input.user.gender, ref: !!userRef },
+        users: input.users.map((u, i) => ({ appearance: u.imageGenConfig?.characterPrompt, gender: u.gender, ref: !!userRefs[i] })),
     });
-    const refs = [...charRefs, userRef].filter((blob): blob is Blob => !!blob);
+    const refs = [...charRefs, ...userRefs].filter((blob): blob is Blob => !!blob);
     const result = await generateImage(input.imageConfig, prompt, refs.length ? refs : undefined, {
         feature: 'dateMoment', char: input.char, hasPerson: true,
-        faceLock: strongestFaceLock([...input.people.map(c => faceLockOf(c.imageGenCharConfig)), faceLockOf(input.user.imageGenConfig)]),
+        faceLock: strongestFaceLock([...input.people.map(c => faceLockOf(c.imageGenCharConfig)), ...input.users.map(u => faceLockOf(u.imageGenConfig))]),
         ...(input.style?.styleId ? { styleId: input.style.styleId } : {}),
         ...(input.style?.apiId ? { apiId: input.style.apiId } : {}),
     });
-    const total = input.people.length + 1;
+    const total = input.people.length + input.users.length;
     const used = result.referenceUsed ? (result.referenceCount ?? 1) : 0;
     const lock: MomentLock = used === 0 ? 'none' : used >= total ? 'all' : 'some';
     return {
@@ -279,16 +294,16 @@ const paintGroupMoment = async (input: {
 };
 
 /** 照片頁「說一句想怎麼改」：讓對話模型照這句改寫畫面描述，其他照舊 */
-export const buildMomentReviseMessages = (input: { scene: string; instruction: string; charName: string; userName: string; names?: string[] }): ApiMessage[] => [
+export const buildMomentReviseMessages = (input: { scene: string; instruction: string; charName: string; userName: string; names?: string[]; yous?: string[] }): ApiMessage[] => [
     {
         role: 'system',
         content: [
-            input.names && input.names.length > 1
-                ? `你在修改一張合照的畫面描述，這段描述是給生圖模型看的。畫面裡有 ${input.names.length + 1} 個人：${castLine(input.names, input.userName)}。`
+            input.names && (input.names.length > 1 || input.yous)
+                ? `你在修改一張合照的畫面描述，這段描述是給生圖模型看的。畫面裡有 ${input.names.length + (input.yous ? input.yous.length : 1)} 個人：${castLine(input.names, input.userName, input.yous)}。`
                 : `你在修改一張照片的畫面描述，這段描述是給生圖模型看的。畫面裡有兩個人：人物一是${input.charName}，人物二是${input.userName || '對方'}。`,
             '照用戶說的改，沒提到的地方（地點、光線、姿勢、穿著、鏡頭）盡量保留原樣。',
-            input.names && input.names.length > 1
-                ? `照舊用「人物一」…「${personLabel(input.names.length)}」稱呼，不要寫名字；每個人都要留在畫面裡；不要寫長相細節（另外會給）；畫面裡不要出現文字或對話框。長度 100–260 字。只輸出改好的畫面描述本身。`
+            input.names && (input.names.length > 1 || input.yous)
+                ? `照舊用「人物一」…「${personLabel(input.names.length + (input.yous ? input.yous.length : 1) - 1)}」稱呼，不要寫名字；每個人都要留在畫面裡；不要寫長相細節（另外會給）；畫面裡不要出現文字或對話框。長度 100–260 字。只輸出改好的畫面描述本身。`
                 : '照舊用「人物一」「人物二」稱呼，不要寫名字；不要寫長相細節（另外會給）；畫面裡不要出現文字或對話框。長度 80–200 字。只輸出改好的畫面描述本身。',
         ].join('\n'),
     },
@@ -311,6 +326,8 @@ export const reviseMomentScene = async (input: {
     userName: string;
     /** 合照：照片裡的角色名字（照順序） */
     names?: string[];
+    /** 設過在場的你：入鏡的你的名字（[]＝旁觀） */
+    yous?: string[];
     fetchImpl?: typeof fetch;
 }): Promise<string> => {
     if (!input.instruction.trim()) throw new Error('先寫想怎麼改');

@@ -16,7 +16,8 @@ import { globalWorldbookEntries, withGlobalWorldbooks } from './globalWorldbooks
 import { inspectWorldbookRows, summarizeChatInsight, summarizeSceneInsight, summarizeScheduleInsight, contentChars, type ContextInsight, type HistoryInsight, type LoggedCall, type RawPart } from './contextInsight';
 import { DatePrompts } from './datePrompts';
 import { buildMeetingPresetPayload } from './meetingPresetSession';
-import { isMultiMeeting, meetingGuests } from './meetingCast';
+import { hasMeetingPresence, meetingGuests } from './meetingCast';
+import { meetingGroupPrompt, meetingLinePersonaKey, resolveMeetingPresence } from './meetingPresence';
 import { buildMultiMeetingPresetPayload, buildMultiSessionPayload, type MeetingGathered, type MeetingMultiBase } from './meetingMultiPayload';
 import { loadActiveDateStory, withStoryScenario } from './dateStory';
 import { withStoryEmotion } from './dateEmotion';
@@ -137,13 +138,16 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     const preset = await loadDatePreset(c, userProfile);
     const books = withGlobalWorldbooks(c.mountedWorldbooks);
     const meta = historyMeta(range);
-    // 好幾個人的那場（plans/meeting-merge.md 第 4 節）：照多人版組（components/date/meetingTurnRun.ts 同一套）
-    if (story && isMultiMeeting(story)) {
+    // 好幾個人的那場、設過在場的你、旁觀（plans/meeting-merge.md 第 4 節、7.1）：照多人版組（components/date/meetingTurnRun.ts 同一套）
+    const profileBase = deps.profileBase || userProfile;
+    const lineKey = story ? meetingLinePersonaKey(story, c, profileBase) : undefined;
+    const present = story && hasMeetingPresence(story) ? resolveMeetingPresence(story, lineKey, profileBase, deps.characters || [], []) : undefined;
+    if (story && meetingGroupPrompt(story, present, lineKey)) {
         const characters = deps.characters || [];
         const base: MeetingMultiBase = {
             story, host: storyChar,
             guests: meetingGuests(story).map(id => characters.find(x => x.id === id)).filter((x): x is CharacterProfile => !!x),
-            characters, userProfile, profileBase: deps.profileBase || userProfile, allMsgs: range.messages, emojis,
+            characters, userProfile, profileBase, allMsgs: range.messages, emojis, present,
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true,
             joinSuggest: c.dateJoinSuggest !== false,
         };

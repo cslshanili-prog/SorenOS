@@ -24,8 +24,11 @@ import { DB } from './db';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant, normalizeMessageContent } from './messageFormat';
 import {
-    dateMirrorKeyCharId, dateMirrorWithKeys, dateOnStageOf, dateWriterLabel, isDateMirror, isMultiMeetingRow, isSecondaryDateMirror,
+    dateMirrorKeyCharId, dateMirrorWithKeys, dateOnStageOf, datePresentOf, dateWriterLabel, isDateMirror, isMultiMeetingRow, isSecondaryDateMirror,
+    meetingYouAcross, stampPersonaKeys, type MeetingYouAcross,
 } from './meetingCastMeta';
+import { meetingWriterName } from './meetingPresence';
+import { knowsPersona } from './chatLine';
 import { meetingCast } from './meetingCast';
 import { charAliases, charNameLine, charOneLiner } from './charIdentity';
 import { trackEvent } from './analytics';
@@ -95,19 +98,43 @@ export function meetingPalaceLineOf(input: {
         const missing = input.ownerIds.filter(id => !stage.includes(id));
         const names = (ids: string[]) => ids.map(id => input.nameOf(id)).filter((n): n is string => !!n).join('、');
         const note = missing.length ? `〔這段在場：${names(stage) || '沒有別人'}；${names(missing)}不在場〕` : '';
-        const who = m.role === 'user' ? (dateWriterLabel(m) || input.userName || '用戶')
+        // 設過在場的你：照這段記的執筆者（旁觀是「作者」）
+        const who = m.role === 'user' ? (meetingWriterName(m) || dateWriterLabel(m) || input.userName || '用戶')
             : m.role === 'assistant' ? '見面正文'
             : '系統';
         return `${who}: ${note}${normalizeMessageContent(m, input.hostName, input.userName)}`;
     };
 }
 
-/** 開頭交代的那段（純邏輯） */
-export function meetingPalaceIntro(input: { title: string; names: string[]; userName: string }): string {
+/** 這幾段裡在場過的你（設過在場的你才有） */
+export type MeetingPalaceYou = MeetingYouAcross;
+export const meetingPalaceYouOf = (messages: Message[]): MeetingPalaceYou | undefined => meetingYouAcross(messages);
+
+const PALACE_TEXT_RULE = '「見面正文」是這場的旁白與台詞，裡面誰說了什麼、做了什麼照文中寫的人算，別人做的事不是 who 那一位做的。';
+const PALACE_STAGE_RULE = '行首標了〔這段在場：…〕的那幾段，名單外的人不在場，沒看到也沒聽到，不要替他寫那幾段的事；之後有人告訴他、他回來時被提起的，照他聽到的寫。';
+
+/** 開頭交代的那段（純邏輯）；you 給了照在場的你寫（好幾個你、旁觀），沒給一字不差 */
+export function meetingPalaceIntro(input: { title: string; names: string[]; userName: string; you?: MeetingPalaceYou }): string {
     const where = input.title ? `見面《${input.title}》` : '一場見面';
-    return `下面是${where}的經過：好幾個角色同場，${input.userName || '用戶'}（用戶）也在。在場過的角色：${input.names.join('、')}。
-「見面正文」是這場的旁白與台詞，裡面誰說了什麼、做了什麼照文中寫的人算，別人做的事不是 who 那一位做的。
-行首標了〔這段在場：…〕的那幾段，名單外的人不在場，沒看到也沒聽到，不要替他寫那幾段的事；之後有人告訴他、他回來時被提起的，照他聽到的寫。`;
+    if (!input.you) {
+        return `下面是${where}的經過：好幾個角色同場，${input.userName || '用戶'}（用戶）也在。在場過的角色：${input.names.join('、')}。
+${PALACE_TEXT_RULE}
+${PALACE_STAGE_RULE}`;
+    }
+    const { names: yous, spectate } = input.you;
+    const cast = input.names.length > 1 ? `好幾個角色同場，在場過的角色：${input.names.join('、')}` : `角色是${input.names[0] || '主角'}`;
+    const youLine = yous.length >= 2
+        ? `用戶這一方在場過的有 ${yous.join('、')}（是不同的人，都由用戶執筆；用戶寫的段落開頭標了是誰寫的，照標的人算，不要把他們混成一個人）`
+        : yous.length === 1
+            ? `${yous[0]}（用戶）也在`
+            : '用戶不在場，只當作者';
+    const spectateLine = spectate
+        ? `
+標「作者」的段落是用戶不在場時寫的旁白與指示，不是任何人做的事；那幾段沒有用戶，不要寫成誰跟用戶相處。`
+        : '';
+    return `下面是${where}的經過：${cast}；${youLine}。
+${PALACE_TEXT_RULE}
+${PALACE_STAGE_RULE}${spectateLine}`;
 }
 
 /** 一個人的記憶標上他那條線（主角照正本的線；其他人照主看那份副本的線） */
@@ -188,11 +215,16 @@ export async function extractMeetingToPalace(input: {
     const owners = candidates.filter(c => plan.ownerIds.includes(c.char.id));
     const nameOf = (id: string) => input.characters.find(c => c.id === id)?.name || (id === input.host.id ? input.host.name : undefined);
     const title = story.title?.trim() || '';
-    const lineOf = meetingPalaceLineOf({ story, hostName: input.host.name, userName: input.userName, ownerIds: plan.ownerIds, nameOf });
+    // 設過在場的你：開頭寫在場過的你是誰（旁觀寫用戶不在場），規則裡的「用戶」照這場那條線的那位（不在就第一位）
+    const you = meetingPalaceYouOf(plan.messages);
+    const userLabel = you
+        ? (you.names.includes(input.userName) ? input.userName : you.names[0])
+        : input.userName;
+    const lineOf = meetingPalaceLineOf({ story, hostName: input.host.name, userName: userLabel || '作者', ownerIds: plan.ownerIds, nameOf });
     const intro = meetingPalaceIntro({ title, names: meetingCast(story).map(id => {
         const c = input.characters.find(x => x.id === id);
         return c ? charNameLine(c) : (nameOf(id) || '');
-    }).filter(Boolean), userName: input.userName });
+    }).filter(Boolean), userName: input.userName, ...(you ? { you } : {}) });
     const llm = owners[0].config.llm;
     const sizeLabel = owners.length >= 3 ? '3+' : String(owners.length);
 
@@ -212,7 +244,7 @@ export async function extractMeetingToPalace(input: {
             lineOf,
             setting: { kind: 'date', label: title || '見面', refId: story.id },
             intro,
-            userLabel: input.userName,
+            userLabel: userLabel || undefined,
             people: input.characters.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
             meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: input.host.id, charName: input.host.name },
@@ -234,6 +266,13 @@ export async function extractMeetingToPalace(input: {
         const nodes = byOwner[char.id];
         if (!nodes?.length) continue;
         const line = await meetingOwnerLine(char.id, story, plan.messages);
+        // 主角：同場、它也認識的其他卡記 withPersonaKeys（正本就在這條線，副本只是次要的）
+        if (char.id === story.charId) {
+            const hostLine = line.personaKey || story.personaKey || char.primaryPersonaKey;
+            const others = [...new Set(plan.messages.flatMap(m => stampPersonaKeys(datePresentOf(m))))]
+                .filter(key => key !== hostLine && knowsPersona(char, key));
+            if (others.length) line.withPersonaKeys = others;
+        }
         for (const node of nodes) {
             if (line.personaKey) node.personaKey = line.personaKey;
             if (line.withPersonaKeys?.length) node.withPersonaKeys = line.withPersonaKeys;

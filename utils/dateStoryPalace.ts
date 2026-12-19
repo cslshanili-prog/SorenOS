@@ -15,7 +15,7 @@ import { DB } from './db';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant } from './messageFormat';
 import { witnessedBy } from './meetingCastMeta';
-import { isMultiMeeting } from './meetingCast';
+import { isFictionMeeting, isGroupMeeting } from './meetingCast';
 import { extractMeetingToPalace, meetingPalaceCandidates, meetingStoryMessages } from './meetingPalace';
 
 /** 沒完結的見面放著多久就整理 */
@@ -59,13 +59,16 @@ export async function extractDateStoryToPalace(input: {
     characters?: CharacterProfile[];
     configFor?: (char: CharacterProfile) => DatePalaceConfig | null;
 }): Promise<DateStoryPalaceOutcome> {
-    const multi = isMultiMeeting(input.story) && !!input.characters && !!input.configFor;
+    // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3）
+    if (isFictionMeeting(input.story)) return 'skipped';
+    // 好幾個人、設過在場的你（好幾個你、旁觀）：照好幾個人那條寫（每段都記了 dateOnStage，一對一那條會跳過）
+    const multi = isGroupMeeting(input.story) && !!input.characters && !!input.configFor;
     if (!input.config && !multi) return 'skipped';
     if (running.has(input.story.id)) return 'busy';
     running.add(input.story.id);
     try {
         const story = (await DB.getDateStory(input.story.id)) || input.story;
-        if (multi && isMultiMeeting(story)) {
+        if (multi && isGroupMeeting(story)) {
             return await extractMeetingToPalace({
                 story, host: input.char, characters: input.characters!, configFor: input.configFor!,
                 userName: input.userName, messages: input.messages,
@@ -122,7 +125,8 @@ export async function runDueDateStoryPalace(args: {
         const char = byId.get(story.charId)!;
         const config = args.configFor(char);
         // 好幾個人的見面：在場過的人有一位開了宮殿就整理（替開了的那幾位寫）
-        const multi = isMultiMeeting(story);
+        if (isFictionMeeting(story)) continue;
+        const multi = isGroupMeeting(story);
         if (!config && !(multi && meetingPalaceCandidates(story, args.characters, args.configFor).length)) continue;
         const msgs = await DB.getRecentMessagesByCharIdAndSource(
             story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
