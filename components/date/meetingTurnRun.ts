@@ -1,16 +1,19 @@
 /**
- * 見面這一輪送出去的東西走哪一套（plans/meeting-merge.md 第 4 節）。
- * 名單只有主角一位：照舊走一對一（DatePrompts.buildSessionPayload／buildPeekPayload、buildMeetingPresetPayload），一字不差；
- * 超過一位：走多人版（utils/meetingMultiPayload.ts）。DateApp 的送出、重擲、感知開場、預設開場都過這裡。
+ * 見面這一輪送出去的東西走哪一套（plans/meeting-merge.md 第 4 節、7.1）。
+ * 名單只有主角一位、在場的你就是這條線那張卡：照舊走一對一（DatePrompts.buildSessionPayload／buildPeekPayload、buildMeetingPresetPayload），一字不差；
+ * 好幾個角色、好幾個你、旁觀、換了別張卡、演的那場：走多人版（utils/meetingMultiPayload.ts，判斷在 meetingPresence.ts 的 meetingGroupPrompt）。
+ * DateApp 的送出、重擲、感知開場、預設開場都過這裡。
  */
 
-import type { CharacterProfile, DateStory, Emoji, Message, UserProfile } from '../../types';
+import type { CharacterProfile, DateStory, Emoji, Message, StoryTheaterMask, UserProfile } from '../../types';
 import { DatePrompts, buildDateOpeningInstruction, type ApiMessage, type DateMeetup, type DateOpeningMode } from '../../utils/datePrompts';
 import type { DateBridgeMeta } from '../../utils/storyBridgeMeta';
 import { buildMeetingPresetPayload } from '../../utils/meetingPresetSession';
 import type { MeetingPresetGeneration, MeetingPresetRecord } from '../../utils/meetingPreset/types';
 import type { DateClock } from '../../utils/dateStoryTime';
-import { isMultiMeeting, meetingGuests, meetingOnStage } from '../../utils/meetingCast';
+import { hasMeetingPresence, meetingGuests, meetingOnStage } from '../../utils/meetingCast';
+import { meetingGroupPrompt, meetingIdentityName, meetingLinePersonaKey, resolveMeetingPresence } from '../../utils/meetingPresence';
+import type { StoryPresent } from '../../utils/storyPresence';
 import {
     buildMultiMeetingPresetPayload, buildMultiPeekPayload, buildMultiSessionPayload, meetingBondLock,
     type MeetingGathered, type MeetingMultiBase,
@@ -24,7 +27,19 @@ export interface MeetingTurnEnv {
     /** 沒套身份卡的用戶資料 */
     profileBase: UserProfile;
     vision: boolean;
+    /** 原創人物（演的那場用；沒給當沒有） */
+    masks?: StoryTheaterMask[];
 }
+
+/** 這場在場的你（設過才有）；沒設過回 undefined */
+export const meetingPresentFor = (env: MeetingTurnEnv, story: DateStory, host: CharacterProfile): StoryPresent[] | undefined =>
+    hasMeetingPresence(story)
+        ? resolveMeetingPresence(story, meetingLinePersonaKey(story, host, env.profileBase), env.profileBase, env.characters, env.masks || [])
+        : undefined;
+
+/** 這一輪走多人那套嗎（好幾個角色、好幾個你、旁觀、換了別張卡、演的那場） */
+export const meetingTurnIsGroup = (env: MeetingTurnEnv, story: DateStory | null | undefined, host: CharacterProfile): story is DateStory =>
+    !!story && meetingGroupPrompt(story, meetingPresentFor(env, story, host), meetingLinePersonaKey(story, host, env.profileBase));
 
 /** 多人那輪多帶的：收集到的東西（落地讀名單、加人名單）、{{char}} 那串名字、最後那句關係底線 */
 export interface MeetingMultiTurn {
@@ -55,16 +70,22 @@ const multiBase = (env: MeetingTurnEnv, input: {
     recap: input.recap,
     clock: input.clock,
     joinSuggest: input.host.dateJoinSuggest !== false,
+    present: meetingPresentFor(env, input.story, input.host),
+    masks: env.masks,
 });
 
 const multiTurn = (env: MeetingTurnEnv, story: DateStory, host: CharacterProfile, userProfile: UserProfile, gathered: MeetingGathered): MeetingMultiTurn => {
     const key = story.personaKey || host.primaryPersonaKey || personaKeyForChar(env.profileBase, host);
+    // 關係底線：在場的你（設過照在場的身份卡；旁觀沒有）
+    const users = gathered.present
+        ? gathered.present.flatMap(p => (p.personaKey ? [{ key: p.personaKey, name: p.name }] : []))
+        : key ? [{ key, name: userProfile.name || '' }] : [];
     return {
         gathered,
         charLabel: meetingNamesLabel(gathered.onStageNames),
         bondLock: meetingBondLock({
             chars: gathered.onStage.map(actor => ({ id: actor.view.id, name: actor.view.name })),
-            users: key ? [{ key, name: userProfile.name || '' }] : [],
+            users,
         }),
     };
 };
@@ -89,7 +110,7 @@ export async function buildMeetingTurnPayload(env: MeetingTurnEnv, input: {
     arrival?: string;
 }): Promise<MeetingTurnPayload> {
     const { story, preset, host, userProfile, allMsgs, emojis, userText, recap, clock } = input;
-    if (story && isMultiMeeting(story)) {
+    if (meetingTurnIsGroup(env, story, host)) {
         const base = { ...multiBase(env, { story, host, userProfile, allMsgs, emojis, recap, clock }), ...(input.arrival ? { arrival: input.arrival } : {}) };
         if (preset) {
             const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText, model: input.model });
@@ -124,7 +145,7 @@ export async function buildMeetingPeekPayload(env: MeetingTurnEnv, input: {
     bridge?: DateBridgeMeta | null;
 }): Promise<MeetingTurnPayload> {
     const { story, host, userProfile, allMsgs, emojis, clock } = input;
-    if (story && isMultiMeeting(story)) {
+    if (meetingTurnIsGroup(env, story, host)) {
         const base = multiBase(env, { story, host, userProfile, allMsgs, emojis, clock });
         const built = await buildMultiPeekPayload({ ...base, openingMode: input.openingMode, meetup: input.meetup });
         return { messages: built.messages, multi: multiTurn(env, story, host, userProfile, built.gathered) };
@@ -151,12 +172,16 @@ export async function buildMeetingPresetOpeningPayload(env: MeetingTurnEnv, inpu
     model?: string;
 }): Promise<MeetingTurnPayload> {
     const { story, preset, host, userProfile, allMsgs, emojis, clock } = input;
-    if (story && isMultiMeeting(story)) {
+    if (meetingTurnIsGroup(env, story, host)) {
         const base = multiBase(env, { story, host, userProfile, allMsgs, emojis, clock });
         const names = meetingOnStage(story)
             .map(id => (id === host.id ? host.name : base.guests.find(g => g.id === id)?.name))
             .filter((name): name is string => !!name);
-        const instruction = buildMeetingOpeningInstruction({ names, hostName: host.name, userName: userProfile.name || '', openingMode: input.openingMode, meetup: input.meetup });
+        const present = base.present;
+        const instruction = buildMeetingOpeningInstruction({
+            names, hostName: host.name, userName: present ? meetingIdentityName(present) : (userProfile.name || ''),
+            openingMode: input.openingMode, meetup: input.meetup, ...(present ? { you: { names: present.map(p => p.name) } } : {}),
+        });
         const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: instruction, model: input.model, opening: true });
         return { messages: built.messages, generation: built.generation, multi: multiTurn(env, story, host, userProfile, built.gathered) };
     }

@@ -55,6 +55,50 @@ export const dateCastChangeOf = (message: WithMeta | undefined): DateCastChange 
     return { before, after, exits: idList(raw.exits), enters: idList(raw.enters), ...(raw.undone === true ? { undone: true } : {}) };
 };
 
+/** 訊息上記的在場的你（名字一起存，卡改名或刪了還標得出來） */
+export interface DatePresentStamp { key: string; name: string }
+const stamps = (value: unknown): DatePresentStamp[] | undefined => (Array.isArray(value)
+    ? value.filter((item: any): item is DatePresentStamp => !!item && typeof item.key === 'string' && typeof item.name === 'string')
+    : undefined);
+
+/** 這段在場的你（plans/meeting-merge.md 7.1）；沒記回 undefined＝這場沒設過在場的你（這條線那張卡一位）；[]＝旁觀 */
+export const datePresentOf = (message: WithMeta | undefined): DatePresentStamp[] | undefined =>
+    isMeetingRow(message) ? stamps(message?.metadata?.datePresent) : undefined;
+
+/** 你寫的這段是誰寫的；沒記回 undefined（「繼續」那輪、模型寫的、或沒設過在場的你）；旁觀是 [] */
+export const dateWritersOf = (message: WithMeta | undefined): DatePresentStamp[] | undefined =>
+    isMeetingRow(message) ? stamps(message?.metadata?.dateWriters) : undefined;
+
+/** 好幾段裡在場過的你：名字照出現順序、有沒有旁觀的段落 */
+export interface MeetingYouAcross { names: string[]; spectate: boolean }
+
+/** 從這幾段記的 datePresent 收在場過的你；一段都沒記（沒設過在場的你）回 undefined */
+export function meetingYouAcross(messages: Array<WithMeta | undefined>): MeetingYouAcross | undefined {
+    const names: string[] = [];
+    let spectate = false;
+    let any = false;
+    for (const m of messages) {
+        const present = datePresentOf(m);
+        if (!present) continue;
+        any = true;
+        if (present.length === 0) spectate = true;
+        for (const p of present) if (p.name && !names.includes(p.name)) names.push(p.name);
+    }
+    return any ? { names, spectate } : undefined;
+}
+
+/** 你寫的這段在逐字稿裡標誰：記了執筆者照它（旁觀是「作者」），沒記回空字串 */
+export const dateWriterNames = (message: (WithMeta & { role?: string }) | undefined): string => {
+    if (message?.role !== 'user') return '';
+    const writers = dateWritersOf(message);
+    if (!writers) return '';
+    return writers.length === 0 ? '作者' : writers.map(w => w.name).join('、');
+};
+
+/** 在場的你裡身份卡的鍵（`persona:<鍵>`）；面具、你演的角色不算 */
+export const stampPersonaKeys = (list: DatePresentStamp[] | undefined): string[] =>
+    (list || []).flatMap(item => (item.key.startsWith('persona:') ? [item.key.slice('persona:'.length)] : []));
+
 /** 這段寫的是誰剛到（加人頁、加入小卡加進來的；重新生成照它再交代一次） */
 export const dateArrivalOf = (message: WithMeta | undefined): { ids: string[]; back?: string[]; left?: string[]; how?: string; shown?: boolean; at: number } | undefined => {
     const raw = message?.metadata?.dateArrival;

@@ -27,9 +27,13 @@ const byTime = (a: Message, b: Message) => a.timestamp - b.timestamp || a.id - b
 /**
  * 被找去的多人見面（plans/meeting-merge.md）：那場掛在主角線上，這個角色的見面記錄裡也列出來，
  * 回傳主角的 id；自己的（含自己當主角的多人見面）回 undefined。被找去的只能讀、導出，改名、合併、刪除都在主角那邊。
+ * 給了 viewerLine：主角自己在別條線上的那場（這條線的卡也在場，7.2）也算「別人那場」，回主角自己的 id。
  */
-export const joinedHostOf = (item: Pick<DateStoryListItem, 'story'>, viewerId: string): string | undefined =>
-    item.story && item.story.charId !== viewerId ? item.story.charId : undefined;
+export const joinedHostOf = (item: Pick<DateStoryListItem, 'story'>, viewerId: string, viewerLine?: { personaKey?: string }): string | undefined => {
+    if (!item.story) return undefined;
+    if (item.story.charId !== viewerId) return item.story.charId;
+    return viewerLine && (item.story.personaKey || undefined) !== (viewerLine.personaKey || undefined) ? viewerId : undefined;
+};
 
 export const legacyTitle = (startAt: number): string => {
     const d = new Date(startAt);

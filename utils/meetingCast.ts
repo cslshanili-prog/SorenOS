@@ -10,7 +10,7 @@
 
 import type { ChatLine, DateStory, MeetingArrival } from '../types';
 
-type CastFields = Pick<DateStory, 'charId'> & Partial<Pick<DateStory, 'cast' | 'offstageIds' | 'castAuto' | 'returnKnowledge'>>;
+type CastFields = Pick<DateStory, 'charId'> & Partial<Pick<DateStory, 'cast' | 'offstageIds' | 'castAuto' | 'returnKnowledge' | 'presence' | 'fiction'>>;
 
 const uniq = (ids: Array<string | undefined | null>): string[] => {
     const out: string[] = [];
@@ -24,8 +24,21 @@ export const meetingCast = (story: CastFields): string[] => uniq([story.charId, 
 /** 主角以外被找來的人 */
 export const meetingGuests = (story: CastFields): string[] => meetingCast(story).slice(1);
 
-/** 好幾個人的見面 */
+/** 好幾個人的見面（好幾個角色）：演員列、離席入場、加人用它 */
 export const isMultiMeeting = (story: CastFields | null | undefined): boolean => !!story && meetingCast(story).length > 1;
+
+/** 設過在場的你（plans/meeting-merge.md 7.1）：好幾個你、旁觀，或演的那場選的人物。設過就算 */
+export const hasMeetingPresence = (story: Pick<DateStory, 'presence'> | null | undefined): boolean => !!story && Array.isArray(story.presence);
+
+/** 這場是演的（plans/meeting-merge.md 7.3） */
+export const isFictionMeeting = (story: Pick<DateStory, 'fiction'> | null | undefined): boolean => story?.fiction === true;
+
+/**
+ * 照「好幾個人」的寫法（提示詞、副本、評估、記憶、總結…）：名單超過一位、設過在場的你、或演的那場。
+ * 三樣都沒有＝一對一，所有路徑一字不差。
+ */
+export const isGroupMeeting = (story: CastFields | null | undefined): boolean =>
+    !!story && (isMultiMeeting(story) || hasMeetingPresence(story) || isFictionMeeting(story));
 
 /** 這個角色在不在這場的名單上（主角也算） */
 export const meetingIncludes = (story: CastFields, charId: string): boolean => meetingCast(story).includes(charId);
@@ -38,9 +51,9 @@ export const meetingOnStage = (story: CastFields): string[] => {
     return on.length > 0 ? on : [story.charId];
 };
 
-/** 新的一段要記的在場名單：一對一不記（沒有＝只有主角） */
+/** 新的一段要記的在場名單：一對一不記（沒有＝只有主角）；照好幾個人寫法的那場只有主角也記 */
 export const segmentStage = (story: CastFields | null | undefined): string[] | undefined =>
-    story && isMultiMeeting(story) ? meetingOnStage(story) : undefined;
+    story && isGroupMeeting(story) ? meetingOnStage(story) : undefined;
 
 /** AI 能不能自己讓人來去（預設可以） */
 export const meetingCastAuto = (story: Pick<DateStory, 'castAuto'>): boolean => story.castAuto !== false;
@@ -211,9 +224,15 @@ export function arrivalText(arrival: { ids: string[]; back?: string[]; left?: st
     ].filter(Boolean).join('，');
 }
 
-/** 這場的正本放在哪條線（主角那條） */
-export const meetingThreadOf = (story: Pick<DateStory, 'charId' | 'personaKey'>): ChatLine =>
-    story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : { charId: story.charId };
+/** 演的那場的演戲線程（plans/meeting-merge.md 7.3）：正本放這裡，不放任何人的線 */
+export const PLAY_THREAD_PREFIX = 'meet-play:';
+export const playThreadId = (storyId: string): string => `${PLAY_THREAD_PREFIX}${storyId}`;
+export const isPlayThreadId = (charId: string | undefined): boolean => typeof charId === 'string' && charId.startsWith(PLAY_THREAD_PREFIX);
+
+/** 這場的正本放在哪條線：主角那條；演的那場放演戲線程 */
+export const meetingThreadOf = (story: Pick<DateStory, 'charId' | 'personaKey'> & Partial<Pick<DateStory, 'id' | 'fiction'>>): ChatLine =>
+    story.fiction === true && story.id ? { charId: playThreadId(story.id) }
+        : story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : { charId: story.charId };
 
 /** 清單上那行小字：「和阿澈、小林」（不含 viewer 自己）；沒有別人回空字串 */
 export function meetingWithLabel(story: CastFields, viewerId: string, nameOf: (id: string) => string | undefined): string {

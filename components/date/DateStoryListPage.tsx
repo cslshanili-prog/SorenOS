@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowsDownUp, BookOpen, CaretLeft, Check, Export, ListChecks, PencilSimple, Stack, Trash } from '@phosphor-icons/react';
 import Modal from '../os/Modal';
 import { joinedHostOf, listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
-import { meetingCast, meetingWithLabel } from '../../utils/meetingCast';
+import { isFictionMeeting, meetingCast, meetingWithLabel } from '../../utils/meetingCast';
+import type { DateStory } from '../../types';
 
 /**
  * 見面記錄（plans/date-story-list.md）：一場故事一列，點進去用見面畫面讀（唯讀）。
@@ -10,6 +11,7 @@ import { meetingCast, meetingWithLabel } from '../../utils/meetingCast';
  * 寫庫在 components/date/dateStoryListRun.ts，這頁只管畫面和確認。
  * 多人見面（plans/meeting-merge.md）：列上疊著其他人的頭像、寫「和A、B」；被找去的那場（掛在主角線上）
  * 只能讀、導出，改名、合併、刪除都在主角的見面記錄裡做。
+ * 演的那場（plans/meeting-merge.md 7.4）：主角和每位演員的見面記錄都列，標「演的」；不能跟別場合併（訊息在演戲線程裡）。
  */
 
 export interface StoryListPerson { name: string; avatar?: string }
@@ -75,6 +77,10 @@ interface Props {
     charName: string;
     /** 這份記錄是誰的（多人見面裡誰是「其他人」、哪幾場是被找去的） */
     viewerId?: string;
+    /** 看的是哪條線：主角自己在別條線上那場（這張卡也在場過）也當成「別人那場」，只能讀（plans/meeting-merge.md 7.2） */
+    viewerLine?: { personaKey?: string };
+    /** 那場掛的那條線是哪張卡（標「X那條線」用） */
+    lineNameOf?: (story: DateStory) => string | undefined;
     /** 頭像與名字（多人見面那幾列用） */
     people?: ReadonlyMap<string, StoryListPerson>;
     items: DateStoryListItem[];
@@ -94,9 +100,9 @@ interface Props {
 }
 
 const DateStoryListPage: React.FC<Props> = ({
-    charName, viewerId, people, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
+    charName, viewerId, viewerLine, lineNameOf, people, items, loading, busy, order, onToggleOrder, onBack, onOpen, onRename, onExport, onExportAll, onMerge, onDelete, onImportSt,
 }) => {
-    const hostOf = (item: DateStoryListItem) => (viewerId ? joinedHostOf(item, viewerId) : undefined);
+    const hostOf = (item: DateStoryListItem) => (viewerId ? joinedHostOf(item, viewerId, viewerLine) : undefined);
     const nameOf = (id: string) => people?.get(id)?.name;
     /** 頭像疊起來：這場除了自己以外的人，最多三位 */
     const othersOf = (item: DateStoryListItem) => (item.story && viewerId ? meetingCast(item.story).filter(id => id !== viewerId) : []);
@@ -171,7 +177,8 @@ const DateStoryListPage: React.FC<Props> = ({
                             <button className={`${topButton} bg-slate-100 text-slate-600`} disabled={!chosen.length || busy} onClick={exportSelected}>
                                 <Export size={14} />導出
                             </button>
-                            <button className={`${topButton} bg-indigo-50 text-indigo-600`} disabled={chosen.length < 2 || busy}
+                            <button className={`${topButton} bg-indigo-50 text-indigo-600`} disabled={chosen.length < 2 || busy || chosen.some(i => isFictionMeeting(i.story))}
+                                title={chosen.some(i => isFictionMeeting(i.story)) ? '演的那場不能合併' : undefined}
                                 onClick={() => setConfirm({ kind: 'merge', keys: [...selected] })} data-testid="date-story-merge">
                                 <Stack size={14} />合併
                             </button>
@@ -250,8 +257,11 @@ const DateStoryListPage: React.FC<Props> = ({
                                             active ? 'bg-emerald-500 text-white' : item.status === 'ongoing' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500'
                                         }`}>{storyStatusText(item.status)}</span>
                                     )}
+                                    {isFictionMeeting(item.story) && (
+                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-600" data-testid="date-story-play">演的</span>
+                                    )}
                                     {host && (
-                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{nameOf(host) || '別人'}那場</span>
+                                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-500" data-testid="date-story-joined">{host === viewerId ? `${(item.story && lineNameOf?.(item.story)) || '另一張卡'}那條線` : `${nameOf(host) || '別人'}那場`}</span>
                                     )}
                                 </div>
                                 <div className={`mt-0.5 text-[11px] ${active ? 'text-emerald-600/80' : 'text-slate-400'}`}>
@@ -324,6 +334,9 @@ const DateStoryListPage: React.FC<Props> = ({
                         )}
                         {confirmItems.some(i => othersOf(i).length > 0) && (
                             <p className="text-[11px] text-slate-500">有幾場是好幾個人一起的：同場的人那邊的這幾段也會一起拿掉。</p>
+                        )}
+                        {confirmItems.some(i => isFictionMeeting(i.story)) && (
+                            <p className="text-[11px] text-amber-600">演的那場：演員寫的演後筆記（「一起演過的戲」）也一起刪。</p>
                         )}
                         <p className="text-[11px] text-slate-400">已經整理進記憶宮殿的記憶不會跟著刪。</p>
                     </div>

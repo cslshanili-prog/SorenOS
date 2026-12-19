@@ -17,8 +17,8 @@ import { parseDateBody } from './dateVoiceTags';
 import { cleanDisplayText } from './meetingPreset/display';
 import { messageBelongsToStory, patchDateStory } from './dateStory';
 import { safeResponseJson, extractContent } from './safeApi';
-import { isMultiMeeting, meetingCast } from './meetingCast';
-import { dateOnStageOf } from './meetingCastMeta';
+import { isGroupMeeting, isMultiMeeting, meetingCast } from './meetingCast';
+import { dateOnStageOf, datePresentOf, dateWriterNames, meetingYouAcross, type MeetingYouAcross } from './meetingCastMeta';
 import { getCharNameById } from './charNameRegistry';
 
 /** 解析好的送宮殿設定：不送／完結時送一份故事總覽 */
@@ -53,13 +53,14 @@ export const MEETING_SUMMARY_CAST_RULE = '這場是好幾個人同場：每件�
 
 /**
  * 好幾個人的見面：這場的名單（id → 名字，照名單順序；名字照同步登記表）。一對一回 undefined，總結的提示詞一字不差。
+ * 設過在場的你的那場（plans/meeting-merge.md 7.2）也回名單：有沒有好幾個你看 summaryYouOf。
  */
 export const summaryCastOf = (
-    story: Pick<DateStory, 'charId' | 'cast'>,
+    story: Pick<DateStory, 'charId' | 'cast'> & Partial<Pick<DateStory, 'presence' | 'fiction'>>,
     hostName: string,
     nameOf: (id: string) => string | null | undefined = getCharNameById,
 ): Record<string, string> | undefined => {
-    if (!isMultiMeeting(story)) return undefined;
+    if (!isMultiMeeting(story) && !isGroupMeeting(story as DateStory)) return undefined;
     const out: Record<string, string> = {};
     for (const id of meetingCast(story)) {
         const name = (id === story.charId ? hostName : '') || nameOf(id) || '';
@@ -69,6 +70,30 @@ export const summaryCastOf = (
 };
 
 const joinNames = (names: string[]): string => names.join('、');
+
+/** 這幾段在場過的你（設過在場的你才有；一段都沒記回 undefined） */
+export const summaryYouOf = (messages: Message[]): MeetingYouAcross | undefined => meetingYouAcross(messages);
+
+/**
+ * 總結開頭那句「這場見面有誰」。沒給 you＝好幾個角色和你（以前那句，一字不差）；
+ * 給了照在場過的你寫：好幾位、一位、旁觀（plans/meeting-merge.md 7.2）。
+ */
+export const meetingSummaryPeople = (names: string[], userName: string, you?: MeetingYouAcross): string => {
+    if (!you) return `這場見面有好幾個人：${joinNames(names)}和${userName}`;
+    const cast = names.length > 1 ? `在場的角色有${joinNames(names)}` : `角色是${names[0] || '主角'}`;
+    const yours = you.names.length >= 2
+        ? `用戶這一方有${joinNames(you.names)}（是不同的人，用戶寫的段落標了是誰寫的）`
+        : you.names.length === 1
+            ? `還有${you.names[0]}`
+            : '用戶不在場，只當作者';
+    const spectate = you.spectate ? '；標「作者」的段落是用戶不在場時寫的旁白與指示，不是任何人做的事' : '';
+    return `這場見面${cast}；${yours}${spectate}`;
+};
+
+/** 這場要不要照好幾個人的寫法總結：好幾個角色，或這幾段記了在場的你 */
+const castArgOf = (names: Record<string, string> | undefined, hostId: string, you: MeetingYouAcross | undefined) =>
+    names && (Object.keys(names).length > 1 || you) ? { names, hostId, ...(you ? { you } : {}) } : undefined;
+export const meetingSummaryCast = castArgOf;
 
 export const resolveDateSummaryConfig = (char: CharacterProfile): Required<Omit<DateSummaryConfig, 'prompt' | 'palaceMode'>> & { palaceMode: DatePalaceMode; prompt?: string } => {
     const config = char.dateSummaryConfig || {};
@@ -139,10 +164,16 @@ export const formatMeetingTranscript = (messages: Message[], cast: Record<string
     for (const message of messages) {
         const text = summaryMessageText(message);
         if (!text) continue;
-        const stage = joinNames((dateOnStageOf(message) ?? [hostId]).map(id => cast[id]).filter(Boolean));
-        const head = stage !== lastStage ? `〔這時在場：${stage ? `${stage}，還有${user}` : user}〕\n` : '';
+        const chars = joinNames((dateOnStageOf(message) ?? [hostId]).map(id => cast[id]).filter(Boolean));
+        // 設過在場的你：這段在場的你照記的（旁觀寫用戶不在場）；沒記照舊是這條線那位
+        const present = datePresentOf(message);
+        const yous = present ? (present.length ? joinNames(present.map(p => p.name)) : '') : user;
+        const stage = present && !present.length
+            ? `${chars || '沒有人'}（用戶不在場）`
+            : chars ? `${chars}，還有${yous}` : yous;
+        const head = stage !== lastStage ? `〔這時在場：${stage}〕\n` : '';
         lastStage = stage;
-        blocks.push(`${head}【${message.role === 'user' ? user : '見面正文'}】\n${text}`);
+        blocks.push(`${head}【${message.role === 'user' ? (dateWriterNames(message) || user) : '見面正文'}】\n${text}`);
     }
     return blocks.join('\n\n');
 };
@@ -155,14 +186,14 @@ export const buildDateSummaryMessages = (input: {
     previous?: string;
     messages: Message[];
     prompt?: string;
-    /** 好幾個人的見面：這場的名單（summaryCastOf）；沒給＝一對一，一字不差 */
-    cast?: { names: Record<string, string>; hostId: string };
+    /** 好幾個人的見面：這場的名單（summaryCastOf）；you＝這幾段在場過的你（summaryYouOf）。沒給＝一對一，一字不差 */
+    cast?: { names: Record<string, string>; hostId: string; you?: MeetingYouAcross };
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
     const cast = input.cast;
     const system = [
         cast
-            ? `你是一場線下故事的記錄者。這場見面有好幾個人：${joinNames(Object.values(cast.names))}和${userName}，中途可能有人離開或加入。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給在場的人看。`
+            ? `你是一場線下故事的記錄者。${meetingSummaryPeople(Object.values(cast.names), userName, cast.you)}，中途可能有人離開或加入。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給在場的人看。`
             : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給${input.charName}看。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
         input.previous?.trim() ? `上一段的總結（這段要接著它，不要重複它）：\n${input.previous.trim()}` : '',
@@ -245,7 +276,7 @@ export const runDateSummary = async (input: {
     try {
         const config = resolveDateSummaryConfig(char);
         const previous = [...(story.summaries || [])].reverse().find(summary => summary.toMessageId < picked[0].id)?.text;
-        const names = summaryCastOf(story, char.name, input.nameOf);
+        const cast = castArgOf(summaryCastOf(story, char.name, input.nameOf), story.charId, summaryYouOf(picked));
         const text = await callDateSummaryLLM(input.api, buildDateSummaryMessages({
             charName: char.name,
             userName: input.userName,
@@ -253,7 +284,7 @@ export const runDateSummary = async (input: {
             previous,
             messages: picked,
             prompt: config.prompt,
-            ...(names ? { cast: { names, hostId: story.charId } } : {}),
+            ...(cast ? { cast } : {}),
         }), input.fetchImpl);
         const summary: DateStorySummary = {
             id: makeSummaryId(),

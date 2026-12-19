@@ -422,7 +422,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
 
                 <DateStoryExtras char={char} updateCharacter={updateCharacter} addToast={addToast} Section={Section} story={story} />
 
-                <DateMeetingSettings story={story} Section={Section} addToast={addToast} />
+                <DateMeetingSettings char={char} story={story} Section={Section} addToast={addToast} />
 
                 {/* 時間搬到自己的全螢幕頁（plans/time-jump.md）：見面裡右上選單也有一顆 */}
                 <button type="button" onClick={() => setShowTime(true)} data-date-time-row

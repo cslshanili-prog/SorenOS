@@ -11,8 +11,10 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import type { ApiMessage } from './datePrompts';
 import { DB } from './db';
 import { completeDateStory, patchDateStory, dateStoryLabel } from './dateStory';
-import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, type DateSummaryApi } from './dateSummary';
+import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, type DateSummaryApi } from './dateSummary';
+import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
+import { isFictionMeeting } from './meetingCast';
 import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
@@ -33,12 +35,14 @@ export const buildDateFinalSummaryMessages = (input: {
     style?: string;
     /** 好幾個人的見面：這場在場過的角色名字；沒給＝一對一，一字不差 */
     castNames?: string[];
+    /** 設過在場的你：這場在場過的你（summaryYouOf） */
+    you?: MeetingYouAcross;
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
     const multi = !!input.castNames?.length;
     const system = [
         multi
-            ? `你是一場線下故事的記錄者。這場見面有好幾個人：${input.castNames!.join('、')}和${userName}。`
+            ? `你是一場線下故事的記錄者。${meetingSummaryPeople(input.castNames!, userName, input.you)}。`
             : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
         multi ? `${DEFAULT_MEETING_FINAL_PROMPT}\n${MEETING_SUMMARY_CAST_RULE}` : DEFAULT_DATE_FINAL_PROMPT,
@@ -67,7 +71,7 @@ export const writeDateFinalSummary = async (input: {
     const latest = (await DB.getDateStory(input.story.id)) || input.story;
     const texts = (latest.summaries || []).map(summary => summary.text).filter(text => text.trim());
     if (!texts.length) return storyMessages(input.messages, latest).length ? latest : null;
-    const cast = summaryCastOf(latest, input.char.name, input.nameOf);
+    const cast = meetingSummaryCast(summaryCastOf(latest, input.char.name, input.nameOf), latest.charId, summaryYouOf(storyMessages(input.messages, latest)));
     const text = texts.length === 1
         ? texts[0].trim()
         : await callDateSummaryLLM(input.api, buildDateFinalSummaryMessages({
@@ -76,7 +80,7 @@ export const writeDateFinalSummary = async (input: {
             scenario: latest.scenario,
             summaries: texts,
             style: resolveDateSummaryConfig(input.char).prompt,
-            ...(cast ? { castNames: Object.values(cast) } : {}),
+            ...(cast ? { castNames: Object.values(cast.names), ...(cast.you ? { you: cast.you } : {}) } : {}),
         }), input.fetchImpl);
     return patchDateStory(latest.id, { finalSummary: { text, createdAt: Date.now() } });
 };
@@ -90,6 +94,8 @@ export const sendDateFinalToPalace = async (input: {
     config: DatePalaceConfig;
     happenedAt: number;
 }): Promise<DatePalaceOutcome> => {
+    // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3；演員記得的是演後筆記）
+    if (isFictionMeeting(input.story)) return 'skipped';
     const text = input.story.finalSummary?.text;
     if (!text?.trim()) return 'skipped';
     const result = await importDateStorySummary({

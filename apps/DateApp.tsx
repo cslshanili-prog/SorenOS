@@ -33,18 +33,22 @@ import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
-import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
-import { arriveMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
+import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, loadPlayThreadRows, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
+import { arriveMeeting, isFictionMeeting, isGroupMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingThreadOf, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
 import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
 import { meetingArrivalNoteFor, meetingAtStage, meetingNamesLabel, planMeetingReply } from '../utils/meetingPrompt';
 import { extractCastTags } from '../utils/storyCast';
-import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, type MeetingMultiTurn, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
+import { buildMeetingPeekPayload, buildMeetingPresetOpeningPayload, buildMeetingTurnPayload, meetingPresentFor, meetingTurnIsGroup, type MeetingMultiTurn, type MeetingTurnEnv } from '../components/date/meetingTurnRun';
+import { writeMeetingPlayNotes, type MeetingPlayNotesTrigger } from '../components/date/meetingPlayNotesRun';
+import { MEETING_PLAY_NOTE_EVERY, meetingPlayNotesAutoOn } from '../utils/meetingPlayMemory';
+import { isPersonaSelection, presentStamps, type StoryPresent } from '../utils/storyPresence';
 import { runMeetingEval } from '../components/date/meetingEvalRun';
 import { buildNewDateStory, completeDateStory, DATE_STORY_UPDATED_EVENT, dateStoryLabel, discardDateStory, loadActiveDateStory, patchDateStory, migrateLegacyDateStory, startDateStory, storyTag, withStoryScenario } from '../utils/dateStory';
 import StChatImport, { type StChatImportHandle } from '../components/date/StChatImport';
 import { buildStChatJsonl, exportFileName } from '../utils/chatExport';
 import { dateGreetingsOf } from '../utils/greetings';
-import type { DateStory, DateStoryTime, MeetingArrival, UserProfile } from '../types';
+import type { DateStory, DateStoryTime, MeetingArrival, StoryTheaterMaskSelection, UserProfile } from '../types';
+import { meetingIdentityName, meetingLinePersonaKey, meetingPlayedCharacterIds, meetingPresenceSelections, meetingWriters, meetingYouLabel, presenceToStore, resolveMeetingPresence } from '../utils/meetingPresence';
 import { applyRegexScripts, REGEX_PLACEMENT } from '../utils/meetingPreset/regex';
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
 import { keepSameRegexScripts } from '../utils/meetingPreset/edit';
@@ -77,8 +81,8 @@ import { bridgeOf, type DateBridgeMeta } from '../utils/storyBridge';
 import type { StoryBridgeRequest } from '../components/date/story/StoryBridgePage';
 import { materializeVisionDescriptions } from '../utils/visionApi';
 import { shareOrDownloadBlob, shareOrDownloadFile } from '../utils/shareExport';
-import { buildInPersonContinueInstruction } from '../utils/meetingContinue';
-import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
+import { buildInPersonContinueInstruction, buildSpectateContinueInstruction } from '../utils/meetingContinue';
+import { globalPersonaKey, personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { dateSuspend, dateInflight, datePeekRuns, type DateQuickLeaveTarget, type DatePeekContext, type DatePeekOutcome, type SuspendedDate } from '../utils/dateSuspend';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
 import {
@@ -100,9 +104,11 @@ import type { EmotionState } from '../utils/emotionApply';
 import { joinProposalOf } from '../utils/companionToStoryMeta';
 import { buildJoinRule, extractJoinTags, joinCandidates, joinProposalPool, resolveJoinProposal, stripJoinTags } from '../utils/companionToStory';
 import { listDateLabel } from '../utils/dateStoryList';
-import { buildDirectFirstTurnNote, buildDirectStartInstruction, canDiscardDirectStory, currentSessionMessages, DIRECT_OPENING_META, entryChoiceLabel, isDirectFirstTurn, loadRememberedEntry, rememberEntry, type DateEntryChoice } from '../utils/dateEntry';
-import { generateDateReplyDrafts } from '../utils/dateReplyDrafts';
+import { buildDirectFirstTurnNote, buildDirectStartInstruction, canDiscardDirectStory, currentSessionMessages, DIRECT_OPENING_META, entryChoiceFor, entryChoiceLabel, isDirectFirstTurn, loadRememberedEntry, rememberEntry, type DateEntryChoice } from '../utils/dateEntry';
+import { generateDateReplyDrafts, type DraftYou } from '../utils/dateReplyDrafts';
 import DateEntryPage from '../components/date/DateEntryPage';
+import { MeetingPresencePickerPage } from '../components/date/MeetingPresencePicker';
+import { useMeetingMasks } from '../components/date/meetingMasks';
 import { BUILTIN_PRESET, sceneDefault } from '../utils/presetBinding';
 
 import { bondById, bondForChar } from '../utils/bond/registry';
@@ -237,6 +243,16 @@ const DateApp: React.FC = () => {
     const [entryGuests, setEntryGuestsState] = useState<string[]>([]);
     const entryGuestsRef = useRef<string[]>([]);
     const setEntryGuests = (ids: string[]) => { entryGuestsRef.current = ids; setEntryGuestsState(ids); };
+    // 入口選的在場的你（plans/meeting-merge.md 7.2）：沒有＝這條線那張卡一位（一對一）；[]＝旁觀。赴約、從劇情帶過來的一律清掉
+    const [entryPresence, setEntryPresenceState] = useState<StoryTheaterMaskSelection[] | undefined>(undefined);
+    const entryPresenceRef = useRef<StoryTheaterMaskSelection[] | undefined>(undefined);
+    const setEntryPresence = (v: StoryTheaterMaskSelection[] | undefined) => { entryPresenceRef.current = v; setEntryPresenceState(v); };
+    // 入口選了「演一場戲」（plans/meeting-merge.md 7.3）：沒有＝真的見面；開始後不能改。赴約、從劇情帶過來的一律清掉
+    const [entryPlay, setEntryPlayState] = useState<{ carryMemory: boolean } | undefined>(undefined);
+    const entryPlayRef = useRef<{ carryMemory: boolean } | undefined>(undefined);
+    const setEntryPlay = (v: { carryMemory: boolean } | undefined) => { entryPlayRef.current = v; setEntryPlayState(v); };
+    // 原創人物（面具）：演的那場在場的你可以選，跟劇情共用（選人頁新建、改了會廣播，這裡跟著重讀）
+    const meetingMasks = useMeetingMasks();
     const peekFromEntryRef = useRef(false);
     // 切換開場方式時舊的感知請求晚回來不能蓋掉新的
     const peekRequestRef = useRef(0);
@@ -363,8 +379,13 @@ const DateApp: React.FC = () => {
     const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
     const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
     // 被找去的多人見面（plans/meeting-merge.md）：原文在主角線上，讀的時候照主角那場（角色、預設、時間）
-    const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id) : undefined;
-    const readerHost = readerHostId ? characters.find(c => c.id === readerHostId) : undefined;
+    const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id, lineOf(char)) : undefined;
+    // 主角那場掛的那條線（主角別條線那場、被找去的那場都照它：預設、時間跟著那條線）
+    const readerHost = useMemo(() => {
+        const raw = readerHostId ? rawCharacters.find(c => c.id === readerHostId) : undefined;
+        return raw && readerItem?.story ? lineView(raw, { charId: raw.id, ...(readerItem.story.personaKey ? { personaKey: readerItem.story.personaKey } : {}) }) : raw;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [readerHostId, rawCharacters, readerItem?.story?.id, readerItem?.story?.personaKey]);
     const readerJumps = useMemo(
         () => {
             const owner = readerHost || char;
@@ -391,14 +412,38 @@ const DateApp: React.FC = () => {
         markAmsgStateDirty({ char: target, userProfile: resolveUserProfileForChar(userProfileBase, target), groups, realtimeConfig });
     };
 
+    // 演的那場（plans/meeting-merge.md 7.3）：這場的訊息在演戲線程（meet-play:<故事 id>），不在誰的線上
+    const storyLineArg = (c: CharacterProfile, story: DateStory | null | undefined) =>
+        story && isFictionMeeting(story) && story.charId === c.id ? meetingThreadOf(story) : lineArgOf(c);
+    /** 這條線進行中的那場是演的：回那場（手上那份還沒讀回來就讀庫） */
+    const playStoryOf = async (view: CharacterProfile | undefined): Promise<DateStory | null> => {
+        const id = view?.activeDateStoryId;
+        if (!id) return null;
+        const cur = activeStoryRef.current;
+        const story = cur?.id === id ? cur : await DB.getDateStory(id).catch(() => undefined);
+        return story && isFictionMeeting(story) && story.charId === view?.id ? story : null;
+    };
+    /** 組提示詞的訊息：演的那場再補上演戲線程裡這場的那幾則（多人那套只從這裡挑這場的正本） */
+    const withPlayRows = async (msgs: Message[], story: DateStory | null | undefined): Promise<Message[]> => {
+        if (!story || !isFictionMeeting(story)) return msgs;
+        const rows = await DB.getRecentMessagesByCharIdAndSource(meetingThreadOf(story), 'date', 2000).catch(() => [] as Message[]);
+        const seen = new Set(msgs.map(m => m.id));
+        return [...msgs, ...rows.filter(m => !seen.has(m.id)).sort((a, b) => a.timestamp - b.timestamp || a.id - b.id)];
+    };
+
     const loadRecentDateMessages = async (charId: string, limit = DATE_SESSION_MESSAGE_LIMIT) => {
         const view = charactersForLineRef.current.find(c => c.id === charId);
-        return (await DB.getRecentMessagesByCharIdAndSource(view ? lineArgOf(view) : charId, 'date', limit))
-            .sort((a, b) => a.timestamp - b.timestamp);
+        const play = await playStoryOf(view);
+        const [own, played] = await Promise.all([
+            DB.getRecentMessagesByCharIdAndSource(view ? lineArgOf(view) : charId, 'date', limit),
+            play ? DB.getRecentMessagesByCharIdAndSource(meetingThreadOf(play), 'date', limit).catch(() => [] as Message[]) : Promise.resolve([] as Message[]),
+        ]);
+        const all = [...own, ...played].sort((a, b) => a.timestamp - b.timestamp || a.id - b.id);
+        return played.length ? all.slice(-limit) : all;
     };
 
     // 「幫我回覆」（utils/dateReplyDrafts.ts）：只看這一場，套上預設「只改送出」的正則，跟主模型看到的一樣
-    const requestDateReplyDrafts = async (partial: string): Promise<string[]> => {
+    const requestDateReplyDrafts = async (partial: string, writerKeys?: string[]): Promise<string[]> => {
         if (!char) throw new Error('沒有見面對象');
         trackEvent('打开见面回复草稿');
         const story = activeStoryRef.current;
@@ -414,15 +459,22 @@ const DateApp: React.FC = () => {
             partial,
             scenario: story ? story.scenario : char.dateScenario,
             firstTurn: isDirectFirstTurn(story, recent),
-            // 好幾個人的見面：知道這場有誰、現在誰在場（plans/meeting-merge.md 第 5 節）
-            meeting: story && isMultiMeeting(story) ? {
-                hostId: char.id,
-                names: Object.fromEntries(meetingCast(story).map(id => [id, id === char.id ? char.name : (rawCharacters.find(c => c.id === id)?.name || '')]).filter(([, name]) => name)),
-                onStage: meetingOnStage(story).flatMap(id => {
-                    const c = id === char.id ? char : rawCharacters.find(x => x.id === id);
-                    return c ? [c] : [];
-                }),
-            } : undefined,
+            // 好幾個人的見面、好幾個你、旁觀：知道這場有誰、現在誰在場、這段是誰寫的（plans/meeting-merge.md 第 5 節、7.2）
+            meeting: meetingTurnIsGroup(turnEnv(), story, char) ? (() => {
+                const present = meetingPresentFor(turnEnv(), story, char);
+                const line = meetingLinePersonaKey(story, char, userProfileBase);
+                const youOf = (p: StoryPresent): DraftYou => ({ name: p.name, bio: p.description || undefined, line: p.personaKey === line || undefined });
+                return {
+                    hostId: char.id,
+                    names: Object.fromEntries(meetingCast(story).map(id => [id, id === char.id ? char.name : (rawCharacters.find(c => c.id === id)?.name || '')]).filter(([, name]) => name)),
+                    onStage: meetingOnStage(story).flatMap(id => {
+                        const c = id === char.id ? char : rawCharacters.find(x => x.id === id);
+                        return c ? [c] : [];
+                    }),
+                    you: present?.map(youOf),
+                    writers: present && present.length >= 2 ? meetingWriters(present, writerKeys).map(youOf) : undefined,
+                };
+            })() : undefined,
         });
     };
 
@@ -597,14 +649,51 @@ const DateApp: React.FC = () => {
     };
 
     // 好幾個人的見面（plans/meeting-merge.md 第 4 節）：這一輪走一對一還是多人，在 components/date/meetingTurnRun.ts 選
-    const turnEnv = (): MeetingTurnEnv => ({ characters: rawCharacters, profileBase: userProfileBase, vision: apiConfig.visionApi?.enabled === true });
-    /** 入口選的一起見面的人換成開新故事帶的名單（還在、不是主角自己的才算）；沒有人＝一對一，不帶 cast */
-    const guestCastFor = (c: CharacterProfile, guests: string[]): Partial<DateStory> => {
-        const ids = guests.filter(id => id !== c.id && rawCharacters.some(x => x.id === id));
-        return ids.length ? { cast: [c.id, ...ids] } : {};
+    const turnEnv = (): MeetingTurnEnv => ({ characters: rawCharacters, profileBase: userProfileBase, vision: apiConfig.visionApi?.enabled === true, masks: meetingMasks });
+    /** 新開的那場掛在哪條線（那張卡） */
+    const entryLineKey = (c: CharacterProfile): string | undefined => meetingLinePersonaKey({ personaKey: lineViewPersonaKey(c) }, c, userProfileBase);
+    /**
+     * 入口選的換成開新故事帶的欄位：一起見面的人（還在、不是主角自己的才算）→ cast；在場的你（不只這條線那張卡、或旁觀）→ presence；
+     * 演一場戲 → fiction＋carryMemory（不是演的那場只留身份卡；你演的角色不能同時一起見面）。
+     * 都沒有＝一對一，什麼都不帶。
+     */
+    const guestCastFor = (c: CharacterProfile, guests: string[], presence?: StoryTheaterMaskSelection[], play?: { carryMemory: boolean }): Partial<DateStory> => {
+        const kept = play ? presence : presence?.filter(isPersonaSelection);
+        const played = new Set(play ? (kept || []).flatMap(s => (s.type === 'character' ? [s.id] : [])) : []);
+        const ids = guests.filter(id => id !== c.id && !played.has(id) && rawCharacters.some(x => x.id === id));
+        const stored = kept ? presenceToStore(kept, entryLineKey(c), userProfileBase) : undefined;
+        return {
+            ...(ids.length ? { cast: [c.id, ...ids] } : {}),
+            ...(stored ? { presence: stored } : {}),
+            ...(play ? { fiction: true as const, carryMemory: play.carryMemory } : {}),
+        };
     };
+    /** 演的那場開始的那一刻記一次（埋點只有固定選項） */
+    const trackPlayStart = (fields: Partial<DateStory>) => {
+        if (!fields.fiction) return;
+        const actors = fields.cast?.length || 1;
+        const present = fields.presence;
+        const who = !present ? '身份卡' : present.length === 0 ? '旁观' : present.length > 1 ? '好几位'
+            : present[0].type === 'character' ? '演角色' : present[0].type === 'custom' ? '原创人物' : '身份卡';
+        trackEvent('开始演戏见面', { 演员人数: actors <= 1 ? '1' : actors === 2 ? '2' : '3+', 你是谁: who, 带不带记忆: fields.carryMemory ? '带着' : '不带' });
+    };
+    /** 在場的你設好的那一刻記一次（埋點只有固定選項） */
+    const trackPresence = (presence: StoryTheaterMaskSelection[], from: '入口' | '见面中' | '设定') =>
+        trackEvent('见面在场的你', { 人数: presence.length === 0 ? '旁观' : presence.length === 1 ? '1' : presence.length === 2 ? '2' : '3+', 来源: from });
     /** 感知頁上的名字：主角，加上一起來的人 */
     const entryGuestNames = (ids: string[]): string[] => ids.flatMap(id => { const name = rawCharacters.find(x => x.id === id)?.name; return name ? [name] : []; });
+    /** 「繼續」、直接見面那幾句指示裡的你：設過在場的你照那份（好幾位用頓號接、旁觀是作者），沒設照這條線那張卡 */
+    const turnYouFor = (c: CharacterProfile, story: DateStory | null | undefined): { name: string | undefined; spectate: boolean } => {
+        const present = story ? meetingPresentFor(turnEnv(), story, c) : undefined;
+        if (!present) return { name: dateUserProfile?.name, spectate: false };
+        return present.length === 0 ? { name: '作者', spectate: true } : { name: meetingIdentityName(present), spectate: false };
+    };
+    /** 「繼續」那句：旁觀時是角色們自己接下去 */
+    const continueInstructionFor = (c: CharacterProfile, story: DateStory | null | undefined, directFirst: boolean, label: string): string => {
+        const you = turnYouFor(c, story);
+        if (directFirst) return buildDirectStartInstruction(you.name, label, you.spectate);
+        return you.spectate ? buildSpectateContinueInstruction(label) : buildInPersonContinueInstruction(you.name, label);
+    };
     /** 「繼續」、直接見面那幾句指示裡的名字：多人時是現在在場的人 */
     const castLabelFor = (c: CharacterProfile, story: DateStory | null | undefined): string => {
         if (!story || !isMultiMeeting(story)) return c.name;
@@ -691,6 +780,8 @@ const DateApp: React.FC = () => {
     // 赴約進來（帶 meetup）時這一次固定「我走過去」：角色在約好的地方、你赴約。只用這一次，不改你記住的偏好。
     const handleCharClick = async (c: CharacterProfile, meetup: DateMeetup | null = null, bridge: DateBridgeMeta | null = null, bridgeTime?: DateStoryTime, rejoinStoryId?: string) => {
         setEntryGuests([]);
+        setEntryPresence(undefined);
+        setEntryPlay(undefined);
         setPeekMeetup(meetup);
         setPeekBridge(bridge, bridgeTime);
         peekRejoinRef.current = false;
@@ -726,14 +817,18 @@ const DateApp: React.FC = () => {
         setEntryChoice(loadRememberedEntry());
         setEntryTuneOpen(false);
         setEntryGuests([]);
+        setEntryPresence(undefined);
+        setEntryPlay(undefined);
         setActiveCharacterId(c.id);
         setPeekStatus('');
         setMode('entry');
     };
 
     /** 入口按了「確認進入」：靠近／讓 TA 靠近照舊感知寫開場；直接見面不寫開場，開一場新故事直接進去 */
-    const handleEntryConfirm = async (choice: DateEntryChoice) => {
+    const handleEntryConfirm = async (picked: DateEntryChoice) => {
         if (!char) return;
+        // 旁觀沒有「讓 TA 靠近」
+        const choice = entryChoiceFor(picked, entryPresenceRef.current?.length === 0);
         rememberEntry(choice);
         const guestCount = entryGuestsRef.current.length;
         trackEvent('选择见面方式', { 方式: choice === 'approach' ? '靠近TA' : choice === 'invite' ? '让TA靠近' : '直接见面', 人数: guestCount === 0 ? '1' : guestCount === 1 ? '2' : '3+' });
@@ -748,8 +843,11 @@ const DateApp: React.FC = () => {
     const enterDirectSession = async (c: CharacterProfile) => {
         cancelPeek();
         const guests = entryGuestsRef.current;
-        const started = await startDateStory(c, { openingMode: 'direct', ...guestCastFor(c, guests) });
-        if (guests.length) trackEvent('开始多人见面', { 人数: guests.length === 1 ? '2' : '3+', 方式: '直接见面' });
+        const fields = guestCastFor(c, guests, entryPresenceRef.current, entryPlayRef.current);
+        const started = await startDateStory(c, { openingMode: 'direct', ...fields });
+        if (fields.cast) trackEvent('开始多人见面', { 人数: fields.cast.length === 2 ? '2' : '3+', 方式: '直接见面' });
+        if (fields.presence) trackPresence(fields.presence, '入口');
+        trackPlayStart(fields);
         updateCharacter(c.id, started.charPatch);
         setActiveStory(started.story);
         clearDateResumeAttempt();
@@ -772,7 +870,7 @@ const DateApp: React.FC = () => {
      */
     const discardEmptyDirectStory = async (c: CharacterProfile, story: DateStory | null): Promise<boolean> => {
         if (!story || story.openingMode !== 'direct') return false;
-        const recent = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', 40).catch(() => null);
+        const recent = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 40).catch(() => null);
         if (!recent) return false;
         const live = charactersRef.current.find(x => x.id === c.id) || c;
         if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime))) return false;
@@ -957,11 +1055,29 @@ const DateApp: React.FC = () => {
         void updateBond(bondId, b => withOutputEvent(b, { kind: 'date_end', at: Date.now() })).catch(() => undefined);
     };
 
+    /**
+     * 演的那場的演後筆記（plans/meeting-merge.md 7.4，components/date/meetingPlayNotesRun.ts）：自動開著才寫，背景跑、不擋畫面。
+     * 離開、完結寫所有還沒寫的；演的過程中某位累積 12 段沒寫就先補（minPending）。所有演員一次請求寫完、用主角的對話 API。
+     */
+    const autoPlayNotes = (story: DateStory | null | undefined, trigger: MeetingPlayNotesTrigger, minPending = 1) => {
+        if (!story || !meetingPlayNotesAutoOn(story)) return;
+        const host = rawCharacters.find(c => c.id === story.charId);
+        if (!host) return;
+        void writeMeetingPlayNotes({
+            story, characters: rawCharacters, profileBase: userProfileBase, masks: meetingMasks,
+            api: resolveCharacterChatApi(host, apiConfig), trigger, minPending,
+        }).then(out => {
+            // 演到一半補的那次不打擾；離開、完結的那次說一聲
+            if (out.done.length && trigger !== '累积') addToast(`${out.done.join('、')}寫好了這場戲的演後筆記`, 'success');
+        }).catch(() => undefined);
+    };
+
     /** 見面選單「回桌面」「去私聊」：先掛起，再走 */
     const handleQuickLeave = (target: DateQuickLeaveTarget) => {
         if (!char) return;
         dateSuspend.suspend({ charId: char.id, charName: char.name, cameFromChat });
         leavingOnPurposeRef.current = true;
+        autoPlayNotes(activeStoryRef.current, '离开');
         trackEvent('见面快速离开', { 去向: target.kind === 'home' ? '桌面' : target.kind === 'chat' ? '私聊' : '所有消息' });
         if (target.kind === 'home') { closeApp(); return; }
         if (target.kind === 'chat') {
@@ -987,7 +1103,7 @@ const DateApp: React.FC = () => {
         const timeForNext = { dateNextStoryTime: nextStoryTimeAfter(c, story) };
         try {
             if (withSummary) {
-                const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', 2000);
+                const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 2000);
                 const done = await finishDateStoryWithSummary({
                     char: c, story, userName: resolveUserProfileForChar(userProfileBase, c).name,
                     api: resolveCharacterChatApi(c, apiConfig), messages: msgs,
@@ -1011,6 +1127,7 @@ const DateApp: React.FC = () => {
             });
             trackEvent('完结线下故事', { 方式: withSummary ? '完结并总结' : '直接结束', 入口: entry });
             noteDateEnded(c);
+            if (isFictionMeeting(story)) autoPlayNotes(story, '完结');
             if (activeStoryRef.current?.id === story.id) setActiveStory(null);
             return true;
         } catch (e: any) {
@@ -1072,7 +1189,7 @@ const DateApp: React.FC = () => {
                 const rejoin = peekRejoinRef.current && !!peekBridge && !!story;
                 if (!story) {
                     // 從劇情帶過來的：這場的時間照劇情那一刻接著走；入口選了一起見面的人：開的這場帶名單
-                    const guestCast = peekBridge || peekMeetup ? {} : guestCastFor(char, entryGuestsRef.current);
+                    const guestCast = peekBridge || peekMeetup ? {} : guestCastFor(char, entryGuestsRef.current, entryPresenceRef.current, entryPlayRef.current);
                     const started = await startDateStory(char, {
                         ...(peekBridge && peekBridgeTimeRef.current ? { time: { ...peekBridgeTimeRef.current, anchorAt: Date.now() } } : {}),
                         ...guestCast,
@@ -1081,6 +1198,8 @@ const DateApp: React.FC = () => {
                     story = started.story;
                     setActiveStory(story);
                     if (guestCast.cast) trackEvent('开始多人见面', { 人数: guestCast.cast.length === 2 ? '2' : '3+', 方式: openingMode === 'invite' ? '让他们靠近' : '靠近他们' });
+                    if (guestCast.presence) trackPresence(guestCast.presence, '入口');
+                    trackPlayStart(guestCast);
                 }
                 await saveDateRow({
                     ...lineMsgFields(char),
@@ -1159,13 +1278,19 @@ const DateApp: React.FC = () => {
         peekCharIdRef.current = c.id;
         // 入口選了一起見面的人（赴約、從劇情帶過來的不算）：開場寫 TA 們一起，開場白是寫給一對一的不用
         const guests = meetup || bridge ? [] : entryGuestsRef.current;
+        // 在場的你（好幾位、旁觀）也一樣：赴約、從劇情帶過來的照這條線那張卡
+        const presence = meetup || bridge ? undefined : entryPresenceRef.current;
+        const play = meetup || bridge ? undefined : entryPlayRef.current;
         peekContextRef.current = {
             openingMode: selectedOpening === 'invite' ? 'invite' : 'approach',
             meetup, bridge, bridgeTime: peekBridgeTimeRef.current,
             rejoin: peekRejoinRef.current, fromEntry: peekFromEntryRef.current,
             ...(guests.length ? { guests } : {}),
+            ...(presence ? { presence } : {}),
+            ...(play ? { play } : {}),
         };
-        const greeting = source === 'greeting' && !meetup && !bridge && guests.length === 0 ? pickGreeting(dateGreetingsOf(c), peekGreetingId) : undefined;
+        const presenceDraft = guestCastFor(c, [], presence).presence;
+        const greeting = source === 'greeting' && !meetup && !bridge && guests.length === 0 && !presenceDraft && !play ? pickGreeting(dateGreetingsOf(c), peekGreetingId) : undefined;
         if (greeting) {
             // 開場白不花時間也不花錢：走開就算了，不掛起
             peekCharIdRef.current = null;
@@ -1187,13 +1312,14 @@ const DateApp: React.FC = () => {
                 // 進行中的那場是好幾個人的（plans/meeting-merge.md 第 4 節）：開場寫 TA 們一起，也帶著那場的大綱和情緒
                 const ongoing = rejoinStory ?? await loadActiveDateStory(c).catch(() => null);
                 // 入口選了一起見面的人、還沒開場：照名單擬一場還沒存的故事來寫開場（走過去時才真的開）
-                const draftCast = !ongoing ? guestCastFor(c, guests) : {};
-                const draftStory = draftCast.cast ? buildNewDateStory(c, Date.now(), draftCast) : null;
-                const multiStory = ongoing && isMultiMeeting(ongoing) ? ongoing : draftStory;
-                const storyForPeek = rejoinStory ?? (ongoing && isMultiMeeting(ongoing) ? ongoing : null);
+                const draftCast = !ongoing ? guestCastFor(c, guests, presence, play) : {};
+                const draftStory = draftCast.cast || draftCast.presence || draftCast.fiction ? buildNewDateStory(c, Date.now(), draftCast) : null;
+                // 好幾個角色、好幾個你、旁觀（plans/meeting-merge.md 7.1）都照那場寫
+                const multiStory = ongoing && isGroupMeeting(ongoing) ? ongoing : draftStory;
+                const storyForPeek = rejoinStory ?? (ongoing && isGroupMeeting(ongoing) ? ongoing : null);
                 const peekChar = storyForPeek ? withStoryEmotion(withStoryScenario(c, storyForPeek), storyForPeek) : c;
                 // 以前完結、整理進宮殿的那幾場收成總覽＋最後幾輪（utils/meetingHistoryView.ts；見面自己會跑正則，這裡不清）
-                const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(msgs, apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(storyForPeek ? { skipStoryId: storyForPeek.id } : {}) });
+                const preparedMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(await withPlayRows(msgs, multiStory), apiConfig.visionApi, { appName: '見面', charId: c.id, charName: c.name, purpose: '識圖' }), c, undefined, { regex: false, ...(storyForPeek ? { skipStoryId: storyForPeek.id } : {}) });
                 const preset = await loadPresetFor(c);
                 if (preset) {
                     const opening = await generatePresetOpening({
@@ -1256,6 +1382,8 @@ const DateApp: React.FC = () => {
         peekRejoinRef.current = ctx.rejoin;
         peekFromEntryRef.current = ctx.fromEntry;
         setEntryGuests(ctx.guests || []);
+        setEntryPresence(ctx.presence as StoryTheaterMaskSelection[] | undefined);
+        setEntryPlay(ctx.play);
         if (ctx.rejoin) {
             const story = await loadActiveDateStory(target).catch(() => null);
             if (!mountedRef.current) return;
@@ -1352,7 +1480,7 @@ const DateApp: React.FC = () => {
         const live = charactersRef.current.find(c => c.id === charForRun.id) || charForRun;
         const config = resolveDateSummaryConfig(live);
         try {
-            const dateMsgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(live), 'date', 600);
+            const dateMsgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(live, story), 'date', 600);
             if (!shouldAutoSummarize(config, story, dateMsgs)) return;
             const done = await runDateSummary({
                 char: live, story, userName: resolveUserProfileForChar(userProfileBase, live).name,
@@ -1434,9 +1562,11 @@ const DateApp: React.FC = () => {
     const evaluateMeetingTurn = (messages: ApiMessage[], reply: string, messageIds: number[], multi: MeetingMultiTurn | undefined, stage: string[] | undefined) => {
         if (!char) return;
         const story = activeStoryRef.current;
-        if (multi && story && isMultiMeeting(story)) {
+        // 演的那場不評估：戲裡的情緒和好感不是角色真的（plans/meeting-merge.md 7.3）；某位累積 12 段沒寫進演後筆記就先補一則（7.4）
+        if (story && isFictionMeeting(story)) { autoPlayNotes(story, '累积', MEETING_PLAY_NOTE_EVERY); return; }
+        if (multi && story && isGroupMeeting(story)) {
             void runMeetingEval({
-                story, gathered: multi.gathered, characters, host: char, userName: dateUserProfile?.name || '',
+                story, gathered: multi.gathered, characters, host: char, userName: multi.gathered.present ? multi.gathered.identityName : (dateUserProfile?.name || ''),
                 messages, reply, apiConfig, messageIds, stage, updateCharacter,
             }).catch(() => {});
             return;
@@ -1444,7 +1574,7 @@ const DateApp: React.FC = () => {
         void runDateEmotionEval({ char, story, userProfile: dateUserProfile, messages, reply, apiConfig, messageIds }).catch(() => {});
     };
 
-    const handleSendMessage = async (text: string, kind?: 'continue'): Promise<string> => {
+    const handleSendMessage = async (text: string, kind?: 'continue', writerKeys?: string[]): Promise<string> => {
         if (!char) throw new Error("No char");
         const sarModulePlan = getSARModuleRuntimePlan(char, dateUserProfile);
         const preset = await loadPresetFor(char);
@@ -1461,7 +1591,7 @@ const DateApp: React.FC = () => {
 
         // 重發場景：如果 DB 裡最後一條已經是這條 user 消息（上一輪發送後 API 失敗 / 網絡抖動等），
         // 就跳過重複落庫，直接走 API。與 chat app 行為對齊，讓用戶按發送鍵即可重新觸發 LLM。
-        const recentCheck = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 1);
+        const recentCheck = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, activeStoryRef.current), 'date', 1);
         const isRetry = recentCheck.length > 0
             && recentCheck[0].role === 'user'
             && recentCheck[0].content === storedText
@@ -1474,17 +1604,20 @@ const DateApp: React.FC = () => {
         const directStory = activeStoryRef.current?.openingMode === 'direct' ? activeStoryRef.current : null;
         const directFirst = isRetry
             ? recentCheck[0].metadata?.dateOpeningMode === 'direct'
-            : !!directStory && isDirectFirstTurn(directStory, await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 40).catch(() => dateMessages));
+            : !!directStory && isDirectFirstTurn(directStory, await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, directStory), 'date', 40).catch(() => dateMessages));
 
         let userMessageId = isRetry ? recentCheck[0]?.id : undefined;
         if (!isRetry) {
+            // 在場兩位以上時你選的「這段是誰」（沒選由 saveDateRow 照上一段補，plans/meeting-merge.md 7.1）
+            const sendPresent = activeStoryRef.current && !isContinueTurn && writerKeys?.length ? meetingPresentFor(turnEnv(), activeStoryRef.current, char) : undefined;
+            const writerMeta = sendPresent && sendPresent.length >= 2 ? { dateWriters: presentStamps(meetingWriters(sendPresent, writerKeys)) } : {};
             // 1. Save User Msg
             userMessageId = await saveDateRow({
                 ...lineMsgFields(char),
                 role: 'user',
                 type: 'text',
                 content: storedText,
-                metadata: { source: 'date', ...(isContinueTurn ? { meetingContinue: true } : {}), ...(directFirst ? DIRECT_OPENING_META : {}), ...storyTag(activeStoryRef.current) },
+                metadata: { source: 'date', ...(isContinueTurn ? { meetingContinue: true } : {}), ...(directFirst ? DIRECT_OPENING_META : {}), ...writerMeta, ...storyTag(activeStoryRef.current) },
             }, activeStoryRef.current);
             markDateTurnDirty(char);
         }
@@ -1492,7 +1625,7 @@ const DateApp: React.FC = () => {
         // 2. Prepare Context
         // Re-fetch messages. Since we saved the opening in handleEnterSession,
         // 'allMsgs' will now correctly contain: [History..., Opening, UserMsg]
-        const allMsgs = await loadCharacterContextMessages(char);
+        const allMsgs = await withPlayRows(await loadCharacterContextMessages(char), activeStoryRef.current);
         const preparedAllMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(allMsgs, apiConfig.visionApi, { appName: '見面', charId: char.id, charName: char.name, purpose: '識圖' }), char, undefined, { regex: false, skipStoryId: activeStoryRef.current?.id });
 
         // Update local state for display
@@ -1502,7 +1635,7 @@ const DateApp: React.FC = () => {
         // 好幾個人的見面：指示裡的名字是現在在場的人（一對一就是角色名）
         const castLabel = castLabelFor(char, activeStoryRef.current);
         const modelText = isContinueTurn
-            ? (directFirst ? buildDirectStartInstruction(dateUserProfile?.name, castLabel) : buildInPersonContinueInstruction(dateUserProfile?.name, castLabel))
+            ? continueInstructionFor(char, activeStoryRef.current, directFirst, castLabel)
             : storedText;
         const joinPlan = joinPlanFor(char);
         // 你剛改的名單（加人、點頭像、加入小卡）還沒寫到：這一段交代誰來了、誰走了，寫完記在那則回覆上、故事上清掉
@@ -1516,7 +1649,7 @@ const DateApp: React.FC = () => {
         const { generation, multi } = built;
         // 直接見面、你先開口的那一句：附一段說明（沒有開場、這是第一幕）；按繼續的已經換成起頭的指令
         const messages: ApiMessage[] = directFirst && !isContinueTurn
-            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, castLabel) }]
+            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, activeStoryRef.current).name, castLabel, turnYouFor(char, activeStoryRef.current).spectate) }]
             : built.messages;
         // 這則的亂數種子：生成中、存檔、顯示的 {{random}} 都一樣（utils/dateLiveView.ts）
         const seed = newDisplaySeed();
@@ -1591,7 +1724,7 @@ const DateApp: React.FC = () => {
         if (!lastMsg || lastMsg.role !== 'assistant') throw new Error("Cannot reroll user message");
 
         // Keep the old reply until the replacement request succeeds.
-        const allMsgs = await loadCharacterContextMessages(char);
+        const allMsgs = await withPlayRows(await loadCharacterContextMessages(char), activeStoryRef.current);
         const validMsgs = allMsgs.filter(m => m.id !== lastMsg.id);
         const preparedValidMsgs = await prepareMeetingHistory(await materializeVisionDescriptions(validMsgs, apiConfig.visionApi), char, undefined, { regex: false, skipStoryId: activeStoryRef.current?.id });
         const emojis = await DB.getEmojis();
@@ -1624,7 +1757,7 @@ const DateApp: React.FC = () => {
             try {
                 // 好幾個人的那場：開場照這段開始時的名單寫 TA 們一起
                 const openingStage = dateOnStageOf(lastMsg);
-                const openingStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current)
+                const openingStory = activeStoryRef.current && isGroupMeeting(activeStoryRef.current)
                     ? (openingStage ? meetingAtStage(activeStoryRef.current, openingStage) : activeStoryRef.current)
                     : null;
                 const openingPreset = await loadPresetFor(char);
@@ -1687,12 +1820,12 @@ const DateApp: React.FC = () => {
         // 好幾個人的見面：照被換掉那段開始時的名單重寫（那段讓人離開／回來的不算，成功後名單一起改回）
         const previousCast = dateCastChangeOf(lastMsg);
         const rerollStage = previousCast?.before ?? dateOnStageOf(lastMsg);
-        const rerollStory = activeStoryRef.current && isMultiMeeting(activeStoryRef.current) && rerollStage
+        const rerollStory = activeStoryRef.current && isGroupMeeting(activeStoryRef.current) && rerollStage
             ? meetingAtStage(activeStoryRef.current, rerollStage)
             : activeStoryRef.current;
         const rerollLabel = castLabelFor(char, rerollStory);
         const rerollText = rerollContinue
-            ? (rerollDirectFirst ? buildDirectStartInstruction(dateUserProfile?.name, rerollLabel) : buildInPersonContinueInstruction(dateUserProfile?.name, rerollLabel))
+            ? continueInstructionFor(char, rerollStory, rerollDirectFirst, rerollLabel)
             : lastUserMsg.content;
         const joinPlan = joinPlanFor(char);
         // 被換掉的那段交代過誰來了、誰走了：新的一版照樣交代
@@ -1705,7 +1838,7 @@ const DateApp: React.FC = () => {
         });
         const { generation, multi } = rerollBuilt;
         const messages: ApiMessage[] = rerollDirectFirst && !rerollContinue
-            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(dateUserProfile?.name, rerollLabel) }]
+            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, rerollStory).name, rerollLabel, turnYouFor(char, rerollStory).spectate) }]
             : rerollBuilt.messages;
         // Reroll 略調高溫度求多樣性，但絕不低於用戶配置的基線（用預設時照預設的溫度）。
         const sarPlan = getSARModuleRuntimePlan(char, dateUserProfile);
@@ -1853,6 +1986,21 @@ const DateApp: React.FC = () => {
         const ids = msg?.metadata?.momentCast;
         return Array.isArray(ids) && ids.length ? momentPeople(ids.filter((id: unknown): id is string => typeof id === 'string')) : undefined;
     };
+    /** 合照裡的你：設過在場的你才有（記在那則的 momentYou，'persona:<鍵>'）；只剩這條線那張卡＝照舊一位你，不記 */
+    const momentYouKeysFor = (story: DateStory | null | undefined): string[] | undefined => {
+        if (!char || !story) return undefined;
+        const present = meetingPresentFor(turnEnv(), story, char);
+        if (!present) return undefined;
+        const line = meetingLinePersonaKey(story, char, userProfileBase);
+        if (present.length === 1 && present[0].personaKey === line) return undefined;
+        return present.flatMap(p => (p.personaKey ? [p.key] : []));
+    };
+    const momentYousOf = (keys: string[] | undefined): UserProfile[] | undefined =>
+        keys ? keys.flatMap(key => (key.startsWith('persona:') ? [profileForPersonaKey(userProfileBase, key.slice('persona:'.length))] : [])) : undefined;
+    const momentYouOf = (msg: Message | undefined): UserProfile[] | undefined => {
+        const keys = msg?.metadata?.momentYou;
+        return Array.isArray(keys) ? momentYousOf(keys.filter((k: unknown): k is string => typeof k === 'string')) : undefined;
+    };
     const momentLockLabel = (lock: MomentLock): string =>
         lock === 'both' ? '两张' : lock === 'all' ? '全部' : lock === 'some' ? '部分' : lock === 'none' ? '没锁' : '一张';
     const handleCaptureMoment = async () => {
@@ -1863,16 +2011,21 @@ const DateApp: React.FC = () => {
         // 不跳提示：見面記錄最下面會出現一張「相片正在沖洗……」的佔位照片（DateMomentDeveloping）
         try {
             const story = activeStoryRef.current;
-            const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 200);
+            const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 200);
             const clock = storyClock(makeDateClock(char, story));
-            // 好幾個人的見面是合照：拍的那一刻在場的角色＋你（plans/meeting-merge.md 第 5 節）
-            const people = story && isMultiMeeting(story) ? momentPeople(meetingOnStage(story)) : undefined;
+            // 好幾個人的見面是合照：拍的那一刻在場的角色＋你（plans/meeting-merge.md 第 5 節）；
+            // 設過在場的你：每位你都入鏡，旁觀只拍角色（7.2）
+            const groupShot = !!story && meetingTurnIsGroup(turnEnv(), story, char);
+            const people = groupShot && story ? momentPeople(meetingOnStage(story)) : undefined;
+            const youKeys = groupShot ? momentYouKeysFor(story) : undefined;
+            const yous = momentYousOf(youKeys);
             const result = await captureDateMoment({
                 char, user: dateUserProfile, story, messages: msgs,
                 chatApi: resolveCharacterChatApi(char, apiConfig), imageConfig,
                 timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
                 people,
-                castNames: story && isMultiMeeting(story) ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
+                castNames: groupShot && story ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
+                ...(yous ? { yous } : {}),
             });
             const stored = await migrateDataUrlToRef(result.dataUrl);
             const messageId = await saveDateRow({
@@ -1882,6 +2035,7 @@ const DateApp: React.FC = () => {
                     imagePrompt: result.scene, visionDescription: result.scene,
                     momentLock: result.lock, ...(result.lockError ? { momentLockError: result.lockError } : {}),
                     ...(people ? { momentCast: people.map(c => c.id) } : {}),
+                    ...(youKeys ? { momentYou: youKeys } : {}),
                     ...storyTag(story),
                 },
             }, story);
@@ -1896,7 +2050,8 @@ const DateApp: React.FC = () => {
             } catch (e) { console.warn('[DateMoment] 存資料庫失敗', e); }
             await loadDateMessages();
             addToast(`拍好了，也存進資料庫了（${describeMomentLock(result.lock, result.lockError)}）`, 'success');
-            trackEvent('拍下见面这一刻', { 锁脸: momentLockLabel(result.lock), 人数: people && people.length > 1 ? (people.length > 2 ? '4+' : '3') : '2' });
+            const shotTotal = (people?.length || 1) + (yous ? yous.length : 1);
+            trackEvent('拍下见面这一刻', { 锁脸: momentLockLabel(result.lock), 人数: shotTotal <= 1 ? '1' : shotTotal === 2 ? '2' : shotTotal === 3 ? '3' : '4+' });
         } catch (e: any) {
             addToast(`照片沒拍成：${e?.message || '未知錯誤'}`, 'error');
         } finally {
@@ -1946,7 +2101,7 @@ const DateApp: React.FC = () => {
         if (!char || !momentMsg) return false;
         const imageConfig = apiConfig.imageGenConfig;
         if (!canCaptureDateMoment(imageConfig)) throw new Error('先到「系統設置 → API 配置 → 生圖」填好，並打開「開啟角色生圖」');
-        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick), people: momentCastOf(momentMsg) });
+        const result = await paintDateMoment({ char, user: dateUserProfile, scene, imageConfig, style: pickOptions(pick), people: momentCastOf(momentMsg), yous: momentYouOf(momentMsg) });
         const stored = await migrateDataUrlToRef(result.dataUrl);
         const before = shotOf(momentMsg);
         await writeMomentShot(momentMsg, { content: stored, scene: result.scene, lock: result.lock, ...(result.lockError ? { lockError: result.lockError } : {}) });
@@ -1970,7 +2125,7 @@ const DateApp: React.FC = () => {
     };
     const handleMomentRevise = (scene: string, instruction: string) => {
         if (!char) return Promise.reject(new Error('沒有角色'));
-        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name) });
+        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name), yous: momentYouOf(momentMsg)?.map(u => u.name || '對方') });
     };
     const handleMomentSave = async () => {
         if (!char || !momentMsg) return;
@@ -2007,6 +2162,10 @@ const DateApp: React.FC = () => {
     // --- 加人、請人先離開／回來（plans/meeting-merge.md 第 6 節，取代以前的「轉成劇情」）---
     const [addPeopleOpen, setAddPeopleOpen] = useState(false);
     const [addPeopleBusy, setAddPeopleBusy] = useState(false);
+    // 在場的你選人頁（plans/meeting-merge.md 7.2）：見面畫面的「你」頭像打開，從下一段起
+    const [presenceOpen, setPresenceOpen] = useState(false);
+    // 選人頁裡又開了原創人物編輯頁：見面接的返回鍵先回到選人頁
+    const presenceBackRef = useRef<(() => void) | null>(null);
     // 「加進來，接著寫 TA 到場」：見面畫面看到它變了就照「繼續」跑一輪
     const [continueRequest, setContinueRequest] = useState(0);
     // 長按演員列的頭像：那位的名片
@@ -2038,6 +2197,22 @@ const DateApp: React.FC = () => {
         if (next && activeStoryRef.current?.id === next.id) setActiveStory(next);
         if (char) markDateTurnDirty(char);
         return next;
+    };
+
+    /** 見面中改在場的你：開始之後一律存陣列（之前有好幾個你的段落，之後照好幾個你的寫法）；沒設過、又只選回這條線那張卡就不動 */
+    const saveMeetingPresence = async (selections: StoryTheaterMaskSelection[], from: '见面中' | '设定') => {
+        const story = activeStoryRef.current;
+        if (!char || !story) return;
+        const line = meetingLinePersonaKey(story, char, userProfileBase);
+        const stored = presenceToStore(selections, line, userProfileBase, Array.isArray(story.presence));
+        if (!story.presence && !stored) return;
+        try {
+            await patchMeetingCast({ presence: stored });
+            trackPresence(stored || [], from);
+            addToast(stored && stored.length === 0 ? '從下一段起旁觀：你寫的是旁白和指示' : '在場的你改好了，從下一段起', 'success');
+        } catch (e: any) {
+            addToast(`沒存成：${e?.message || e}`, 'error');
+        }
     };
 
     const openAddPeople = () => {
@@ -2149,6 +2324,7 @@ const DateApp: React.FC = () => {
             updateCharacter(char.id, { savedDateState: finalState });
             addToast('進度已保存', 'success');
             if (activeStoryRef.current) noteDateEnded(char);
+            autoPlayNotes(activeStoryRef.current, '离开');
         }
         // 來自聊天：退出見面回聊天
         if (cameFromChat) { returnToChat(); return; }
@@ -2178,7 +2354,7 @@ const DateApp: React.FC = () => {
         if (!palace) { if (!quietIfUnset) addToast('這個角色沒開記憶宮殿，或還沒設 Embedding', 'info'); return; }
         setHistoryStoryBusy(story.id);
         try {
-            const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 2000);
+            const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
             const last = msgs.filter(m => m.metadata?.dateStoryId === story.id).sort((a, b) => a.id - b.id).pop();
             palaceToast(await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now() }));
             await refreshHistoryStory(story.id);
@@ -2191,7 +2367,7 @@ const DateApp: React.FC = () => {
         setHistoryStoryBusy(story.id);
         let written: DateStory | null = null;
         try {
-            const msgs = await DB.getRecentMessagesByCharIdAndSource(lineArgOf(char), 'date', 2000);
+            const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
             written = await writeDateFinalSummary({ char, story, userName: dateUserProfile?.name || '', api: resolveCharacterChatApi(char, apiConfig), messages: msgs });
             await refreshHistoryStory(story.id);
             if (!written?.finalSummary) addToast('這場沒有內容可以總結', 'info');
@@ -2214,9 +2390,13 @@ const DateApp: React.FC = () => {
             DB.getRecentMessagesByCharIdAndSource(lineArgOf(c), 'date', Number.MAX_SAFE_INTEGER).catch(() => [] as Message[]),
             DB.getDateStories(lineArgOf(c)).catch(() => [] as DateStory[]),
             // 被找去的多人見面：那場在主角線上，這裡也列出來（只能讀）
-            loadJoinedMeetings(c.id).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
+            // 主角自己在別條線上、這條線的卡也在場過的那場也列（plans/meeting-merge.md 7.2）
+            loadJoinedMeetings(c.id, { line: lineOf(c), cardKey: entryLineKey(c) }).catch(() => ({ stories: [] as DateStory[], messages: [] as Message[] })),
         ]);
-        const msgs = joined.messages.length ? [...ownMsgs, ...joined.messages] : ownMsgs;
+        // 演的那場（plans/meeting-merge.md 7.4）：訊息在演戲線程裡，不在這條線上
+        const playRows = await loadPlayThreadRows(ownStories);
+        const own = playRows.length ? [...ownMsgs, ...playRows] : ownMsgs;
+        const msgs = joined.messages.length ? [...own, ...joined.messages] : own;
         const stories = joined.stories.length ? [...ownStories, ...joined.stories] : ownStories;
         setListMessages(msgs);
         setListStories(stories);
@@ -2284,7 +2464,7 @@ const DateApp: React.FC = () => {
     };
 
     const renameStoryItem = async (item: DateStoryListItem, title: string) => {
-        if (!char || joinedHostOf(item, char.id)) return;
+        if (!char || joinedHostOf(item, char.id, lineOf(char))) return;
         const key = await renameListItem(char, item, title);
         await reloadStoryList(char);
         setReaderKey(current => (current === item.key ? key : current));
@@ -2293,7 +2473,7 @@ const DateApp: React.FC = () => {
 
     const mergeStoryItems = async (items: DateStoryListItem[]): Promise<string | null> => {
         // 被找去的多人見面只在主角那邊合併、刪除
-        if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id))) return null;
+        if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id, lineOf(char)))) return null;
         setHistoryBusy(true);
         try {
             const story = await mergeListItems(char, items, updateCharacter);
@@ -2318,7 +2498,7 @@ const DateApp: React.FC = () => {
 
     const deleteStoryItems = async (items: DateStoryListItem[]) => {
         if (!char) return;
-        items = items.filter(i => !joinedHostOf(i, char.id));
+        items = items.filter(i => !joinedHostOf(i, char.id, lineOf(char)));
         if (!items.length) return;
         setHistoryBusy(true);
         try {
@@ -2345,7 +2525,7 @@ const DateApp: React.FC = () => {
             const single = ordered.length === 1 ? ordered[0] : null;
             if (format === 'st' && single) {
                 const result = await shareOrDownloadFile({
-                    content: buildStChatJsonl({ charName: (joinedHostOf(single, char.id) && characters.find(c => c.id === joinedHostOf(single, char.id))?.name) || char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
+                    content: buildStChatJsonl({ charName: (joinedHostOf(single, char.id, lineOf(char)) && characters.find(c => c.id === joinedHostOf(single, char.id, lineOf(char)))?.name) || char.name, userName: resolveUserProfileForChar(userProfileBase, char).name || 'User', messages: single.messages }),
                     fileName: exportFileName(`${char.name}_${single.title}`, 'SillyTavern', 'jsonl'),
                     mimeType: 'application/jsonl',
                     shareTitle: `${char.name}的見面故事`,
@@ -2357,7 +2537,7 @@ const DateApp: React.FC = () => {
             const result = await shareOrDownloadFile({
                 // 被找去的那場：角色那段是主角那場寫的，標主角
                 content: formatStoryListExport(char.name, ordered, undefined, item => {
-                    const host = joinedHostOf(item, char.id);
+                    const host = joinedHostOf(item, char.id, lineOf(char));
                     return host ? characters.find(c => c.id === host)?.name || char.name : char.name;
                 }),
                 fileName: makeDateHistoryFileName(char.name, scope === 'all' ? '全部' : single ? single.title : `${ordered.length}場`),
@@ -2643,6 +2823,8 @@ const DateApp: React.FC = () => {
                 <DateStoryListPage
                     charName={char.name}
                     viewerId={char.id}
+                    viewerLine={lineOf(char)}
+                    lineNameOf={story => personaNameForKey(userProfileBase, meetingLinePersonaKey(story, char, userProfileBase) || globalPersonaKey(userProfileBase))}
                     people={listPeople}
                     items={storyItems}
                     loading={listLoading}
@@ -2667,6 +2849,8 @@ const DateApp: React.FC = () => {
 
     if (mode === 'entry' && char) {
         const greetingsOn = dateGreetingsOf(char).some(g => g.text.trim());
+        const entryLine = entryLineKey(char);
+        const entryPresent = resolveMeetingPresence({ charId: char.id, presence: entryPresence, ...(entryPlay ? { fiction: true as const } : {}) }, entryLine, userProfileBase, rawCharacters, meetingMasks);
         return (
             <DateEntryPage
                 key={char.id}
@@ -2686,6 +2870,29 @@ const DateApp: React.FC = () => {
                 onGuests={ids => { setEntryGuests(ids); trackEvent('见面入口选一起的人', { 人数: ids.length === 0 ? '1' : ids.length === 1 ? '2' : '3+' }); }}
                 candidates={joinCandidates(rawCharacters.find(x => x.id === char.id) || char, rawCharacters)}
                 groups={characterGroups}
+                present={entryPresent}
+                presenceSelections={meetingPresenceSelections({ presence: entryPresence }, entryLine)}
+                profileBase={userProfileBase}
+                lineKey={entryLine}
+                onPresence={selections => {
+                    const stored = presenceToStore(selections, entryLine, userProfileBase);
+                    setEntryPresence(stored);
+                    // 旁觀沒有「讓 TA 靠近」
+                    if (stored && stored.length === 0) setEntryChoice(entryChoiceFor(entryChoice, true));
+                    trackPresence(stored ?? selections, '入口');
+                }}
+                fiction={!!entryPlay}
+                onFiction={on => {
+                    setEntryPlay(on ? { carryMemory: entryPlay?.carryMemory ?? false } : undefined);
+                    // 改回真的見面：只留身份卡（你演的角色、原創人物只有演的那場能選）
+                    if (!on && entryPresence?.some(s => !isPersonaSelection(s))) {
+                        const kept = entryPresence.filter(isPersonaSelection);
+                        setEntryPresence(kept.length ? presenceToStore(kept, entryLine, userProfileBase) : undefined);
+                    }
+                }}
+                carryMemory={entryPlay?.carryMemory ?? false}
+                onCarryMemory={carry => setEntryPlay({ carryMemory: carry })}
+                characters={rawCharacters}
             />
         );
     }
@@ -2693,6 +2900,11 @@ const DateApp: React.FC = () => {
     if (mode === 'peek') {
         // 入口選了一起見面的人：名字底下列出來（赴約、從劇情帶過來的沒有）
         const peekGuestNames = peekMeetup || peekBridge ? [] : entryGuestNames(entryGuests);
+        // 入口選的在場的你（好幾位、旁觀）：名字底下寫出來，開場白不給選
+        const peekPresence = peekMeetup || peekBridge ? undefined : entryPresence;
+        const peekPlay = peekMeetup || peekBridge ? undefined : entryPlay;
+        const peekPresent = peekPresence ? resolveMeetingPresence({ charId: char.id, presence: peekPresence, ...(peekPlay ? { fiction: true as const } : {}) }, entryLineKey(char), userProfileBase, rawCharacters, meetingMasks) : null;
+        const peekSpectate = !!peekPresent && peekPresent.length === 0;
         return (
             <div className="h-full w-full bg-black relative flex flex-col font-sans overflow-hidden">
                 {/* 隨時能走：開場還在生成也能按（會中止那次請求）。位置跟選人頁的返回鍵同一條式子（從 --safe-top 往下放，別壓到系統狀態列） */}
@@ -2705,10 +2917,12 @@ const DateApp: React.FC = () => {
                      <div className="text-xs font-mono text-neutral-500 mb-2 tracking-[0.2em] font-medium">{virtualTime.day.toUpperCase()} {formatTime()}</div>
                      <h2 className="text-4xl font-light text-white tracking-[0.3em] uppercase">{char.name}</h2>
                      {peekGuestNames.length > 0 && <div className="mt-3 text-[11px] tracking-[0.25em] text-neutral-400" data-testid="date-peek-guests">和 {peekGuestNames.join('、')}</div>}
+                     {peekPresent && <div className="mt-2 text-[11px] tracking-[0.2em] text-neutral-500" data-testid="date-peek-you">{peekSpectate ? '旁觀 · 你不在場' : meetingYouLabel(peekPresent)}</div>}
+                     {peekPlay && <div className="mt-2 text-[11px] tracking-[0.2em] text-amber-200/70" data-testid="date-peek-play">演一場戲{peekPlay.carryMemory ? ' · 演員帶著自己的記憶' : ''}</div>}
                      {peekBridge ? <div className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400" data-testid="date-bridge-note">接著劇情《{peekBridge.title}》那一刻</div> : !peekMeetup ? (
                          /* 從入口選了票進來的：方式在入口選，這裡只標出來；要換按返回回到入口 */
                          <button type="button" onClick={handleBack} className="mt-6 px-4 py-1.5 rounded-full border border-neutral-800 bg-neutral-950 text-[11px] tracking-wider text-neutral-400 hover:text-neutral-200 transition" data-testid="date-opening-label">
-                             {entryChoiceLabel(openingMode === 'invite' ? 'invite' : 'approach', peekGuestNames.length > 0)} · 換一種
+                             {entryChoiceLabel(openingMode === 'invite' ? 'invite' : 'approach', peekGuestNames.length > 0, peekSpectate)} · 換一種
                          </button>
                      ) : <div className="mt-6 grid grid-cols-2 rounded-full border border-neutral-800 bg-neutral-950 p-1 text-[11px] tracking-wider" role="radiogroup" aria-label="開場方式" data-testid="date-opening-mode">
                          {([['approach', '我走過去'], ['invite', '讓 ta 來找我']] as const).map(([value, label]) => (
@@ -2724,7 +2938,7 @@ const DateApp: React.FC = () => {
                          ))}
                      </div>}
                 </div>
-                {dateGreetingsOf(char).some(g => g.text.trim()) && !peekMeetup && !peekBridge && peekGuestNames.length === 0 && (
+                {dateGreetingsOf(char).some(g => g.text.trim()) && !peekMeetup && !peekBridge && peekGuestNames.length === 0 && !peekPresent && (
                     <div className="relative z-10 flex justify-center -mt-1 mb-2">
                         <div role="radiogroup" aria-label="開場怎麼來" className="flex rounded-full border border-neutral-800 bg-neutral-900/80 p-1 text-xs">
                             {([['generate', '模型寫開場'], ['greeting', '用開場白']] as const).map(([value, label]) => {
@@ -2759,7 +2973,7 @@ const DateApp: React.FC = () => {
                                 <div className="shrink-0 flex flex-col items-center gap-6">
                                      <div className="w-full flex gap-3">
                                          {/* 修改這裡：調用 handleEnterSession 確保開場白被保存 */}
-                                         <button onClick={handleEnterSession} className="flex-1 h-14 bg-white text-black rounded-full font-bold tracking-[0.1em] text-sm shadow-[0_0_20px_rgba(255,255,255,0.1)] active:scale-95 transition-transform hover:bg-neutral-200">{openingMode === 'invite' ? '回應 ta (Meet)' : '走過去 (Approach)'}</button>
+                                         <button onClick={handleEnterSession} className="flex-1 h-14 bg-white text-black rounded-full font-bold tracking-[0.1em] text-sm shadow-[0_0_20px_rgba(255,255,255,0.1)] active:scale-95 transition-transform hover:bg-neutral-200">{peekSpectate ? '接著看 (Watch)' : openingMode === 'invite' ? '回應 ta (Meet)' : '走過去 (Approach)'}</button>
                                          <button onClick={() => { trackEvent('重新感知一次角色状态'); startPeek(char); }} className="w-14 h-14 bg-neutral-800 text-white rounded-full flex items-center justify-center border border-neutral-700 shadow-lg active:scale-90 transition-transform"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" /></svg></button>
                                      </div>
                                      <div className="flex flex-col items-center gap-3 text-[10px] text-neutral-600 font-medium tracking-wider"><button onClick={() => { setPreviousMode('peek'); setMode('settings'); trackEvent('打开见面设置面板', { from: 'peek' }); }} className="hover:text-neutral-400 transition-colors">見面設定</button><button onClick={handleBack} className="hover:text-neutral-400 transition-colors">悄悄離開</button></div>
@@ -2796,6 +3010,12 @@ const DateApp: React.FC = () => {
             });
         })() : undefined;
         const actorCard = actorCardId ? rawCharacters.find(x => x.id === actorCardId) : undefined;
+        // 在場的你（plans/meeting-merge.md 7.2）：這場設過才給畫面（沒設過照一對一，不多一格）
+        const sessionLineKey = activeStory ? meetingLinePersonaKey(activeStory, char, userProfileBase) : undefined;
+        // 演的那場一律顯示「你」：沒設過也能點了換成你演的角色或原創人物
+        const sessionPresence = activeStory
+            ? meetingPresentFor(turnEnv(), activeStory, char) ?? (isFictionMeeting(activeStory) ? resolveMeetingPresence(activeStory, sessionLineKey, userProfileBase, rawCharacters, meetingMasks) : undefined)
+            : undefined;
         // 好幾個人：其他在場的人這一刻的情緒（開了線下情緒獨立的讀這場那份、改也寫這場）
         // 好幾個人的見面：名單上每位的角色卡（主角是這條線的那張），台詞照說話的人念、觀測卡寫是誰
         const castChars: CharacterProfile[] | undefined = activeStory && isMultiMeeting(activeStory)
@@ -2825,7 +3045,7 @@ const DateApp: React.FC = () => {
                     peekStatus={peekStatus}
                     initialState={char.savedDateState}
                     presetRegex={activePreset?.doc.regexScripts}
-                    onSendMessage={(text, kind) => dateInflight.track(char.id, handleSendMessage(text, kind))}
+                    onSendMessage={(text, kind, writers) => dateInflight.track(char.id, handleSendMessage(text, kind, writers))}
                     onReroll={note => dateInflight.track(char.id, handleReroll(note))}
                     onExit={onExitSession}
                     onQuickLeave={handleQuickLeave}
@@ -2859,15 +3079,37 @@ const DateApp: React.FC = () => {
                     onToggleActor={id => void toggleActor(id)}
                     onActorCard={id => { setActorCardId(id); }}
                     continueRequest={continueRequest}
+                    presence={sessionPresence}
+                    onOpenPresence={activeStory ? () => setPresenceOpen(true) : undefined}
+                    playing={activeStory && isFictionMeeting(activeStory) ? { carryMemory: activeStory.carryMemory === true } : undefined}
                     backOverride={addPeopleOpen
                         ? () => { if (!addPeopleBusy) setAddPeopleOpen(false); return true; }
+                        : presenceOpen ? () => { (presenceBackRef.current || (() => setPresenceOpen(false)))(); return true; }
                         : actorCardId ? () => { setActorCardId(null); return true; } : undefined}
                 />
+
+                {presenceOpen && activeStory && (
+                    <MeetingPresencePickerPage
+                        host={char}
+                        cast={meetingCast(activeStory).flatMap(id => { const c = id === char.id ? char : rawCharacters.find(x => x.id === id); return c ? [c] : []; })}
+                        profileBase={userProfileBase}
+                        lineKey={sessionLineKey}
+                        initial={meetingPresenceSelections(activeStory, sessionLineKey)}
+                        started
+                        fiction={isFictionMeeting(activeStory)}
+                        carryMemory={activeStory.carryMemory === true}
+                        characters={rawCharacters}
+                        ownBack={false}
+                        backRef={presenceBackRef}
+                        onCancel={() => setPresenceOpen(false)}
+                        onDone={selections => { setPresenceOpen(false); void saveMeetingPresence(selections, '见面中'); }}
+                    />
+                )}
 
                 {addPeopleOpen && activeStory && (
                     <MeetingAddPage
                         host={char}
-                        candidates={joinCandidates(rawCharacters.find(x => x.id === char.id) || char, rawCharacters).filter(c => !meetingCast(activeStory).includes(c.char.id))}
+                        candidates={joinCandidates(rawCharacters.find(x => x.id === char.id) || char, rawCharacters).filter(c => !meetingCast(activeStory).includes(c.char.id) && !meetingPlayedCharacterIds(activeStory).includes(c.char.id))}
                         groups={characterGroups}
                         busy={addPeopleBusy}
                         onCancel={() => setAddPeopleOpen(false)}

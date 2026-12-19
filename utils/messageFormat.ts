@@ -513,6 +513,8 @@ export function meetingRowLabel(
     const me = charName || '角色';
     if (msg.role === 'user') {
         const writer = dateWriterLabel(msg) || userName || '用戶';
+        // 旁觀那場（plans/meeting-merge.md 7.1）：用戶不在場，寫的是接下來的走向，不是哪個人說的話
+        if (writer === '作者') return { sender: '作者', note: `〔${where}：用戶不在場，這是用戶當作者寫的走向，不是誰說的話${tail}〕` };
         return { sender: writer, note: `〔${where}：${writer}說的、做的，裡面的「我」是${writer}，不是${me}${tail}〕` };
     }
     if (msg.role === 'assistant') {

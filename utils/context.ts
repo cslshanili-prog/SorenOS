@@ -63,7 +63,7 @@ import { affinityPromptBlock } from './affinity/promptBlock';
  * 「互動對象 (User)」塊的唯一拼裝口徑，私聊/群聊共用——名字/設定/備註永遠顯示（備註留空顯示"無"），
  * 性別、補充設定選填，留空就不佔提示詞篇幅。補充設定是舊的「自定義設定」「其他補充」合起來的一行（utils/personaSetting.ts）。
  */
-function formatUserProfileBlock(user: UserProfile, holidayLine = ''): string {
+export function formatUserProfileBlock(user: UserProfile, holidayLine = ''): string {
     let block = `### 互動對象 (User)\n`;
     // 節假日感知（utils/userHolidays.ts）：用戶那邊今天放假／補班才有這一行，緊跟標題，雲端插的位置也是這裡
     if (holidayLine) block += `- ${holidayLine}\n`;

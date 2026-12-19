@@ -87,3 +87,11 @@
 .date-entry__guest-faces > * + * { margin-left: -6px; }
 .date-entry__guest-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .date-entry__guest-plus { flex-shrink: 0; opacity: .8; }
+/* 一起見面＋在場的你：同一行兩顆，名字長了各自省略 */
+.date-entry__people { display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; margin: 2px auto 0; }
+.date-entry__people .date-entry__guests { min-width: 0; flex: 0 1 auto; margin: 0; }
+.date-entry__you-face { width: 20px; height: 20px; border: 1px solid #f2d6b5; box-shadow: 0 0 0 1px #061b21; }
+.date-entry__you[data-changed] { border-color: #f2d6b588; }
+
+/* Soren：底下多一排「這場」（真的見面／演一場戲），演的那場再一排「演員的記憶」；三排時每排矮一點，不壓到最底 */
+.date-entry__controls[data-rows="3"] .date-entry__tune { min-height: 42px; }

@@ -28,6 +28,16 @@ const namesOf = (ids: string[], names: ReadonlyMap<string, string>): string[] =>
 /** {{char}}／{{group}} 在多人時的樣子：在場角色的名字用頓號接（照 ST 的 {{group}}） */
 export const meetingNamesLabel = (names: string[]): string => names.filter(Boolean).join('、');
 
+/**
+ * 這場在場的你（設過「在場的你」才有，plans/meeting-merge.md 7.1）：names 照在場順序，空的是旁觀（用戶只當作者）。
+ * 下面幾個寫法函式收這個；沒給＝照舊的一位（跟以前一字不差）。
+ */
+export interface MeetingYou { names: string[] }
+
+const isSpectate = (you: MeetingYou | undefined): boolean => !!you && you.names.length === 0;
+const isManyYou = (you: MeetingYou | undefined): boolean => !!you && you.names.length >= 2;
+const youNames = (you: MeetingYou | undefined): string[] => you?.names || [];
+
 // ── 這場的經過：誰在場 ──
 
 /** 這一段在場的角色（正本沒記＝只有主角） */
@@ -136,14 +146,25 @@ export function buildMeetingCastNote(input: {
 
 // ── 好幾個人同場的寫法（內建規則） ──
 
-export const meetingProseIntro = (names: string[], userName: string): string => {
+export const meetingProseIntro = (names: string[], userName: string, you?: MeetingYou): string => {
     const uname = userName || '用戶';
-    return `### [面對面見面 · 好幾個人同場 · 散文敘事]
+    if (!you) {
+        return `### [面對面見面 · 好幾個人同場 · 散文敘事]
 這是一場**面對面**的見面，在場的角色不只一位：${quote(names)}，全部由你來寫；${uname}由用戶自己寫。用小說式的散文寫，旁白、動作和台詞交織。`;
+    }
+    const actors = names.length > 1 ? `在場的角色不只一位：${quote(names)}，全部由你來寫` : `在場的角色是${quote(names)}，由你來寫`;
+    if (isSpectate(you)) {
+        return `### [見面 · 旁觀 · 散文敘事]
+這一場用戶這一方沒有人在場：${actors}，用戶只當作者，給的是旁白與導演指示。用小說式的散文寫，旁白、動作和台詞交織。`;
+    }
+    const many = isManyYou(you);
+    return `### [面對面見面 · ${many || names.length > 1 ? '好幾個人同場' : '一對一'} · 散文敘事]
+這是一場**面對面**的見面，${actors}；${many ? `用戶這一方在場的有${quote(youNames(you))}（是不同的人），都由用戶自己寫` : `${uname}由用戶自己寫`}。用小說式的散文寫，旁白、動作和台詞交織。`;
 };
 
-export const meetingMultiRules = (userName: string): string => {
+export const meetingMultiRules = (userName: string, you?: MeetingYou): string => {
     const uname = userName || '對方';
+    if (you && (isSpectate(you) || isManyYou(you))) return meetingPresenceRules(you);
     return `### 好幾個人同場的寫法
 1. **每個人是自己**：每位角色照自己的檔案說話、做事，有自己的聲音、立場和情緒；不要寫成同一個人換名字，也不要大家一起附和${uname}。
 2. **各自只知道自己知道的**：每位角色只知道自己檔案裡的事（自己的記憶、自己跟${uname}的私下往來、自己的關係），和這場見面裡自己在場時聽到、看到的。別人的私事、別人跟${uname}私下說過的話，沒在現場說出來就不知道。
@@ -152,10 +173,78 @@ export const meetingMultiRules = (userName: string): string => {
 5. **角色之間也是真的**：角色之間有自己的關係和來往（照各自檔案裡的關係），可以彼此說話、互動，不是只圍著${uname}轉。`;
 };
 
-/** 每位角色檔案開頭那句：這塊只屬於這一位；presentName 是它認識的、在場的你（不認識就不給） */
-export const meetingActorIntro = (name: string, knownName: string, presentName?: string): string => presentName
+/** 好幾個你或旁觀時的那段寫法（meetingMultiRules 設過在場的你時用） */
+function meetingPresenceRules(you: MeetingYou): string {
+    const spectate = you.names.length === 0;
+    const side = spectate ? '' : `用戶這一方的人（${quote(you.names)}）`;
+    const lines = [
+        `1. **每個人是自己**：每位角色照自己的檔案說話、做事，有自己的聲音、立場和情緒；不要寫成同一個人換名字，${spectate ? '也不要寫出一個「用戶」或「你」在現場' : `也不要大家一起附和${side}`}。`,
+        '2. **各自只知道自己知道的**：每位角色只知道自己檔案裡的事（自己的記憶、自己私下跟誰的往來、自己的關係），和這場見面裡自己在場時聽到、看到的。別人的私事、別人私下說過的話，沒在現場說出來就不知道。',
+        '3. **不搶戲**：不用每個人每一輪都開口。照情境讓該說話的人說，其他人可以只有一個反應、一個動作，或這一段沒有戲份。',
+        '4. **看得出是誰說的**：每句台詞都要讓人看得出是誰說的：用旁白帶出說話的人（例如上一行寫「阿澈放下杯子。」，下一行接他的台詞），不要在行首寫「名字：」這種劇本前綴。',
+        spectate
+            ? '5. **角色之間就是這一段的戲**：角色之間有自己的關係和來往（照各自檔案裡的關係），照這些關係彼此說話、互動，過自己的這一段。'
+            : `5. **角色之間也是真的**：角色之間有自己的關係和來往（照各自檔案裡的關係），可以彼此說話、互動，不是只圍著${side}轉。`,
+    ];
+    if (!spectate) {
+        lines.push(`6. **用戶這一方是不同的人**：${quote(you.names)}是不同的人。每位角色認識誰、不認識誰照自己的檔案；不要把他們當成同一個人，也不要把某位角色跟其中一位私下的事算到另一位頭上。`);
+    }
+    return ['### 好幾個人同場的寫法', ...lines].join('\n');
+}
+
+/**
+ * 每位角色檔案開頭那句：這塊只屬於這一位；presentName 是它認識的、在場的你（不認識就不給）。
+ * absent：檔案裡的那位這場見面不在（設過在場的你：在場的都不是 TA，或旁觀）。
+ */
+export const meetingActorIntro = (name: string, knownName: string, presentName?: string, absent?: boolean): string => presentName
     ? `（以下是「${name}」的檔案：TA 是誰、TA 記得的事、TA 跟「${presentName}」之間的事。寫「${name}」的時候照這一塊，其他人不知道這裡的私事。）`
-    : `（以下是「${name}」的檔案：TA 是誰、TA 記得的事。${knownName ? `檔案裡的「${knownName}」` : '檔案裡提到的用戶'}是 TA 私下認識的人，不是這場見面在場的那位。寫「${name}」的時候照這一塊，其他人不知道這裡的私事。）`;
+    : absent
+        ? `（以下是「${name}」的檔案：TA 是誰、TA 記得的事。${knownName ? `檔案裡的「${knownName}」` : '檔案裡提到的用戶'}是 TA 私下認識的人，這場見面不在。寫「${name}」的時候照這一塊，其他人不知道這裡的私事。）`
+        : `（以下是「${name}」的檔案：TA 是誰、TA 記得的事。${knownName ? `檔案裡的「${knownName}」` : '檔案裡提到的用戶'}是 TA 私下認識的人，不是這場見面在場的那位。寫「${name}」的時候照這一塊，其他人不知道這裡的私事。）`;
+
+/** 設過在場的你時，每位角色檔案後面那段「在場的人你認識誰」（口徑跟劇情 buildStoryActorPresenceNote 同一套） */
+export interface MeetingPresenceNoteInput {
+    actorName: string;
+    /** 它認識、在場、檔案照著寫的那位 */
+    focalName?: string;
+    /** 用戶這一方在場不只一位 */
+    multi: boolean;
+    /** 它也認識、也在場的其他卡：名字＋那條線的印象與長期記憶（已縮排，可空） */
+    extras: Array<{ name: string; about: string }>;
+    /** 在場、它私下不認識的 */
+    strangerNames: string[];
+    /** 它檔案裡的那位、這場見面不在的（沒有 focalName 時） */
+    absentKnownName?: string;
+    /** 用戶這一方沒有人在場 */
+    spectate: boolean;
+    /** 在場的卡之間的連結（照它知道的） */
+    linkLines: string[];
+}
+
+/** 沒有要說的回空字串 */
+export function meetingPresenceNote(input: MeetingPresenceNoteInput): string {
+    const lines: string[] = [];
+    if (input.focalName && (input.multi || input.extras.length > 0)) {
+        lines.push(`- 在場的「${input.focalName}」就是你上面檔案裡的那個人，關係照舊。`);
+    }
+    if (!input.focalName && input.absentKnownName) {
+        lines.push(input.spectate
+            ? `- 你私下認識的「${input.absentKnownName}」這場見面不在；不要寫 TA 在現場，也不要把你跟 TA 之間的事當成現場發生的。`
+            : `- 你私下認識的「${input.absentKnownName}」這場見面不在；在場的人不是 TA，不要把你跟「${input.absentKnownName}」之間的事算到在場的人頭上。`);
+    }
+    for (const extra of input.extras) {
+        lines.push(`- 你也認識在場的「${extra.name}」（你們私下另有一段關係${extra.about ? '；以下是你跟 TA 之間的' : ''}）。${extra.about ? `\n${extra.about}` : ''}`);
+    }
+    if (input.strangerNames.length > 0) {
+        const names = quote(input.strangerNames);
+        lines.push(input.focalName
+            ? `- 在場的${names}你私下不認識：當成第一次見面、或只是聽說過的人，從這場見面開始認識；是另一個人，不要把 TA 當成「${input.focalName}」。`
+            : `- 在場的${names}你私下不認識：當成第一次見面、或只是聽說過的人，從這場見面開始認識。`);
+    }
+    for (const link of input.linkLines) lines.push(`- ${link.replace('群裡其他人', '在場其他人')}`);
+    if (lines.length === 0) return '';
+    return `### 【${input.actorName}】在場的人你認識誰\n${lines.join('\n')}`;
+}
 
 /** 這位角色私下不認識在場的你（照它認識的卡看）：當成剛認識的人 */
 export function meetingStrangerNote(name: string, presentName: string, knownName: string): string {
@@ -166,9 +255,21 @@ export function meetingStrangerNote(name: string, presentName: string, knownName
 }
 
 /** 好幾個人同場時的敘事人稱：角色一律照名字（第三人稱），對方照設定叫名字或「你」；沒設回空字串 */
-export function meetingPovBlock(config: DateStyleConfig | undefined, names: string[], userName: string): string {
+export function meetingPovBlock(config: DateStyleConfig | undefined, names: string[], userName: string, you?: MeetingYou): string {
     const uname = userName || '對方';
     const who = quote(names);
+    if ((isSpectate(you) || isManyYou(you)) && (config?.pov === 'third-name' || config?.pov === 'third-you' || config?.pov === 'first-you')) {
+        // 旁觀沒有「你」；好幾個你時「你」分不清是誰：一律照名字
+        return isSpectate(you)
+            ? `### 敘事人稱（必須嚴格遵守）
+敘述行使用**第三人稱**：角色照名字稱呼（${who}）。敘述裡不要出現"我""你"，也不要寫出一個「用戶」。
+（台詞引號內不受限，正常說話即可。）
+`
+            : `### 敘事人稱（必須嚴格遵守）
+敘述行使用**第三人稱**：角色照名字稱呼（${who}），用戶這一方的人也照名字稱呼（${quote(youNames(you))}）。敘述裡不要出現"我""你"：在場的「你」不只一位，用"你"會分不清是誰。
+（台詞引號內不受限，正常說話即可。）
+`;
+    }
     switch (config?.pov) {
         case 'third-name':
             return `### 敘事人稱（必須嚴格遵守）
@@ -188,8 +289,22 @@ export function meetingPovBlock(config: DateStyleConfig | undefined, names: stri
 }
 
 /** 好幾個人同場時的「聽得到什麼、看得到什麼」（對應 dateUserInput.buildDateInputPerceptionRule） */
-export function meetingPerceptionRule(userName: string): string {
+export function meetingPerceptionRule(userName: string, you?: MeetingYou): string {
     const uname = userName || '對方';
+    if (isSpectate(you)) {
+        return `### 作者的指示
+用戶這一方沒有人在場。用戶寫的是作者的旁白與導演指示（想看到什麼、往哪裡走），不是現場有人說的話或做的事：角色們聽不到、看不到，也不知道有作者。照這個方向讓角色們過自己的這一段；作者沒寫到的，照各自的檔案自然發展。
+`;
+    }
+    if (isManyYou(you)) {
+        const side = `用戶這一方的人（${quote(youNames(you))}）`;
+        return `### 角色們聽得到什麼、看得到什麼
+${side}的話裡，引號裡的是說出口的，在場的角色都聽得到；引號外的是旁白——其中做出來、看得見的動作在場的人看得到，心裡的想法、動機和感受誰都不知道。歷史裡標成【說出口的】【旁白】的也是這個意思。
+用戶寫的每一段前面標了這段是誰寫的（〔這段是「某某」寫的〕），照那一位的身份理解；用戶這一段沒寫到的那幾位照樣在場，可以被看見、被搭話。
+角色想知道他們在想什麼，就像真人一樣從看得到的表情、舉動和語氣去察覺：可以猜，但猜的要像猜的，每個人猜的也可以不一樣。
+${side}的台詞、動作和決定由用戶自己寫。你寫角色們的動作和話，可以邀請、可以留話頭，接下來他們怎麼回應，留給用戶。
+`;
+    }
     return `### 角色們聽得到什麼、看得到什麼
 ${uname}的話裡，引號裡的是說出口的，在場的角色都聽得到；引號外的是旁白——其中做出來、看得見的動作在場的人看得到，心裡的想法、動機和感受誰都不知道。歷史裡標成【說出口的】【旁白】的也是這個意思。
 角色想知道${uname}在想什麼，就像真人一樣從看得到的表情、舉動和語氣去察覺：可以猜，但猜的要像猜的，每個人猜的也可以不一樣。
@@ -208,11 +323,14 @@ export const MEETING_VOICE_SPEAKER_RULE = `   - **好幾個人同場**：每句�
 export const meetingVoiceGuide = (guide: string): string => `${guide}\n${MEETING_VOICE_SPEAKER_RULE}`;
 
 /** 每輪貼在用戶這句後面的提醒（多人版，對應 datePrompts.buildDateTurnNote） */
-export const buildMeetingTurnNote = (variant: 'send' | 'reroll', voice: boolean, focusHint: string, names: string[], timeLine = ''): string => {
+export const buildMeetingTurnNote = (variant: 'send' | 'reroll', voice: boolean, focusHint: string, names: string[], timeLine = '', you?: MeetingYou): string => {
     const focusLine = focusHint ? ` 本輪線索：${focusHint}。` : '';
     const voiceTag = voice ? '、開頭先標說話的人 [@名字] 再帶英文語氣標籤' : '';
     const timePart = timeLine ? ` ${timeLine}` : '';
-    const who = ` 在場的是${quote(names)}，台詞要看得出是誰說的；不用每個人都開口。`;
+    const youPart = isSpectate(you)
+        ? ' 用戶這一段是作者的方向，不是現場的人說的話。'
+        : isManyYou(you) ? ` 用戶這一方在場的有${quote(youNames(you))}，這一段沒寫到的照樣在場，但別替他們說話或做決定。` : '';
+    const who = ` 在場的是${quote(names)}，台詞要看得出是誰說的；不用每個人都開口。${youPart}`;
     return variant === 'send'
         ? `(System Note: 台詞單獨成行、用引號包起來${voiceTag}。敘述行寫具體的感官細節和停頓，不要羅列動作。${who}${focusLine}${timePart})`
         : `(System Note: Reroll. 換一個切入角度重寫，不要複用上一版的展開思路。台詞依然單獨成行、用引號包起來${voiceTag}；敘述行寫具體的感官細節和停頓，不要羅列動作。${who}${focusLine}${timePart})`;
@@ -412,9 +530,12 @@ export function meetingAffinityStatusLine(mentionsAffinity: boolean, entries: Me
 export type MeetingOpeningMode = 'approach' | 'invite';
 
 /** 多人的開場任務（感知頁、自訂預設的開場都用）：你走近他們／他們一起來找你 */
-export function meetingOpeningTask(mode: MeetingOpeningMode | undefined, names: string[], userName: string): string {
+export function meetingOpeningTask(mode: MeetingOpeningMode | undefined, names: string[], userName: string, you?: MeetingYou): string {
     const uname = userName || '對方';
     const who = quote(names);
+    if (isSpectate(you)) {
+        return `寫${who}此刻在做什麼、彼此之間的樣子和周圍的環境：用戶這一方沒有人在場，不要寫出一個「你」或「用戶」來。停在一個可以往下發展的地方。`;
+    }
     return mode === 'invite'
         ? `由${who}一起以合理的方式去見${uname}：寫 TA 們怎麼來到${uname}面前、彼此之間的樣子、誰先開口說什麼，停在留給${uname}回應的地方。${uname}怎麼反應、答不答應、說什麼，都不要替${uname}寫。`
         : `${uname}正要走近${who}所在的地方：寫 TA 們此刻在做什麼、彼此之間的狀態和周圍的環境，停在${uname}出現之前或剛出現的時候，不要替${uname}說話或做決定。`;
@@ -441,12 +562,13 @@ export function buildMeetingOpeningInstruction(input: {
     userName: string;
     openingMode?: MeetingOpeningMode;
     meetup?: { place?: string; plan?: string };
+    you?: MeetingYou;
 }): string {
     const invite = input.openingMode === 'invite';
     return [
         '（這一則是這場見面的開場，不是回覆。）',
-        meetingOpeningTask(input.openingMode, input.names, input.userName),
-        meetingMeetupLine(input.meetup, input.hostName, input.names, input.userName, invite),
+        meetingOpeningTask(input.openingMode, input.names, input.userName, input.you),
+        isSpectate(input.you) ? '' : meetingMeetupLine(input.meetup, input.hostName, input.names, input.userName, invite),
         '在場的每位角色都由你來寫，台詞要看得出是誰說的。照預設要求的格式和結構輸出。',
     ].filter(Boolean).join('\n');
 }
