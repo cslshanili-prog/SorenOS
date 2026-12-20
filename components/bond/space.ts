@@ -4,6 +4,7 @@
 import type { BondRecord, CharacterProfile, UserProfile } from '../../types';
 import { lineFor, lineView, withLineFields } from '../../utils/chatLine';
 import { makeChatClock } from '../../utils/dateStoryTime';
+import { pairClockFor } from '../../utils/pairSettings';
 import { getLocalDateKey } from '../../utils/localDate';
 import { nowInTimeZone, resolveCharTimeZone } from '../../utils/timezone';
 import { personaAvatarForKey, personaNameForKey, resolveUserProfileForChar } from '../../utils/userPersona';
@@ -41,7 +42,9 @@ export function resolveSpace(id: string, characters: CharacterProfile[], profile
         const a = characters.find(c => c.id === parsed.charId);
         const b = characters.find(c => c.id === parsed.otherCharId);
         if (!a || !b) return null;
-        const todayKey = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a)));
+        // 角色私聊設了時間就照它的「今天」（日記、每日一題的日期跟著故事走）；沒設照現實
+        const clock = pairClockFor(a, b);
+        const todayKey = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date(clock ? clock.now : Date.now())));
         return { id, kind: 'pair', bond, saved: isSaved(id), char: a, other: b, leftName: a.name, leftAvatar: a.avatar, rightName: b.name, rightAvatar: b.avatar, todayKey };
     }
     const raw = characters.find(c => c.id === parsed.charId);

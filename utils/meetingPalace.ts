@@ -32,6 +32,7 @@ import { knowsPersona } from './chatLine';
 import { meetingCast } from './meetingCast';
 import { charAliases, charNameLine, charOneLiner } from './charIdentity';
 import { trackEvent } from './analytics';
+import { meetingWriteClock } from './lineStoryTimeLoad';
 
 /** 這一段誰看到了：正本記的名單；沒有名單＝只有主角 */
 export const meetingWitnesses = (message: Pick<Message, 'metadata'>, story: Pick<DateStory, 'charId'>): string[] =>
@@ -227,6 +228,9 @@ export async function extractMeetingToPalace(input: {
     }).filter(Boolean), userName: input.userName, ...(you ? { you } : {}) });
     const llm = owners[0].config.llm;
     const sizeLabel = owners.length >= 3 ? '3+' : String(owners.length);
+    // 這場的時鐘（見面設了時間就照它，沒設跟著主角那條線的私聊）：行首、日期、「今天」照故事裡的時刻寫
+    const hostChar = input.characters.find(c => c.id === story.charId);
+    const writeClock = hostChar ? meetingWriteClock(hostChar, story) : undefined;
 
     const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
     const { chunkOwners } = await import('./memoryPalace/groupPipeline');
@@ -248,6 +252,7 @@ export async function extractMeetingToPalace(input: {
             people: input.characters.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
             meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: input.host.id, charName: input.host.name },
+            ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
         });
         if (!result.failed) anyOk = true;
         if (result.uncoveredFromId !== undefined) {
@@ -284,7 +289,7 @@ export async function extractMeetingToPalace(input: {
     const outcomes = await storeMemoriesForOwners(
         owners.map(({ char, config }) => ({ charId: char.id, charName: char.name, memories: byOwner[char.id] || [], embeddingConfig: config.embedding })),
         llm,
-        { bindEventBoxes: true, userName: input.userName },
+        { bindEventBoxes: true, userName: input.userName, ...(writeClock ? { clock: writeClock } : {}) },
     );
     const stored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.stored || 0), 0);
 

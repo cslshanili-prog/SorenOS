@@ -82,3 +82,51 @@ export function lastUserStoryAt(messages: Array<TimedMessage & { role: string }>
 /** 這條線要不要讀見面的故事：私聊設了時間才要（沒設照現實，用不到） */
 export const needsLineStories = (char: Pick<CharacterProfile, 'chatTime'>): boolean =>
     !!char.chatTime && char.chatTime.source !== 'off' && !isDefaultStoryTime(char.chatTime);
+
+/**
+ * 記憶（寫進宮殿、召回）照的這條線的時間（2026-12-21，Liora：見面設在 12/5、私聊照現實，
+ * 那場見面的記憶卻寫成現實的 12/18、12/19）。跟 makeLineStoryTime 同一套，差在**私聊沒設時間、
+ * 只有某場見面自己設了時間也算**：私聊照現實，那場見面照它自己的時鐘。私聊和見面都沒設回 null（一字不差）。
+ */
+export interface LineMemoryTime {
+    /** 私聊的「現在」（私聊沒設時間就是現實） */
+    now: number;
+    /** 私聊的時鐘（沒設＝原樣） */
+    chatAt: (realMs: number) => number;
+    /** 那場見面的時鐘；這條線上沒有這場就回 undefined（呼叫端照私聊的） */
+    storyAt: (storyId: string) => ((realMs: number) => number) | undefined;
+    /** 一則訊息在故事時間線上的時刻 */
+    at: (m: TimedMessage) => number;
+}
+
+export function makeLineMemoryTime(
+    char: CharacterProfile,
+    stories: DateStory[] | null | undefined,
+    realNow = Date.now(),
+    joined?: Array<{ story: DateStory; host: CharacterProfile }>,
+): LineMemoryTime | null {
+    const chat = makeChatClock(char, realNow);
+    const chatAt = chat ? chat.map : (realMs: number) => realMs;
+    const byStory = new Map<string, (realMs: number) => number>();
+    let storyClock = false;
+    const add = (story: DateStory, owner: CharacterProfile) => {
+        if (byStory.has(story.id)) return;
+        const clock = makeDateClock(owner, story, realNow);
+        // 明確設了「真實」＝現實的時刻；時間「關閉」當成私聊的（同 makeLineStoryTime）
+        if (clock && !clock.off) storyClock = true;
+        byStory.set(story.id, clock ? (clock.off ? chatAt : clock.map) : (realMs: number) => realMs);
+    };
+    for (const story of stories || []) add(story, char);
+    for (const { story, host } of joined || []) add(story, host);
+    if (!chat && !storyClock) return null;
+    return {
+        now: chat ? chat.now : realNow,
+        chatAt,
+        storyAt: (storyId) => byStory.get(storyId),
+        at: (m) => {
+            const storyId = (m.metadata as { dateStoryId?: unknown } | null | undefined)?.dateStoryId;
+            const map = typeof storyId === 'string' ? byStory.get(storyId) : undefined;
+            return map ? map(m.timestamp) : chatAt(m.timestamp);
+        },
+    };
+}

@@ -204,6 +204,12 @@ export function sceneTimeRange(scene: Pick<MemoryScene, 'start' | 'end'>): strin
     return `${stampOf(scene.start)}～${end}`;
 }
 
+/** 這一場在故事時間線上的起訖（沒有時間戳的訊息不算） */
+function storySpanOf(scene: MemoryScene, timeOf: (m: Message) => number): Pick<MemoryScene, 'start' | 'end'> {
+    const stamps = scene.messages.filter(m => Number.isFinite(m.timestamp) && m.timestamp > 0).map(timeOf).filter(t => Number.isFinite(t) && t > 0);
+    return stamps.length ? { start: Math.min(...stamps), end: Math.max(...stamps) } : { start: 0, end: 0 };
+}
+
 /** 「私聊」「見面〈雨夜的書店〉」 */
 export function sceneTitle(scene: Pick<MemoryScene, 'kind' | 'label'>): string {
     return `${SCENE_KIND_LABEL[scene.kind]}${scene.label ? `〈${scene.label}〉` : ''}`;
@@ -213,9 +219,14 @@ export function sceneTitle(scene: Pick<MemoryScene, 'kind' | 'label'>): string {
  * 送給模型的那一行標頭：`### 場景 S2｜見面〈雨夜的書店〉｜2026-12-03 20:10～22:40｜約 18,000 字｜通常寫 5–10 條`
  * perPerson：一次寫好幾個人的記憶（群聊、角色私聊）時，條數是「每個人」的參考
  */
-export function sceneHeader(scene: MemoryScene, perPerson = false): string {
+export function sceneHeader(
+    scene: MemoryScene,
+    perPerson = false,
+    /** 故事的時鐘（utils/storyTimeMap.ts 的 MemoryWriteClock.timeOf）：起訖寫故事裡的時刻；沒給照現實 */
+    timeOf?: (m: Message) => number,
+): string {
     const parts = [`### 場景 S${scene.index}`, sceneTitle(scene)];
-    const range = sceneTimeRange(scene);
+    const range = sceneTimeRange(timeOf ? storySpanOf(scene, timeOf) : scene);
     if (range) parts.push(range);
     parts.push(`約 ${scene.chars.toLocaleString('en-US')} 字`);
     parts.push(`${perPerson ? '每個人' : ''}通常寫 ${sceneCountHint(scene.chars)}`);

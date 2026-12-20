@@ -16,6 +16,7 @@ import { EventBoxDB, MemoryNodeDB, MemoryTidyRunDB, MemoryVectorDB, ensureFloat3
 import { bindMemoriesIntoEventBox } from './eventBox';
 import { safeParseJsonArray } from './jsonUtils';
 import { hasRelativeTime } from './relativeTime';
+import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
 import { updateStoredMemoryNode, vectorizeAndStore } from './vectorStore';
 import type { LightLLMConfig } from './pipeline';
 import type { RedoRunResult } from './redo';
@@ -250,6 +251,8 @@ export async function startTidyScan(input: TidyScanInput): Promise<void> {
         await saveTidySession(session);
 
         const nodes = (await MemoryNodeDB.getByCharId(charId)).filter(n => n.charId === charId);
+        // 記憶照故事的時鐘：私聊或見面設了時間，日期和「昨天」換成故事裡的（沒有照現實、一字不差）
+        const time = await loadMemoryNodeTime(charId).catch(() => undefined);
         const byId = new Map(nodes.map(n => [n.id, n]));
         const push = (list: TidyProposal[]) => { session.proposals = settleProposals([...session.proposals, ...list]); };
 
@@ -273,10 +276,10 @@ export async function startTidyScan(input: TidyScanInput): Promise<void> {
             setPhase(state, 'text', batches.length);
             for (const batch of batches) {
                 if (ctrl.signal.aborted) throw new DOMException('stopped', 'AbortError');
-                const parsed = await askLight(input.light, buildTidyTextPrompt(batch, input.people, checks), meta, ctrl.signal, 6000);
-                const proposals = parseTidyTextReply(parsed, batch, checks);
+                const parsed = await askLight(input.light, buildTidyTextPrompt(batch, input.people, checks, Date.now(), time), meta, ctrl.signal, 6000);
+                const proposals = parseTidyTextReply(parsed, batch, checks, time);
                 const covered = new Set(proposals.map(p => p.nodeId));
-                push([...proposals, ...(checks.time ? autoTimeRewrites(batch, covered) : [])]);
+                push([...proposals, ...(checks.time ? autoTimeRewrites(batch, covered, time) : [])]);
                 session.textDone.push(...batch.map(n => n.id));
                 state.done++;
                 await saveTidySession(session);
@@ -300,7 +303,7 @@ export async function startTidyScan(input: TidyScanInput): Promise<void> {
             for (const batch of batches) {
                 if (ctrl.signal.aborted) throw new DOMException('stopped', 'AbortError');
                 const groupNodes = batch.map(ids => ids.map(id => byId.get(id)!).filter(Boolean));
-                const parsed = await askLight(input.light, buildTidyDupPrompt(groupNodes, { charName: input.charName }, boxNames), meta, ctrl.signal, 8000);
+                const parsed = await askLight(input.light, buildTidyDupPrompt(groupNodes, { charName: input.charName }, boxNames, Date.now(), time), meta, ctrl.signal, 8000);
                 const result = parseTidyDupReply(parsed, groupNodes);
                 push(result.proposals);
                 await addDismissedPairs(charId, result.distinctPairs);

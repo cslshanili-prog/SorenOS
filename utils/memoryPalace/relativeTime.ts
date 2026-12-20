@@ -89,7 +89,12 @@ export function relativeTimeLabels(content: string, key: string): RelativeTimeAn
 
 export function relativeTimeAnnotations(node: MemoryNode, enabled: boolean): RelativeTimeAnnotation[] {
     if (!enabled || node.archived || node.isBoxSummary || !node.relativeTimeAnchor) return [];
-    return relativeTimeLabels(node.content, node.relativeTimeAnchor.dateKey);
+    return relativeTimeLabels(node.content, anchorDisplayKey(node.relativeTimeAnchor));
+}
+
+/** 畫面上的參照日：寫的時候有故事時鐘就是那句話在故事裡的那天 */
+export function anchorDisplayKey(anchor: NonNullable<MemoryNode['relativeTimeAnchor']>): string {
+    return anchor.storyDateKey && parseLocalDateKey(anchor.storyDateKey) ? anchor.storyDateKey : anchor.dateKey;
 }
 
 // ─── 記憶整理第 1 批（plans/memory-palace-cleanup.md 2.1）：新記憶不帶相對時間 ─────────
@@ -126,17 +131,35 @@ function nodeDateKey(ts: number): string | null {
     return Number.isFinite(ts) && ts > 0 ? getLocalDateKey(new Date(ts)) : null;
 }
 
+/** 現實的那天 → 故事裡的那天（取那天中午換，跟召回同一套） */
+function storyKeyOfRealKey(key: string, at: (realMs: number) => number): string | null {
+    const day = parseLocalDateKey(key);
+    return day ? nodeDateKey(at(day.getTime() + 12 * 3600_000)) : null;
+}
+
 /**
  * 新記憶進宮殿前把殘留的相對時間定下來（plans/memory-palace-cleanup.md 2.1 第 2 點）。
  * 有原訊息來源（relativeTimeAnchor）照說那句話的那天換；沒有就照記憶日期換、標「約」。
  * replace＝直接換成日期（換完就不需要來源了，順手拿掉）；annotate＝保留原字補日期。
+ * at：故事的時鐘（utils/storyTimeMap.ts 的 MemoryWriteClock.atFor）——「今天」是故事裡的那天，
+ * 錨點寫的時候記了故事裡的日期就照它；沒給照現實、一字不差。
  */
-export function settleRelativeTime(node: MemoryNode, mode: 'replace' | 'annotate', fallbackAt?: number): MemoryNode {
+export function settleRelativeTime(
+    node: MemoryNode,
+    mode: 'replace' | 'annotate',
+    fallbackAt?: number,
+    at?: (realMs: number) => number,
+): MemoryNode {
     if (!node.content || !hasRelativeTime(node.content)) return node;
-    const anchorKey = node.relativeTimeAnchor?.dateKey;
-    const key = anchorKey && parseLocalDateKey(anchorKey) ? anchorKey : nodeDateKey(fallbackAt ?? node.createdAt);
+    const anchor = node.relativeTimeAnchor;
+    const realAnchorKey = anchor?.dateKey && parseLocalDateKey(anchor.dateKey) ? anchor.dateKey : undefined;
+    const anchorKey = anchor?.storyDateKey && parseLocalDateKey(anchor.storyDateKey)
+        ? anchor.storyDateKey
+        : realAnchorKey && at ? storyKeyOfRealKey(realAnchorKey, at) : realAnchorKey;
+    const realAt = fallbackAt ?? node.createdAt;
+    const key = anchorKey || nodeDateKey(at && Number.isFinite(realAt) && realAt > 0 ? at(realAt) : realAt);
     if (!key) return node;
-    const approximate = !(anchorKey && parseLocalDateKey(anchorKey));
+    const approximate = !anchorKey;
     const content = mode === 'replace'
         ? absolutizeRelativeTime(node.content, key, approximate)
         : annotateRelativeTime(node.content, key, approximate);
@@ -160,7 +183,11 @@ export function memoryContentForRecall(
     const anchorKey = node.relativeTimeAnchor?.dateKey;
     const anchorDay = anchorKey ? parseLocalDateKey(anchorKey) : null;
     if (anchorKey && anchorDay && !node.isBoxSummary) {
-        const storyKey = at ? nodeDateKey(at(anchorDay.getTime() + 12 * 3600_000)) : anchorKey;
+        // 寫的時候記了故事裡的那天就照它（不再換一次）；沒記才拿現在的時鐘換
+        const written = node.relativeTimeAnchor?.storyDateKey;
+        const storyKey = at
+            ? (written && parseLocalDateKey(written) ? written : nodeDateKey(at(anchorDay.getTime() + 12 * 3600_000)))
+            : anchorKey;
         return annotateRelativeTime(node.content, storyKey || anchorKey);
     }
     const realAt = fallbackAt ?? node.createdAt;

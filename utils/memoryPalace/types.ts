@@ -83,8 +83,12 @@ export interface MemoryEntity {
 }
 
 export interface MemoryNode {
-    /** 可選補註的固定說話日期，不是 createdAt 事件日。原文始終不含系統補註。 */
-    relativeTimeAnchor?: { dateKey: string; source: 'message'; messageId?: number };
+    /**
+     * 可選補註的固定說話日期，不是 createdAt 事件日。原文始終不含系統補註。
+     * storyDateKey：寫的時候有故事的時鐘（私聊／見面設了時間）就記那句話在故事裡是哪天，
+     * 「昨天」照它換；dateKey 照舊是現實的那天（utils/storyTimeMap.ts 的 MemoryWriteClock）。
+     */
+    relativeTimeAnchor?: { dateKey: string; source: 'message'; messageId?: number; storyDateKey?: string };
     id: string;
     /**
      * 關係線（plans/persona-line-batch1-2.md 第 6 節）：這條記憶來自角色跟哪張身份卡的那條線。

@@ -15,7 +15,8 @@ import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
 import { buildManualNudgeHint, formatProactiveRange, resolveManualTriggerMode } from '../utils/proactiveTiming';
 import { ProactiveChat } from '../utils/proactiveChat';
-import { loadLineStoryTime } from '../utils/lineStoryTimeLoad';
+import { lineMemoryWriteClock, loadLineStoryTime } from '../utils/lineStoryTimeLoad';
+import { archiveDayView } from '../utils/archiveStoryTime';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { isVisibleChatMessage } from '../utils/chatMessageVisibility';
 import { groupingNeighbor, isActionBubble } from '../utils/chatActionGroup';
@@ -3478,21 +3479,22 @@ const Chat: React.FC = () => {
             const newMemories: MemoryFragment[] = [];
             const templateObj = archivePrompts.find(p => p.id === selectedPromptId) || DEFAULT_ARCHIVE_PROMPTS[0];
             const template = templateObj.content;
+            // 這條線故事的時鐘：「當前日期」和每則的時刻照故事裡的寫，存的日期照舊是現實那天（utils/archiveStoryTime.ts）
+            const storyClock = await lineMemoryWriteClock(char).catch(() => undefined);
 
             for (let idx = 0; idx < datesToProcess.length; idx++) {
                 const dateStr = datesToProcess[idx];
                 setArchiveProgress(`歸檔中 ${dateStr} (${idx + 1}/${datesToProcess.length})`);
                 const dayMsgs = msgsByDate[dateStr];
-                const rawLog = dayMsgs
-                    .map(m => formatMessageWithTime(m, char.name, chatUserProfile.name, formatTime))
-                    .join('\n');
+                const { dateText, rawLog } = archiveDayView(dayMsgs, dateStr, storyClock,
+                    m => formatMessageWithTime(m, char.name, chatUserProfile.name, formatTime));
 
                 let prompt = template;
                 const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
                 if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
                 const storyBoundary = buildStoryMirrorBoundaryInstruction(rawLog, char.name);
                 if (storyBoundary) prompt = `${storyBoundary}\n\n${prompt}`;
-                prompt = prompt.replace(/\$\{dateStr\}/g, dateStr);
+                prompt = prompt.replace(/\$\{dateStr\}/g, dateText);
                 prompt = prompt.replace(/\$\{char\.name\}/g, char.name);
                 prompt = prompt.replace(/\$\{userProfile\.name\}/g, chatUserProfile.name);
                 prompt = prompt.replace(/\$\{rawLog.*?\}/g, rawLog.substring(0, 200000));

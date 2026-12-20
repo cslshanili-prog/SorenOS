@@ -11,7 +11,10 @@
 import type { CharacterProfile, DateStory, Message } from '../types';
 import { lineViewPersonaKey } from './userPersona';
 import { DB } from './db';
-import { startStoryTime } from './dateStoryTime';
+import { makeDateClock, startStoryTime, type DateClock } from './dateStoryTime';
+import { resolveCharTimeZone } from './timezone';
+import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
+import { lineFor, lineView } from './chatLine';
 
 export const DATE_STORY_UPDATED_EVENT = 'soren-date-story-updated';
 
@@ -126,11 +129,45 @@ export const legacyStoryMembers = (dateMessages: Message[], from: number): Messa
     dateMessages.filter(message => isDateMessage(message) && message.id >= from && !message.metadata?.dateStoryId && !message.metadata?.valentineEvent);
 
 /** 講給人看的名字：用戶取的，或「9月3日開始」 */
-export const dateStoryLabel = (story: DateStory): string => {
+export const dateStoryLabel = (story: DateStory, host?: CharacterProfile | null): string => {
     if (story.title?.trim()) return story.title.trim();
-    const date = new Date(story.createdAt);
+    const date = new Date(host ? storyStartedAt(host, story) : story.createdAt);
     return `${date.getMonth() + 1}月${date.getDate()}日開始的故事`;
 };
+
+/**
+ * 這場故事在故事裡是哪天開始的（host＝主角那張卡）：見面自己設了時間或跟著私聊的時鐘就照它，
+ * 時間沒設或關著照現實（2026-12-21，Liora：故事在 12/5，名字和記憶裡卻是「12月18日開始的故事」）。
+ */
+export function storyStartedAt(host: CharacterProfile, story: DateStory, realNow = Date.now()): number {
+    const clock = storyClockFor(host, story, realNow);
+    return clock ? clock.map(story.createdAt) : story.createdAt;
+}
+
+/** 這場見面那條線上的主角卡（線視圖：私聊的時鐘、時區照那條線） */
+export const storyLineChar = (host: CharacterProfile, story: DateStory): CharacterProfile =>
+    story.personaKey ? lineView(host, lineFor(host, story.personaKey)) : host;
+
+/** 這場見面有在走的時鐘（見面自己設的，或跟著那條線私聊的）；時間沒設或關著回 null */
+export function storyClockFor(host: CharacterProfile, story: DateStory, realNow = Date.now()): DateClock | null {
+    const clock = makeDateClock(storyLineChar(host, story), story, realNow);
+    return clock && !clock.off ? clock : null;
+}
+
+/**
+ * 一段見面在故事裡是什麼時候（總結的提示詞用）：「2026-12-05 21:48 星期六 到 2026-12-06 09:10 星期日」，
+ * 停著的時間或同一刻就一個時間。照那條線的時區與曆法。沒有時鐘回 undefined（提示詞一字不差）。
+ */
+export function storySpanText(host: CharacterProfile, story: DateStory, fromMs: number, toMs: number, realNow = Date.now()): string | undefined {
+    const clock = storyClockFor(host, story, realNow);
+    if (!clock) return undefined;
+    const lineChar = storyLineChar(host, story);
+    const tz = resolveCharTimeZone(lineChar);
+    const timeline = resolveCharCalendar(lineChar);
+    const from = formatCalendarClock(clock.map(fromMs), tz, timeline);
+    const to = formatCalendarClock(clock.map(toMs), tz, timeline);
+    return from === to ? from : `${from} 到 ${to}`;
+}
 
 /** 帶上這場故事的大綱給提示詞用（提示詞那邊讀的是 char.dateScenario） */
 export const withStoryScenario = (char: CharacterProfile, story: DateStory | null | undefined): CharacterProfile =>

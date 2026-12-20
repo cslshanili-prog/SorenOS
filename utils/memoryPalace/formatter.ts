@@ -337,6 +337,17 @@ function summaryDateSpan(box: EventBox, summary: MemoryNode, localNodeMap: Map<s
         ?? { start: summary.createdAt, end: summary.createdAt };
 }
 
+/** 摘要照哪場的時鐘換日期：自己記了來源照它，沒記而碎片全是同一場見面就借那場的來源 */
+function summaryTimeNode(box: EventBox, summary: MemoryNode, localNodeMap: Map<string, MemoryNode>, live: MemoryNode[]): MemoryNode {
+    if (summary.source) return summary;
+    const members = [...(box.archivedMemoryIds || []).map(id => localNodeMap.get(id)), ...live]
+        .filter((n): n is MemoryNode => Boolean(n && !n.isBoxSummary));
+    const first = members[0]?.source;
+    if (!first || first.kind !== 'date' || !first.refId) return summary;
+    if (!members.every(n => n.source?.kind === 'date' && n.source.refId === first.refId)) return summary;
+    return { ...summary, source: { kind: 'date', refId: first.refId } };
+}
+
 async function buildBoxItem(
     box: EventBox,
     topScore: number,
@@ -367,6 +378,8 @@ async function buildBoxItem(
     const importance = repNode.importance;
     // 摘要的日期照盒裡成員算（舊的摘要 createdAt 是整合那天，照成員算才對得上那件事）
     const summarySpan = summary ? summaryDateSpan(box, summary, localNodeMap) : null;
+    // 整合回憶沒記來源：盒裡的碎片都是同一場見面來的，日期照那場見面的時鐘（私聊照現實、那場自己設了時間時才有差）
+    const summaryKey = summary ? summaryTimeNode(box, summary, localNodeMap, liveNodes) : null;
     const lastLive = liveNodes[liveNodes.length - 1]?.createdAt;
     const createdAt = Math.max(summarySpan?.end || 0, lastLive || 0) || box.updatedAt;
 
@@ -379,10 +392,10 @@ async function buildBoxItem(
     body += '\n';
 
     if (summary) {
-        const sDate = dates.span(summarySpan!.start, summarySpan!.end, summary);
+        const sDate = dates.span(summarySpan!.start, summarySpan!.end, summaryKey!);
         const sLabel = memoryLineLabel(summary, lineLabels);
         body += `_整合回憶_ (${sDate}, 重要性 ${summary.importance}, 已壓縮 ${box.compressionCount} 次)${sLabel ? ` ${sLabel}` : ''}\n`;
-        body += `${dates.content(summary, summarySpan!.end)}\n`;
+        body += `${dates.content(summaryKey!, summarySpan!.end)}\n`;
     }
 
     if (liveToShow.length > 0) {

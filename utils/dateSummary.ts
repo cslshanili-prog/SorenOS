@@ -15,7 +15,7 @@ import type { CharacterProfile, DateStory, DateStorySummary, DateSummaryConfig, 
 import type { ApiMessage } from './datePrompts';
 import { parseDateBody } from './dateVoiceTags';
 import { cleanDisplayText } from './meetingPreset/display';
-import { messageBelongsToStory, patchDateStory } from './dateStory';
+import { messageBelongsToStory, patchDateStory, storySpanText } from './dateStory';
 import { safeResponseJson, extractContent } from './safeApi';
 import { isGroupMeeting, isMultiMeeting, meetingCast } from './meetingCast';
 import { dateOnStageOf, datePresentOf, dateWriterNames, meetingYouAcross, type MeetingYouAcross } from './meetingCastMeta';
@@ -178,6 +178,8 @@ export const formatMeetingTranscript = (messages: Message[], cast: Record<string
     return blocks.join('\n\n');
 };
 
+const storyTimeArg = (storyTime: string | undefined): { storyTime?: string } => (storyTime ? { storyTime } : {});
+
 export const buildDateSummaryMessages = (input: {
     charName: string;
     userName: string;
@@ -188,6 +190,8 @@ export const buildDateSummaryMessages = (input: {
     prompt?: string;
     /** 好幾個人的見面：這場的名單（summaryCastOf）；you＝這幾段在場過的你（summaryYouOf）。沒給＝一對一，一字不差 */
     cast?: { names: Record<string, string>; hostId: string; you?: MeetingYouAcross };
+    /** 這段在故事裡是什麼時候（dateStory.ts 的 storySpanText）；見面沒有時鐘就不給，一字不差 */
+    storyTime?: string;
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
     const cast = input.cast;
@@ -196,6 +200,7 @@ export const buildDateSummaryMessages = (input: {
             ? `你是一場線下故事的記錄者。${meetingSummaryPeople(Object.values(cast.names), userName, cast.you)}，中途可能有人離開或加入。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給在場的人看。`
             : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。你的工作是把一段劇情整理成總結，之後會當成「前情提要」給${input.charName}看。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
+        input.storyTime ? `這段劇情在故事裡的時間：${input.storyTime}。總結裡寫到日期、時間就照故事裡的，不寫「今天、昨天、今晚」這類說法。` : '',
         input.previous?.trim() ? `上一段的總結（這段要接著它，不要重複它）：\n${input.previous.trim()}` : '',
         `總結要求：\n${input.prompt?.trim() || (cast ? DEFAULT_MEETING_SUMMARY_PROMPT : DEFAULT_DATE_SUMMARY_PROMPT)}`,
         cast ? MEETING_SUMMARY_CAST_RULE : '',
@@ -285,6 +290,7 @@ export const runDateSummary = async (input: {
             messages: picked,
             prompt: config.prompt,
             ...(cast ? { cast } : {}),
+            ...storyTimeArg(storySpanText(char, story, picked[0].timestamp, picked[picked.length - 1].timestamp)),
         }), input.fetchImpl);
         const summary: DateStorySummary = {
             id: makeSummaryId(),

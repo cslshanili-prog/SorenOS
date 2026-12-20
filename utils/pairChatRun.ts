@@ -13,6 +13,7 @@ import {
 import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript } from './pairLine';
 import { syncPairPhones } from './pairLineEdit';
 import { pairClockFor, pairSettingsFor } from './pairSettings';
+import { writeClockOf, type MemoryWriteClock } from './storyTimeMap';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
 import { pairAffinityBuilt, pairAffinityLines } from './affinity/promptBlock';
@@ -240,6 +241,8 @@ export async function archivePairIfNeeded(args: {
         brief: charOneLiner(c).replace(/\s+/g, ' ').trim().slice(0, 80) || undefined,
     });
 
+    // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
+    const writeClock = writeClockOf(pairClockFor(a, b)?.map);
     let mark = startMark;
     const aTopics: ConvTopic[] = [];
     const bTopics: ConvTopic[] = [];
@@ -257,6 +260,7 @@ export async function archivePairIfNeeded(args: {
             people: [a, b].map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
             meta: { appName: '角色私聊', purpose: `私下聊天整理 · ${a.name}／${b.name}`, charId: a.id, charName: a.name },
+            ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
         });
         if (result.failed) break;
         const covered = result.uncoveredFromId === undefined
@@ -294,13 +298,15 @@ export async function archivePairIfNeeded(args: {
     push(b, a, bTopics);
     // 羈絆第 6 批：這段關係沒關掉自動日記、兩人都在戲上時，各留一篇日記（來源記這段的話題盒）
     if (isOnStage(a) && isOnStage(b) && (aTopics.length || bTopics.length)) {
-        const date = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a)));
+        // 日記上的「今天」照角色私聊的時鐘（設了過去的時間就寫那天），沒設照現實
+        const pairClock = pairClockFor(a, b);
+        const date = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date(pairClock ? pairClock.now : Date.now())));
         void import('../components/bond/pairRun').then(m => m.autoPairDiaries({
             a, b, aTopicIds: aTopics.map(t => t.id), bTopicIds: bTopics.map(t => t.id), date, apiConfig: api as any,
         })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
     }
     // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
-    void storePairMemories(a, b, memories, llm);
+    void storePairMemories(a, b, memories, llm, writeClock);
     return mark;
 }
 
@@ -330,7 +336,7 @@ function readPalaceConfig(): { embedding?: any; lightLLM?: any } {
 }
 
 /** 角色私聊整理出來的兩邊記憶存進各自的宮殿；失敗只記日誌 */
-async function storePairMemories(a: CharacterProfile, b: CharacterProfile, memories: Record<string, MemoryNode[]>, api: MiniApiConfig): Promise<void> {
+async function storePairMemories(a: CharacterProfile, b: CharacterProfile, memories: Record<string, MemoryNode[]>, api: MiniApiConfig, clock?: MemoryWriteClock): Promise<void> {
     try {
         const [{ resolveDatePalaceConfig }, { storeMemoriesForOwners }] = await Promise.all([
             import('./dateSummaryPalace'), import('./memoryPalace/pipeline'),
@@ -344,7 +350,7 @@ async function storePairMemories(a: CharacterProfile, b: CharacterProfile, memor
         await storeMemoriesForOwners(
             batches.map(({ c, config }) => ({ charId: c.id, charName: c.name, memories: memories[c.id], embeddingConfig: config.embedding })),
             batches[0].config.llm,
-            { bindEventBoxes: true },
+            { bindEventBoxes: true, ...(clock ? { clock } : {}) },
         );
     } catch (e) {
         console.warn('[角色私聊] 記憶沒送進記憶宮殿', e);

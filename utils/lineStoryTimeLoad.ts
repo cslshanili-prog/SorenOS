@@ -2,12 +2,13 @@
  * 讀這條線的見面故事、組好故事時間線（純邏輯在 utils/lineStoryTime.ts）。
  * 私聊沒設時間就不讀資料庫、回 null。
  */
-import type { CharacterProfile, Message } from '../types';
+import type { CharacterProfile, DateStory, Message } from '../types';
 import { chatHistoryTimeOptions, chatMemoryTime, makeChatClock } from './dateStoryTime';
-import type { StoryTimeMap } from './storyTimeMap';
+import { storyClockFor } from './dateStory';
+import { writeClockOf, type MemoryNodeTime, type MemoryWriteClock, type StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
-import { lineArgOf } from './chatLine';
-import { makeLineStoryTime, needsLineStories, type LineStoryTime } from './lineStoryTime';
+import { lineArgOf, lineFor, lineKey, lineView, lineViewPersonaKey } from './chatLine';
+import { makeLineMemoryTime, makeLineStoryTime, needsLineStories, type LineMemoryTime, type LineStoryTime } from './lineStoryTime';
 
 export async function loadLineStoryTime(char: CharacterProfile, realNow = Date.now()): Promise<LineStoryTime | null> {
     if (!needsLineStories(char)) return null;
@@ -33,17 +34,104 @@ export async function chatHistoryTimeOptionsFor(char: CharacterProfile, realNow 
     return chatHistoryTimeOptions(clock, await loadLineStoryTime(char, realNow));
 }
 
+type StoryRows = Awaited<ReturnType<typeof DB.getDateStories>>;
+type JoinedRows = Array<{ story: StoryRows[number]; host: CharacterProfile }>;
+
+/** 一次讀全部見面故事，再挑這個角色被找去的多人見面（主角的卡一起讀） */
+async function loadMemoryStories(char: CharacterProfile): Promise<{ all: StoryRows; joined: JoinedRows }> {
+    let all: StoryRows = [];
+    try { all = await DB.getDateStories(); } catch { /* 讀不到就當沒有見面：照私聊的時鐘 */ }
+    // 被找去的多人見面：這條線上的副本照主角那場的時間（plans/meeting-merge.md）
+    const joined: JoinedRows = [];
+    const hosts = new Map<string, CharacterProfile | undefined>();
+    for (const story of all) {
+        if (story.charId === char.id || !Array.isArray(story.cast) || !story.cast.includes(char.id)) continue;
+        if (!hosts.has(story.charId)) hosts.set(story.charId, await DB.getCharacter(story.charId).catch(() => undefined) || undefined);
+        const host = hosts.get(story.charId);
+        if (host) joined.push({ story, host });
+    }
+    return { all, joined };
+}
+
+/** 這份卡（可能是線視圖）那條線的記憶時間：這條線自己的見面＋被找去的 */
+function lineMemoryTimeFrom(char: CharacterProfile, all: StoryRows, joined: JoinedRows, realNow: number): LineMemoryTime | null {
+    const personaKey = lineViewPersonaKey(char) || undefined;
+    const own = all.filter(story => story.charId === char.id && (story.personaKey || undefined) === personaKey);
+    return makeLineMemoryTime(char, own, realNow, joined);
+}
+
+/**
+ * 記憶照的這條線的時間（utils/lineStoryTime.ts 的 makeLineMemoryTime）：私聊設了時間，或這條線上有見面自己設了時間才有。
+ * 一次讀全部見面故事，這條線的和被找去的多人見面一起挑。
+ */
+export async function loadLineMemoryTime(char: CharacterProfile, realNow = Date.now()): Promise<LineMemoryTime | null> {
+    const { all, joined } = await loadMemoryStories(char);
+    return lineMemoryTimeFrom(char, all, joined, realNow);
+}
+
+/**
+ * 一個角色所有記憶照哪把尺（utils/storyTimeMap.ts 的 MemoryNodeTime）：每條照它那條線（`personaKey`）的私聊時鐘，
+ * 見面來的（`source.kind === 'date'`）照那場見面。事件盒整合、消化、整理記憶、存前查重用。
+ * 整個角色（每條線、每場見面）都沒有時鐘回 undefined＝照現實、一字不差。給角色 id 就自己讀卡。
+ */
+export async function loadMemoryNodeTime(charOrId: CharacterProfile | string, realNow = Date.now()): Promise<MemoryNodeTime | undefined> {
+    const char = typeof charOrId === 'string'
+        ? await DB.getCharacter(charOrId).catch(() => undefined) || undefined
+        : charOrId;
+    if (!char) return undefined;
+    const { all, joined } = await loadMemoryStories(char);
+    const lines = new Map<string, LineMemoryTime | null>();
+    const lineOfKey = (personaKey?: string): LineMemoryTime | null => {
+        const line = lineFor(char, personaKey);
+        const key = lineKey(line);
+        if (!lines.has(key)) lines.set(key, lineMemoryTimeFrom(lineView(char, line), all, joined, realNow));
+        return lines.get(key)!;
+    };
+    // 先把可能有時鐘的線都算一遍：主線、存過設定的線、有見面的線；都沒有就整個角色照現實
+    const keys = new Set<string | undefined>([undefined, ...Object.keys(char.lines || {}), ...all.filter(s => s.charId === char.id).map(s => s.personaKey || undefined)]);
+    let any = false;
+    for (const key of keys) if (lineOfKey(key)) any = true;
+    if (!any) return undefined;
+    const identity = (realMs: number) => realMs;
+    return {
+        at: (node) => {
+            const line = lineOfKey(node.personaKey);
+            if (!line) return identity;
+            const fromStory = node.source?.kind === 'date' && node.source.refId ? line.storyAt(node.source.refId) : undefined;
+            return fromStory ?? line.chatAt;
+        },
+        now: (node) => lineOfKey(node.personaKey)?.now ?? realNow,
+    };
+}
+
 /**
  * 私聊組提示詞時記憶的日期照哪把尺（utils/storyTimeMap.ts）：私聊的時鐘，見面來的記憶照那場見面的時間，
- * 跟私聊歷史的時間戳同一套。私聊沒設時間回 undefined＝照現實。
+ * 跟私聊歷史的時間戳同一套。私聊照現實、只有某場見面自己設了時間時，那場見面的記憶照那場的時間、其餘照現實。
+ * 都沒設回 undefined＝照現實。
  */
 export async function chatMemoryTimeFor(char: CharacterProfile, realNow = Date.now()): Promise<StoryTimeMap | undefined> {
-    const base = chatMemoryTime(char, realNow);
-    if (!base) return undefined;
-    const line = await loadLineStoryTime(char, realNow);
-    if (!line) return base;
+    const line = await loadLineMemoryTime(char, realNow);
+    if (!line) return undefined;
+    return { now: line.now, at: line.chatAt, atStory: (storyId) => line.storyAt(storyId) };
+}
+
+/**
+ * 私聊這條線的記憶**寫進**宮殿時照哪把尺（utils/storyTimeMap.ts 的 MemoryWriteClock）：
+ * 每則訊息照它自己的時鐘（見面的照那場見面），一條記憶照它的來源挑尺。都沒設回 undefined＝照現實、一字不差。
+ */
+export async function lineMemoryWriteClock(char: CharacterProfile, realNow = Date.now()): Promise<MemoryWriteClock | undefined> {
+    const line = await loadLineMemoryTime(char, realNow);
+    if (!line) return undefined;
     return {
-        ...base,
-        atStory: (storyId) => (realMs) => line.at({ timestamp: realMs, metadata: { dateStoryId: storyId } as Message['metadata'] }),
+        timeOf: (m) => line.at(m as { timestamp: number; metadata?: Message['metadata'] }),
+        atFor: (node) => (node?.source?.kind === 'date' && node.source.refId ? line.storyAt(node.source.refId) : undefined) ?? line.chatAt,
     };
+}
+
+/**
+ * 一場見面的記憶寫進宮殿時照那場的時鐘（見面沒設時間就是主角那條線私聊的時鐘）：
+ * 見面完結時照場景整理、好幾個人的見面一次寫每個人、總結送進宮殿都用它。時間沒設或關著回 undefined＝照現實。
+ */
+export function meetingWriteClock(host: CharacterProfile, story: DateStory, realNow = Date.now()): MemoryWriteClock | undefined {
+    return writeClockOf(storyClockFor(host, story, realNow)?.map);
 }

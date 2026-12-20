@@ -10,12 +10,13 @@
 import type { CharacterProfile, DateStory, Message } from '../types';
 import type { ApiMessage } from './datePrompts';
 import { DB } from './db';
-import { completeDateStory, patchDateStory, dateStoryLabel } from './dateStory';
+import { completeDateStory, patchDateStory, dateStoryLabel, storySpanText } from './dateStory';
 import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, type DateSummaryApi } from './dateSummary';
 import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
 import { isFictionMeeting } from './meetingCast';
 import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
+import { meetingWriteClock } from './lineStoryTimeLoad';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
 要寫出：故事怎麼開始、經過了哪些重要的事、兩人關係最後走到哪裡、留下了什麼約定或懸念。
@@ -37,6 +38,8 @@ export const buildDateFinalSummaryMessages = (input: {
     castNames?: string[];
     /** 設過在場的你：這場在場過的你（summaryYouOf） */
     you?: MeetingYouAcross;
+    /** 這場在故事裡是什麼時候（dateStory.ts 的 storySpanText）；沒有時鐘不給，一字不差 */
+    storyTime?: string;
 }): ApiMessage[] => {
     const userName = input.userName || '用戶';
     const multi = !!input.castNames?.length;
@@ -45,6 +48,7 @@ export const buildDateFinalSummaryMessages = (input: {
             ? `你是一場線下故事的記錄者。${meetingSummaryPeople(input.castNames!, userName, input.you)}。`
             : `你是一場線下故事的記錄者。故事的主角是${input.charName}和${userName}。`,
         input.scenario?.trim() ? `這場故事的大綱：\n${input.scenario.trim()}` : '',
+        input.storyTime ? `這場故事在故事裡的時間：${input.storyTime}。回顧裡寫到日期、時間就照故事裡的，不寫「今天、昨天、今晚」這類說法。` : '',
         multi ? `${DEFAULT_MEETING_FINAL_PROMPT}\n${MEETING_SUMMARY_CAST_RULE}` : DEFAULT_DATE_FINAL_PROMPT,
         input.style?.trim() ? `文風、人稱照用戶的總結要求：\n${input.style.trim()}` : '',
         '只輸出回顧本身，不要標題、不要前言。',
@@ -71,7 +75,9 @@ export const writeDateFinalSummary = async (input: {
     const latest = (await DB.getDateStory(input.story.id)) || input.story;
     const texts = (latest.summaries || []).map(summary => summary.text).filter(text => text.trim());
     if (!texts.length) return storyMessages(input.messages, latest).length ? latest : null;
-    const cast = meetingSummaryCast(summaryCastOf(latest, input.char.name, input.nameOf), latest.charId, summaryYouOf(storyMessages(input.messages, latest)));
+    const all = storyMessages(input.messages, latest);
+    const cast = meetingSummaryCast(summaryCastOf(latest, input.char.name, input.nameOf), latest.charId, summaryYouOf(all));
+    const storyTime = all.length ? storySpanText(input.char, latest, all[0].timestamp, all[all.length - 1].timestamp) : undefined;
     const text = texts.length === 1
         ? texts[0].trim()
         : await callDateSummaryLLM(input.api, buildDateFinalSummaryMessages({
@@ -81,6 +87,7 @@ export const writeDateFinalSummary = async (input: {
             summaries: texts,
             style: resolveDateSummaryConfig(input.char).prompt,
             ...(cast ? { castNames: Object.values(cast.names), ...(cast.you ? { you: cast.you } : {}) } : {}),
+            ...(storyTime ? { storyTime } : {}),
         }), input.fetchImpl);
     return patchDateStory(latest.id, { finalSummary: { text, createdAt: Date.now() } });
 };
@@ -99,8 +106,9 @@ export const sendDateFinalToPalace = async (input: {
     const text = input.story.finalSummary?.text;
     if (!text?.trim()) return 'skipped';
     const result = await importDateStorySummary({
-        charId: input.char.id, content: datePalaceSummaryContent(input.story, text, true), happenedAt: input.happenedAt, final: true,
-        tags: [dateStoryLabel(input.story), '完結'], source: datePalaceSummarySource(input.story),
+        charId: input.char.id, content: datePalaceSummaryContent(input.story, text, true, input.char), happenedAt: input.happenedAt, final: true,
+        tags: [dateStoryLabel(input.story, input.char), '完結'], source: datePalaceSummarySource(input.story, input.char),
+        clock: meetingWriteClock(input.char, input.story),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';
