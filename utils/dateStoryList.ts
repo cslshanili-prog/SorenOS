@@ -1,4 +1,4 @@
-import type { DateStory, DateStoryChapter, Message } from '../types';
+import type { CharacterProfile, DateStory, DateStoryChapter, Message } from '../types';
 import { dateStoryLabel, isDateMessage } from './dateStory';
 import { exportedContent, formatDateHistoryTime, getLocalDateKey, splitDateEncounters, type DateHistoryGroup } from './dateHistory';
 import { meetingCast } from './meetingCast';
@@ -58,6 +58,8 @@ export function buildDateStoryList(
     stories: DateStory[],
     activeStoryId: string | undefined,
     order: 'newest' | 'oldest' = 'newest',
+    /** 那場的主角（沒取名的照故事裡開始的那天叫；沒給照現實） */
+    hostOf?: (story: DateStory) => CharacterProfile | undefined,
 ): DateStoryListItem[] {
     const own = new Map<string, Message[]>();
     const rest: Message[] = [];
@@ -76,7 +78,7 @@ export function buildDateStoryList(
             key: `story:${story.id}`,
             story,
             messages: list,
-            title: dateStoryLabel(story),
+            title: dateStoryLabel(story, hostOf?.(story)),
             startAt: list[0]?.timestamp ?? story.createdAt,
             endAt: list[list.length - 1]?.timestamp ?? story.completedAt ?? story.createdAt,
             status: storyStatusOf(story, activeStoryId),

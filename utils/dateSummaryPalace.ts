@@ -9,19 +9,21 @@ import type { EmbeddingConfig } from './memoryPalace/types';
 import { importDateStorySummary, type LightLLMConfig } from './memoryPalace/pipeline';
 import { updateDateSummary } from './dateSummary';
 import { dateStoryLabel } from './dateStory';
+import { meetingWriteClock } from './lineStoryTimeLoad';
 
 export interface DatePalaceConfig { embedding: EmbeddingConfig; llm: LightLLMConfig }
 
 /**
  * 總結送進宮殿時開頭那一句（plans/memory-palace-detail.md 3.3）：總結是第三人稱的回顧，
- * 召回時要看得出不是角色自己的第一人稱記憶。final＝完結時的故事總覽，否則是其中一段的劇情摘要
+ * 召回時要看得出不是角色自己的第一人稱記憶。final＝完結時的故事總覽，否則是其中一段的劇情摘要。
+ * host（主角那張卡）給了，沒取名的故事照故事裡開始的那天叫（見面設在 12/5 就是「12月5日開始的故事」）
  */
-export const datePalaceSummaryContent = (story: DateStory, text: string, final: boolean): string =>
-    `〔見面〈${dateStoryLabel(story)}〉的${final ? '故事總覽' : '劇情摘要'}〕${text.trim()}`;
+export const datePalaceSummaryContent = (story: DateStory, text: string, final: boolean, host?: CharacterProfile | null): string =>
+    `〔見面〈${dateStoryLabel(story, host)}〉的${final ? '故事總覽' : '劇情摘要'}〕${text.trim()}`;
 
 /** 總結送進宮殿那條的來源 */
-export const datePalaceSummarySource = (story: DateStory) => ({
-    kind: 'date' as const, label: dateStoryLabel(story), refId: story.id, overview: true,
+export const datePalaceSummarySource = (story: DateStory, host?: CharacterProfile | null) => ({
+    kind: 'date' as const, label: dateStoryLabel(story, host), refId: story.id, overview: true,
 });
 
 export const resolveDatePalaceConfig = (
@@ -49,11 +51,13 @@ export const sendDateSummaryToPalace = async (input: {
 }): Promise<'stored' | 'duplicate' | 'busy' | 'error'> => {
     const result = await importDateStorySummary({
         charId: input.char.id,
-        content: datePalaceSummaryContent(input.story, input.summary.text, !!input.final),
+        content: datePalaceSummaryContent(input.story, input.summary.text, !!input.final, input.char),
         happenedAt: input.happenedAt,
         final: input.final,
-        tags: [dateStoryLabel(input.story)],
-        source: datePalaceSummarySource(input.story),
+        tags: [dateStoryLabel(input.story, input.char)],
+        source: datePalaceSummarySource(input.story, input.char),
+        // 總結裡的「今天、今晚」照這場見面的時鐘定成故事裡的那天（見面設在 12/5 就是 12 月 5 日）
+        clock: meetingWriteClock(input.char, input.story),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';

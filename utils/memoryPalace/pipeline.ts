@@ -1,4 +1,6 @@
-import type { StoryTimeMap } from '../storyTimeMap';
+import type { MemoryWriteClock, StoryTimeMap } from '../storyTimeMap';
+import { lineMemoryWriteClock } from '../lineStoryTimeLoad';
+import { lineFor, lineView } from '../chatLine';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, type MemoryLineLabels } from './lineLabels';
 import { isSecondaryStoryMirror, mirrorWithKeys } from '../storyMirrorMeta';
@@ -1866,10 +1868,16 @@ async function extractAndStoreMemories(
         let relatedMemoryRefs: RelatedMemoryRef[] = [];
         // 名單：模型寫的 people 照它認成角色 id（MemoryNode.aboutIds）
         let people: ExtractionPerson[] = [];
+        // 這條線的故事時鐘（私聊設了時間、或見面自己設了時間）：行首、日期、「今天」都照故事裡的時刻寫（utils/storyTimeMap.ts）
+        let writeClock: MemoryWriteClock | undefined;
         try {
             const chars = await DB.getAllCharacters();
             people = chars.filter(c => c?.id && c.name).map(c => ({ id: c.id, name: c.name, aliases: c.aliases }));
             const charProfile = chars.find(c => c.id === charId);
+            if (charProfile) {
+                const lineChar = personaKey ? lineView(charProfile, lineFor(charProfile, personaKey)) : charProfile;
+                writeClock = await lineMemoryWriteClock(lineChar).catch(() => undefined);
+            }
             const rawUserProfile = await DB.getUserProfile();
             // 照這個角色的身份綁定（角色自己指定 > 世界預設 > 全域默認）
             const userProfile = rawUserProfile
@@ -1976,7 +1984,7 @@ async function extractAndStoreMemories(
         // 群聊那條已經替他寫好群記憶的話題盒卡片（plans/memory-palace-detail.md 3.1）不再拿來寫一次；水位線照樣走過它
         // 好幾個人的見面那幾段由見面那條一次替每個人寫（utils/meetingPalace.ts），這裡也不寫
         const extractable = toProcess.filter(m => !handledByGroupPalace(m) && !handledByMeetingPalace(m));
-        const windows = planExtractionWindows(extractable, charName, lineUserName, { sceneLabels });
+        const windows = planExtractionWindows(extractable, charName, lineUserName, { sceneLabels, ...(writeClock ? { timeOf: writeClock.timeOf } : {}) });
         const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
         console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，${sceneCount} 場，分 ${windows.length} 次請求`);
@@ -1998,7 +2006,7 @@ async function extractAndStoreMemories(
             try {
                 const extractionResult = await extractMemoriesFromBuffer(
                     chunk, charId, charName, llmConfig, charContext, lineUserName, relatedMemoryRefs, pinnedRefs,
-                    { scenes, people },
+                    { scenes, people, ...(writeClock ? { timeOf: writeClock.timeOf } : {}) },
                 );
                 allMemories.push(...extractionResult.memories);
                 allCrossTimeLinks.push(...extractionResult.crossTimeLinks);
@@ -2081,7 +2089,7 @@ async function extractAndStoreMemories(
         onProgress?.(`正在向量化 ${memories.length} 條記憶...`);
         // 存前檢查：要問重複的那幾條順便問深層關聯（plans/memory-palace-detail.md 2.7），不為了關聯多打一次
         const vectorResult = await vectorizeAndStore(memories, embeddingConfig, getRemoteVectorConfig(), {
-            skipDedup, normalizeTime: 'replace',
+            skipDedup, normalizeTime: 'replace', ...(writeClock ? { clock: writeClock } : {}),
             nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(excludeIds?.size ? allCharNodes.filter(n => !excludeIds.has(n.id)) : allCharNodes) },
             ...(excludeIds?.size ? { excludeIds } : {}),
         });
@@ -2137,7 +2145,11 @@ export interface OwnerStoreOutcome {
 export async function storeMemoriesForOwners(
     batches: OwnerMemoryBatch[],
     llmConfig: LightLLMConfig,
-    options: { bindEventBoxes?: boolean; userName?: string } = {},
+    options: {
+        bindEventBoxes?: boolean; userName?: string;
+        /** 這一段的故事時鐘（多人見面照那場、角色私聊照那一對）：「今天」定成故事裡的那天；沒給照現實 */
+        clock?: MemoryWriteClock;
+    } = {},
 ): Promise<Record<string, OwnerStoreOutcome>> {
     const out: Record<string, OwnerStoreOutcome> = {};
     const live = batches.filter(b => b.memories.length > 0);
@@ -2158,7 +2170,7 @@ export async function storeMemoriesForOwners(
     const remote = getRemoteVectorConfig();
     const results = await vectorizeAndStoreMany(
         live.map(b => ({ nodes: b.memories, embeddingConfig: b.embeddingConfig, remoteVectorConfig: remote, ownerName: b.charName })),
-        { normalizeTime: 'replace', nearDup: { llm: llmConfig } },
+        { normalizeTime: 'replace', nearDup: { llm: llmConfig }, ...(options.clock ? { clock: options.clock } : {}) },
     );
 
     for (let i = 0; i < live.length; i++) {
@@ -2655,6 +2667,11 @@ export async function importDateStorySummary(
         source?: import('./types').MemorySource;
         /** 這條提到的角色 */
         aboutIds?: string[];
+        /**
+         * 這段劇情的故事時鐘（那場見面、那一對角色私聊；utils/storyTimeMap.ts）：總結裡的「今天、今晚」定成故事裡的那天。
+         * 沒給照現實（2026-12-21 Liora：見面設在 12/5，總結進宮殿卻寫成 12 月 19 日）
+         */
+        clock?: MemoryWriteClock;
     },
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
@@ -2692,7 +2709,7 @@ export async function importDateStorySummary(
         };
         // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
         const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
-            skipDedup: false, normalizeTime: 'replace',
+            skipDedup: false, normalizeTime: 'replace', ...(input.clock ? { clock: input.clock } : {}),
             nearDup: { llm: llmConfig, charId: input.charId, linkCandidates: pickLinkCandidates(existingBefore), linkAll: true },
         });
         await bindNearDupLinks(input.charId, result.nearDupLinks);

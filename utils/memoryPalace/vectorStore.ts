@@ -7,6 +7,7 @@
  */
 
 import { settleRelativeTime } from './relativeTime';
+import type { MemoryWriteClock } from '../storyTimeMap';
 import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
@@ -23,6 +24,11 @@ export interface VectorizeOptions {
      * 直接改傳進來的節點，呼叫端後面拿到的就是定好日期的內文。
      */
     normalizeTime?: 'replace' | 'annotate';
+    /**
+     * 故事的時鐘（utils/storyTimeMap.ts）：定日期時「今天」是故事裡的那天（見面設在 12/5 就寫 12 月 5 日）。
+     * 每條照自己的來源挑尺（見面來的照那場見面）；沒給照現實。
+     */
+    clock?: MemoryWriteClock;
     /**
      * 相似度 0.80～0.90 的交給副 API 判斷是不是重複（plans/memory-palace-cleanup.md 2.2）。
      * 沒給就照舊（只有 > 0.90 跳過）。
@@ -97,7 +103,7 @@ async function storeBatches(
 
     if (options.normalizeTime) {
         for (const batch of batches) for (const node of batch.nodes) {
-            const settled = settleRelativeTime(node, options.normalizeTime);
+            const settled = settleRelativeTime(node, options.normalizeTime, undefined, options.clock?.atFor(node));
             if (settled === node) continue;
             node.content = settled.content;
             if (!('relativeTimeAnchor' in settled)) delete node.relativeTimeAnchor;

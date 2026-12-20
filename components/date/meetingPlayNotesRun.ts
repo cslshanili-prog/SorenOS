@@ -200,7 +200,7 @@ export async function writeMeetingPlayNotes(input: WriteMeetingPlayNotesInput): 
         });
 
         const prompt = buildMeetingPlayNotesPrompt({
-            title: dateStoryLabel(story),
+            title: dateStoryLabel(story, host),
             premise: story.scenario || '',
             actors: lanes.map(({ plan, youLine }) => ({
                 name: plan.actor.name,
@@ -248,7 +248,7 @@ export async function writeMeetingPlayNotes(input: WriteMeetingPlayNotesInput): 
                             source: 'story_theater_memory',
                             theaterId,
                             // 沒取名的那場照見面記錄的叫法（開始的日期），私聊裡才不會是「未命名」
-                            theaterTitle: dateStoryLabel(story),
+                            theaterTitle: dateStoryLabel(story, host),
                             theaterPlayRecap: true,
                             theaterRecapThrough: last,
                             // 不帶 dateStoryId：那是「見面訊息」的記號（見面記錄、時間線會把它算進那場），筆記照 theaterId 認

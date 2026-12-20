@@ -13,6 +13,10 @@ import Modal from '../components/os/Modal';
 import { processImage } from '../utils/file';
 import { DB } from '../utils/db';
 import { ContextBuilder } from '../utils/context';
+import { chatMemoryTimeFor, lineMemoryWriteClock } from '../utils/lineStoryTimeLoad';
+import { storyDateLabel } from '../utils/storyTimeMap';
+import { describeClockNote, makeChatClock } from '../utils/dateStoryTime';
+import { archiveDayView } from '../utils/archiveStoryTime';
 import { resolveCharacterChatApi } from '../utils/characterApi';
 import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageWithTime, formatMessageForPrompt } from '../utils/messageFormat';
 import { DEFAULT_ARCHIVE_PROMPTS } from '../components/chat/ChatConstants';
@@ -98,6 +102,16 @@ export interface CharacterEmbedProps {
   charId: string;
   /** 記憶、印象、形象這些在完整的角色頁：名片負責跳過去再回來 */
   onOpenFull?: () => void;
+}
+
+/**
+ * 歸檔某日、批量總結時核心上下文的時間：「現在」和記憶的日期照這條線故事的時鐘（私聊設了時間、或見面自己設了時間）；
+ * 都沒設回空的，跟以前一字不差。
+ */
+async function archiveTimeOptions(lineChar: CharacterProfile): Promise<{ now?: number; clockNote?: string; memoryTime?: Awaited<ReturnType<typeof chatMemoryTimeFor>> }> {
+    const clock = makeChatClock(lineChar);
+    const memoryTime = await chatMemoryTimeFor(lineChar).catch(() => undefined);
+    return { ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}), ...(memoryTime ? { memoryTime } : {}) };
 }
 
 const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) => {
@@ -524,6 +538,13 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       const refineLine = editLine; // 關係線：開始時是哪條線，背景寫回也寫那條
       trackEvent('提炼当月核心记忆');
 
+      // 這條線設了故事時間：每日碎片行首的日期、這個月寫成故事裡的（存的月份 key 照舊是現實的）
+      const refineTime = await chatMemoryTimeFor(editView || formData).catch(() => undefined);
+      const monthKey = `${year}-${month}`;
+      const monthText = storyDateLabel(monthKey, refineTime);
+      const storyRawText = refineTime ? rawText.split('\n').map(line => storyDateLabel(line, refineTime)).join('\n') : rawText;
+      const storyPrompt = formattedPrompt && monthText !== monthKey ? formattedPrompt.split(monthKey).join(monthText) : formattedPrompt;
+
       // Build lightweight character identity context (no memories - we're generating those)
       let identityContext = `[角色身份]\n名字: ${formData.name}\n`;
       if (formData.systemPrompt) identityContext += `核心性格/指令:\n${formData.systemPrompt}\n`;
@@ -539,14 +560,14 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       //   (B) 拆 system+user：規則/身份/任務走 system，原始日記走 user，
       //       讓模型看清哪段是指令、哪段是數據
       const taskPreamble = `### 任務（最優先，請先讀此段再讀後文）
-你正在執行"月度記憶精煉"：把 user 消息裡提供的【${year}-${month} 每日記憶碎片】壓縮成一份簡潔的月度核心記憶。
+你正在執行"月度記憶精煉"：把 user 消息裡提供的【${monthText} 每日記憶碎片】壓縮成一份簡潔的月度核心記憶。
 這是**總結寫作任務**，不是角色扮演對話——不要進入聊天模式、不要等待對方發言、不要只輸出空白或沉默，直接輸出總結正文。`;
-      const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawText);
+      const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(storyRawText);
 
-      const systemContent = formattedPrompt
-          ? `${taskPreamble}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}\n\n### 角色視角（僅供寫作口吻參考）\n${identityContext}### 詳細規則與輸出格式\n${formattedPrompt}`
+      const systemContent = storyPrompt
+          ? `${taskPreamble}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}\n\n### 角色視角（僅供寫作口吻參考）\n${identityContext}### 詳細規則與輸出格式\n${storyPrompt}`
           : `${taskPreamble}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}\n\n### 角色視角（僅供寫作口吻參考）\n${identityContext}### 詳細規則\n以該角色的第一人稱寫作，使用與日記相同的語言（中文），輸出一段精簡的月度核心記憶。`;
-      const userContent = rawText;
+      const userContent = storyRawText;
 
       const refineUrl = `${refineApi.baseUrl.replace(/\/+$/, '')}/chat/completions`;
       const t0 = performance.now();
@@ -637,20 +658,22 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
           if (dayMsgs.length === 0) { addToast(`${dateStr} 當天無消息可總結`, 'info'); return; }
 
           const timeFmt = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-          const rawLog = dayMsgs
-              .map(m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt))
-              .join('\n');
+          // 這條線故事的時鐘：「當前日期」、每則的時刻、記憶的日期照故事裡的寫，存的日期照舊是現實那天（utils/archiveStoryTime.ts）
+          const lineChar = editView || formData;
+          const storyClock = await lineMemoryWriteClock(lineChar).catch(() => undefined);
+          const { dateText, rawLog } = archiveDayView(dayMsgs, dateStr, storyClock,
+              m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt));
 
           // 模板優先級：override（彈窗現場選）→ 當前 state → 默認 preset
           const effectivePromptId = overridePromptId || selectedPromptId;
           const templateObj = archivePrompts.find(p => p.id === effectivePromptId) || DEFAULT_ARCHIVE_PROMPTS[0];
-          const baseContext = ContextBuilder.buildCoreContext(formData, userProfile);
+          const baseContext = ContextBuilder.buildCoreContext(formData, userProfile, true, undefined, undefined, await archiveTimeOptions(lineChar));
           let prompt = baseContext + '\n\n' + templateObj.content;
           const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(rawLog);
           if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
           const storyBoundary = buildStoryMirrorBoundaryInstruction(rawLog, formData.name);
           if (storyBoundary) prompt = `${storyBoundary}\n\n${prompt}`;
-          prompt = prompt.replace(/\$\{dateStr\}/g, dateStr);
+          prompt = prompt.replace(/\$\{dateStr\}/g, dateText);
           prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
           prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
           prompt = prompt.replace(/\$\{rawLog.*?\}/g, rawLog.substring(0, 200000));
@@ -821,8 +844,12 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
             const dates = Object.keys(msgsByDate).sort();
             const newMemories: MemoryFragment[] = [];
 
-            await injectMemoryPalace(formData);
-            const baseContext = ContextBuilder.buildCoreContext(formData, userProfile);
+            // 這條線故事的時鐘：每天的「當前日期」、每則的時刻、記憶的日期照故事裡的寫，存的日期照舊是現實那天（utils/archiveStoryTime.ts）
+            const lineChar = editView || formData;
+            const storyClock = await lineMemoryWriteClock(lineChar).catch(() => undefined);
+            const archiveTime = await archiveTimeOptions(lineChar);
+            await injectMemoryPalace(formData, undefined, undefined, undefined, archiveTime.memoryTime ? { storyTime: archiveTime.memoryTime } : undefined);
+            const baseContext = ContextBuilder.buildCoreContext(formData, userProfile, true, undefined, undefined, archiveTime);
 
             for (let i = 0; i < dates.length; i++) {
                 const date = dates[i];
@@ -830,9 +857,8 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
                 
                 const dayMsgs = msgsByDate[date];
                 const timeFmt = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-                const rawLog = dayMsgs
-                    .map(m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt))
-                    .join('\n');
+                const { dateText, rawLog } = archiveDayView(dayMsgs, date, storyClock,
+                    m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt));
 
                 // Use selected template (same as ChatApp) with variable substitution
                 const templateObj = archivePrompts.find(p => p.id === selectedPromptId) || DEFAULT_ARCHIVE_PROMPTS[0];
@@ -841,7 +867,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
                 if (sarMemoryBoundary) prompt = `${sarMemoryBoundary}\n\n${prompt}`;
                 const storyBoundary = buildStoryMirrorBoundaryInstruction(rawLog, formData.name);
                 if (storyBoundary) prompt = `${storyBoundary}\n\n${prompt}`;
-                prompt = prompt.replace(/\$\{dateStr\}/g, date);
+                prompt = prompt.replace(/\$\{dateStr\}/g, dateText);
                 prompt = prompt.replace(/\$\{char\.name\}/g, formData.name);
                 prompt = prompt.replace(/\$\{userProfile\.name\}/g, userProfile.name);
                 prompt = prompt.replace(/\$\{rawLog.*?\}/g, rawLog.substring(0, 200000));
@@ -932,9 +958,11 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
           const boundUser = userProfile;
 
           // 構建完整角色上下文（包含人設、世界觀、用戶檔案、精煉記憶等宏觀信息）
-          await injectMemoryPalace(formData);
+          // 這條線設了故事時間：「現在是」、記憶與召回的日期照故事裡的（沒設一字不差）
+          const impressionTime = await archiveTimeOptions(editView || formData);
+          await injectMemoryPalace(formData, undefined, undefined, undefined, impressionTime.memoryTime ? { storyTime: impressionTime.memoryTime } : undefined);
           // 關係線：印象是這條線的，上下文也用這條線看到的角色卡（月度總結、激活月份是那條線的）
-          const fullContext = ContextBuilder.buildCoreContext(editView || formData, userProfile);
+          const fullContext = ContextBuilder.buildCoreContext(editView || formData, userProfile, true, undefined, undefined, impressionTime);
 
           let messagesToAnalyze = "";
 

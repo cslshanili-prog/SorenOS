@@ -56,6 +56,11 @@ export interface PerspectiveInput {
     /** 測試用 */
     windowChars?: number;
     gapMs?: number;
+    /**
+     * 故事的時鐘（utils/storyTimeMap.ts 的 MemoryWriteClock.timeOf）：行首、場景標頭寫故事裡的時刻，
+     * 模型回的日期照它對回現實；沒給照現實、送出去的字一字不差
+     */
+    timeOf?: (m: Message) => number;
 }
 
 export interface PerspectiveResult {
@@ -73,16 +78,16 @@ export interface PerspectiveResult {
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
-function stamped(message: Message, body: string): string {
+function stamped(message: Message, body: string, timeOf?: (m: Message) => number): string {
     const ts = message.timestamp;
     if (!ts || ts <= 0) return body;
-    const d = new Date(ts);
+    const d = new Date(timeOf ? timeOf(message) : ts);
     return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
 }
 
 /** 這段原文切成場景、打包成窗（純邏輯，測試看得到） */
-export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' | 'lineOf' | 'setting' | 'windowChars' | 'gapMs'>): MemoryScene[][] {
-    const textOf = (m: Message) => stamped(m, clipMessageText(input.lineOf(m)));
+export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' | 'lineOf' | 'setting' | 'windowChars' | 'gapMs' | 'timeOf'>): MemoryScene[][] {
+    const textOf = (m: Message) => stamped(m, clipMessageText(input.lineOf(m)), input.timeOf);
     const scenes = splitIntoScenes(input.messages, {
         textOf,
         gapMs: input.gapMs,
@@ -92,10 +97,10 @@ export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' 
     return packSceneWindows(scenes, input.windowChars);
 }
 
-export function buildPerspectiveConversation(scenes: MemoryScene[], lineOf: (m: Message) => string): string {
+export function buildPerspectiveConversation(scenes: MemoryScene[], lineOf: (m: Message) => string, timeOf?: (m: Message) => number): string {
     return scenes.map(scene => [
-        sceneHeader(scene, true),
-        ...scene.messages.map(m => stamped(m, clipMessageText(lineOf(m)))),
+        sceneHeader(scene, true, timeOf),
+        ...scene.messages.map(m => stamped(m, clipMessageText(lineOf(m)), timeOf)),
     ].join('\n')).join('\n\n');
 }
 
@@ -196,7 +201,7 @@ function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | unde
 
 /** 讀一次請求的回覆：照 who 分好每個人的記憶與話題盒（純邏輯） */
 export function parsePerspectiveReply(
-    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people'>,
+    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf'>,
 ): { byOwner: Record<string, MemoryNode[]>; topics: Record<string, string> } {
     const byOwner: Record<string, MemoryNode[]> = {};
     const topics: Record<string, string> = {};
@@ -227,6 +232,7 @@ export function parsePerspectiveReply(
             scenes,
             includeEntities: false,
             people: input.people,
+            ...(input.timeOf ? { timeOf: input.timeOf } : {}),
         });
     }
     return { byOwner, topics };
@@ -253,7 +259,7 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
                     model: input.llm.model,
                     messages: [
                         { role: 'system', content: system },
-                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf)}` },
+                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf, input.timeOf)}` },
                     ],
                     temperature: 0.4,
                     max_tokens: 16000,

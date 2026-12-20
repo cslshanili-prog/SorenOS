@@ -1,6 +1,6 @@
 import React from 'react';
 import type { MemoryNode } from '../utils/memoryPalace/types';
-import { relativeTimeAnnotations } from '../utils/memoryPalace/relativeTime';
+import { anchorDisplayKey, relativeTimeAnnotations } from '../utils/memoryPalace/relativeTime';
 
 /** Generated dates are distinct read-only spans, never editable source text. */
 export function MemoryTimeText({ node, enabled, maxLength }: { node: MemoryNode; enabled: boolean; maxLength?: number }) {
@@ -11,7 +11,7 @@ export function MemoryTimeText({ node, enabled, maxLength }: { node: MemoryNode;
     let offset = 0;
     for (const annotation of annotations) {
         parts.push(content.slice(offset, annotation.end));
-        parts.push(<span key={annotation.end} title={`系統補註 · 參照日 ${node.relativeTimeAnchor!.dateKey} · 修改相對措辭可調整日期`}
+        parts.push(<span key={annotation.end} title={`系統補註 · 參照日 ${anchorDisplayKey(node.relativeTimeAnchor!)} · 修改相對措辭可調整日期`}
             style={{ color: '#7c3aed', backgroundColor: '#7c3aed0d', borderRadius: 3 }}>
             〔{annotation.label}〕
         </span>);

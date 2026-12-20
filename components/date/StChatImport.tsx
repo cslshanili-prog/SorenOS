@@ -105,8 +105,8 @@ const StChatImport = forwardRef<StChatImportHandle, {
             if (created && story.status === 'ongoing') onSetActive(story.id);
             trackEvent('导入聊天记录', { 来源: 'SillyTavern', 类型: '见面故事', 目标: created ? '新建' : '现有', 重复: p.dupCount ? (duplicate === 'skip' ? '跳过' : '覆盖') : '无' });
             addToast(created
-                ? `已匯入「${dateStoryLabel(story)}」，${res.added} 則${story.status === 'ongoing' ? '，下次見面可以接著' : '，收在已完結'}`
-                : `「${dateStoryLabel(story)}」補上 ${res.added} 則${res.overwritten ? `、覆蓋 ${res.overwritten} 則` : ''}`, 'success');
+                ? `已匯入「${dateStoryLabel(story, char)}」，${res.added} 則${story.status === 'ongoing' ? '，下次見面可以接著' : '，收在已完結'}`
+                : `「${dateStoryLabel(story, char)}」補上 ${res.added} 則${res.overwritten ? `、覆蓋 ${res.overwritten} 則` : ''}`, 'success');
             close();
             onDone(story);
         } catch (e: any) {
@@ -135,7 +135,7 @@ const StChatImport = forwardRef<StChatImportHandle, {
                     <div className={h}>{p.prevStory ? '已經匯過' : '變成一場見面故事'}</div>
                     {p.prevStory ? (
                         <>
-                            <p className="text-[13px]">這份聊天匯過了，在「{dateStoryLabel(p.prevStory)}」裡（{p.dupCount} 則已經有了{newCount > 0 ? `，檔案裡多了 ${newCount} 則` : ''}）。</p>
+                            <p className="text-[13px]">這份聊天匯過了，在「{dateStoryLabel(p.prevStory, char)}」裡（{p.dupCount} 則已經有了{newCount > 0 ? `，檔案裡多了 ${newCount} 則` : ''}）。</p>
                             <div className="flex gap-2">
                                 {(['skip', 'overwrite'] as const).map(mode => (
                                     <button key={mode} type="button" onClick={() => setDuplicate(mode)}
@@ -153,7 +153,7 @@ const StChatImport = forwardRef<StChatImportHandle, {
                                     className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-700 focus:outline-none focus:border-violet-300" />
                             </label>
                             {p.active ? (
-                                <p className="text-[11px] text-slate-400">「{char.name}」現在有一場進行中的故事（「{dateStoryLabel(p.active)}」），匯入的這場先收進已完結，在「按故事」裡回看。</p>
+                                <p className="text-[11px] text-slate-400">「{char.name}」現在有一場進行中的故事（「{dateStoryLabel(p.active, char)}」），匯入的這場先收進已完結，在「按故事」裡回看。</p>
                             ) : (
                                 <label className="flex items-center gap-2 text-[12px] text-slate-600">
                                     <input type="checkbox" className="accent-violet-500" checked={continueIt} onChange={e => setContinueIt(e.target.checked)} />

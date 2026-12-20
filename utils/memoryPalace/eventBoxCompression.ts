@@ -33,6 +33,8 @@ import { enforceSummaryLengthBudget } from './summaryLengthBudget';
 import { memorySpan } from './memoryDate';
 import { buildSARMemoryBoundaryInstruction } from '../messageFormat';
 import { memoryContentForRecall } from './relativeTime';
+import { nodeStoryAt, writeClockOf, type MemoryNodeTime, type MemoryWriteClock } from '../storyTimeMap';
+import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
 
 const VALID_ROOMS: MemoryRoom[] = [
     'living_room', 'bedroom', 'study', 'user_room',
@@ -152,10 +154,13 @@ const formatDate = (ts: number): string => {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-/** 一件事的原料：舊摘要（有的話）＋活節點 */
-function compressionMaterial(oldSummaryContent: string | null, liveNodes: MemoryNode[]): { block: string; livesText: string } {
+/**
+ * 一件事的原料：舊摘要（有的話）＋活節點。
+ * time：記憶照故事的時鐘（utils/lineStoryTimeLoad.ts 的 loadMemoryNodeTime）——碎片前面的日期、「昨天」後面補的日期都照故事裡的；沒有照現實、一字不差。
+ */
+function compressionMaterial(oldSummaryContent: string | null, liveNodes: MemoryNode[], time?: MemoryNodeTime): { block: string; livesText: string } {
     const livesText = liveNodes
-        .map(n => `[${formatDate(n.createdAt)}｜重要性${n.importance}｜${n.mood}] ${memoryContentForRecall(n)}`)
+        .map(n => `[${formatDate(nodeStoryAt(time, n, n.createdAt))}｜重要性${n.importance}｜${n.mood}] ${time ? memoryContentForRecall(n, undefined, time.at(n)) : memoryContentForRecall(n)}`)
         .join('\n\n');
     const head = oldSummaryContent
         ? `你之前已經回憶過這件事一次，那時記下的是：\n${oldSummaryContent}\n\n後來又新增了下面這些：\n`
@@ -244,9 +249,10 @@ async function callCompressionLLM(
     llmConfig: LightLLMConfig,
     charName: string,
     userName: string | undefined,
+    time?: MemoryNodeTime,
 ): Promise<CompressionLLMResult | null> {
     const userLabel = userName || '用戶';
-    const material = compressionMaterial(oldSummaryContent, liveNodes);
+    const material = compressionMaterial(oldSummaryContent, liveNodes, time);
     const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(`${oldSummaryContent || ''}\n${material.livesText}`);
 
     const systemPrompt = `你是 ${charName}。下面這些記憶都屬於一件事：「${box.name}」。
@@ -309,12 +315,14 @@ export interface CompressionInput {
     box: EventBox;
     oldSummaryContent: string | null;
     liveNodes: MemoryNode[];
+    /** 記憶照故事的時鐘（沒有＝照現實） */
+    time?: MemoryNodeTime;
 }
 
 /** 好幾件事一次整合的提示詞（plans/memory-palace-detail.md 2.8） */
 export function buildBatchCompressionPrompt(items: CompressionInput[], charName: string, userName?: string): { system: string; user: string } {
     const userLabel = userName || '用戶';
-    const materials = items.map(item => compressionMaterial(item.oldSummaryContent, item.liveNodes));
+    const materials = items.map(item => compressionMaterial(item.oldSummaryContent, item.liveNodes, item.time));
     const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(
         items.map((item, i) => `${item.oldSummaryContent || ''}\n${materials[i].livesText}`).join('\n'),
     );
@@ -422,7 +430,11 @@ async function recompressSummary(
 // ─── 單 box 壓縮主流程 ──────────────────────────────────
 
 /** 一個盒子要整合的原料：活節點（按時間升序）＋舊摘要；沒有活節點回 null */
-async function loadCompressionInput(box: EventBox): Promise<CompressionInput | null> {
+async function loadCompressionInput(
+    box: EventBox,
+    /** 同一個角色好幾件一起整合時共用一份（只讀一次見面故事） */
+    timeOf: (charId: string) => Promise<MemoryNodeTime | undefined> = memoryTimeLoader(),
+): Promise<CompressionInput | null> {
     const liveNodes: MemoryNode[] = [];
     for (const id of box.liveMemoryIds) {
         const n = await MemoryNodeDB.getById(id);
@@ -435,7 +447,8 @@ async function loadCompressionInput(box: EventBox): Promise<CompressionInput | n
         const old = await MemoryNodeDB.getById(box.summaryNodeId);
         if (old) oldSummaryContent = old.content;
     }
-    return { box, oldSummaryContent, liveNodes };
+    const time = await timeOf(box.charId);
+    return { box, oldSummaryContent, liveNodes, ...(time ? { time } : {}) };
 }
 
 async function compressEventBox(
@@ -450,12 +463,12 @@ async function compressEventBox(
     // 1–2. 加載活節點與舊 summary
     const input = precomputed?.input ?? await loadCompressionInput(box);
     if (!input) return false;
-    const { liveNodes, oldSummaryContent } = input;
+    const { liveNodes, oldSummaryContent, time } = input;
 
     console.log(`🗜️ [Compression] 開始壓縮 ${box.id} "${box.name}"（${liveNodes.length} 條活節點，第 ${box.compressionCount + 1} 次壓縮）`);
 
     // 3. LLM 整合
-    const result = precomputed?.result ?? await callCompressionLLM(box, oldSummaryContent, liveNodes, llmConfig, charName, userName);
+    const result = precomputed?.result ?? await callCompressionLLM(box, oldSummaryContent, liveNodes, llmConfig, charName, userName, time);
     if (!result) {
         console.error(`🗜️ [Compression] ${box.id} "${box.name}" LLM 失敗，跳過本次壓縮 — 活節點 ${liveNodes.length} 條仍未歸檔，summary 未生成/未向量化`);
         return false;
@@ -489,13 +502,14 @@ async function compressEventBox(
         box.summaryNodeId = summaryNode.id;
     }
     // 摘要的日期是這件事最後發生的那天，不是整合當天（plans/memory-palace-cleanup.md 2.1）
-    applySummarySpan(summaryNode, await loadBoxMembersForSpan(box, liveNodes));
+    const spanMembers = await loadBoxMembersForSpan(box, liveNodes);
+    applySummarySpan(summaryNode, spanMembers);
     await MemoryNodeDB.save(summaryNode);
 
     // 5. 向量化 summary（跳過去重，因為內容必然和 live 節點重疊）
     const remoteCfg = getRemoteVectorConfig();
     try {
-        await vectorizeAndStore([summaryNode], embeddingConfig, remoteCfg, { skipDedup: true, normalizeTime: 'replace' });
+        await vectorizeAndStore([summaryNode], embeddingConfig, remoteCfg, { skipDedup: true, normalizeTime: 'replace', ...summaryClock(time, spanMembers) });
     } catch (e: any) {
         console.warn(`🗜️ [Compression] summary 向量化失敗（繼續後續步驟）: ${e?.message}`);
     }
@@ -575,6 +589,25 @@ export function applySummarySpan(summary: MemoryNode, members: MemoryNode[]): Me
     return summary;
 }
 
+/** 記憶照故事的時鐘，照角色記住（一輪整合只讀一次見面故事）；讀不到當沒有 */
+function memoryTimeLoader(): (charId: string) => Promise<MemoryNodeTime | undefined> {
+    const cache = new Map<string, Promise<MemoryNodeTime | undefined>>();
+    return (charId) => {
+        if (!cache.has(charId)) cache.set(charId, loadMemoryNodeTime(charId).catch(() => undefined));
+        return cache.get(charId)!;
+    };
+}
+
+/**
+ * 整合回憶存前「昨天」照哪把尺：摘要的日期是最後那條碎片，就照那條的線與來源（見面來的照那場見面）。
+ * 沒有時鐘回空的（照現實、一字不差）。
+ */
+function summaryClock(time: MemoryNodeTime | undefined, members: MemoryNode[]): { clock?: MemoryWriteClock } {
+    if (!time) return {};
+    const last = [...members].filter(n => !n.isBoxSummary).sort((a, b) => a.createdAt - b.createdAt).pop();
+    return { clock: writeClockOf(time.at(last || {})) };
+}
+
 function createSummaryNode(box: EventBox, result: CompressionLLMResult, now: number): MemoryNode {
     return {
         id: generateNodeId(),
@@ -635,6 +668,7 @@ export async function regenerateEventBoxSummary(
         ))
         .sort((a, b) => a.createdAt - b.createdAt);
     if (sourceNodes.length === 0) throw new Error('盒內沒有可用於重新整合的原始記憶');
+    const time = await loadMemoryNodeTime(box.charId).catch(() => undefined);
 
     // 輸出結構失敗或出現典型推理洩漏時自動重試一次。兩次都失敗則保持舊總結不動。
     let result: CompressionLLMResult | null = null;
@@ -646,6 +680,7 @@ export async function regenerateEventBoxSummary(
             llmConfig,
             charName,
             userName,
+            time,
         );
         if (candidate && !hasSummaryReasoningLeak(candidate.content)) {
             result = candidate;
@@ -690,7 +725,7 @@ export async function regenerateEventBoxSummary(
         [summaryNode],
         embeddingConfig,
         remoteCfg,
-        { skipDedup: true, normalizeTime: 'replace' },
+        { skipDedup: true, normalizeTime: 'replace', ...summaryClock(time, sourceNodes) },
     );
     if (vectorized.stored !== 1) {
         throw new Error('整合回憶已生成，但語義向量沒有成功寫入，原內容已保留');
@@ -751,6 +786,7 @@ export async function maybeCompressEventBoxes(
     let skipped = 0;
 
     const eligible: EventBox[] = [];
+    const timeOf = memoryTimeLoader();
     for (const id of new Set(boxIds)) {
         const box = await EventBoxDB.getById(id);
         if (!box || box.liveMemoryIds.length < EVENT_BOX_COMPRESSION_THRESHOLD) { skipped++; continue; }
@@ -762,7 +798,7 @@ export async function maybeCompressEventBoxes(
     if (eligible.length >= 2) {
         const inputs: CompressionInput[] = [];
         for (const box of eligible) {
-            const input = await loadCompressionInput(box);
+            const input = await loadCompressionInput(box, timeOf);
             if (input) inputs.push(input);
         }
         for (let i = 0; i < inputs.length; i += COMPRESSION_BATCH) {

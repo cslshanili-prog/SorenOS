@@ -10,11 +10,13 @@ import { dateStoryLabel } from '../../utils/dateStory';
  */
 const DateStorySummaryPage: React.FC<{
     story: DateStory;
+    /** 見面記錄那列的名字（沒取名照故事裡開始的那天）；沒給照現實的那天 */
+    title?: string;
     busy: boolean;
     onBack: () => void;
     onWrite: () => void;
     onSend: () => void;
-}> = ({ story, busy, onBack, onWrite, onSend }) => {
+}> = ({ story, title, busy, onBack, onWrite, onSend }) => {
     const final = story.finalSummary;
     const segments = [...(story.summaries || [])].sort((a, b) => a.fromMessageId - b.fromMessageId);
     return (
@@ -24,7 +26,7 @@ const DateStorySummaryPage: React.FC<{
                     <button onClick={onBack} aria-label="返回" className="p-2 rounded-full text-slate-600 hover:bg-slate-100"><CaretLeft size={22} /></button>
                     <div className="min-w-0">
                         <div className="font-bold text-slate-700 leading-tight">整場總結</div>
-                        <div className="text-[11px] text-slate-400 truncate">{dateStoryLabel(story)}</div>
+                        <div className="text-[11px] text-slate-400 truncate">{title || dateStoryLabel(story)}</div>
                     </div>
                 </div>
             </div>

@@ -373,8 +373,8 @@ const DateApp: React.FC = () => {
         [characters],
     );
     const storyItems = useMemo(
-        () => buildDateStoryList(listMessages, listStories, char?.activeDateStoryId, listOrder),
-        [listMessages, listStories, char?.activeDateStoryId, listOrder],
+        () => buildDateStoryList(listMessages, listStories, char?.activeDateStoryId, listOrder, s => characters.find(c => c.id === s.charId)),
+        [listMessages, listStories, char?.activeDateStoryId, listOrder, characters],
     );
     const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
     const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
@@ -1110,7 +1110,7 @@ const DateApp: React.FC = () => {
                     palace: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
                 });
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
-                addToast(`「${dateStoryLabel(done.story)}」完結了`, 'success');
+                addToast(`「${dateStoryLabel(done.story, c)}」完結了`, 'success');
                 palaceToast(done.palace);
             } else {
                 const done = await completeDateStory(story);
@@ -1123,7 +1123,7 @@ const DateApp: React.FC = () => {
                 userName: resolveUserProfileForChar(userProfileBase, c).name,
                 characters: rawCharacters, configFor: x => resolveDatePalaceConfig(x, memoryPalaceConfig, apiConfig),
             }).then(outcome => {
-                if (outcome === 'stored') addToast(`「${dateStoryLabel(story)}」照場景整理進記憶宮殿了`, 'success');
+                if (outcome === 'stored') addToast(`「${dateStoryLabel(story, c)}」照場景整理進記憶宮殿了`, 'success');
             });
             trackEvent('完结线下故事', { 方式: withSummary ? '完结并总结' : '直接结束', 入口: entry });
             noteDateEnded(c);
@@ -2429,7 +2429,7 @@ const DateApp: React.FC = () => {
         if (!target) return;
         void (async () => {
             const { msgs, stories } = await openHistory(target);
-            const item = itemOfMessage(buildDateStoryList(msgs, stories, target.activeDateStoryId), jump.messageId);
+            const item = itemOfMessage(buildDateStoryList(msgs, stories, target.activeDateStoryId, 'newest', s => characters.find(c => c.id === s.charId)), jump.messageId);
             if (!item) { addToast('那則見面訊息已經不在了', 'info'); return; }
             setReaderFocusId(jump.messageId);
             setReaderKey(item.key);
@@ -2735,13 +2735,13 @@ const DateApp: React.FC = () => {
                     : <div className="flex gap-3 w-full"><button onClick={() => setConfirmEndStory(true)} className="flex-1 py-3 bg-slate-100 rounded-2xl text-slate-600 font-bold">開始新的故事</button><button onClick={handleResumeSession} className="flex-1 py-3 bg-green-500 text-white rounded-2xl font-bold shadow-lg shadow-green-200">繼續上次</button></div>}>
                     {confirmEndStory ? (
                         <div className="text-center text-slate-500 text-sm py-4 leading-relaxed">
-                            {pendingSessionChar?.name}和你的「{pendingStory ? dateStoryLabel(pendingStory) : '上一段見面'}」會收進已完結，之後在見面記錄的「按故事」裡回看。
+                            {pendingSessionChar?.name}和你的「{pendingStory ? dateStoryLabel(pendingStory, pendingSessionChar) : '上一段見面'}」會收進已完結，之後在見面記錄的「按故事」裡回看。
                             <span className="block text-xs text-slate-400 mt-2">「完結並總結」會寫一份整場的回顧，照總結設定送進記憶宮殿。</span>
                             {peekBridge && <span className="block text-xs text-violet-500 mt-2" data-testid="date-bridge-end-note">從劇情《{peekBridge.title}》帶過來的會開一場新的陪伴，接不上這一場，所以先把它收起來。</span>}
                         </div>
                     ) : (
                         <div className="text-center text-slate-500 text-sm py-4">
-                            {pendingSessionChar?.name}有一段還沒結束的故事{pendingStory ? `「${dateStoryLabel(pendingStory)}」` : ''}。
+                            {pendingSessionChar?.name}有一段還沒結束的故事{pendingStory ? `「${dateStoryLabel(pendingStory, pendingSessionChar)}」` : ''}。
                             {pendingSessionChar?.savedDateState?.timestamp && <span className="text-xs text-slate-400 mt-2 block">(存檔時間: {new Date(pendingSessionChar.savedDateState.timestamp).toLocaleString()})</span>}
                         </div>
                     )}
@@ -2806,6 +2806,7 @@ const DateApp: React.FC = () => {
                     {readerPanel === 'summary' && story && !joined && (
                         <DateStorySummaryPage
                             story={story}
+                            title={readerItem.title}
                             busy={historyStoryBusy === story.id}
                             onBack={() => setReaderPanel(null)}
                             onWrite={() => void writeFinalForHistory(story)}
@@ -3156,7 +3157,7 @@ const DateApp: React.FC = () => {
                     </div>
                 }>
                     <div className="text-center text-slate-500 text-sm py-2 leading-relaxed">
-                        「{activeStory ? dateStoryLabel(activeStory) : ''}」會收進已完結，下次見面就是新的故事。
+                        「{activeStory ? dateStoryLabel(activeStory, char) : ''}」會收進已完結，下次見面就是新的故事。
                         <span className="block text-xs text-slate-400 mt-2">「完結並總結」會寫一份整場的回顧，照總結設定送進記憶宮殿。</span>
                     </div>
                 </Modal>

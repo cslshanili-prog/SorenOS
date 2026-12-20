@@ -13,7 +13,7 @@ import { safeParseJsonArray } from './jsonUtils';
 import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageForPrompt } from '../messageFormat';
 import { readRecallRuntimeSnapshot } from './trace';
 import { hasRelativeTime, hasMatchingRelativeSource } from './relativeTime';
-import { getLocalDateKey } from '../localDate';
+import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { matchPerson, personKey } from '../personMatch';
 import {
     clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
@@ -92,13 +92,19 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
 /** 主規則之後接的事件盒、便利貼規則從幾號開始（buildRulesBlock 有 11 條） */
 const EXTRA_RULE_START = 12;
 
-/** 一則訊息送給模型的那一行（不含 [M#] 編號）；切場景、算字數都用它 */
-export function extractionLineText(m: Message, charName: string, userLabel: string): string {
+/** 一則訊息在故事時間線上的時刻（utils/storyTimeMap.ts 的 MemoryWriteClock.timeOf；沒給照現實） */
+export type MessageTimeOf = (m: Message) => number;
+
+/**
+ * 一則訊息送給模型的那一行（不含 [M#] 編號）；切場景、算字數都用它。
+ * timeOf：故事的時鐘，行首寫故事裡的時刻（2026-12-21 Liora：見面設在 12/5，記憶卻寫成現實那天）
+ */
+export function extractionLineText(m: Message, charName: string, userLabel: string, timeOf?: MessageTimeOf): string {
     const pad2 = (n: number) => String(n).padStart(2, '0');
     const body = clipMessageText(formatMessageForPrompt(m, charName, userLabel));
     const ts = m.timestamp;
     if (!ts || ts <= 0) return body;
-    const d = new Date(ts);
+    const d = new Date(timeOf ? timeOf(m) : ts);
     return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
 }
 
@@ -109,12 +115,14 @@ export interface ScenePlanOptions {
     sceneLabels?: Record<string, string>;
     /** 一窗最多多少字（測試用；預設 EXTRACT_WINDOW_CHARS） */
     windowChars?: number;
+    /** 故事的時鐘：行首、場景標頭寫故事裡的時刻，模型回的日期照它對回現實（沒給照現實、一字不差） */
+    timeOf?: MessageTimeOf;
 }
 
 /** 一批訊息切成場景（照 id 排好的） */
 export function planExtractionScenes(messages: Message[], charName: string, userLabel: string, options: ScenePlanOptions = {}): MemoryScene[] {
     return splitIntoScenes(messages, {
-        textOf: m => extractionLineText(m, charName, userLabel),
+        textOf: m => extractionLineText(m, charName, userLabel, options.timeOf),
         override: options.sceneOverride,
         maxChars: options.windowChars,
         labelFor: options.sceneLabels
@@ -129,20 +137,20 @@ export function planExtractionWindows(messages: Message[], charName: string, use
 }
 
 /** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續 */
-function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string): string {
+function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf): string {
     // [YYYY-MM-DD HH:MM]：沒有它模型看不到日期，跨日的記憶會被壓到同一天。
     // [M#]：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）。
     let index = 0;
     return scenes.map(scene => {
         const lines = scene.messages.map(m => {
-            const line = extractionLineText(m, charName, userLabel);
+            const line = extractionLineText(m, charName, userLabel, timeOf);
             const tagged = m.timestamp && m.timestamp > 0
                 ? line.replace(/^(\[[^\]]+\]) /, `$1 [M${index}] `)
                 : `[M${index}] ${line}`;
             index += 1;
             return tagged;
         });
-        return `${sceneHeader(scene)}\n${lines.join('\n')}`;
+        return `${sceneHeader(scene, false, timeOf)}\n${lines.join('\n')}`;
     }).join('\n\n');
 }
 
@@ -175,6 +183,8 @@ export interface ParseContext {
     scenes: MemoryScene[];
     includeEntities: boolean;
     people?: ReadonlyArray<ExtractionPerson>;
+    /** 故事的時鐘：行首寫的是故事裡的時刻，模型回的 date 照它對回現實；錨點另記故事裡的那天 */
+    timeOf?: MessageTimeOf;
 }
 
 /** 這一場的來源欄位（時間、範圍都照本機原文，不信模型） */
@@ -221,8 +231,41 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
         // 用消息時間戳的本地時區表徵"該日中午"——避免 UTC 解析跨日漂移
         const ts = new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
         if (Number.isNaN(ts)) return midTime;
+        if (ctx.timeOf) return storyDateToReal(ts, scene, midTime);
         if (ts < batchFirst - dayMs || ts > batchLast + dayMs) return midTime;
         return ts;
+    };
+
+    /**
+     * 故事的時鐘下，模型照行首寫的是故事裡的日期：對回那天說過話的現實時刻（先找這一場、再找整批，取頭尾中點）。
+     * 那天沒人說話（「我昨天發燒了」那種前一天的事）就從故事時間最近的那則往前／後推同樣的天數；
+     * 離這批前後超過一天當寫錯，回到這一場的中點。存的 createdAt 照舊是現實，召回時再照時鐘換回故事裡的那天。
+     */
+    const storyDateToReal = (storyNoon: number, scene: MemoryScene | undefined, midTime: number): number => {
+        const timeOf = ctx.timeOf!;
+        const key = getLocalDateKey(new Date(storyNoon));
+        const timed = (list: Message[]) => list.filter(msg => Number.isFinite(msg.timestamp) && msg.timestamp > 0);
+        for (const pool of [scene ? timed(scene.messages) : [], timed(messages)]) {
+            const sameDay = pool.filter(msg => getLocalDateKey(new Date(timeOf(msg))) === key);
+            if (sameDay.length > 0) {
+                const stamps = sameDay.map(msg => msg.timestamp);
+                return Math.round((Math.min(...stamps) + Math.max(...stamps)) / 2);
+            }
+        }
+        const all = timed(messages);
+        if (all.length === 0) return midTime;
+        const storyStamps = all.map(msg => timeOf(msg));
+        if (storyNoon < Math.min(...storyStamps) - dayMs || storyNoon > Math.max(...storyStamps) + dayMs) return midTime;
+        let nearest = all[0];
+        let best = Infinity;
+        all.forEach((msg, i) => {
+            const dist = Math.abs(storyStamps[i] - storyNoon);
+            if (dist < best) { best = dist; nearest = msg; }
+        });
+        const nearestDay = parseLocalDateKey(getLocalDateKey(new Date(timeOf(nearest))));
+        const targetDay = parseLocalDateKey(key);
+        if (!nearestDay || !targetDay) return midTime;
+        return nearest.timestamp + Math.round((targetDay.getTime() - nearestDay.getTime()) / dayMs) * dayMs;
     };
 
     const parseEntities = (value: unknown): MemoryEntity[] => {
@@ -328,6 +371,8 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
                     && hasMatchingRelativeSource(memory.content, formatMessageForPrompt(source, '', '').slice(0, 600))) {
                     memory.relativeTimeAnchor = {
                         dateKey: getLocalDateKey(new Date(source.timestamp)), source: 'message', messageId: source.id,
+                        // 故事的時鐘：「昨天」是故事裡那句話的前一天
+                        ...(ctx.timeOf ? { storyDateKey: getLocalDateKey(new Date(ctx.timeOf(source))) } : {}),
                     };
                 }
             }
@@ -635,7 +680,7 @@ export async function extractMemoriesFromBuffer(
     const callOnce = async (callScenes: MemoryScene[]) => {
         const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
         const callMessages = scenes.flatMap(scene => scene.messages);
-        const conversationText = buildConversationText(scenes, charName, userLabel);
+        const conversationText = buildConversationText(scenes, charName, userLabel, options.timeOf);
         const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
         const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
 
@@ -708,6 +753,7 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
     const absorb = (call: Awaited<ReturnType<typeof callOnce>>, keep: any[]) => {
         const memories = parseMemoryNodesFromBuffer(keep, {
             charId, charName, userLabel, messages: call.callMessages, scenes: call.scenes, includeEntities, people: options.people,
+            ...(options.timeOf ? { timeOf: options.timeOf } : {}),
         });
         result.memories.push(...memories);
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { MemoryNode } from '../utils/memoryPalace/types';
 import { MemoryTimeText } from './MemoryTimeText';
+import { anchorDisplayKey } from '../utils/memoryPalace/relativeTime';
 import ExpandableTextarea from './common/ExpandableTextarea';
 
 export function MemoryContentEditor({ node, value, onChange, enabled, className }: {
@@ -21,7 +22,7 @@ export function MemoryContentEditor({ node, value, onChange, enabled, className 
                 <div aria-label="時間補註預覽" aria-live="polite" style={{ whiteSpace: 'pre-wrap', color: '#374151' }}>
                     <MemoryTimeText enabled node={{ ...node, content: value }} />
                 </div>
-                <div style={{ color: '#6b7280', marginTop: 6, fontSize: 11 }}>固定參照日：{node.relativeTimeAnchor.dateKey}（原消息日期）</div>
+                <div style={{ color: '#6b7280', marginTop: 6, fontSize: 11 }}>固定參照日：{anchorDisplayKey(node.relativeTimeAnchor)}（{node.relativeTimeAnchor.storyDateKey ? `故事裡的日期，現實是 ${node.relativeTimeAnchor.dateKey}` : '原消息日期'}）</div>
             </div>}
         </div>}
     </>;

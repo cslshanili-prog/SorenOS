@@ -15,6 +15,7 @@ import type { EventBox, MemoryEntity, MemoryNode } from './types';
 import { hasRelativeTime, absolutizeRelativeTime } from './relativeTime';
 import { formatMemoryDateWithDistance, memorySpan } from './memoryDate';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
+import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
 
 // ─── 提議的形狀 ─────────────────────────────────────────
 
@@ -113,13 +114,29 @@ export function tidyTextCandidates(nodes: MemoryNode[], checks: Pick<TidyChecks,
         .sort((a, b) => a.createdAt - b.createdAt);
 }
 
-/** 換算相對時間用哪天：有原訊息來源照它（準），沒有照記憶日期（大概） */
-export function timeReference(node: MemoryNode): { key: string; approximate: boolean } | null {
+/**
+ * 換算相對時間用哪天：有原訊息來源照它（準），沒有照記憶日期（大概）。
+ * time：記憶照故事的時鐘（utils/storyTimeMap.ts 的 MemoryNodeTime）——「昨天」是故事裡的昨天；沒給照現實、一字不差。
+ */
+export function timeReference(node: MemoryNode, time?: MemoryNodeTime): { key: string; approximate: boolean } | null {
     const anchor = node.relativeTimeAnchor?.dateKey;
-    if (anchor && parseLocalDateKey(anchor) && !node.isBoxSummary) return { key: anchor, approximate: false };
+    if (anchor && parseLocalDateKey(anchor) && !node.isBoxSummary) {
+        if (!time) return { key: anchor, approximate: false };
+        const written = node.relativeTimeAnchor?.storyDateKey;
+        if (written && parseLocalDateKey(written)) return { key: written, approximate: false };
+        const noon = parseLocalDateKey(anchor)!.getTime() + 12 * 3600_000;
+        return { key: getLocalDateKey(new Date(nodeStoryAt(time, node, noon))), approximate: false };
+    }
     const at = node.isBoxSummary && node.spanEnd ? node.spanEnd : node.createdAt;
     if (!Number.isFinite(at) || at <= 0) return null;
-    return { key: getLocalDateKey(new Date(at)), approximate: true };
+    return { key: getLocalDateKey(new Date(nodeStoryAt(time, node, at))), approximate: true };
+}
+
+/** 給 AI 看的記憶日期（照故事的時鐘；沒有照現實） */
+function tidyDate(node: MemoryNode, now: number, time?: MemoryNodeTime): string {
+    return time
+        ? formatMemoryDateWithDistance(nodeStoryAt(time, node, node.createdAt), time.now(node))
+        : formatMemoryDateWithDistance(node.createdAt, now);
 }
 
 function chineseKey(key: string): string {
@@ -139,8 +156,8 @@ export interface TidyPeople {
     userNames: string[];
 }
 
-function textLine(node: MemoryNode, i: number, people: TidyPeople, now: number): string {
-    const ref = timeReference(node);
+function textLine(node: MemoryNode, i: number, people: TidyPeople, now: number, time?: MemoryNodeTime): string {
+    const ref = timeReference(node, time);
     const refText = ref
         ? (ref.approximate ? `記憶日期 ${chineseKey(ref.key)}` : `說這件事的那天 ${chineseKey(ref.key)}`)
         : '日期不詳';
@@ -151,10 +168,10 @@ function textLine(node: MemoryNode, i: number, people: TidyPeople, now: number):
         : node.groupId || node.source?.kind === 'group' ? '群聊記憶'
         : '一般記憶';
     const flags = hasAnyRelativeTime(node.content) ? '［有相對時間］' : '';
-    return `T${i}（${kind}；跟「${people.userNameFor(node)}」的事；${refText}；${formatMemoryDateWithDistance(node.createdAt, now).replace(/^.*?（/, '（')}）${flags}\n${node.content.replace(/\s+/g, ' ').trim()}`;
+    return `T${i}（${kind}；跟「${people.userNameFor(node)}」的事；${refText}；${tidyDate(node, now, time).replace(/^.*?（/, '（')}）${flags}\n${node.content.replace(/\s+/g, ' ').trim()}`;
 }
 
-export function buildTidyTextPrompt(nodes: MemoryNode[], people: TidyPeople, checks: Pick<TidyChecks, 'time' | 'person'>, now: number = Date.now()): string {
+export function buildTidyTextPrompt(nodes: MemoryNode[], people: TidyPeople, checks: Pick<TidyChecks, 'time' | 'person'>, now: number = Date.now(), time?: MemoryNodeTime): string {
     const others = people.userNames.filter(Boolean);
     const sections: string[] = [];
     if (checks.time) sections.push(`【時間】標了［有相對時間］的那幾條，把「今天、昨天、前天、明天、後天、今晚、昨晚、這週、上週、下週、這個月、上個月、剛剛、最近、前幾天、去年」這類相對說法換成具體日期：
@@ -172,7 +189,7 @@ export function buildTidyTextPrompt(nodes: MemoryNode[], people: TidyPeople, che
 - 標「群聊記憶」的：原本多半是旁觀的口吻、第三人稱寫大家，改成${people.charName}自己在群裡的視角——${people.charName}說的、做的寫「我」；${people.charName}只是看到、聽到的照實寫成「我看到／我聽到」；不要編${people.charName}沒說過、沒做過的事。
 標「人稱照原樣不改」的那幾條只看時間，人稱不動。已經是${people.charName}的第一人稱、人也沒寫錯的不要列。
 只改人稱與指稱，其他每個字照原文；拿不準是誰就不要動。`);
-    const list = nodes.map((n, i) => textLine(n, i, people, now)).join('\n\n');
+    const list = nodes.map((n, i) => textLine(n, i, people, now, time)).join('\n\n');
     return `你在幫${people.charName}整理舊記憶，找出要修正的地方。
 
 ${sections.join('\n\n')}
@@ -194,9 +211,9 @@ function sensibleRewrite(before: string, after: string): boolean {
 }
 
 /** 照日期把還沒換掉的相對時間補成日期（AI 漏的、或改完還殘留的） */
-export function settleRewrite(node: MemoryNode, content: string): string {
+export function settleRewrite(node: MemoryNode, content: string, time?: MemoryNodeTime): string {
     if (!hasRelativeTime(content)) return content;
-    const ref = timeReference(node);
+    const ref = timeReference(node, time);
     return ref ? absolutizeRelativeTime(content, ref.key, ref.approximate) : content;
 }
 
@@ -204,6 +221,7 @@ export function parseTidyTextReply(
     parsed: unknown[],
     nodes: MemoryNode[],
     checks: Pick<TidyChecks, 'time' | 'person'>,
+    time?: MemoryNodeTime,
 ): TidyRewriteProposal[] {
     const out = new Map<string, TidyRewriteProposal>();
     for (const item of parsed) {
@@ -217,7 +235,7 @@ export function parseTidyTextReply(
         if (!fixes.length) continue;
         const raw = typeof row.content === 'string' ? row.content.trim() : '';
         if (!raw || !sensibleRewrite(node.content, raw)) continue;
-        const after = settleRewrite(node, raw);
+        const after = settleRewrite(node, raw, time);
         if (after === node.content) continue;
         out.set(node.id, {
             kind: 'rewrite',
@@ -234,11 +252,11 @@ export function parseTidyTextReply(
 }
 
 /** 有「昨天」這種換算得出來的、AI 卻沒改到的，照日期機械換一次 */
-export function autoTimeRewrites(nodes: MemoryNode[], covered: Set<string>): TidyRewriteProposal[] {
+export function autoTimeRewrites(nodes: MemoryNode[], covered: Set<string>, time?: MemoryNodeTime): TidyRewriteProposal[] {
     const out: TidyRewriteProposal[] = [];
     for (const node of nodes) {
         if (covered.has(node.id) || node.archived || !hasRelativeTime(node.content)) continue;
-        const after = settleRewrite(node, node.content);
+        const after = settleRewrite(node, node.content, time);
         if (after === node.content) continue;
         out.push({
             kind: 'rewrite', id: rewriteProposalId(node.id), nodeId: node.id, createdAt: node.createdAt,
@@ -363,10 +381,10 @@ export async function groupDuplicates(
 
 // ─── 重複：交給 AI ─────────────────────────────────────────
 
-function dupLine(node: MemoryNode, label: string, boxNames: Map<string, string>, now: number): string {
+function dupLine(node: MemoryNode, label: string, boxNames: Map<string, string>, now: number, time?: MemoryNodeTime): string {
     const box = node.eventBoxId ? boxNames.get(node.eventBoxId) : undefined;
     const where = box ? `；在「${box}」這件事裡` : '';
-    return `  ${label}（${formatMemoryDateWithDistance(node.createdAt, now)}；重要性${node.importance}${where}）${node.content.replace(/\s+/g, ' ').trim()}`;
+    return `  ${label}（${tidyDate(node, now, time)}；重要性${node.importance}${where}）${node.content.replace(/\s+/g, ' ').trim()}`;
 }
 
 export function buildTidyDupPrompt(
@@ -374,10 +392,11 @@ export function buildTidyDupPrompt(
     people: { charName: string },
     boxNames: Map<string, string>,
     now: number = Date.now(),
+    time?: MemoryNodeTime,
 ): string {
     const blocks = groups.map((members, g) => [
         `G${g}`,
-        ...members.map((n, m) => dupLine(n, `G${g}-M${m}`, boxNames, now)),
+        ...members.map((n, m) => dupLine(n, `G${g}-M${m}`, boxNames, now, time)),
     ].join('\n')).join('\n\n');
     return `你在幫${people.charName}整理舊記憶。下面每一群（G）是向量上很像的幾條記憶，請判斷它們是不是在記同一件事：
 

@@ -47,3 +47,50 @@ export function storyDateLabel(text: string, time: StoryTimeMap | undefined): st
     }
     return text;
 }
+
+/**
+ * 記憶**寫進**宮殿時照哪把尺（2026-12-21，Liora：見面設在 12/5，總結進宮殿卻寫成「12月19日下午」）。
+ * 跟召回同一套：存的時間戳照舊是現實，寫給模型看的行首時間、場景時間、模型回的日期對回去、
+ * 存前把殘留的「今天、昨天」定成日期，都照故事裡的時刻。沒有時鐘＝undefined，送出去的字一字不差。
+ */
+export interface MemoryWriteClock {
+    /** 一則訊息在故事時間線上的時刻（見面的話照那場見面的時鐘、其餘照私聊或這一段自己的時鐘） */
+    timeOf: (m: { timestamp: number; metadata?: unknown }) => number;
+    /** 一條記憶（照它的線與來源）的現實時刻 → 故事時刻；寫的時候不夾「現在」，那是召回的事 */
+    atFor: (node?: MemoryNodeTimeKey | null) => (realMs: number) => number;
+}
+
+/** 一條記憶是哪條線、哪場見面來的（挑尺用） */
+export interface MemoryNodeTimeKey {
+    personaKey?: string;
+    source?: { kind?: string; refId?: string } | null;
+}
+
+/** 整段只有一把時鐘（一場見面、角色私聊）：沒給 map＝沒有時鐘 */
+export function writeClockOf(map: ((realMs: number) => number) | null | undefined): MemoryWriteClock | undefined {
+    if (!map) return undefined;
+    return { timeOf: m => map(m.timestamp), atFor: () => map };
+}
+
+/**
+ * 一個角色所有記憶照哪把尺（事件盒整合、消化、整理記憶、存前查重這些一次看好幾條舊記憶的地方）：
+ * 每條照它那條線的私聊時鐘，見面來的照那場見面。整個角色都沒有時鐘＝undefined，送出去的字一字不差。
+ */
+export interface MemoryNodeTime {
+    /** 現實時刻 → 故事時刻（不夾現在） */
+    at: (node: MemoryNodeTimeKey) => (realMs: number) => number;
+    /** 這條記憶那條線上故事裡的「現在」 */
+    now: (node: MemoryNodeTimeKey) => number;
+}
+
+/** 照記憶的時鐘寫：存前把「今天、昨天」定成故事裡的日期 */
+export function writeClockOfNodes(time: MemoryNodeTime | null | undefined): MemoryWriteClock | undefined {
+    if (!time) return undefined;
+    return { timeOf: m => m.timestamp, atFor: node => time.at(node || {}) };
+}
+
+/** 一條記憶在故事裡的時刻（不晚於那條線的現在）；沒有時鐘照原樣 */
+export function nodeStoryAt(time: MemoryNodeTime | null | undefined, node: MemoryNodeTimeKey, realMs: number): number {
+    if (!time) return realMs;
+    return Math.min(time.at(node)(realMs), time.now(node));
+}
