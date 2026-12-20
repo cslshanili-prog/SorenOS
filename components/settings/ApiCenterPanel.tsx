@@ -5,8 +5,8 @@ import ApiConnectionTest from '../chat/ApiConnectionTest';
 import { isUsableSecondaryApi } from '../../utils/apiCenter';
 import FailoverChainPage from './FailoverChainPage';
 import RetrievalChainPage from './RetrievalChainPage';
-import { apiCooldownMinutes, type ChatFailoverSlot, type RetrievalFailoverSlot } from '../../utils/apiFailover';
-import { chainIdsOfSlot } from '../../utils/retrievalFailover';
+import { apiCooldownMinutes, failoverModeOf, getFailoverStays, type ChatFailoverSlot, type FailoverMode, type FailoverSlot, type RetrievalFailoverSlot } from '../../utils/apiFailover';
+import { chainIdsOfSlot, chainModeOfSlot } from '../../utils/retrievalFailover';
 import { CaretDown, CaretUp } from '@phosphor-icons/react';
 
 /**
@@ -27,9 +27,16 @@ const SLOTS: Array<{ key: SlotKey; title: string; who: string; fallback: string;
 
 const empty: SecondaryApi = { baseUrl: '', apiKey: '', model: '' };
 
-const ChainButton: React.FC<{ count: number; cooling: boolean; onClick: () => void }> = ({ count, cooling, onClick }) => (
+/** 輪班中誰在值班（給格子上那顆按鈕看；好幾筆只寫第一個） */
+const onDutyName = (slot: FailoverSlot): string | null => getFailoverStays(slot)[0]?.toName || null;
+
+const ChainButton: React.FC<{ count: number; cooling: boolean; stay?: boolean; onDuty?: string | null; onClick: () => void }> = ({ count, cooling, stay, onDuty, onClick }) => (
     <button type="button" onClick={onClick} className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-[11px] font-bold ${count ? 'bg-white border-slate-200 text-slate-600' : 'bg-white/60 border-dashed border-slate-200 text-slate-400'}`}>
-        <span>備援鏈{count ? `：${count} 個` : '：還沒排'}{cooling && <span className="ml-1.5 text-rose-500">· 現在用的剛掛過</span>}</span><span>▸</span>
+        <span>
+            備援鏈{count ? `：${count} 個` : '：還沒排'}
+            {count > 0 && stay && <span className="ml-1.5 text-slate-400">· 輪班</span>}
+            {onDuty ? <span className="ml-1.5 text-emerald-600">· 「{onDuty}」值班中</span> : cooling && <span className="ml-1.5 text-rose-500">· 現在用的剛掛過</span>}
+        </span><span>▸</span>
     </button>
 );
 
@@ -39,8 +46,9 @@ const SlotEditor: React.FC<{
     presets: ApiPreset[];
     onSave: (next: SecondaryApi | undefined) => void;
     chainCount: number;
+    chainStay: boolean;
     onChain: () => void;
-}> = ({ slot, value, presets, onSave, chainCount, onChain }) => {
+}> = ({ slot, value, presets, onSave, chainCount, chainStay, onChain }) => {
     const [draft, setDraft] = useState<SecondaryApi>(value || empty);
     const [dirty, setDirty] = useState(false);
     useEffect(() => { setDraft(value || empty); setDirty(false); }, [value?.baseUrl, value?.apiKey, value?.model]);
@@ -114,7 +122,7 @@ const SlotEditor: React.FC<{
                     className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all ${dirty ? 'bg-slate-800 text-white shadow-md active:scale-95' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}`}>{dirty ? '儲存' : '✓ 已儲存'}</button>
                 {configured && <button type="button" onClick={() => { onSave(undefined); setDraft(empty); setDirty(false); }} className="px-3 py-2.5 rounded-xl text-xs font-bold bg-white border border-slate-200 text-slate-500">清掉</button>}
             </div>
-            <ChainButton count={chainCount} cooling={!!value && apiCooldownMinutes(value) > 0} onClick={onChain} />
+            <ChainButton count={chainCount} cooling={!!value && apiCooldownMinutes(value) > 0} stay={chainStay} onDuty={onDutyName(slot.key)} onClick={onChain} />
         </div>
     );
 };
@@ -131,7 +139,14 @@ const ApiCenterPanel: React.FC = () => {
     const [chainOf, setChainOf] = useState<ChatFailoverSlot | null>(null);
     const [retrievalOf, setRetrievalOf] = useState<RetrievalFailoverSlot | null>(null);
     const chains = apiConfig.failoverChains || {};
-    const saveChain = (slot: ChatFailoverSlot, ids: string[]) => updateApiConfig({ failoverChains: { ...chains, [slot]: ids } });
+    const modes = apiConfig.failoverModes || {};
+    // 輪班只記 'stay'；選回「回去」就把那格拿掉（沒設＝回去，舊設定一字不差）
+    const saveChain = (slot: ChatFailoverSlot, ids: string[], mode: FailoverMode) => {
+        const { [slot]: _drop, ...restModes } = modes;
+        void _drop;
+        const nextModes = mode === 'stay' ? { ...restModes, [slot]: 'stay' as const } : restModes;
+        updateApiConfig({ failoverChains: { ...chains, [slot]: ids }, failoverModes: Object.keys(nextModes).length ? nextModes : undefined });
+    };
     const emb = memoryPalaceConfig.embedding;
     const rr = memoryPalaceConfig.rerank;
     const retrievalCards: Array<{ slot: RetrievalFailoverSlot; title: string; who: string; api: { baseUrl: string; apiKey: string; model: string }; line: string }> = [
@@ -152,9 +167,9 @@ const ApiCenterPanel: React.FC = () => {
             <div className="rounded-2xl border border-slate-200 bg-white/70 p-3.5 space-y-2" data-api-slot="chat">
                 <div className="text-xs font-bold text-slate-700">主 API</div>
                 <p className="text-[10px] text-slate-500 leading-relaxed">就是上面「API 配置」那組；這裡只排它的備援鏈。</p>
-                <ChainButton count={(chains.chat || []).length} cooling={apiCooldownMinutes(mainApi) > 0} onClick={() => setChainOf('chat')} />
+                <ChainButton count={(chains.chat || []).length} cooling={apiCooldownMinutes(mainApi) > 0} stay={failoverModeOf(modes.chat) === 'stay'} onDuty={onDutyName('chat')} onClick={() => setChainOf('chat')} />
             </div>
-            {SLOTS.map(slot => <SlotEditor key={slot.key} slot={slot} value={values[slot.key]} presets={apiPresets} onSave={next => save(slot.key, next)} chainCount={(chains[slot.key] || []).length} onChain={() => setChainOf(slot.key)} />)}
+            {SLOTS.map(slot => <SlotEditor key={slot.key} slot={slot} value={values[slot.key]} presets={apiPresets} onSave={next => save(slot.key, next)} chainCount={(chains[slot.key] || []).length} chainStay={failoverModeOf(modes[slot.key]) === 'stay'} onChain={() => setChainOf(slot.key)} />)}
             {retrievalCards.map(c => (
                 <div key={c.slot} className="rounded-2xl border border-slate-200 bg-white/70 p-3.5 space-y-2" data-api-slot={c.slot}>
                     <div className="flex items-start justify-between gap-2">
@@ -166,7 +181,7 @@ const ApiCenterPanel: React.FC = () => {
                         <span className={`shrink-0 text-[9px] font-bold px-2 py-1 rounded-full ${c.line ? 'bg-slate-100 text-slate-600' : 'bg-slate-100 text-slate-400'}`}>{c.line ? '已設' : '沒設'}</span>
                     </div>
                     {c.line && <div className="text-[11px] text-slate-500 truncate">{c.line}</div>}
-                    <ChainButton count={chainIdsOfSlot(memoryPalaceConfig, c.slot).length} cooling={!!c.api.baseUrl && apiCooldownMinutes(c.api) > 0} onClick={() => setRetrievalOf(c.slot)} />
+                    <ChainButton count={chainIdsOfSlot(memoryPalaceConfig, c.slot).length} cooling={!!c.api.baseUrl && apiCooldownMinutes(c.api) > 0} stay={chainModeOfSlot(memoryPalaceConfig, c.slot) === 'stay'} onDuty={onDutyName(c.slot)} onClick={() => setRetrievalOf(c.slot)} />
                 </div>
             ))}
             <p className="text-[10px] text-slate-400 leading-relaxed px-1">雲端（主動消息 2.0 到點、即時對話、後台任務）用的是本機現在用的那家，到點掛了不會自己換下一家。</p>
@@ -175,8 +190,9 @@ const ApiCenterPanel: React.FC = () => {
                     slot={chainOf}
                     current={chainOf === 'chat' ? mainApi : values[chainOf] || null}
                     value={chains[chainOf] || []}
+                    mode={failoverModeOf(modes[chainOf])}
                     presets={apiPresets}
-                    onSave={ids => saveChain(chainOf, ids)}
+                    onSave={(ids, mode) => saveChain(chainOf, ids, mode)}
                     onClose={() => setChainOf(null)}
                 />
             )}

@@ -437,6 +437,11 @@ export interface APIConfig {
    * chat＝主 API；memory／meter／amsg／moments＝四個副槽。空＝沒有備援。
    */
   failoverChains?: Partial<Record<'chat' | 'memory' | 'meter' | 'amsg' | 'moments', string[]>>;
+  /**
+   * 每條備援鏈換過去之後怎麼辦（utils/apiFailover.ts 的 FailoverMode，2026-12-20）：
+   * 'stay'＝輪班（換到誰就一直用誰，它也掛了才往下一家；鏈最後一家也不行才回原來那家）；沒設＝原來那家冷卻到了就回去試。
+   */
+  failoverModes?: Partial<Record<'chat' | 'memory' | 'meter' | 'amsg' | 'moments', 'return' | 'stay'>>;
   // 可選識圖中轉：給不支持 image_url 的主模型補視覺能力。
   visionApi?: VisionApiConfig;
   /** 翻譯 API（聊天語言用）；沒設就用主 API 的聊天模型翻。 */
@@ -725,6 +730,9 @@ export interface RetrievalFailoverConfig {
   /** 向量化的備援鏈：embeddingPresets 的 id，照順序 */
   embeddingChain?: string[];
   rerankChain?: string[];
+  /** 換過去之後怎麼辦（跟 APIConfig.failoverModes 一樣）：'stay'＝輪班；沒設＝原來那家好了就回去 */
+  embeddingChainMode?: 'return' | 'stay';
+  rerankChainMode?: 'return' | 'stay';
 }
 
 export interface CharacterBuff {

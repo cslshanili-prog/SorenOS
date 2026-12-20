@@ -14,7 +14,7 @@ import { initializeFirstUseGuide } from '../utils/firstUseGuide';
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import type { VRSARActivity } from '../types';
 import { APIConfig, AppID, OSTheme, VirtualTime, CharacterProfile, CharacterGroup, WorldSection, NPCProfile, MomentPost, ChatTheme, Toast, FullBackupData, UserProfile, UserPersona, ApiPreset, GroupProfile, SystemLog, Worldbook, NovelBook, SongSheet, Message, RealtimeConfig, AppearancePreset, CloudBackupConfig, CloudBackupFile, MemoryPalaceFeatureFlags, ChatLine, RetrievalFailoverConfig } from '../types';
-import { normalizeRetrievalFailover, retrievalChain } from '../utils/retrievalFailover';
+import { chainModeOfSlot, normalizeRetrievalFailover, retrievalChain } from '../utils/retrievalFailover';
 import { applyActivePersona, globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { browserHolidayCache, deviceTimeZone, getUserHolidayReminder } from '../utils/userHolidays';
@@ -156,7 +156,7 @@ import { extractBondInvite } from '../utils/bond/invite';
 import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
-  CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity, isApiDown, mayBeRejectedStatus, rejectedKind, type RejectedKind, retryAfterMs, rateLimitWaitMs, rateLimitCooldownMs, describeCooldown, FAILOVER_COOLDOWN_MS,
+  CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity, isApiDown, mayBeRejectedStatus, rejectedKind, type RejectedKind, retryAfterMs, rateLimitWaitMs, rateLimitCooldownMs, describeCooldown, FAILOVER_COOLDOWN_MS, chainFromPresetIds, clearFailoverStay, downScopeOf, failoverModeOf, failoverStayFor, hasFailoverStayFor, reconcileFailoverStays, setFailoverStay, stayCandidates, type FailoverMode,
   rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi, failureScope, type CooldownScope, noteOriginDown,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
@@ -1406,19 +1406,23 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const mp = memoryPalaceConfigRef.current;
           const slots: Partial<Record<FailoverSlot, SlotApi | null>> = {};
           const chains: Partial<Record<FailoverSlot, ChainEntry[]>> = {};
+          // 換過去之後怎麼辦（2026-12-20）：'stay'＝輪班，沒設＝回去
+          const modes: Partial<Record<FailoverSlot, FailoverMode>> = {};
           if (kind === 'embedding') {
               const e = mp?.embedding;
               slots.embedding = e?.baseUrl ? { baseUrl: e.baseUrl, apiKey: e.apiKey || '', model: e.model || '' } : null;
               chains.embedding = mp ? retrievalChain(mp, 'embedding', { model: e?.model || '', dimensions: e?.dimensions }) : [];
+              modes.embedding = mp ? chainModeOfSlot(mp, 'embedding') : 'return';
               const presets = (mp?.embeddingPresets || []).map(p => ({ name: p.name, config: p }));
-              return { slots, chains, presets };
+              return { slots, chains, presets, modes };
           }
           if (kind === 'rerank') {
               const r = mp?.rerank;
               slots.rerank = r?.baseUrl ? { baseUrl: r.baseUrl, apiKey: r.apiKey || '', model: r.model || '' } : null;
               chains.rerank = mp ? retrievalChain(mp, 'rerank', { model: r?.model || '' }) : [];
+              modes.rerank = mp ? chainModeOfSlot(mp, 'rerank') : 'return';
               const presets = (mp?.rerankPresets || []).map(p => ({ name: p.name, config: p }));
-              return { slots, chains, presets };
+              return { slots, chains, presets, modes };
           }
           const presets = apiPresetsRef.current;
           const mem = mp?.lightLLM;
@@ -1428,12 +1432,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           slots.amsg = cfg.amsgApi || null;
           slots.moments = cfg.momentsApi || null;
           for (const slot of CHAT_FAILOVER_SLOTS) {
-              chains[slot] = (cfg.failoverChains?.[slot] || [])
-                  .map(id => presets.find(p => p.id === id))
-                  .filter((p): p is NonNullable<typeof p> => !!p)
-                  .map(p => ({ presetId: p.id, name: p.name, baseUrl: p.config.baseUrl, apiKey: p.config.apiKey, model: p.config.model }));
+              chains[slot] = chainFromPresetIds(cfg.failoverChains?.[slot], presets);
+              modes[slot] = failoverModeOf(cfg.failoverModes?.[slot]);
           }
-          return { slots, chains, presets };
+          return { slots, chains, presets, modes };
+      };
+      /** 換家記號變了：雲端那幾行憑據跟著指到現在用的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）；向量化、重排不上雲 */
+      const syncFailoverCreds = (slot: FailoverSlot) => {
+          if (isRetrievalSlot(slot)) return;
+          try { syncAmsgLlmCredentials(apiConfigRef.current); } catch { /* 沒接 2.0 就算了 */ }
       };
       type FailoverResult = {
           response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean; rejected: RejectedKind | null; preRouted: boolean; cooldownMs: number; scope: CooldownScope;
@@ -1441,6 +1448,23 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           streak: number;
           /** 換到的那家也沒接住（回了 4xx）：鏈裡都試過了，交回第一家的回應，日誌照實寫 */
           backupFailed?: { status: number; text: string };
+          /** 這格在輪班、換到的這家接著值班（之後都先用它，不回去試原來那家） */
+          onDuty: boolean;
+          /** 輪班中值班的那家也掛了、換了下一家值班：上一個是誰、為什麼不行 */
+          rotatedFrom?: { name: string; baseUrl: string; model: string; why: string; url?: string; body?: unknown; status?: number };
+          /** 雲端憑據行要指的那家變了（要同步） */
+          credsChanged: boolean;
+          /** 輪班：原來那家冷卻中、這格還沒人值班，這次找到第一個值班的（照換家記一筆） */
+          startedDuty?: boolean;
+      };
+      /** 輪班輪完一圈（值班的和鏈裡排在它後面的都不行，這一條回去打原來那家）：值班的那次怎麼不行，調用記錄照實記一筆 */
+      type LapEndInfo = { name: string; model: string; why: string; url?: string; body?: unknown; status?: number };
+      const noteLapEnd = (slot: FailoverSlot, duty: ChainEntry, why: string, urlStr: string, fromModel: string) => {
+          setSystemLogs(prev => appendSystemLog(prev, {
+              id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
+              message: `輪班輪完一圈：${FAILOVER_SLOT_LABEL[slot]}：「${duty.name}」也不行，回原來那家`,
+              detail: `原請求：${urlStr}${fromModel ? `（${fromModel}）` : ''}\n值班的「${duty.name}」（${duty.model}）不行了：${why}\n鏈裡排在它後面的也都不行（剛掛過、還在冷卻），這一條回去打原來那家；原來那家也不行，就從鏈頭再找下一個值班的`,
+          }));
       };
       /**
        * opts.rejected＝'context'：這一條太長、原來那家裝不下——只換這一次，原來那家不記冷卻、不記換家（下一條短的照用它）。
@@ -1455,7 +1479,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           reason: string,
           appName?: string,
           keyRejected = false,
-          opts: { rejected?: RejectedKind | null; preRouted?: boolean; cooldownMs?: number; scope?: CooldownScope } = {},
+          opts: { rejected?: RejectedKind | null; preRouted?: boolean; cooldownMs?: number; scope?: CooldownScope; onLapEnd?: (info: LapEndInfo) => void } = {},
       ): Promise<FailoverResult | null> => {
           const rejected = opts.rejected || null;
           const scope: CooldownScope = opts.scope || 'key';
@@ -1471,32 +1495,71 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // 原請求的模型：認槽、冷卻、跳過哪一個都要帶（同一家同一把 Key 只差模型的不是同一個，2026-12-19）
           const fromModel = requestModelOf((sendArgs[1] as RequestInit | undefined)?.body);
           const failed = { ...identity, model: fromModel };
-          const { slots, chains, presets } = failoverContext(kind);
+          const { slots, chains, presets, modes } = failoverContext(kind);
           // 朋友圈的請求優先用朋友圈那條鏈（跟主 API 同一組時以前會被認成主 API）
           const slot = identifySlot(failed, slots, chains, kind === 'chat' ? preferredSlotForApp(appName) : null);
           if (!slot) return null;
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
+          // 輪班（2026-12-20 Liora）：這格換到誰就一直用誰，用到它也掛了才往鏈的下一家；鏈最後一家也不行才回原來那家。
+          // 只是這一條太長（context）不算，照舊只改送這一條
+          const stayMode = modes[slot] === 'stay' && rejected !== 'context';
+          let stay = stayMode ? failoverStayFor(slot, failed) : null;
+          let stayList: ChainEntry[] | null = null;
+          if (preRouted) {
+              if (stay) {
+                  stayList = stayCandidates(chain, stay.toPresetId, failed);
+                  if (!stayList) {
+                      // 值班的預設不在鏈裡了：這筆輪班作廢，照一般的冷卻規則走
+                      if (clearFailoverStay(slot, { api: failed })) syncFailoverCreds(slot);
+                      stay = null;
+                  } else if (stayList.length === 0) {
+                      // 值班的那家和鏈裡排在它後面的都不行：輪完一圈，該回原來那家了（照打它；它也不行再從鏈頭找下一個值班的）
+                      const duty = chain.find(e => e.presetId === stay!.toPresetId);
+                      if (clearFailoverStay(slot, { api: failed })) {
+                          syncFailoverCreds(slot);
+                          if (duty) noteLapEnd(slot, duty, '剛掛過、還在冷卻（這次沒試它）', urlStr, fromModel);
+                      }
+                      return null;
+                  }
+              }
+              // 先查時看到的是別的槽的輪班：這格沒在輪班、原來那家也沒在冷卻，照常打原來那家
+              if (!stay && !isApiDown(failed)) return null;
+          }
           if (originDown) {
               if (opts.cooldownMs == null) ({ streak, cooldownMs } = noteOriginDown(failed, scope));
               markApiDown(failed, Date.now(), cooldownMs, scope);
           }
+          const why = preRouted && stay ? '輪班中' : reason;
           // 名字要 URL、Key、model 都對上：同一家同一把 Key 的別的預設不能冒名（2026-12-06）
           const fromName = presetNameForRequest(presets, identity, fromModel);
           // 逾時中止過的 signal 不能帶去下一家（會立刻又失敗）；還活著的留著，用戶按停照樣停
           const baseInit = failoverInit(sendArgs[1] as RequestInit | undefined);
           // 換到的那家回別的 4xx（不收這一條）：原來那家已經掛了，先記著、往鏈裡下一家試；都不收才把第一家的回應交回去
           let refused: { res: Response; cand: ChainEntry; url: string; body: unknown; text: string } | null = null;
-          for (const cand of nextCandidates(chain, failed)) {
+          // 輪班中值班的那家這次為什麼不行（換人時日誌照實寫；它本來就在冷卻、沒排進來試就寫「剛掛過」）
+          const dutyId = stay?.toPresetId;
+          let dutyFail: { why: string; url?: string; body?: unknown; status?: number } | null =
+              dutyId && stayList && stayList[0]?.presetId !== dutyId ? { why: '剛掛過、還在冷卻（這次沒試它）' } : null;
+          const noteFail = (cand: ChainEntry, f: { why: string; url: string; body: unknown; status?: number }) => { if (cand.presetId === dutyId) dutyFail = f; };
+          for (const cand of stayList || nextCandidates(chain, failed)) {
               const [nextUrl, nextInit] = rewriteRequestForApi(urlStr, baseInit, identity, cand);
               try {
                   const res = await originalFetch(nextUrl, nextInit);
                   // 401／402／403：這一家的 Key 或額度有問題（整把 Key 躲），換下一家；其他 4xx 是請求本身的問題，換誰都一樣，照原樣交回
-                  if (res.status === 401 || res.status === 402 || res.status === 403) { markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, 'key'); continue; }
+                  if (res.status === 401 || res.status === 402 || res.status === 403) {
+                      markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, 'key');
+                      noteFail(cand, { why: failureReason(res.status), url: nextUrl, body: nextInit.body, status: res.status });
+                      continue;
+                  }
                   // 這一家也裝不下、或也沒這個模型：再往下一家試（裝不下不怪它，不記冷卻；沒這個模型只躲這個模型）
                   if (mayBeRejectedStatus(kind, res.status)) {
                       const candRejected = rejectedKind(kind, res.status, await res.clone().text().catch(() => ''));
-                      if (candRejected === 'model') { markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, 'model'); continue; }
+                      if (candRejected === 'model') {
+                          markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, 'model');
+                          noteFail(cand, { why: `${failureReason(res.status)}（沒有這個模型或沒有可用渠道）`, url: nextUrl, body: nextInit.body, status: res.status });
+                          continue;
+                      }
                       if (candRejected === 'context') continue;
                   }
                   if (!isFailoverWorthy(res.status)) {
@@ -1507,72 +1570,128 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       markApiUp(cand);
                       // 換家記號照原請求的模型記（只是那個模型出事時，雲端憑據行只有同一個模型的才跟著換）
                       const from: SlotApi = { baseUrl: identity.baseUrl, apiKey: identity.apiKey, model: fromModel || slots[slot]?.model || '' };
-                      if (originDown) setFailoverOverride(slot, from, cand, Date.now(), cooldownMs, scope);
+                      let onDuty = false;
+                      let credsChanged = false;
+                      let rotatedFrom: FailoverResult['rotatedFrom'];
+                      let startedDuty = false;
+                      if (stayMode && (originDown || preRouted)) {
+                          const duty = dutyId ? chain.find(e => e.presetId === dutyId) : undefined;
+                          // 值班的只是不收這一條（別的 4xx、太長）、它自己沒掛：這一條改送，值班的照舊
+                          const dutyStillUp = !!(stay && duty && cand.presetId !== duty.presetId && !isApiDown(duty));
+                          if (!dutyStillUp) {
+                              if (stay && duty && cand.presetId !== duty.presetId) {
+                                  const f = dutyFail as { why: string; url?: string; body?: unknown; status?: number } | null;
+                                  rotatedFrom = { name: duty.name, baseUrl: duty.baseUrl, model: duty.model, why: f?.why || '剛掛過、還在冷卻（這次沒試它）', url: f?.url, body: f?.body, status: f?.status };
+                              }
+                              // 範圍：接著上一筆輪班的；第一次換過去照原來那家這次掛的範圍（冷卻中直接走鏈的照它冷卻的範圍）
+                              credsChanged = setFailoverStay(slot, from, cand, stay?.scope || (originDown ? scope : downScopeOf(failed) || scope));
+                              onDuty = true;
+                              startedDuty = preRouted && !stay;
+                          }
+                      } else if (originDown) {
+                          setFailoverOverride(slot, from, cand, Date.now(), cooldownMs, scope);
+                          credsChanged = true;
+                      }
                       return {
                           response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, cand), slot, to: cand,
-                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
+                          url: nextUrl, body: nextInit.body, fromModel, reason: why, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
+                          onDuty, rotatedFrom, credsChanged, startedDuty,
                       };
                   }
                   // 408／429／5xx：只躲這個模型（429 照對方說的時間）
                   markApiDown(cand, Date.now(), res.status === 429 ? rateLimitCooldownMs(retryAfterMs(res.headers.get('retry-after'))) : FAILOVER_COOLDOWN_MS, 'model');
+                  noteFail(cand, { why: failureReason(res.status), url: nextUrl, body: nextInit.body, status: res.status });
               } catch (err) {
                   // 換家途中用戶按停：不是這家掛了，別記冷卻，也別再往下試
                   if (isUserAbort(err, nextInit.signal)) throw err;
                   // 連不上整把 Key 躲；逾時只躲這個模型
                   markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, failureScope({ err }));
+                  noteFail(cand, { why: failureReason(undefined, err), url: nextUrl, body: nextInit.body });
+              }
+          }
+          // 輪班中值班的那家（和鏈裡排在它後面的）這次都不行：這筆輪班到這裡，接下來回原來那家（它也不行再從鏈頭找下一個值班的）
+          if (dutyId && preRouted) {
+              const duty = chain.find(e => e.presetId === dutyId);
+              if ((!duty || isApiDown(duty)) && clearFailoverStay(slot, { api: failed })) {
+                  syncFailoverCreds(slot);
+                  if (duty) {
+                      const f = dutyFail as { why: string; url?: string; body?: unknown; status?: number } | null;
+                      const lapWhy = f?.why || '剛掛過、還在冷卻（這次沒試它）';
+                      noteLapEnd(slot, duty, lapWhy, urlStr, fromModel);
+                      opts.onLapEnd?.({ name: duty.name, model: duty.model, why: lapWhy, url: f?.url, body: f?.body, status: f?.status });
+                  }
               }
           }
           if (refused) {
               return {
                   response: refused.res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, refused.cand), slot, to: refused.cand,
-                  url: refused.url, body: refused.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
+                  url: refused.url, body: refused.body, fromModel, reason: why, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
                   backupFailed: { status: refused.res.status, text: refused.text.replace(/\s+/g, ' ').trim().slice(0, 160) },
+                  onDuty: false, credsChanged: false,
               };
           }
           return null;
       };
       const afterFailover = (fo: FailoverResult, urlStr: string) => {
-          // 冷卻中直接送去換到的那家：換家那一下已經講過、記過了，這裡不再 toast、不再記日誌（不然一條請求一筆）
-          if (fo.preRouted) return;
+          const fromLine = `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}`;
+          const dayKey = new Date().toISOString().slice(0, 10);
+          // 輪班中值班的那家也掛了、換了下一家值班（2026-12-20）：這是新的事，照實記、跳一次紅色提示
+          const rot = fo.rotatedFrom;
+          if (rot) {
+              if (shouldToastSwitch(fo.slot, dayKey)) addToast(`值班的「${rot.name}」也掛了，換「${fo.to.name}」值班`, 'info');
+              setSystemLogs(prev => appendSystemLog(prev, {
+                  id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
+                  message: `輪班換人：${FAILOVER_SLOT_LABEL[fo.slot]}：${rot.name} → ${fo.to.name}`,
+                  detail: `${fromLine}\n值班的「${rot.name}」（${rot.model}）不行了：${rot.why}\n換到：${fo.to.baseUrl}（${fo.to.model}）；這格在輪班，之後都先用它，它也掛了才往鏈的下一家換；鏈最後一家也不行才回原來那家`,
+              }));
+              if (fo.credsChanged) syncFailoverCreds(fo.slot);
+              return;
+          }
+          // 冷卻中、輪班中直接送去換到的那家：換家那一下已經講過、記過了，這裡不再 toast、不再記日誌（不然一條請求一筆）。
+          // 例外：輪班的格子這次才找到第一個值班的（原來那家先前連鏈都沒接住、或剛從「回去」切成輪班）——照換家記一筆
+          if (fo.preRouted && !fo.startedDuty) {
+              // 重開 App 後第一條請求才補齊值班那家的 Key：雲端憑據行這時才跟上
+              if (fo.credsChanged) syncFailoverCreds(fo.slot);
+              return;
+          }
           // 換到的那家也沒接住：不說「先用 X」（調用方會照那家回的錯誤提示），日誌照實寫它回了什麼、不記代班
           const refusedBy = fo.backupFailed;
           if (refusedBy) {
               setSystemLogs(prev => appendSystemLog(prev, {
                   id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
                   message: `備援也沒接住：${fo.note}`,
-                  detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}），它回 HTTP ${refusedBy.status}${refusedBy.text ? `：${refusedBy.text}` : ''}\n鏈裡能試的都試過了，這一條交回的是它的回應；${fo.rejected === 'context' ? '原來那家不記冷卻（只是這一條太長）' : `原來那家照樣冷卻 ${describeCooldown(fo.cooldownMs)}`}`,
+                  detail: `${fromLine}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}），它回 HTTP ${refusedBy.status}${refusedBy.text ? `：${refusedBy.text}` : ''}\n鏈裡能試的都試過了，這一條交回的是它的回應；${fo.rejected === 'context' ? '原來那家不記冷卻（只是這一條太長）' : `原來那家照樣冷卻 ${describeCooldown(fo.cooldownMs)}`}`,
               }));
               return;
           }
           // 連著掛（冷卻到了回去試原來那家還是不行）：照樣換、照樣記，但只記下不跳紅色提示——第一次那筆已經講過了，
-          // 每隔幾分鐘跳一次會讓人以為沒換過去（2026-12-20 網友回報）
-          const quiet = fo.streak > 1 && fo.rejected !== 'context';
-          const dayKey = new Date().toISOString().slice(0, 10);
+          // 每隔幾分鐘跳一次會讓人以為沒換過去（2026-12-20 網友回報）。輪班不會回去試原來那家，換過去就是新的事，照常提示
+          const quiet = fo.streak > 1 && fo.rejected !== 'context' && !fo.onDuty;
           if (!quiet && shouldToastSwitch(fo.slot, dayKey)) {
               // 向量化／重排的 Key 被拒：換家只是先頂著，Key 還是要換（不講的話用戶會以為沒事）
               addToast(fo.keyRejected
                   ? `${FAILOVER_SLOT_LABEL[fo.slot]} 的 Key 被拒了，先用「${fo.to.name}」頂著；記得去記憶宮殿換 Key`
                   : fo.rejected === 'context'
                       ? `這一條太長，${FAILOVER_SLOT_LABEL[fo.slot]} 裝不下，這次改用「${fo.to.name}」`
-                      : `API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
+                      : fo.onDuty
+                          ? `API 掛了，換「${fo.to.name}」值班（${fo.note}）`
+                          : `API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
           }
-          const streakNote = fo.streak > 1 ? `\n原來那家冷卻到了回去試還是不行（連著第 ${fo.streak} 次），所以這次冷卻拉長到 ${describeCooldown(fo.cooldownMs)}；它打通過一次就從 5 分鐘重算。這次只記下、不跳紅色提示` : '';
+          const streakNote = fo.streak > 1 && !fo.onDuty ? `\n原來那家冷卻到了回去試還是不行（連著第 ${fo.streak} 次），所以這次冷卻拉長到 ${describeCooldown(fo.cooldownMs)}；它打通過一次就從 5 分鐘重算。這次只記下、不跳紅色提示` : '';
           const after = fo.rejected === 'context'
               ? '只有這一條改送，原來那家照用（不記冷卻）'
-              : fo.scope === 'model' && fo.fromModel
-                  ? `原來那家的這個模型冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間這個模型的請求直接送去換到的那家；同一家的別的模型照用）${streakNote}`
-                  : `原來那家（這把 Key）冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間的請求直接送去換到的那家）${streakNote}`;
+              : fo.onDuty
+                  ? `這格在輪班：之後${fo.scope === 'model' && fo.fromModel ? '這個模型的請求' : '這把 Key 的請求'}都先用「${fo.to.name}」，它也掛了才往鏈的下一家換；鏈最後一家也不行才回原來那家（不會隔幾分鐘就回去試原來那家；要換回去到 API 中心這格的備援鏈按「換回原來那家」）`
+                  : fo.scope === 'model' && fo.fromModel
+                      ? `原來那家的這個模型冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間這個模型的請求直接送去換到的那家；同一家的別的模型照用）${streakNote}`
+                      : `原來那家（這把 Key）冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間的請求直接送去換到的那家）${streakNote}`;
           setSystemLogs(prev => appendSystemLog(prev, {
               id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
               message: `備援換家：${fo.note}`,
-              detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；${after}${fo.keyRejected ? '\n原來那組的 Key 被拒，換家只是先頂著，Key 要換' : ''}`,
+              detail: `${fromLine}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；${after}${fo.keyRejected ? '\n原來那組的 Key 被拒，換家只是先頂著，Key 要換' : ''}`,
               ...(quiet ? { read: true } : {}),
           }));
-          if (fo.rejected === 'context') return;
-          // 雲端那幾行憑據跟著指到活著的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）；向量化、重排不上雲
-          if (!isRetrievalSlot(fo.slot)) {
-              try { syncAmsgLlmCredentials(apiConfigRef.current); } catch { /* 沒接 2.0 就算了 */ }
-          }
+          if (fo.credsChanged) syncFailoverCreds(fo.slot);
       };
       void failoverApiKeyOf;
       /**
@@ -1684,12 +1803,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const noFailover = skipsFailover(sendArgs[1]);
               const requestSignal = (sendArgs[1] as RequestInit | undefined)?.signal
                   ?? (typeof Request !== 'undefined' && sendArgs[0] instanceof Request ? sendArgs[0].signal : undefined);
-              // 原來那家還在冷卻（剛掛過、換過家）：不先打它，直接走鏈（鏈也都不行才照舊打原來那家）
+              // 原來那家還在冷卻（剛掛過、換過家），或這格在輪班（換到誰就一直用誰，2026-12-20）：不先打它，直接走鏈
+              // （鏈也都不行、或輪班輪完一圈，才照舊打原來那家）
               const preKind = noFailover ? null : failoverRequestKind(urlStr);
               const preIdentity = preKind ? requestApiIdentity(urlStr, (sendArgs[1] as RequestInit | undefined)?.headers) : null;
               // 帶上模型：只是同一家的別的模型在冷卻，這條照常先打原來那家（2026-12-19）
-              const preFo = preIdentity && isApiDown({ ...preIdentity, model: requestModelOf((sendArgs[1] as RequestInit | undefined)?.body) }) && !isUserAbort(null, requestSignal)
-                  ? await tryFailover(sendArgs, urlStr, '原來那家冷卻中', mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName, false, { preRouted: true }).catch(err => {
+              const preApi = preIdentity ? { ...preIdentity, model: requestModelOf((sendArgs[1] as RequestInit | undefined)?.body) } : null;
+              // 輪班輪完一圈（值班的試了也不行、後面沒人接）：那次失敗下面記進調用記錄
+              const lapEnd: { info?: LapEndInfo } = {};
+              const preFo = preApi && (isApiDown(preApi) || hasFailoverStayFor(preApi)) && !isUserAbort(null, requestSignal)
+                  ? await tryFailover(sendArgs, urlStr, '原來那家冷卻中', mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart).appName, false, { preRouted: true, onLapEnd: info => { lapEnd.info = info; } }).catch(err => {
                       if (isUserAbort(err, requestSignal)) throw err;
                       return null;
                   })
@@ -1698,6 +1821,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   response = preFo.response;
                   failoverNote = preFo.note;
                   failover = preFo;
+                  // 平常什麼都不記；輪班中值班的那家也掛了、換人了才記一筆
+                  afterFailover(preFo, urlStr);
               } else try {
                   response = await originalFetch(...sendArgs);
               } catch (err) {
@@ -1770,16 +1895,38 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               if (urlStr.includes('/chat/completions')) {
                   const baseMeta = mergeApiCallMeta((config as any)?.__sullyMeta, ambientMetaAtStart);
                   // 換過家的在用途後面標一句，「API 調用記錄」看得出哪家常掛
-                  const meta = failoverNote ? { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（備援 ${failoverNote}）` } : baseMeta;
+                  // 冷卻中、輪班中直接送去的：標上為什麼沒先打原來那家
+                  const meta = failoverNote ? { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（備援 ${failoverNote}${failover?.preRouted ? `，${failover.reason}` : ''}）` } : baseMeta;
                   const requestId = (config as any)?.__sullyApiCallId;
                   // 換過家：這筆記真正回話的那家（網址、模型），掛掉的那次另記一筆失敗，調用記錄才看得出換了誰
                   const body = failover ? failover.body : (sendArgs[1] as any)?.body;
                   const recordUrl = failover ? failover.url : urlStr;
-                  if (failover) {
+                  // 冷卻中、輪班中直接送去的沒打過原來那家，不記它失敗（以前每條都多一筆假的失敗，輪班時調用記錄會滿是紅的）
+                  if (failover && !failover.preRouted) {
                       recordApiCall({
                           url: urlStr, body: (sendArgs[1] as any)?.body, ok: false,
                           ...(/^HTTP (\d+)/.test(failover.reason) ? { status: Number(/^HTTP (\d+)/.exec(failover.reason)![1]) } : {}),
                           meta: { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（${failover.reason}，換備援）` },
+                          durationMs: Date.now() - fetchStartedAt,
+                      });
+                  }
+                  // 輪班輪完一圈：值班的那家這次打了也不行、後面沒人接，這一條回去打原來那家——值班那次的失敗也記一筆
+                  const lapFail = lapEnd.info;
+                  if (lapFail?.url) {
+                      recordApiCall({
+                          url: lapFail.url, body: lapFail.body, ok: false,
+                          ...(lapFail.status ? { status: lapFail.status } : {}),
+                          meta: { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（輪班值班的「${lapFail.name}」${lapFail.why}，後面沒人接，回原來那家）` },
+                          durationMs: Date.now() - fetchStartedAt,
+                      });
+                  }
+                  // 輪班中值班的那家這次真的打了、不行才換人：記它那一筆失敗，調用記錄看得出是誰掛了
+                  const rotFail = failover?.rotatedFrom;
+                  if (rotFail?.url) {
+                      recordApiCall({
+                          url: rotFail.url, body: rotFail.body, ok: false,
+                          ...(rotFail.status ? { status: rotFail.status } : {}),
+                          meta: { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（輪班值班的「${rotFail.name}」${rotFail.why}，換人）` },
                           durationMs: Date.now() - fetchStartedAt,
                       });
                   }
@@ -3124,6 +3271,26 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   }, []);
   const memoryPalaceConfigRef = useRef(memoryPalaceConfig);
   memoryPalaceConfigRef.current = memoryPalaceConfig;
+
+  // 備援輪班（2026-12-20）：設定或預設改了就對一次帳——切回「回去」、值班的預設拿掉了就不輪；
+  // 值班的預設改了 Key、網址、模型，雲端憑據行跟著換。資料還沒讀完前不對（不然讀進來之前的空設定會把輪班清掉）
+  useEffect(() => {
+      if (!isDataLoaded) return;
+      const chains: Partial<Record<FailoverSlot, ChainEntry[]>> = {};
+      const modes: Partial<Record<FailoverSlot, FailoverMode>> = {};
+      for (const slot of CHAT_FAILOVER_SLOTS) {
+          chains[slot] = chainFromPresetIds(apiConfig.failoverChains?.[slot], apiPresets);
+          modes[slot] = failoverModeOf(apiConfig.failoverModes?.[slot]);
+      }
+      const mp = memoryPalaceConfig;
+      chains.embedding = retrievalChain(mp, 'embedding', { model: mp.embedding?.model || '', dimensions: mp.embedding?.dimensions });
+      chains.rerank = retrievalChain(mp, 'rerank', { model: mp.rerank?.model || '' });
+      modes.embedding = chainModeOfSlot(mp, 'embedding');
+      modes.rerank = chainModeOfSlot(mp, 'rerank');
+      if (reconcileFailoverStays(chains, modes)) {
+          try { syncAmsgLlmCredentials(apiConfig); } catch { /* 沒接 2.0 就算了 */ }
+      }
+  }, [isDataLoaded, apiConfig, apiPresets, memoryPalaceConfig]);
 
   // 見面：完結了、或沒完結但放了超過一天的那一場，原文照場景整理進記憶宮殿（plans/memory-palace-detail.md 3.3）。
   // 完結那一刻 DateApp 已經叫過；這裡補「放著沒完結」和完結時剛好宮殿在忙的。每 5 分鐘最多整理一場
