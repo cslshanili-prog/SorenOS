@@ -252,10 +252,37 @@ export const markApiDown = (api: ApiRef, now = Date.now(), cooldownMs = FAILOVER
     if (scope === 'model' && modelKeyOf(api)) modelDownUntil.set(apiModelKeyOf(api), now + cooldownMs);
     else keyDownUntil.set(apiKeyOf(api), now + cooldownMs);
 };
-/** 打通了：這把 Key 沒壞，這個模型也活著 */
+/** 打通了：這把 Key 沒壞，這個模型也活著（連著掛的次數也從頭算） */
 export const markApiUp = (api: ApiRef): void => {
     keyDownUntil.delete(apiKeyOf(api));
     if (modelKeyOf(api)) modelDownUntil.delete(apiModelKeyOf(api));
+    downStreak.delete(streakKeyOf(api, 'key'));
+    if (modelKeyOf(api)) downStreak.delete(streakKeyOf(api, 'model'));
+};
+
+/**
+ * 連著掛就把冷卻拉長（2026-12-20，網友回報：朋友圈 API 那家中轉一直回 503，錯誤記錄每隔幾分鐘跳一筆「備援換家」，
+ * 以為沒換過去）。其實每次都換了——是冷卻只有 5 分鐘，時間一到又回去試那家、又 503、又換一次、又跳一次紅色提示。
+ * 冷卻到了回去試還是不行（中間沒打通過）就加倍：5 → 10 → 20 → 40 → 60 分鐘；打通過一次（markApiUp）就從頭算。
+ * 冷卻還沒到又掛（鏈也都不行、只好照打原來那家）不往上加；429 照對方說的時間，不走這裡。
+ */
+export const FAILOVER_COOLDOWN_STEPS_MS = [5, 10, 20, 40, 60].map(m => m * 60_000);
+/** 上次冷卻結束後多久內又掛，還算「連著掛」 */
+export const FAILOVER_STREAK_GAP_MS = 60 * 60_000;
+const downStreak = new Map<string, { count: number; until: number }>();
+function streakKeyOf(api: ApiRef, scope: CooldownScope): string {
+    return scope === 'model' && modelKeyOf(api) ? `m|${apiModelKeyOf(api)}` : `k|${apiKeyOf(api)}`;
+}
+/** 原來那家又掛了：連著第幾次（1＝這一輪的第一次）、這次該冷卻多久。只記帳，冷卻照舊由 markApiDown 記 */
+export const noteOriginDown = (api: ApiRef, scope: CooldownScope, now = Date.now()): { streak: number; cooldownMs: number } => {
+    const key = streakKeyOf(api, scope);
+    const prev = downStreak.get(key);
+    const streak = !prev ? 1
+        : now < prev.until ? prev.count
+            : now - prev.until <= FAILOVER_STREAK_GAP_MS ? prev.count + 1 : 1;
+    const cooldownMs = FAILOVER_COOLDOWN_STEPS_MS[Math.min(streak, FAILOVER_COOLDOWN_STEPS_MS.length) - 1];
+    downStreak.set(key, { count: streak, until: now + cooldownMs });
+    return { streak, cooldownMs };
 };
 const downUntilOf = (api: ApiRef): number => Math.max(
     keyDownUntil.get(apiKeyOf(api)) || 0,
@@ -290,6 +317,9 @@ export const getFailoverOverride = (slot: FailoverSlot, now = Date.now()): { fro
  * 整把 Key 出事：同一把 Key 的都換；只是那個模型出事：模型也對上才換（同一家的別的模型照用）。
  */
 export const applyFailoverOverride = <T extends SlotApi>(slot: FailoverSlot, api: T, now = Date.now()): T | SlotApi => {
+    // 輪班中：一直給值班的那家（不照冷卻到期）
+    const onDuty = stayTargetFor(slot, api);
+    if (onDuty) return onDuty;
     const o = getFailoverOverride(slot, now);
     if (!o) return api;
     const hit = o.scope === 'model' && modelKeyOf(o.from) ? sameApiModel(o.from, api) : sameApi(o.from, api);
@@ -303,8 +333,212 @@ export const shouldToastSwitch = (slot: FailoverSlot, dayKey: string): boolean =
     return true;
 };
 
-/** 只給測試：清掉所有記憶體狀態 */
-export const __resetFailoverState = (): void => { keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); };
+// ── 輪班（2026-12-20，Liora）──
+
+/**
+ * 每條鏈換過去之後怎麼辦（apiConfig.failoverModes、記憶宮殿設定的 embeddingChainMode／rerankChainMode）：
+ *   - `return`（預設、沒設也是）：排順序——永遠用排最前面、還活著的那家。原來那家冷卻到了就回去試它，還是不行再換，冷卻越拉越長。
+ *     適合備援比較差、只是先頂著的（原來那家是好模型、備援是小模型）。
+ *   - `stay`（輪班）：換到誰就一直用誰，用到它也掛了才往鏈的下一家；鏈最後一家也不行才回原來那家，原來那家也不行再從鏈頭找。
+ *     不會每隔幾分鐘回去試原來那家。適合備援跟原來那家差不多（同一個模型、不同中轉站）。
+ * 「現在誰值班」照（槽、原來那組）各記一筆——同一把 Key 底下不同模型各自出事時各輪各的，不會互相蓋掉；
+ * 存在 localStorage（重開 App 照樣接著用值班的那家），只存指紋和預設 id，不存 Key。
+ */
+export type FailoverMode = 'return' | 'stay';
+export const failoverModeOf = (v: unknown): FailoverMode => v === 'stay' ? 'stay' : 'return';
+
+/** 網址＋Key 的指紋（兩個 32 位雜湊拼起來）：只拿來認「是不是同一組」，存起來也不洩漏 Key */
+export const apiFingerprint = (api: Pick<SlotApi, 'baseUrl' | 'apiKey'>): string => {
+    const s = apiKeyOf(api);
+    let a = 0x811c9dc5, b = 0x01000193 ^ s.length;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        a = Math.imul(a ^ c, 0x01000193);
+        b = Math.imul(b ^ c, 0x5bd1e995) ^ (b >>> 13);
+    }
+    return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+};
+
+interface StayRecord {
+    slot: FailoverSlot;
+    /** 原來那家（被頂替的那組）：網址＋Key 的指紋、模型；scope＝它當初冷卻的範圍（整把 Key 出事就同一把 Key 的模型都交給值班的） */
+    fromFp: string;
+    fromModel: string;
+    scope: CooldownScope;
+    /** 現在值班的：鏈裡哪個預設（Key 照預設現在的，存的只是指認） */
+    toPresetId: string;
+    toName: string;
+    toModel: string;
+    since: number;
+}
+/** 給畫面看的值班資訊 */
+export type FailoverStayInfo = Readonly<StayRecord>;
+
+const STAY_STORAGE_KEY = 'soren_failover_stay_v1';
+const stays = new Map<string, StayRecord>();
+/** 這次開 App 以來確定過的兩邊（帶 Key，只在記憶體）：雲端憑據行要指的那家、「換回原來那家」要清的冷卻 */
+const stayLive = new Map<string, { from: SlotApi; to: SlotApi }>();
+let staysLoaded = false;
+
+const stayKeyOf = (slot: FailoverSlot, fromFp: string, fromModel: string, scope: CooldownScope): string =>
+    `${slot}|${fromFp}|${scope === 'model' && fromModel ? fromModel : '*'}`;
+const recordKey = (r: StayRecord): string => stayKeyOf(r.slot, r.fromFp, r.fromModel, r.scope);
+
+const storageOf = (): Storage | null => {
+    try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
+};
+const loadStays = (): void => {
+    if (staysLoaded) return;
+    staysLoaded = true;
+    const store = storageOf();
+    if (!store) return;
+    try {
+        const raw = JSON.parse(store.getItem(STAY_STORAGE_KEY) || '[]');
+        if (!Array.isArray(raw)) return;
+        for (const r of raw as Array<Partial<StayRecord>>) {
+            if (!r || !FAILOVER_SLOTS.includes(r.slot as FailoverSlot) || typeof r.fromFp !== 'string' || !r.fromFp || typeof r.toPresetId !== 'string' || !r.toPresetId) continue;
+            const rec: StayRecord = {
+                slot: r.slot as FailoverSlot, fromFp: r.fromFp, fromModel: typeof r.fromModel === 'string' ? r.fromModel : '', scope: r.scope === 'model' ? 'model' : 'key',
+                toPresetId: r.toPresetId, toName: typeof r.toName === 'string' ? r.toName : '', toModel: typeof r.toModel === 'string' ? r.toModel : '',
+                since: Number(r.since) || Date.now(),
+            };
+            stays.set(recordKey(rec), rec);
+        }
+    } catch { /* 壞掉的就當沒有 */ }
+};
+const saveStays = (): void => {
+    const store = storageOf();
+    if (!store) return;
+    try {
+        if (stays.size === 0) store.removeItem(STAY_STORAGE_KEY);
+        else store.setItem(STAY_STORAGE_KEY, JSON.stringify([...stays.values()]));
+    } catch { /* 存不了就只在這次開 App 有效 */ }
+};
+
+/** 這筆輪班管不管這條請求：網址＋Key 對上；原來那家只是那個模型出事的，模型也要對上 */
+const stayCovers = (r: StayRecord, api: ApiRef): boolean =>
+    apiFingerprint(api) === r.fromFp && (r.scope !== 'model' || !r.fromModel || modelKeyOf(api) === r.fromModel);
+/** 一字不差同一組（雲端憑據行要指的那家換沒換，模型連 -thinking 都要一樣） */
+const sameSlotApi = (a: SlotApi, b: SlotApi): boolean => a.baseUrl === b.baseUrl && a.apiKey === b.apiKey && a.model === b.model;
+
+/** 這個槽現在有哪幾筆輪班（通常一筆；沒在輪班回空陣列），照開始時間排 */
+export const getFailoverStays = (slot: FailoverSlot): FailoverStayInfo[] => {
+    loadStays();
+    return [...stays.values()].filter(r => r.slot === slot).sort((a, b) => a.since - b.since);
+};
+/** 這條請求的那組現在被哪個槽的輪班頂替著（攔截器先問這個，有就不先打它） */
+export const hasFailoverStayFor = (api: ApiRef): boolean => {
+    loadStays();
+    for (const r of stays.values()) if (stayCovers(r, api)) return true;
+    return false;
+};
+/** 這個槽管這條請求的那筆輪班（模型對上的優先於整把 Key 的） */
+export const failoverStayFor = (slot: FailoverSlot, api: ApiRef): FailoverStayInfo | null => {
+    const hits = getFailoverStays(slot).filter(r => stayCovers(r, api));
+    return hits.find(r => r.scope === 'model') || hits[0] || null;
+};
+/** 雲端憑據行用：這組被輪班頂替時給值班的那家（這次開 App 還沒補齊 Key 就照原樣） */
+export const stayTargetFor = (slot: FailoverSlot, api: ApiRef): SlotApi | null => {
+    const r = failoverStayFor(slot, api);
+    return r ? stayLive.get(recordKey(r))?.to || null : null;
+};
+/**
+ * 換人值班（或第一次換過去）：同一個預設接著值班就不改開始時間；雲端憑據行（applyFailoverOverride）一直指著它，直到換人或換回原來那家。
+ * 回 true＝雲端憑據行要指的那家變了（換人、第一次換、重開 App 後第一次補齊）。
+ */
+export const setFailoverStay = (slot: FailoverSlot, from: ApiRef, to: ChainEntry, scope: CooldownScope, now = Date.now()): boolean => {
+    loadStays();
+    const fromFp = apiFingerprint(from);
+    const fromModel = modelKeyOf(from);
+    const key = stayKeyOf(slot, fromFp, fromModel, scope);
+    const prev = stays.get(key);
+    const same = !!prev && prev.toPresetId === to.presetId;
+    stays.set(key, { slot, fromFp, fromModel, scope, toPresetId: to.presetId, toName: to.name, toModel: to.model, since: same && prev ? prev.since : now });
+    const live = { from: { baseUrl: from.baseUrl, apiKey: from.apiKey, model: from.model || '' }, to: { baseUrl: to.baseUrl, apiKey: to.apiKey, model: to.model } };
+    const old = stayLive.get(key);
+    stayLive.set(key, live);
+    if (!same || prev?.toName !== to.name || prev?.toModel !== to.model) saveStays();
+    return !same || !old || !sameSlotApi(old.to, live.to);
+};
+/**
+ * 不輪了。只給 api：只清管這條請求的那筆（鏈的後半段都不行、要回原來那家）；不給：這個槽全部清掉（切回「回去」、用戶按「換回原來那家」）。
+ * resetOrigin：連原來那家的冷卻也清掉，下一條請求就先打它（用戶按的才這樣）。回 true＝有清到。
+ */
+export const clearFailoverStay = (slot: FailoverSlot, opts: { api?: ApiRef; resetOrigin?: boolean } = {}): boolean => {
+    loadStays();
+    const targets = opts.api ? (() => { const r = failoverStayFor(slot, opts.api); return r ? [r] : []; })() : getFailoverStays(slot);
+    for (const r of targets) {
+        const key = recordKey(r);
+        stays.delete(key);
+        const live = stayLive.get(key);
+        stayLive.delete(key);
+        if (opts.resetOrigin && live) markApiUp(live.from);
+    }
+    if (targets.length) saveStays();
+    return targets.length > 0;
+};
+
+/**
+ * 輪班中這條請求照什麼順序試：值班的那家起，照鏈往後（跳過冷卻中的、跟原來那家同一組的）。
+ * 值班的那家不在鏈裡了回 null（輪班作廢）；回空陣列＝鏈的後半段都不行，該回原來那家了。
+ */
+export const stayCandidates = (chain: ChainEntry[], toPresetId: string, failed: ApiRef, now = Date.now()): ChainEntry[] | null => {
+    const i = chain.findIndex(e => e.presetId === toPresetId);
+    if (i < 0) return null;
+    return chain.slice(i).filter(e => e.baseUrl.trim() && e.apiKey.trim() && e.model.trim()
+        && !(modelKeyOf(failed) ? sameApiModel(e, failed) : sameApi(e, failed))
+        && !isApiDown(e, now));
+};
+
+/**
+ * 設定或預設改了之後對一次帳：槽改回「回去」、值班的預設從鏈裡拿掉了，輪班就作廢；值班的預設改了 Key、網址、模型，雲端憑據行跟著換。
+ * 回 true＝雲端憑據行要指的那家有變（呼叫方要同步雲端憑據）。
+ * 重開 App 從 localStorage 讀回來的只有指認：原來那組的 Key 要等這次開 App 第一條請求來了才補齊，在那之前雲端照原來那家。
+ */
+export const reconcileFailoverStays = (
+    chains: Partial<Record<FailoverSlot, ChainEntry[]>>,
+    modes: Partial<Record<FailoverSlot, FailoverMode>>,
+): boolean => {
+    loadStays();
+    let changed = false;
+    let dirty = false;
+    for (const [key, r] of [...stays.entries()]) {
+        const entry = modes[r.slot] === 'stay' ? (chains[r.slot] || []).find(e => e.presetId === r.toPresetId) : undefined;
+        if (!entry) {
+            stays.delete(key);
+            if (stayLive.delete(key)) changed = true;
+            dirty = true;
+            continue;
+        }
+        const live = stayLive.get(key);
+        const to: SlotApi = { baseUrl: entry.baseUrl, apiKey: entry.apiKey, model: entry.model };
+        if (live && !sameSlotApi(live.to, to)) { stayLive.set(key, { from: live.from, to }); changed = true; }
+        if (entry.name !== r.toName || entry.model !== r.toModel) { stays.set(key, { ...r, toName: entry.name, toModel: entry.model }); dirty = true; }
+    }
+    if (dirty) saveStays();
+    return changed;
+};
+
+/** 這組現在因為什麼在冷卻：整把 Key、只是這個模型，或沒在冷卻 */
+export const downScopeOf = (api: ApiRef, now = Date.now()): CooldownScope | null =>
+    (keyDownUntil.get(apiKeyOf(api)) || 0) > now ? 'key'
+        : modelKeyOf(api) && (modelDownUntil.get(apiModelKeyOf(api)) || 0) > now ? 'model' : null;
+
+/** 對話那幾格的鏈：預設 id 照順序換成 ChainEntry（指不到的跳過） */
+export const chainFromPresetIds = (
+    ids: string[] | undefined,
+    presets: Array<{ id: string; name: string; config: SlotApi }>,
+): ChainEntry[] =>
+    (ids || []).map(id => presets.find(p => p.id === id))
+        .filter((p): p is NonNullable<typeof p> => !!p)
+        .map(p => ({ presetId: p.id, name: p.name, baseUrl: p.config.baseUrl, apiKey: p.config.apiKey, model: p.config.model }));
+
+/** 只給測試：清掉所有記憶體狀態（keepStorage＝模擬重開 App：記憶體清掉、localStorage 留著） */
+export const __resetFailoverState = (opts: { keepStorage?: boolean } = {}): void => {
+    keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); downStreak.clear();
+    stays.clear(); stayLive.clear(); staysLoaded = false;
+    if (!opts.keepStorage) { try { storageOf()?.removeItem(STAY_STORAGE_KEY); } catch { /* 沒有就算了 */ } }
+};
 
 // ── 改寫請求 ──
 

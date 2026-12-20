@@ -6,7 +6,7 @@
  * 之後改了記憶宮殿的向量化模型，舊的鏈不會偷偷拿別的模型頂上。
  */
 import type { RetrievalApiPreset, RetrievalFailoverConfig } from '../types';
-import { embeddingPresetBlock, type ChainEntry, type RetrievalFailoverSlot } from './apiFailover';
+import { embeddingPresetBlock, failoverModeOf, type ChainEntry, type FailoverMode, type RetrievalFailoverSlot } from './apiFailover';
 
 const cleanPreset = (p: unknown): RetrievalApiPreset | null => {
     if (!p || typeof p !== 'object') return null;
@@ -44,6 +44,9 @@ export const normalizeRetrievalFailover = (value?: Partial<RetrievalFailoverConf
     if (ec) out.embeddingChain = ec;
     const rc = cleanIds(value.rerankChain, out.rerankPresets);
     if (rc) out.rerankChain = rc;
+    // 輪班（2026-12-20）：只記 'stay'，沒設＝回去（舊設定一字不差）
+    if (value.embeddingChainMode === 'stay') out.embeddingChainMode = 'stay';
+    if (value.rerankChainMode === 'stay') out.rerankChainMode = 'stay';
     return out;
 };
 
@@ -51,6 +54,9 @@ export const presetsOfSlot = (cfg: RetrievalFailoverConfig, slot: RetrievalFailo
     (slot === 'embedding' ? cfg.embeddingPresets : cfg.rerankPresets) || [];
 export const chainIdsOfSlot = (cfg: RetrievalFailoverConfig, slot: RetrievalFailoverSlot): string[] =>
     (slot === 'embedding' ? cfg.embeddingChain : cfg.rerankChain) || [];
+/** 這條鏈換過去之後怎麼辦：'stay'＝輪班，其他＝回去 */
+export const chainModeOfSlot = (cfg: RetrievalFailoverConfig, slot: RetrievalFailoverSlot): FailoverMode =>
+    failoverModeOf(slot === 'embedding' ? cfg.embeddingChainMode : cfg.rerankChainMode);
 
 /** 這個預設現在能不能排進鏈；向量化要同模型同維度，重排什麼模型都行（分數不存起來，換模型不影響舊記憶） */
 export const retrievalPresetBlock = (
@@ -78,11 +84,12 @@ export const retrievalChain = (
 /** 改某個槽的預設或鏈，回要交給 updateMemoryPalaceConfig 的那一塊 */
 export const retrievalPatch = (
     slot: RetrievalFailoverSlot,
-    next: { presets?: RetrievalApiPreset[]; chain?: string[] },
+    next: { presets?: RetrievalApiPreset[]; chain?: string[]; mode?: FailoverMode },
 ): RetrievalFailoverConfig => {
     const out: RetrievalFailoverConfig = {};
     if (next.presets) out[slot === 'embedding' ? 'embeddingPresets' : 'rerankPresets'] = next.presets;
     if (next.chain) out[slot === 'embedding' ? 'embeddingChain' : 'rerankChain'] = next.chain;
+    if (next.mode) out[slot === 'embedding' ? 'embeddingChainMode' : 'rerankChainMode'] = next.mode;
     return out;
 };
 

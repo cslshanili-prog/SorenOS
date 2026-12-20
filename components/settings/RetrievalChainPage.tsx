@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, CaretLeft, Check, PencilSimple, Plus, Trash } from '@phosphor-icons/react';
 import type { RetrievalApiPreset } from '../../types';
 import { useOS } from '../../context/OSContext';
-import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, sameApiModel, type RetrievalFailoverSlot } from '../../utils/apiFailover';
-import { chainIdsOfSlot, newRetrievalPresetId, presetsOfSlot, removeRetrievalPreset, retrievalPatch, retrievalPresetBlock } from '../../utils/retrievalFailover';
+import { FAILOVER_SLOT_LABEL, apiCooldownMinutes, getFailoverOverride, getFailoverStays, sameApiModel, type RetrievalFailoverSlot } from '../../utils/apiFailover';
+import { chainIdsOfSlot, chainModeOfSlot, newRetrievalPresetId, presetsOfSlot, removeRetrievalPreset, retrievalPatch, retrievalPresetBlock } from '../../utils/retrievalFailover';
+import { FailoverDutyCard, FailoverModePicker } from './FailoverModePicker';
 
 /**
  * 向量化／重排的備援鏈（plans/api-center-failover.md「向量化與重排的備援」；全螢幕，不要半窗）。
@@ -37,6 +38,9 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
     };
     const toggle = (p: RetrievalApiPreset, inChain: boolean) => saveChain(inChain ? chain.filter(x => x !== p.id) : [...chain, p.id]);
     const override = getFailoverOverride(slot);
+    const onDutyIds = new Set(getFailoverStays(slot).map(s => s.toPresetId));
+    // 換過去之後怎麼辦（2026-12-20）：改了馬上存，跟這頁其他東西一樣
+    const mode = chainModeOfSlot(memoryPalaceConfig, slot);
     const currentMatched = presets.find(p => sameApiModel(p, current));
 
     const startNew = (from?: Partial<Draft>) => {
@@ -103,6 +107,7 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
     const status = (p: RetrievalApiPreset) => {
         const m = apiCooldownMinutes(p);
         if (m > 0) return <span className="text-[10px] font-bold text-rose-500">剛掛過，{m} 分內先跳過</span>;
+        if (onDutyIds.has(p.id)) return <span className="text-[10px] font-bold text-emerald-600">值班中</span>;
         if (override && sameApiModel(override.to, p)) return <span className="text-[10px] font-bold text-emerald-600">正在代班</span>;
         return null;
     };
@@ -160,6 +165,7 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
                     </p>
                 )}
                 {!isEmb && <p className="text-[11px] text-slate-400 leading-relaxed">重排什麼模型都可以：分數只拿來排這一輪的順序，不存起來。</p>}
+                <FailoverDutyCard slot={slot} />
 
                 <div className="rounded-2xl bg-white border border-slate-100 px-3 py-2.5 space-y-1.5" data-retrieval-current>
                     <div className="text-[10px] font-bold text-slate-400 tracking-widest">記憶宮殿現在用的</div>
@@ -179,6 +185,8 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
                     {picked.length === 0 && <div className="rounded-2xl border border-dashed border-slate-200 px-3 py-4 text-center text-[12px] text-slate-400">從下面勾預設進來，或新增一組。</div>}
                     {picked.map((p, i) => row(p, i, true))}
                 </section>
+
+                <FailoverModePicker mode={mode} onChange={next => updateMemoryPalaceConfig(retrievalPatch(slot, { mode: next }))} />
 
                 <section className="space-y-2">
                     <h2 className="px-1 text-[12px] font-bold text-slate-500">{isEmb ? '向量化' : '重排'}預設</h2>
@@ -206,7 +214,7 @@ const RetrievalChainPage: React.FC<{ slot: RetrievalFailoverSlot; onClose: () =>
                         </div>
                     )}
                 </section>
-                <p className="text-[10px] text-slate-400 leading-relaxed px-1">「剛掛過」：剛剛失敗，這段時間先跳過它（429、5xx、逾時只躲那個模型；連不上、Key 被拒是整把 Key 一起躲）。「正在代班」：現在用的那組掛了，這段時間改用它。什麼都沒標＝這次開 App 以來沒失敗過。</p>
+                <p className="text-[10px] text-slate-400 leading-relaxed px-1">「剛掛過」：剛剛失敗，這段時間先跳過它（429、5xx、逾時只躲那個模型；連不上、Key 被拒是整把 Key 一起躲）。「正在代班」：現在用的那組掛了，這段時間改用它。「值班中」：選了輪班，現在都先用它，它也掛了才換下一家。什麼都沒標＝這次開 App 以來沒失敗過。</p>
             </div>
         </div>
     );
