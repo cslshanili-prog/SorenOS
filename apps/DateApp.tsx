@@ -1490,7 +1490,7 @@ const DateApp: React.FC = () => {
             if (activeStoryRef.current?.id === done.story.id) setActiveStory(done.story);
         } catch (e: any) {
             console.error('[DateSummary] 自動總結失敗', e?.message || e);
-            addToast('自動總結沒成功，下一輪會再試', 'info');
+            addToast(`自動總結沒成功（${e?.message || '未知錯誤'}），下一輪會再試；設置的錯誤記錄裡有詳情`, 'info');
         }
     };
 

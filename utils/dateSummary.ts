@@ -20,6 +20,8 @@ import { safeResponseJson, extractContent } from './safeApi';
 import { isGroupMeeting, isMultiMeeting, meetingCast } from './meetingCast';
 import { dateOnStageOf, datePresentOf, dateWriterNames, meetingYouAcross, type MeetingYouAcross } from './meetingCastMeta';
 import { getCharNameById } from './charNameRegistry';
+import { recordApiCall, withApiCallMeta, type ApiCallMeta } from './apiCallLog';
+import { emitSystemLog } from './systemLogStore';
 
 /** 解析好的送宮殿設定：不送／完結時送一份故事總覽 */
 export type DatePalaceMode = 'off' | 'final';
@@ -233,23 +235,88 @@ export const buildDateRecap = (story: DateStory | null | undefined, maxChars = D
 
 export interface DateSummaryApi { baseUrl: string; apiKey: string; model: string }
 
-export const callDateSummaryLLM = async (api: DateSummaryApi, messages: ApiMessage[], fetchImpl: typeof fetch = fetch): Promise<string> => {
-    const response = await fetchImpl(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey}` },
-        body: JSON.stringify({ model: api.model, messages, temperature: 0.3, max_tokens: 2000, stream: false }),
+/**
+ * 見面總結這一類（分段總結、整場總結、拍照寫畫面）在 API 調用記錄裡標成「見面」＋用途＋角色（2026-12-21：
+ * 以前是裸 fetch 沒帶標籤，記錄裡只看得到「見面」，跟一般見面回覆分不出來）。
+ * 用的一律是角色的對話模型（resolveCharacterChatApi：角色自己設了就用它，沒設就是主 API）。
+ */
+export const DATE_SUMMARY_PURPOSE: Record<DateStorySummary['kind'] | 'final', string> = {
+    auto: '見面總結（自動）',
+    all: '見面總結',
+    range: '見面總結（選範圍）',
+    final: '整場總結',
+};
+export const dateSummaryMeta = (char: Pick<CharacterProfile, 'id' | 'name'> | { name: string; id?: string }, purpose: string): ApiCallMeta => ({
+    appId: 'date', appName: '見面',
+    ...(char.id ? { charId: char.id } : {}),
+    ...(char.name ? { charName: char.name } : {}),
+    purpose,
+});
+
+const apiHost = (baseUrl: string): string => {
+    try { return new URL(baseUrl).host; } catch { return baseUrl.replace(/^https?:\/\//, '').split('/')[0] || baseUrl; }
+};
+
+/** 沒成功就寫一筆錯誤記錄（設置的「錯誤記錄」看得到是哪一件事、哪個模型），不然只剩一閃而過的提示 */
+const noteDateSummaryFailure = (api: DateSummaryApi, meta: ApiCallMeta | undefined, reason: string, said?: string) => {
+    const what = meta?.purpose || '見面總結';
+    const who = meta?.charName ? `「${meta.charName}」的` : '';
+    emitSystemLog({
+        type: 'error',
+        source: '見面總結',
+        message: `${who}${what}沒成功：${reason.slice(0, 300)}`,
+        detail: [
+            `用的模型：${api.model || '（沒填）'}`,
+            `API：${apiHost(api.baseUrl || '')}`,
+            ...(said ? [`對方回：${said.slice(0, 400)}`] : []),
+            '見面的總結一律用角色的對話模型（角色設定裡那組 API；角色沒設就是主 API）。',
+        ].join('\n'),
     });
-    if (!response.ok) throw new Error(`總結失敗（API ${response.status}）`);
+};
+
+export const callDateSummaryLLM = async (api: DateSummaryApi, messages: ApiMessage[], fetchImpl: typeof fetch = fetch, meta?: ApiCallMeta): Promise<string> => {
+    const url = `${(api.baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
+    const body = JSON.stringify({ model: api.model, messages, temperature: 0.3, max_tokens: 2000, stream: false });
+    // 跟全局攔截器共用同一個 id：回了空的這裡補記失敗，兩筆併成一筆（utils/apiCallLogMerge.ts）
+    const requestId = `date-sum-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let response: Response;
+    try {
+        response = await fetchImpl(url, withApiCallMeta({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.apiKey}` },
+            body,
+            __sullyApiCallId: requestId,
+        } as RequestInit, meta));
+    } catch (error) {
+        noteDateSummaryFailure(api, meta, `連不上（${String((error as any)?.message || error || '連線失敗')}）`);
+        throw error;
+    }
+    if (!response.ok) {
+        const said = await response.text().catch(() => '');
+        noteDateSummaryFailure(api, meta, `API 回了 HTTP ${response.status}`, said.trim());
+        throw new Error(`總結失敗（API ${response.status}）`);
+    }
     const content = extractContent(await safeResponseJson(response));
-    if (!content?.trim()) throw new Error('模型沒有回總結，請重試或換個模型');
+    if (!content?.trim()) {
+        recordApiCall({ requestId, url, body, status: response.status, ok: false, failure: '模型回了空的，沒有寫出總結', meta });
+        noteDateSummaryFailure(api, meta, '模型回了空的（常見原因：思考模型把字數用在思考上、或中轉站沒把內容傳回來）');
+        throw new Error('模型沒有回總結，請重試或換個模型');
+    }
     return content.trim();
 };
 
 const makeSummaryId = () => `dsum_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-/** 正在總結的故事：同一場同時只跑一次 */
-const running = new Set<string>();
+/** 正在總結的故事：同一場同時只跑一次（值是那一輪跑完的時候） */
+const running = new Map<string, Promise<void>>();
 export const isDateSummaryRunning = (storyId: string) => running.has(storyId);
+/**
+ * 等這場正在跑的總結跑完（完結並總結時用：以前撞上背景的自動總結就直接跳過，
+ * 整場總結沒寫、也沒有任何提示，故事照樣完結）。
+ */
+export const waitDateSummaryIdle = async (storyId: string): Promise<void> => {
+    while (running.has(storyId)) await running.get(storyId);
+};
 
 /**
  * 做一段總結並存進故事。
@@ -277,7 +344,8 @@ export const runDateSummary = async (input: {
         ? all.filter(message => message.id >= input.range!.fromMessageId && message.id <= input.range!.toMessageId)
         : all.filter(message => message.id > (story.summarizedThroughId ?? 0));
     if (!picked.length) return null;
-    running.add(story.id);
+    let release: () => void = () => {};
+    running.set(story.id, new Promise<void>(resolve => { release = resolve; }));
     try {
         const config = resolveDateSummaryConfig(char);
         const previous = [...(story.summaries || [])].reverse().find(summary => summary.toMessageId < picked[0].id)?.text;
@@ -291,7 +359,7 @@ export const runDateSummary = async (input: {
             prompt: config.prompt,
             ...(cast ? { cast } : {}),
             ...storyTimeArg(storySpanText(char, story, picked[0].timestamp, picked[picked.length - 1].timestamp)),
-        }), input.fetchImpl);
+        }), input.fetchImpl, dateSummaryMeta(char, DATE_SUMMARY_PURPOSE[input.kind]));
         const summary: DateStorySummary = {
             id: makeSummaryId(),
             text,
@@ -308,6 +376,7 @@ export const runDateSummary = async (input: {
         return { summary, story: saved || story };
     } finally {
         running.delete(story.id);
+        release();
     }
 };
 

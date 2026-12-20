@@ -11,7 +11,7 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import type { ApiMessage } from './datePrompts';
 import { DB } from './db';
 import { completeDateStory, patchDateStory, dateStoryLabel, storySpanText } from './dateStory';
-import { callDateSummaryLLM, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, type DateSummaryApi } from './dateSummary';
+import { callDateSummaryLLM, DATE_SUMMARY_PURPOSE, dateSummaryMeta, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, waitDateSummaryIdle, type DateSummaryApi } from './dateSummary';
 import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
 import { isFictionMeeting } from './meetingCast';
@@ -71,7 +71,10 @@ export const writeDateFinalSummary = async (input: {
     /** 好幾個人的見面：名字怎麼查（預設同步登記表） */
     nameOf?: (id: string) => string | null | undefined;
 }): Promise<DateStory | null> => {
-    await runDateSummary({ ...input, kind: 'all' });
+    // 背景的自動總結正在跑：等它跑完、讀回最新的進度再補（以前直接跳過，整場總結沒寫也沒說）
+    await waitDateSummaryIdle(input.story.id);
+    const fresh = (await DB.getDateStory(input.story.id)) || input.story;
+    await runDateSummary({ ...input, story: fresh, kind: 'all' });
     const latest = (await DB.getDateStory(input.story.id)) || input.story;
     const texts = (latest.summaries || []).map(summary => summary.text).filter(text => text.trim());
     if (!texts.length) return storyMessages(input.messages, latest).length ? latest : null;
@@ -88,7 +91,7 @@ export const writeDateFinalSummary = async (input: {
             style: resolveDateSummaryConfig(input.char).prompt,
             ...(cast ? { castNames: Object.values(cast.names), ...(cast.you ? { you: cast.you } : {}) } : {}),
             ...(storyTime ? { storyTime } : {}),
-        }), input.fetchImpl);
+        }), input.fetchImpl, dateSummaryMeta(input.char, DATE_SUMMARY_PURPOSE.final));
     return patchDateStory(latest.id, { finalSummary: { text, createdAt: Date.now() } });
 };
 
