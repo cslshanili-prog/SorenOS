@@ -2356,7 +2356,7 @@ const DateApp: React.FC = () => {
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
             const last = msgs.filter(m => m.metadata?.dateStoryId === story.id).sort((a, b) => a.id - b.id).pop();
-            palaceToast(await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now() }));
+            palaceToast(await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now(), userName: dateUserProfile?.name || undefined }));
             await refreshHistoryStory(story.id);
         } finally {
             setHistoryStoryBusy(null);

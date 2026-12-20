@@ -9,6 +9,7 @@
 import { settleRelativeTime } from './relativeTime';
 import type { MemoryWriteClock } from '../storyTimeMap';
 import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
+import { applyMemoryMeta } from './classifyRules';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
@@ -189,9 +190,11 @@ async function storeBatches(
             results[b].stored++;
         }
         // 0.80～0.90：問模型（判斷不了就照常存）。只有一個人時，給了 linkCandidates 就同一次順便問深層關聯
-        // （plans/memory-palace-detail.md 2.7）；linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次
+        // （plans/memory-palace-detail.md 2.7）；linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次。
+        // classify 開著也每條都送：同一次照內容分房間、標籤、心情（總結送進宮殿那條路，classifyRules.ts）
         const linkAll = !multi && !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
-        if (!options.nearDup || (bands.length === 0 && !(linkAll && entries.length > 0))) continue;
+        const sendAll = linkAll || (!multi && !!options.nearDup?.classify);
+        if (!options.nearDup || (bands.length === 0 && !(sendAll && entries.length > 0))) continue;
         const bandByIndex = new Map(bands.map(c => [c.index, c]));
         for (let index = 0; index < entries.length; index++) {
             const band = bandByIndex.get(index);
@@ -200,7 +203,7 @@ async function storeBatches(
                 const existing = await MemoryNodeDB.getById(m.memoryId);
                 if (existing) matches.push({ node: existing, similarity: m.similarity });
             }
-            if (matches.length > 0 || linkAll) {
+            if (matches.length > 0 || sendAll) {
                 candidates.push({ node: entries[index].node, matches, ...(multi && batch.ownerName ? { ownerName: batch.ownerName } : {}) });
                 ownerOfCandidate.push(b);
             }
@@ -220,6 +223,13 @@ async function storeBatches(
             if (decision.verdict === 'dup') drop.add(candidate.node.id);
             else if (decision.verdict === 'same_event' && decision.targetId) results[b].nearDupLinks.push({ newMemoryId: candidate.node.id, existingMemoryId: decision.targetId });
             if (decision.verdict !== 'dup' && decision.links?.length) results[b].deepLinks.push(...decision.links);
+            // 照內容分的類套在要存的那份上（呼叫的人手上那份也一起改，回頭讀得到）
+            if (decision.verdict !== 'dup' && decision.meta) {
+                applyMemoryMeta(candidate.node, decision.meta);
+                const original = batches[b].nodes.find(node => node.id === candidate.node.id);
+                if (original && original !== candidate.node) applyMemoryMeta(original, decision.meta);
+                results[b].classifiedIds = [...(results[b].classifiedIds || []), candidate.node.id];
+            }
         });
         for (let b = 0; b < batches.length; b++) {
             const entries = entriesOf[b];
@@ -274,6 +284,8 @@ export interface VectorizeResult {
     deepLinks: DeepLink[];
     /** linkAll：每條存了的新記憶都問過關聯了 → buildLinks 不用再叫模型 */
     linksJudged: boolean;
+    /** classify：照內容分好類的那幾條（沒問到的照呼叫的人寫死的值存） */
+    classifiedIds?: string[];
 }
 
 export interface UpdateStoredMemoryNodeResult {

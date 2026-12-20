@@ -103,6 +103,8 @@ export const sendDateFinalToPalace = async (input: {
     story: DateStory;
     config: DatePalaceConfig;
     happenedAt: number;
+    /** 用戶在這場叫什麼（照內容分房間時用） */
+    userName?: string;
 }): Promise<DatePalaceOutcome> => {
     // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3；演員記得的是演後筆記）
     if (isFictionMeeting(input.story)) return 'skipped';
@@ -112,6 +114,7 @@ export const sendDateFinalToPalace = async (input: {
         charId: input.char.id, content: datePalaceSummaryContent(input.story, text, true, input.char), happenedAt: input.happenedAt, final: true,
         tags: [dateStoryLabel(input.story, input.char), '完結'], source: datePalaceSummarySource(input.story, input.char),
         clock: meetingWriteClock(input.char, input.story),
+        charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';
@@ -136,7 +139,7 @@ export const finishDateStoryWithSummary = async (input: {
     if (config.palaceMode === 'final' && input.palace && done.story.finalSummary) {
         const last = storyMessages(input.messages, done.story).pop();
         try {
-            palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt: last?.timestamp ?? Date.now() });
+            palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt: last?.timestamp ?? Date.now(), userName: input.userName });
         } catch {
             palace = 'error';
         }

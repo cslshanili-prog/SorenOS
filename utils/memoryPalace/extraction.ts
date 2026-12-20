@@ -6,7 +6,7 @@
  */
 
 import type { Message } from '../../types';
-import type { MemoryEntity, MemoryNode, MemoryRoom, MemorySource } from './types';
+import type { MemoryNode, MemoryRoom, MemorySource } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
@@ -15,6 +15,7 @@ import { readRecallRuntimeSnapshot } from './trace';
 import { hasRelativeTime, hasMatchingRelativeSource } from './relativeTime';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { matchPerson, personKey } from '../personMatch';
+import { ENTITY_RULE, MEMORY_MOODS, MEMORY_ROOMS, VA_RULE_LINES, parseMemoryEntities, roomRuleLines } from './classifyRules';
 import {
     clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
     type MemoryScene, type SceneKind,
@@ -37,7 +38,7 @@ function generateId(): string {
 function buildRulesBlock(charName: string, userLabel: string, includeEntities: boolean): string {
     const entityRule = includeEntities
         ? `.
-   **明確實體**（entities）：把對話中明確出現的人名、暱稱、地點、組織、項目、產品、帳號或域名單獨列出。只收錄專名，不要寫“朋友”“他”“那個項目”等泛稱，也不要猜別名。格式為 {"name":"霧嵐","type":"person"}（虛構示例）。`
+   ${ENTITY_RULE}`
         : '';
     return `## 規則
 
@@ -61,19 +62,11 @@ function buildRulesBlock(charName: string, userLabel: string, includeEntities: b
 5. **別人的事也要記**：我跟其他角色、配角之間發生的事，我聽說的別人的事，就算跟${userLabel}無關也要記，照樣寫清楚是誰、發生了什麼。不要只挑跟${userLabel}有關的部分記。
 
 6. **房間分配**（凡是涉及${userLabel}的家人/朋友/同事等人際關係，**一律進 user_room**，哪怕只是一次具體事件）：
-   - living_room：**日常瑣事**（不涉及重要人際關係、也不涉及深層情感）。天氣、吃啥、隨口吐槽放這裡；我跟別人之間的日常往來也放這裡。
-   - bedroom：${userLabel}和我之間的親密情感、深層羈絆、感動時刻
-   - study：工作、學習、技能、職業相關
-   - user_room：關於${userLabel}的**一切個人信息和人際事件**——生日/習慣/喜好/性格/成長經歷/情緒模式，**以及${userLabel}的家人、親戚、朋友、同事相關的一切事件**（家人健康、家庭聚會、家庭矛盾、外公外婆/父母/兄弟姐妹的故事、朋友交往、同事衝突等）。這些事件即便是"一次性"的，也應進 user_room 而不是 living_room，因為它們構成了${userLabel}的社會關係底色。
-   - self_room：我自身的成長、認同變化；讓我改變的、我跟別人之間重要的關係變化
-   - attic：未解決的矛盾、困惑、受到的傷害（包括我跟別人之間的）
-   - windowsill：我的期盼、我們的目標、對未來的憧憬
+${roomRuleLines(userLabel)}
 
-7. **情緒標籤**（mood）：happy, sad, angry, anxious, tender, excited, peaceful, confused, hurt, grateful, nostalgic, neutral
+7. **情緒標籤**（mood）：${MEMORY_MOODS.join(', ')}
 8. **情感座標**（valence, arousal）：在 mood 之外，還要給出二維情感座標供後續情感推理。
-   - valence（效價）：-1（極痛苦）→ +1（極愉悅）
-   - arousal（喚醒度）：-1（極平靜）→ +1（極激烈）
-   參考："開心"約 (0.7, 0.5)，"平靜"約 (0.5, -0.6)，"失落"約 (-0.5, -0.4)，"焦慮"約 (-0.6, 0.7)，"憤怒"約 (-0.7, 0.8)。
+${VA_RULE_LINES}
 9. **標籤**（tags）：提取 2-5 個關鍵詞標籤${entityRule}
 10. **場景與人**（scene, people，必填）：scene 寫這件事發生在哪一場（如 "S2"）；people 列出這條記憶裡出現的人的名字（照對話裡的叫法，不含我自己；沒有別人就寫 []）。
 11. **便利貼置頂**（pinDays，可選）：如果這條記憶包含**有時效性的、近期需要持續記住的信息**，設置置頂天數（1-30天）。置頂期間每次對話都會想起這件事。適用場景：
@@ -154,10 +147,7 @@ function buildConversationText(scenes: MemoryScene[], charName: string, userLabe
     }).join('\n\n');
 }
 
-const VALID_ROOMS: MemoryRoom[] = [
-    'living_room', 'bedroom', 'study', 'user_room',
-    'self_room', 'attic', 'windowsill',
-];
+const VALID_ROOMS: MemoryRoom[] = MEMORY_ROOMS;
 
 /** 模型寫的 scene（"S2"、"2"、2）→ 這次請求裡的第幾場（1 起算）；寫不出來回 0 */
 export function sceneIndexOf(item: any): number {
@@ -268,29 +258,7 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
         return nearest.timestamp + Math.round((targetDay.getTime() - nearestDay.getTime()) / dayMs) * dayMs;
     };
 
-    const parseEntities = (value: unknown): MemoryEntity[] => {
-        if (!Array.isArray(value)) return [];
-        const validTypes = new Set<NonNullable<MemoryEntity['type']>>([
-            'person', 'place', 'organization', 'project', 'product', 'account', 'domain', 'other',
-        ]);
-        const seen = new Set<string>();
-        const result: MemoryEntity[] = [];
-        for (const raw of value) {
-            if (!raw || typeof raw !== 'object') continue;
-            const item = raw as Record<string, unknown>;
-            const name = typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '';
-            const key = name.normalize('NFKC').toLocaleLowerCase();
-            if (name.length < 2 || !key || seen.has(key)) continue;
-            seen.add(key);
-            const entity: MemoryEntity = { name };
-            if (validTypes.has(item.type as NonNullable<MemoryEntity['type']>)) {
-                entity.type = item.type as NonNullable<MemoryEntity['type']>;
-            }
-            result.push(entity);
-            if (result.length >= 12) break;
-        }
-        return result;
-    };
+    const parseEntities = parseMemoryEntities;
 
     // 不算「提到的人」的名字：我自己、用戶
     const selfKeys = new Set([personKey(ctx.charName), personKey(ctx.userLabel), personKey('我'), personKey('用戶')].filter(Boolean));

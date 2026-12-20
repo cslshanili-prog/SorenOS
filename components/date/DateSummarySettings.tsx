@@ -130,7 +130,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         setBusy(summaryId);
         try {
             const last = messages.find(message => message.id === summary.toMessageId);
-            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace });
+            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace, userName });
             if (result === 'busy') addToast('記憶宮殿正在整理別的，等一下再送', 'info');
             else if (result === 'error') addToast('送進記憶宮殿失敗', 'error');
             else if (!quiet || result === 'duplicate') addToast(result === 'stored' ? '已送進記憶宮殿' : '宮殿裡已經有很像的記憶，這段不重複存', 'success');
