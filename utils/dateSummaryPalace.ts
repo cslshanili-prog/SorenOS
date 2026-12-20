@@ -48,6 +48,8 @@ export const sendDateSummaryToPalace = async (input: {
     happenedAt: number;
     config: DatePalaceConfig;
     final?: boolean;
+    /** 用戶在這場叫什麼（照內容分房間時用） */
+    userName?: string;
 }): Promise<'stored' | 'duplicate' | 'busy' | 'error'> => {
     const result = await importDateStorySummary({
         charId: input.char.id,
@@ -58,6 +60,8 @@ export const sendDateSummaryToPalace = async (input: {
         source: datePalaceSummarySource(input.story, input.char),
         // 總結裡的「今天、今晚」照這場見面的時鐘定成故事裡的那天（見面設在 12/5 就是 12 月 5 日）
         clock: meetingWriteClock(input.char, input.story),
+        // 房間、標籤、心情照內容分（存前檢查那一次順便，classifyRules.ts）
+        charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';

@@ -100,6 +100,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     const [rangeFrom, setRangeFrom] = useState('');
     const [rangeTo, setRangeTo] = useState('');
     const userName = resolveUserProfileForChar(userProfileBase, char).name;
+    const summaryApi = { own: !!char.chatApi?.baseUrl, model: resolveCharacterChatApi(char, apiConfig).model };
     const runSummary = async (kind: 'all' | 'range') => {
         if (!story || busy || isDateSummaryRunning(story.id)) return;
         let range: { fromMessageId: number; toMessageId: number } | undefined;
@@ -129,7 +130,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         setBusy(summaryId);
         try {
             const last = messages.find(message => message.id === summary.toMessageId);
-            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace });
+            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace, userName });
             if (result === 'busy') addToast('記憶宮殿正在整理別的，等一下再送', 'info');
             else if (result === 'error') addToast('送進記憶宮殿失敗', 'error');
             else if (!quiet || result === 'duplicate') addToast(result === 'stored' ? '已送進記憶宮殿' : '宮殿裡已經有很像的記憶，這段不重複存', 'success');
@@ -156,6 +157,10 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     return (
         <Section title="對話總結 (Summary)">
             <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">把劇情一段段整理成總結，見面時當「前情提要」帶給角色，故事再長也接得上。見面原文照舊會進記憶宮殿。</p>
+            <p className="text-[10px] text-slate-400 -mt-2 mb-3 leading-relaxed">
+                總結用的是{summaryApi.own ? '這個角色自己的對話模型' : '主 API（這個角色沒另外設對話模型）'}：<span className="font-mono text-slate-500">{summaryApi.model || '（沒填模型）'}</span>。
+                API 調用記錄裡標「見面 · 見面總結」；沒成功會寫進設置的錯誤記錄。
+            </p>
 
             <div className="divide-y divide-slate-100">
                 <div className="flex items-center justify-between gap-3 pb-3">

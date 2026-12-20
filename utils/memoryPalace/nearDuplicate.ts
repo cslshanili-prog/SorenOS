@@ -15,6 +15,10 @@
  * 存前檢查併成一次（plans/memory-palace-detail.md 2.7）：給了 linkCandidates 時，同一次請求順便回深層關聯
  * （causal／person／metaphor），不用再為了關聯另打一次。linkAll 開著時每條新記憶都送（沒有很像的也送、只問關聯），
  * 匯入那幾條路用它取代 buildLinks 的那一次；沒開時只有本來就要問重複的那幾條順便帶關聯，不為關聯多打。
+ *
+ * 順便分類（classify，2026-12-21）：見面總結、角色之間的總結這種「整理好才送進來」的記憶，沒經過提取、
+ * 房間標籤心情都是寫死的。開了 classify 時同一次請求照內容回 room／importance／mood／valence／arousal／tags
+ * （規則跟提取同一份，classifyRules.ts），沒有很像的、沒有最近的記憶也照樣送；問不到就照原本寫死的值存。
  */
 
 import type { LinkType, MemoryNode } from './types';
@@ -23,6 +27,7 @@ import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
 import { formatMemoryDateWithDistance } from './memoryDate';
 import { memoryContentForRecall } from './relativeTime';
+import { MEMORY_MOODS, VA_RULE_LINES, parseMemoryMeta, roomRuleLines, type MemoryClassify, type MemoryMeta } from './classifyRules';
 
 /** 相似度落在 [NEAR_DUP_LOW, 0.90] 才問模型 */
 export const NEAR_DUP_LOW = 0.8;
@@ -59,6 +64,8 @@ export interface NearDupDecision {
     targetId?: string;
     /** 順便判斷的深層關聯（給了 linkCandidates 才有） */
     links?: DeepLink[];
+    /** 順便照內容分的類（開了 classify 才有；dup 不給） */
+    meta?: MemoryMeta;
 }
 
 export interface NearDupJudge {
@@ -69,26 +76,50 @@ export interface NearDupJudge {
     linkCandidates?: MemoryNode[];
     /** 每條新記憶都送（沒有很像的也送、只問關聯）；匯入那幾條路用，取代 buildLinks 的那一次 */
     linkAll?: boolean;
+    /** 每條新記憶都送，同一次照內容分房間、標籤、心情、重要性（總結送進宮殿那條路用；好幾個人一起存時不帶） */
+    classify?: MemoryClassify;
 }
 
 const DEEP_LINK_TYPES = new Set(['causal', 'person', 'metaphor']);
 
 /** 給模型看的一條記憶：日期＋內文（舊記憶裡的「昨天」補上日期，免得拿錯的日子去比） */
-function memoryLine(node: MemoryNode, now: number): string {
-    return `[${formatMemoryDateWithDistance(node.createdAt, now)}] ${memoryContentForRecall(node).replace(/\s+/g, ' ').trim().slice(0, 400)}`;
+function memoryLine(node: MemoryNode, now: number, limit = 400): string {
+    return `[${formatMemoryDateWithDistance(node.createdAt, now)}] ${memoryContentForRecall(node).replace(/\s+/g, ' ').trim().slice(0, limit)}`;
+}
+
+/** 要分類時新記憶給全文（一段總結常常好幾百字，只看開頭分不準）；舊記憶照舊截 400 */
+const CLASSIFY_CONTENT_LIMIT = 4000;
+
+/** 分類那段（開了 classify 才有） */
+function classifyBlock(classify: MemoryClassify, charName: string | undefined, withLinks: boolean, single: boolean): string {
+    const userLabel = classify.userLabel || '用戶';
+    const owner = charName || '記憶的主人';
+    const [lo, hi] = classify.importance || [1, 10];
+    return `
+
+另外，${single ? '這條' : '這幾條'}新記憶是整理好才送進來的總結，還沒分房間、標籤和心情。照內容替每條新記憶填下面這些欄位（被判成 "dup" 的不用填）${withLinks ? '，跟 links 寫在同一項裡' : ''}：
+- room：放哪個房間。下面的「我」是${owner}（這是${owner}的記憶），${userLabel}是跟${owner}說話的那個人；一段總結裡有好幾件事，照最主要的那件分：
+${roomRuleLines(userLabel)}
+- importance：${lo}–${hi}，照這段經過對${owner}有多重要
+- mood：${MEMORY_MOODS.join(', ')} 選一個（照${owner}在這段經過裡主要的心情）
+- valence、arousal：情感座標
+${VA_RULE_LINES}
+- tags：2–5 個照內容寫的關鍵詞——出現的人、地點、東西、這段在講什麼事；不要寫「見面」「線下故事」「總結」這種每條都一樣的詞${classify.entities ? `
+- entities：這條記憶裡明確出現的專名（人名、暱稱、地點、組織、項目、產品、帳號或域名），不要寫「朋友」「他」這種泛稱、不要猜別名。格式 {"name":"霧嵐","type":"person"}（虛構示例）` : ''}`;
 }
 
 export function buildNearDupPrompt(
     candidates: NearDupCandidate[], charName?: string, now: number = Date.now(), linkCandidates: MemoryNode[] = [],
+    classify?: MemoryClassify,
 ): string {
     const owners = [...new Set(candidates.map(c => c.ownerName).filter((n): n is string => !!n))];
     const multi = owners.length > 0;
     const who = multi ? `${owners.join('、')}各自的` : charName ? `${charName}的` : '';
     const withLinks = linkCandidates.length > 0;
     const blocks = candidates.map((c, i) => [
-        `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${memoryLine(c.node, now)}`,
+        `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${memoryLine(c.node, now, classify ? CLASSIFY_CONTENT_LIMIT : 400)}`,
         ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${memoryLine(m.node, now)}`),
-        ...(c.matches.length === 0 ? ['  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
+        ...(c.matches.length === 0 ? [classify ? '  （沒有很像的舊記憶：verdict 寫 "new"）' : '  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
     ].join('\n')).join('\n\n');
     const linkBlock = withLinks ? `
 
@@ -100,7 +131,10 @@ export function buildNearDupPrompt(
 
 最近的記憶：
 ${linkCandidates.map((n, i) => `L${i} ${memoryLine(n, now)}`).join('\n')}` : '';
-    const example = withLinks
+    const classified = `"room": "bedroom", "importance": 7, "mood": "tender", "valence": 0.6, "arousal": 0.2, "tags": ["舊書店", "詩集", "十年前的字"]`;
+    const example = classify
+        ? `[{"n": "N0", "verdict": "new", ${withLinks ? `"links": [{"to": "L2", "type": "person", "strength": 0.6}], ` : ''}${classified}}]`
+        : withLinks
         ? `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new", "links": [{"to": "L2", "type": "person", "strength": 0.6}]}]`
         : `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
     return `你在幫忙整理${who}記憶。下面每一組是一條剛寫好的新記憶（N），和幾條很像的舊記憶（O）。
@@ -114,7 +148,7 @@ ${linkCandidates.map((n, i) => `L${i} ${memoryLine(n, now)}`).join('\n')}` : '';
 - 日期不同、內容像，多半是不同的事（例如每天都會發生的日常），除非明顯是同一件事的後續。
 - 拿不準就選 "new"——多存一條比漏掉一件事好。
 
-${blocks}${linkBlock}
+${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1) : ''}
 
 只輸出嚴格 JSON 數組，每條新記憶一項，不要 markdown 包裹：
 ${example}`;
@@ -140,7 +174,9 @@ function parseLinks(raw: unknown, candidate: NearDupCandidate, linkCandidates: M
     return out;
 }
 
-export function parseNearDupReply(parsed: unknown[], candidates: NearDupCandidate[], linkCandidates: MemoryNode[] = []): Map<string, NearDupDecision> {
+export function parseNearDupReply(
+    parsed: unknown[], candidates: NearDupCandidate[], linkCandidates: MemoryNode[] = [], classify?: MemoryClassify,
+): Map<string, NearDupDecision> {
     const out = new Map<string, NearDupDecision>();
     for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
@@ -149,17 +185,20 @@ export function parseNearDupReply(parsed: unknown[], candidates: NearDupCandidat
         if (!n) continue;
         const candidate = candidates[Number(n[1])];
         if (!candidate) continue;
-        const verdict = candidate.matches.length === 0 ? 'new' : row.verdict;
+        const said = candidate.matches.length === 0 ? 'new' : row.verdict;
+        // 要分類時 verdict 寫壞了也當 new 收下分類與關聯（本來就是「讀不懂＝new」）
+        const verdict = classify && said !== 'dup' && said !== 'same_event' ? 'new' : said;
         if (verdict !== 'dup' && verdict !== 'same_event' && verdict !== 'new') continue;
         const links = linkCandidates.length > 0 ? parseLinks(row.links, candidate, linkCandidates) : [];
-        const withLinks = links.length > 0 ? { links } : {};
+        const meta = classify ? parseMemoryMeta(row, classify) : undefined;
+        const withLinks = { ...(links.length > 0 ? { links } : {}), ...(meta ? { meta } : {}) };
         if (verdict === 'new') { out.set(candidate.node.id, { verdict, ...withLinks }); continue; }
         // target 可以寫 "N0-O1" 或只寫 "O1"
         const t = typeof row.target === 'string' ? /(?:^|-)O(\d+)$/.exec(row.target.trim()) : null;
         const match = t ? candidate.matches[Number(t[1])] : candidate.matches.length === 1 ? candidate.matches[0] : undefined;
         if (!match) {
-            // 說是重複卻沒說跟誰 → 不採信，照常存（關聯照收）
-            if (links.length > 0) out.set(candidate.node.id, { verdict: 'new', links });
+            // 說是重複卻沒說跟誰 → 不採信，照常存（關聯、分類照收）
+            if (links.length > 0 || meta) out.set(candidate.node.id, { verdict: 'new', ...withLinks });
             continue;
         }
         out.set(candidate.node.id, verdict === 'dup' ? { verdict, targetId: match.node.id } : { verdict, targetId: match.node.id, ...withLinks });
@@ -196,7 +235,7 @@ export async function judgeNearDupAndLinks(
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${judge.llm.apiKey}` },
                     body: JSON.stringify({
                         model: judge.llm.model,
-                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName, Date.now(), linkCandidates) }],
+                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName, Date.now(), linkCandidates, judge.classify) }],
                         temperature: 0.1,
                         max_tokens: 6000,
                         stream: false,
@@ -204,11 +243,13 @@ export async function judgeNearDupAndLinks(
                 },
                 2, 90_000, {
                     appName: '記憶宮殿', charId: judge.charId, charName: judge.charName,
-                    purpose: linkCandidates.length > 0 ? '記憶查重與關聯' : '記憶查重',
+                    purpose: judge.classify
+                        ? (linkCandidates.length > 0 ? '記憶分類、查重與關聯' : '記憶分類與查重')
+                        : linkCandidates.length > 0 ? '記憶查重與關聯' : '記憶查重',
                 },
             );
             const reply = data.choices?.[0]?.message?.content || '';
-            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates)) decisions.set(id, decision);
+            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates, judge.classify)) decisions.set(id, decision);
             for (const c of batch) judgedIds.add(c.node.id);
         } catch (e: any) {
             console.warn(`♻️ [NearDup] 判斷失敗，這批照常存入: ${e?.message || e}`);

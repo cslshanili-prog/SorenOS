@@ -19,7 +19,7 @@ import { faceLockOf, strongestFaceLock } from './faceLock';
 import type { CharacterProfile, DateStory, ImageGenApiConfig, Message, UserProfile } from '../types';
 import { canGenerateFor } from './imageStyle';
 import type { ApiMessage } from './datePrompts';
-import { formatDateTranscript, formatMeetingTranscript, storyMessages, callDateSummaryLLM, type DateSummaryApi } from './dateSummary';
+import { formatDateTranscript, formatMeetingTranscript, storyMessages, callDateSummaryLLM, dateSummaryMeta, type DateSummaryApi } from './dateSummary';
 import { generateImage, resolveCharacterReferenceImage, type GenerateImageOptions } from './imageGeneration';
 
 /** 生圖總開關開著、API 填好了才能拍 */
@@ -199,7 +199,7 @@ export const captureDateMoment = async (input: {
             scenario: input.story?.scenario,
             timeText: input.timeText,
             messages: recent,
-        }), input.fetchImpl);
+        }), input.fetchImpl, dateSummaryMeta(input.char, '見面拍照（寫畫面）'));
     return paintDateMoment({ char: input.char, user: input.user, scene, imageConfig: input.imageConfig, people: group || undefined, ...(input.yous ? { yous: input.yous } : {}) });
 };
 
@@ -333,7 +333,7 @@ export const reviseMomentScene = async (input: {
     if (!input.instruction.trim()) throw new Error('先寫想怎麼改');
     let text: string;
     try {
-        text = await callDateSummaryLLM(input.chatApi, buildMomentReviseMessages(input), input.fetchImpl);
+        text = await callDateSummaryLLM(input.chatApi, buildMomentReviseMessages(input), input.fetchImpl, dateSummaryMeta({ name: input.charName }, '見面拍照（改畫面）'));
     } catch (e: any) {
         throw new Error(String(e?.message || e).replace('總結失敗', '改寫失敗').replace('沒有回總結', '沒有回描述'));
     }

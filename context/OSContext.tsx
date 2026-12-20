@@ -70,7 +70,7 @@ import { isAnalyticsRequestUrl, trackEvent, shouldReportSnapshot, trackDataScale
 import { loadChatInputPreferences, saveChatInputPreferences } from '../utils/chatInputPreferences';
 import { collectAppearance, collectCharSettings, collectDataScale, collectFeatureFlagsAsync, collectSARFeatureFlags } from '../utils/analyticsSnapshot';
 import { normalizeApiConfig, normalizeApiPreset } from '../utils/apiConfigNormalize';
-import { appendSystemLog, loadSystemLogs, markAllSystemLogsRead, saveSystemLogs } from '../utils/systemLogStore';
+import { appendSystemLog, loadSystemLogs, markAllSystemLogsRead, readSystemLogInput, saveSystemLogs, SYSTEM_LOG_EVENT } from '../utils/systemLogStore';
 import type { DateMeetup } from '../utils/datePrompts';
 import { CHAR_RELATIONSHIP_CHANGE_EVENT, extractRelationshipChange, type CharRelationshipChangeDetail } from '../utils/chatRelationship';
 import { blockNotes, CHAT_BLOCK_CHANGE_EVENT, endChatBlock, extractBlockUser, isChatBlocked, isReconsiderDue, postponeReconsider, startChatBlock, type ChatBlockChangeDetail } from '../utils/chatBlock';
@@ -1201,6 +1201,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   // LOGS
   // 存在本機、留 7 天（utils/systemLogStore.ts）；上次打開 App 留下的當已讀，不會一開機就跳紅膠囊
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>(() => loadSystemLogs());
+  // 不在這裡的地方（見面總結…）發 SYSTEM_LOG_EVENT 寫一筆錯誤記錄（utils/systemLogStore.ts 的 emitSystemLog）
+  useEffect(() => {
+      const onLog = (event: Event) => {
+          const input = readSystemLogInput((event as CustomEvent).detail);
+          if (!input) return;
+          setSystemLogs(prev => appendSystemLog(prev, { id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timestamp: Date.now(), ...input }));
+      };
+      window.addEventListener(SYSTEM_LOG_EVENT, onLog);
+      return () => window.removeEventListener(SYSTEM_LOG_EVENT, onLog);
+  }, []);
   
   // Sys Operation Status
   const [sysOperation, setSysOperation] = useState<SysOperation>({ status: 'idle', message: '', progress: 0 });

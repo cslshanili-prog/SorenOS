@@ -120,6 +120,7 @@ import {
 import {
     createRecallTrace,
     finishRecallTrace,
+    readRecallRuntimeSnapshot,
     type RecallEntryPoint,
     type RecallRetrievalTelemetry,
     type RecallTrace,
@@ -2637,6 +2638,10 @@ export interface ExternalMemoryImportResult {
     error?: 'lock' | 'empty' | 'no_memories' | string;
 }
 
+/** 送進來的總結照內容分的重要性範圍：一段經過不會是瑣事；整場的總覽比一段重要 */
+export const SUMMARY_IMPORTANCE: [number, number] = [4, 8];
+export const FINAL_SUMMARY_IMPORTANCE: [number, number] = [6, 10];
+
 export interface DateStorySummaryImportResult {
     stored: number;
     skipped: number;
@@ -2650,6 +2655,8 @@ export interface DateStorySummaryImportResult {
  *
  * 總結本身已經是整理過的敘事，不再叫模型提取：一份總結就是一條記憶，照外部搬家那條路
  * 向量化 → 建鏈 → 鞏固。跟外部搬家一樣不碰聊天水位線（總結沒有對應的 Message ID 要推進）。
+ * 房間、重要性、心情、標籤在存前檢查那一次照內容分（nearDup 的 classify，2026-12-21 Liora：標籤只有「見面、線下故事、故事名」，
+ * 跟內文無關）：固定帶的標籤留在前面、內容標籤接在後面；那一次沒問到才照下面寫死的值存。
  * 跟一般整理共用同一把角色鎖，撞上就回 'lock'，由呼叫的人之後再送。
  */
 export async function importDateStorySummary(
@@ -2667,6 +2674,9 @@ export async function importDateStorySummary(
         source?: import('./types').MemorySource;
         /** 這條提到的角色 */
         aboutIds?: string[];
+        /** 記憶的主人叫什麼、用戶叫什麼：照內容分房間時用（classifyRules.ts；沒給寫「記憶的主人」「用戶」） */
+        charName?: string;
+        userName?: string;
         /**
          * 這段劇情的故事時鐘（那場見面、那一對角色私聊；utils/storyTimeMap.ts）：總結裡的「今天、今晚」定成故事裡的那天。
          * 沒給照現實（2026-12-21 Liora：見面設在 12/5，總結進宮殿卻寫成 12 月 19 日）
@@ -2710,9 +2720,20 @@ export async function importDateStorySummary(
         // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
         const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
             skipDedup: false, normalizeTime: 'replace', ...(input.clock ? { clock: input.clock } : {}),
-            nearDup: { llm: llmConfig, charId: input.charId, linkCandidates: pickLinkCandidates(existingBefore), linkAll: true },
+            nearDup: {
+                llm: llmConfig, charId: input.charId, ...(input.charName ? { charName: input.charName } : {}),
+                linkCandidates: pickLinkCandidates(existingBefore), linkAll: true,
+                classify: {
+                    ...(input.userName ? { userLabel: input.userName } : {}),
+                    importance: input.final ? FINAL_SUMMARY_IMPORTANCE : SUMMARY_IMPORTANCE,
+                    entities: readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter,
+                },
+            },
         });
         await bindNearDupLinks(input.charId, result.nearDupLinks);
+        if (result.stored > 0 && !result.classifiedIds?.includes(node.id)) {
+            console.warn('🏰 [DateSummary] 沒問到照內容分類，房間與標籤照預設存');
+        }
         if (result.stored > 0) {
             const justStored = (await MemoryNodeDB.getByCharId(input.charId)).filter(item => item.id === node.id);
             try {

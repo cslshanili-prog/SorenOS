@@ -377,7 +377,7 @@ export async function sendPairMemoriesToPalace(
         for (const it of items) {
             const r = await importDateStorySummary({
                 charId: owner.id, content: it.content, happenedAt: it.happenedAt, baseTags: [baseTag], tags: [partner.name],
-                ...(source ? { source } : {}), aboutIds: [partner.id],
+                ...(source ? { source } : {}), aboutIds: [partner.id], charName: owner.name,
             }, config.embedding, config.llm);
             if (r.nodeId) ids.push(r.nodeId);
             else if (r.error) console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿：${r.error}`);
