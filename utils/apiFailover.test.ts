@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     __resetFailoverState, apiCooldownMinutes, applyFailoverOverride, describeSwitch, failoverInit, failureReason, failureScope, getFailoverOverride, presetNameForRequest, requestModelOf, identifySlot, isUserAbort, isApiDown, isFailoverWorthy, isQuotaExhausted, mayBeQuotaStatus, preferredSlotForApp, markApiDown, markApiUp, nextCandidates,
     requestApiIdentity, rewriteRequestForApi, sameApi, sameApiModel, setFailoverOverride, shouldToastSwitch, type ChainEntry,
+    FAILOVER_COOLDOWN_STEPS_MS, FAILOVER_STREAK_GAP_MS, noteOriginDown,
 } from './apiFailover';
 import { buildCharChatCredRow, buildCharEmotionCredRow, buildCharMemoryCredRow } from './amsgLlmCredentials';
 
@@ -264,5 +265,53 @@ describe('冷卻分範圍：整把 Key／只是那個模型（2026-12-19 網友�
 
     it('預設名字：開思考加的 -thinking 認得出是同一個預設', () => {
         expect(presetNameForRequest([{ name: '大模型', config: X }, { name: '小模型', config: Y }], relay, 'big-thinking')).toBe('大模型');
+    });
+});
+
+describe('連著掛就拉長冷卻（2026-12-20 網友回報：朋友圈 API 一直 503，錯誤記錄每隔幾分鐘跳一筆「備援換家」）', () => {
+    const MIN = 60_000;
+    const dead = { baseUrl: 'https://relay.example/v1', apiKey: 'k-r', model: 'auto-gemini' };
+
+    it('冷卻到了回去試還是不行：5 → 10 → 20 → 40 → 60 分鐘，之後停在 60', () => {
+        let t = 0;
+        const got: number[] = [];
+        for (let i = 0; i < 7; i++) {
+            const { streak, cooldownMs } = noteOriginDown(dead, 'model', t);
+            expect(streak).toBe(i + 1);
+            got.push(cooldownMs / MIN);
+            t += cooldownMs + 2 * MIN; // 冷卻過了兩分鐘才又打到它、又掛
+        }
+        expect(got).toEqual([5, 10, 20, 40, 60, 60, 60]);
+        expect(FAILOVER_COOLDOWN_STEPS_MS[0]).toBe(5 * MIN);
+    });
+
+    it('冷卻還沒到又掛（鏈也都不行、只好照打原來那家）：不往上加', () => {
+        expect(noteOriginDown(dead, 'model', 0).streak).toBe(1);
+        const again = noteOriginDown(dead, 'model', 2 * MIN);
+        expect(again.streak).toBe(1);
+        expect(again.cooldownMs).toBe(5 * MIN);
+    });
+
+    it('上次冷卻結束後隔太久才又掛：當成新的一輪', () => {
+        noteOriginDown(dead, 'model', 0);
+        expect(noteOriginDown(dead, 'model', 5 * MIN + FAILOVER_STREAK_GAP_MS + 1).streak).toBe(1);
+    });
+
+    it('打通過一次就從頭算（Key 範圍和模型範圍都清）', () => {
+        noteOriginDown(dead, 'model', 0);
+        noteOriginDown(dead, 'model', 6 * MIN);
+        noteOriginDown(dead, 'key', 0);
+        markApiUp(dead);
+        expect(noteOriginDown(dead, 'model', 30 * MIN).streak).toBe(1);
+        expect(noteOriginDown(dead, 'key', 30 * MIN).streak).toBe(1);
+    });
+
+    it('照冷卻範圍分開算：同一家同一把 Key 的別的模型不跟著加', () => {
+        noteOriginDown(dead, 'model', 0);
+        noteOriginDown(dead, 'model', 6 * MIN);
+        expect(noteOriginDown({ ...dead, model: 'other' }, 'model', 6 * MIN).streak).toBe(1);
+        // 讀不出模型就照整把 Key 算
+        expect(noteOriginDown({ ...dead, model: '' }, 'model', 0).streak).toBe(1);
+        expect(noteOriginDown({ ...dead, model: '' }, 'key', 6 * MIN).streak).toBe(2);
     });
 });

@@ -252,10 +252,37 @@ export const markApiDown = (api: ApiRef, now = Date.now(), cooldownMs = FAILOVER
     if (scope === 'model' && modelKeyOf(api)) modelDownUntil.set(apiModelKeyOf(api), now + cooldownMs);
     else keyDownUntil.set(apiKeyOf(api), now + cooldownMs);
 };
-/** 打通了：這把 Key 沒壞，這個模型也活著 */
+/** 打通了：這把 Key 沒壞，這個模型也活著（連著掛的次數也從頭算） */
 export const markApiUp = (api: ApiRef): void => {
     keyDownUntil.delete(apiKeyOf(api));
     if (modelKeyOf(api)) modelDownUntil.delete(apiModelKeyOf(api));
+    downStreak.delete(streakKeyOf(api, 'key'));
+    if (modelKeyOf(api)) downStreak.delete(streakKeyOf(api, 'model'));
+};
+
+/**
+ * 連著掛就把冷卻拉長（2026-12-20，網友回報：朋友圈 API 那家中轉一直回 503，錯誤記錄每隔幾分鐘跳一筆「備援換家」，
+ * 以為沒換過去）。其實每次都換了——是冷卻只有 5 分鐘，時間一到又回去試那家、又 503、又換一次、又跳一次紅色提示。
+ * 冷卻到了回去試還是不行（中間沒打通過）就加倍：5 → 10 → 20 → 40 → 60 分鐘；打通過一次（markApiUp）就從頭算。
+ * 冷卻還沒到又掛（鏈也都不行、只好照打原來那家）不往上加；429 照對方說的時間，不走這裡。
+ */
+export const FAILOVER_COOLDOWN_STEPS_MS = [5, 10, 20, 40, 60].map(m => m * 60_000);
+/** 上次冷卻結束後多久內又掛，還算「連著掛」 */
+export const FAILOVER_STREAK_GAP_MS = 60 * 60_000;
+const downStreak = new Map<string, { count: number; until: number }>();
+function streakKeyOf(api: ApiRef, scope: CooldownScope): string {
+    return scope === 'model' && modelKeyOf(api) ? `m|${apiModelKeyOf(api)}` : `k|${apiKeyOf(api)}`;
+}
+/** 原來那家又掛了：連著第幾次（1＝這一輪的第一次）、這次該冷卻多久。只記帳，冷卻照舊由 markApiDown 記 */
+export const noteOriginDown = (api: ApiRef, scope: CooldownScope, now = Date.now()): { streak: number; cooldownMs: number } => {
+    const key = streakKeyOf(api, scope);
+    const prev = downStreak.get(key);
+    const streak = !prev ? 1
+        : now < prev.until ? prev.count
+            : now - prev.until <= FAILOVER_STREAK_GAP_MS ? prev.count + 1 : 1;
+    const cooldownMs = FAILOVER_COOLDOWN_STEPS_MS[Math.min(streak, FAILOVER_COOLDOWN_STEPS_MS.length) - 1];
+    downStreak.set(key, { count: streak, until: now + cooldownMs });
+    return { streak, cooldownMs };
 };
 const downUntilOf = (api: ApiRef): number => Math.max(
     keyDownUntil.get(apiKeyOf(api)) || 0,
@@ -304,7 +331,7 @@ export const shouldToastSwitch = (slot: FailoverSlot, dayKey: string): boolean =
 };
 
 /** 只給測試：清掉所有記憶體狀態 */
-export const __resetFailoverState = (): void => { keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); };
+export const __resetFailoverState = (): void => { keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); downStreak.clear(); };
 
 // ── 改寫請求 ──
 

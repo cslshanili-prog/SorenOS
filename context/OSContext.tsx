@@ -157,7 +157,7 @@ import { globalAmsgApi } from '../utils/apiCenter';
 import { syncAmsgLlmCredentials } from '../utils/amsgStateSync';
 import {
   CHAT_FAILOVER_SLOTS, FAILOVER_SLOT_LABEL, failoverRequestKind, isKeyRejected, isRetrievalSlot, skipsFailover, type FailoverRequestKind, apiKeyOf as failoverApiKeyOf, describeSwitch, failoverInit, failureReason, identifySlot, presetNameForRequest, requestModelOf, isFailoverWorthy, isQuotaExhausted, preferredSlotForApp, mayBeQuotaStatus, isUserAbort, markApiDown, markApiUp, nextCandidates, requestApiIdentity, isApiDown, mayBeRejectedStatus, rejectedKind, type RejectedKind, retryAfterMs, rateLimitWaitMs, rateLimitCooldownMs, describeCooldown, FAILOVER_COOLDOWN_MS,
-  rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi, failureScope, type CooldownScope,
+  rewriteRequestForApi, sameApi, setFailoverOverride, shouldToastSwitch, type ChainEntry, type FailoverSlot, type SlotApi, failureScope, type CooldownScope, noteOriginDown,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
 import { migrateTrajectoryMomentsToPool, MOMENT_CREATED_EVENT } from '../utils/momentsStore';
@@ -1435,7 +1435,13 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return { slots, chains, presets };
       };
-      type FailoverResult = { response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean; rejected: RejectedKind | null; preRouted: boolean; cooldownMs: number; scope: CooldownScope };
+      type FailoverResult = {
+          response: Response; note: string; slot: FailoverSlot; to: ChainEntry; url: string; body: unknown; fromModel: string; reason: string; keyRejected: boolean; rejected: RejectedKind | null; preRouted: boolean; cooldownMs: number; scope: CooldownScope;
+          /** 原來那家連著第幾次不行（冷卻到了回去試還是不行）；1＝這一輪的第一次 */
+          streak: number;
+          /** 換到的那家也沒接住（回了 4xx）：鏈裡都試過了，交回第一家的回應，日誌照實寫 */
+          backupFailed?: { status: number; text: string };
+      };
       /**
        * opts.rejected＝'context'：這一條太長、原來那家裝不下——只換這一次，原來那家不記冷卻、不記換家（下一條短的照用它）。
        * opts.preRouted：原來那家還在冷卻，這條沒先打它、直接換（2026-12-14：以前冷卻中每條照樣先打原來那家，
@@ -1453,8 +1459,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       ): Promise<FailoverResult | null> => {
           const rejected = opts.rejected || null;
           const scope: CooldownScope = opts.scope || 'key';
-          // 429 只冷卻對方說的時間（沒說 1 分鐘），其他掛法照舊 5 分鐘
-          const cooldownMs = opts.cooldownMs ?? FAILOVER_COOLDOWN_MS;
+          // 429 只冷卻對方說的時間（沒說 1 分鐘）；其他掛法 5 分鐘起跳，連著掛就拉長（noteOriginDown，2026-12-20）
+          let cooldownMs = opts.cooldownMs ?? FAILOVER_COOLDOWN_MS;
+          let streak = 1;
           const preRouted = !!opts.preRouted;
           const originDown = rejected !== 'context' && !preRouted;
           const kind = failoverRequestKind(urlStr);
@@ -1470,11 +1477,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (!slot) return null;
           const chain = chains[slot] || [];
           if (chain.length === 0) return null;
-          if (originDown) markApiDown(failed, Date.now(), cooldownMs, scope);
+          if (originDown) {
+              if (opts.cooldownMs == null) ({ streak, cooldownMs } = noteOriginDown(failed, scope));
+              markApiDown(failed, Date.now(), cooldownMs, scope);
+          }
           // 名字要 URL、Key、model 都對上：同一家同一把 Key 的別的預設不能冒名（2026-12-06）
           const fromName = presetNameForRequest(presets, identity, fromModel);
           // 逾時中止過的 signal 不能帶去下一家（會立刻又失敗）；還活著的留著，用戶按停照樣停
           const baseInit = failoverInit(sendArgs[1] as RequestInit | undefined);
+          // 換到的那家回別的 4xx（不收這一條）：原來那家已經掛了，先記著、往鏈裡下一家試；都不收才把第一家的回應交回去
+          let refused: { res: Response; cand: ChainEntry; url: string; body: unknown; text: string } | null = null;
           for (const cand of nextCandidates(chain, failed)) {
               const [nextUrl, nextInit] = rewriteRequestForApi(urlStr, baseInit, identity, cand);
               try {
@@ -1488,13 +1500,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       if (candRejected === 'context') continue;
                   }
                   if (!isFailoverWorthy(res.status)) {
+                      if (!res.ok) {
+                          if (!refused) refused = { res, cand, url: nextUrl, body: nextInit.body, text: await res.clone().text().catch(() => '') };
+                          continue;
+                      }
                       markApiUp(cand);
                       // 換家記號照原請求的模型記（只是那個模型出事時，雲端憑據行只有同一個模型的才跟著換）
                       const from: SlotApi = { baseUrl: identity.baseUrl, apiKey: identity.apiKey, model: fromModel || slots[slot]?.model || '' };
                       if (originDown) setFailoverOverride(slot, from, cand, Date.now(), cooldownMs, scope);
                       return {
                           response: res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, cand), slot, to: cand,
-                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs, scope,
+                          url: nextUrl, body: nextInit.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
                       };
                   }
                   // 408／429／5xx：只躲這個模型（429 照對方說的時間）
@@ -1506,13 +1522,33 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   markApiDown(cand, Date.now(), FAILOVER_COOLDOWN_MS, failureScope({ err }));
               }
           }
+          if (refused) {
+              return {
+                  response: refused.res, note: describeSwitch(slot, { baseUrl: identity.baseUrl, name: fromName, model: fromModel }, refused.cand), slot, to: refused.cand,
+                  url: refused.url, body: refused.body, fromModel, reason, keyRejected, rejected, preRouted, cooldownMs, scope, streak,
+                  backupFailed: { status: refused.res.status, text: refused.text.replace(/\s+/g, ' ').trim().slice(0, 160) },
+              };
+          }
           return null;
       };
       const afterFailover = (fo: FailoverResult, urlStr: string) => {
           // 冷卻中直接送去換到的那家：換家那一下已經講過、記過了，這裡不再 toast、不再記日誌（不然一條請求一筆）
           if (fo.preRouted) return;
+          // 換到的那家也沒接住：不說「先用 X」（調用方會照那家回的錯誤提示），日誌照實寫它回了什麼、不記代班
+          const refusedBy = fo.backupFailed;
+          if (refusedBy) {
+              setSystemLogs(prev => appendSystemLog(prev, {
+                  id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
+                  message: `備援也沒接住：${fo.note}`,
+                  detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}），它回 HTTP ${refusedBy.status}${refusedBy.text ? `：${refusedBy.text}` : ''}\n鏈裡能試的都試過了，這一條交回的是它的回應；${fo.rejected === 'context' ? '原來那家不記冷卻（只是這一條太長）' : `原來那家照樣冷卻 ${describeCooldown(fo.cooldownMs)}`}`,
+              }));
+              return;
+          }
+          // 連著掛（冷卻到了回去試原來那家還是不行）：照樣換、照樣記，但只記下不跳紅色提示——第一次那筆已經講過了，
+          // 每隔幾分鐘跳一次會讓人以為沒換過去（2026-12-20 網友回報）
+          const quiet = fo.streak > 1 && fo.rejected !== 'context';
           const dayKey = new Date().toISOString().slice(0, 10);
-          if (shouldToastSwitch(fo.slot, dayKey)) {
+          if (!quiet && shouldToastSwitch(fo.slot, dayKey)) {
               // 向量化／重排的 Key 被拒：換家只是先頂著，Key 還是要換（不講的話用戶會以為沒事）
               addToast(fo.keyRejected
                   ? `${FAILOVER_SLOT_LABEL[fo.slot]} 的 Key 被拒了，先用「${fo.to.name}」頂著；記得去記憶宮殿換 Key`
@@ -1520,15 +1556,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       ? `這一條太長，${FAILOVER_SLOT_LABEL[fo.slot]} 裝不下，這次改用「${fo.to.name}」`
                       : `API 掛了，先用「${fo.to.name}」（${fo.note}）`, 'info');
           }
+          const streakNote = fo.streak > 1 ? `\n原來那家冷卻到了回去試還是不行（連著第 ${fo.streak} 次），所以這次冷卻拉長到 ${describeCooldown(fo.cooldownMs)}；它打通過一次就從 5 分鐘重算。這次只記下、不跳紅色提示` : '';
           const after = fo.rejected === 'context'
               ? '只有這一條改送，原來那家照用（不記冷卻）'
               : fo.scope === 'model' && fo.fromModel
-                  ? `原來那家的這個模型冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間這個模型的請求直接送去換到的那家；同一家的別的模型照用）`
-                  : `原來那家（這把 Key）冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間的請求直接送去換到的那家）`;
+                  ? `原來那家的這個模型冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間這個模型的請求直接送去換到的那家；同一家的別的模型照用）${streakNote}`
+                  : `原來那家（這把 Key）冷卻 ${describeCooldown(fo.cooldownMs)}（這段時間的請求直接送去換到的那家）${streakNote}`;
           setSystemLogs(prev => appendSystemLog(prev, {
               id: `log-${Date.now()}-fo`, timestamp: Date.now(), type: 'network', source: 'API 備援',
               message: `備援換家：${fo.note}`,
               detail: `原請求：${urlStr}${fo.fromModel ? `（${fo.fromModel}）` : ''}\n為什麼換：${fo.reason}\n換到：${fo.to.baseUrl}（${fo.to.model}）；${after}${fo.keyRejected ? '\n原來那組的 Key 被拒，換家只是先頂著，Key 要換' : ''}`,
+              ...(quiet ? { read: true } : {}),
           }));
           if (fo.rejected === 'context') return;
           // 雲端那幾行憑據跟著指到活著的那家（amsgLlmCredentials 的建行函數會問 applyFailoverOverride）；向量化、重排不上雲
@@ -1706,6 +1744,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       failover = fo;
                       afterFailover(fo, urlStr);
                   }
+              }
+              // 原來那家這次打通了：連著掛的次數從頭算（下次再掛又從 5 分鐘起跳）
+              if (!failoverNote && preIdentity && response.ok) {
+                  markApiUp({ ...preIdentity, model: requestModelOf((sendArgs[1] as RequestInit | undefined)?.body) });
               }
 
               // 沒排備援鏈時：/chat/completions 是可能已經開始計費的請求，拿到任何 HTTP 響應後都不在
