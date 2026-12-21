@@ -179,6 +179,7 @@
   - 群聊、角色私聊一次存好幾個人（`vectorizeAndStoreMany`，2026-12-14 第 2 批）：每個人跟自己的舊記憶比，0.80～0.90 的全部人併成一次問（每組標「X的記憶」，不同人記同一件事不算重複）；某個人存失敗不影響別人。群記憶不進事件盒（`same_event` 照存），角色私聊的會綁。
   - 整理規則也補了「同一件事只寫一條」「已經記過的別再寫，只寫新進展並用 relatedTo 綁」。
 - 寫入 IndexedDB：`MemoryNode`（embedded=true）+ `MemoryVector`（float[]）
+- **沒存成的不丟**（2026-12-21，`plans/memory-palace-detail.md` 5.6）：背景寫進宮殿的路（角色私聊歸檔、他們的故事回寫、群聊、多人見面、見面總結），向量化失敗、宮殿正在整理別的、存到一半頁面關掉，寫好的記憶都放進待存記憶（`utils/memoryPalace/pendingWrites.ts`，表 `memory_pending_writes`），OSContext 每 2 分鐘照退避再存（不重新叫模型寫、照 id 不存兩次、設定照當下的解析、不存 Key），記憶宮殿頂端有提示條，點開是全螢幕的待存記憶頁。
 
 #### Step 4 — 鏈接構建（links.ts）
 

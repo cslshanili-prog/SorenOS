@@ -39,7 +39,7 @@ const DateStorySummaryPage: React.FC<{
     }, [final?.palaceDup?.at]);
     const finalState = final ? summaryPalaceState(final, palace) : 'none';
     const segmentNote = (state: ReturnType<typeof summaryPalaceState>) =>
-        state === 'in' ? ' · 已在記憶宮殿' : state === 'missing' ? ' · 宮殿裡找不到這段' : state === 'dup' ? ' · 宮殿裡有很像的、沒存' : '';
+        state === 'in' ? ' · 已在記憶宮殿' : state === 'missing' ? ' · 宮殿裡找不到這段' : state === 'dup' ? ' · 宮殿裡有很像的、沒存' : state === 'queued' ? ' · 排隊中，等一下會自動送進記憶宮殿' : '';
     return (
         <div className="absolute inset-0 z-[300] bg-slate-50 flex flex-col animate-slide-up" data-testid="date-story-summary">
             <div className="shrink-0 bg-white border-b border-slate-200" style={{ paddingTop: 'var(--safe-top)' }}>
@@ -65,7 +65,8 @@ const DateStorySummaryPage: React.FC<{
                                         : (
                                             <span className="flex items-center gap-2">
                                                 {finalState === 'missing' && <span className="text-[10px] text-amber-600">宮殿裡找不到這段</span>}
-                                                <button onClick={onSend} disabled={busy} className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{busy ? '送出中…' : finalState === 'missing' ? '再送一次' : '送進記憶宮殿'}</button>
+                                                {finalState === 'queued' && <span className="text-[10px] text-slate-400" data-testid="palace-queued">排隊中，等一下會自動送進去</span>}
+                                                <button onClick={onSend} disabled={busy} className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{busy ? '送出中…' : finalState === 'missing' ? '再送一次' : finalState === 'queued' ? '現在送' : '送進記憶宮殿'}</button>
                                             </span>
                                         )}
                             </div>

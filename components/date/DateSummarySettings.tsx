@@ -11,7 +11,7 @@ import {
     DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, deleteDateSummary, isDateSummaryRunning,
     resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
 } from '../../utils/dateSummary';
-import { markDateSummaryInPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, summaryPalaceState } from '../../utils/dateSummaryPalace';
+import { dropQueuedDateSummary, markDateSummaryInPalace, queueDateSummaryForPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, summaryPalaceState } from '../../utils/dateSummaryPalace';
 import { usePalaceSnapshot } from './usePalaceSnapshot';
 import PalaceDupPage from './PalaceDupPage';
 import { DATE_STORY_UPDATED_EVENT } from '../../utils/dateStory';
@@ -137,8 +137,15 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         setBusy(summaryId);
         try {
             const last = messages.find(message => message.id === summary.toMessageId);
-            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace, userName, force });
-            if (result === 'busy') addToast('記憶宮殿正在整理別的，等一下再送', 'info');
+            const happenedAt = last?.timestamp ?? summary.createdAt;
+            // 自己按的送：排著的那筆拿掉（不然背景之後又送一次）
+            await dropQueuedDateSummary(target.id, summaryId);
+            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt, config: palace, userName, force });
+            // 宮殿正忙、沒送成：排進待存記憶，背景會自動再送（plans/memory-palace-detail.md 5.6）
+            const queued = (result === 'busy' || result === 'error')
+                && await queueDateSummaryForPalace({ char, story: target, summary, happenedAt, userName, ...(force ? { force: true } : {}), ...(result === 'busy' ? { busy: true } : {}) }).catch(() => false);
+            if (queued) addToast(result === 'busy' ? '記憶宮殿正在整理別的，這段先排進待存記憶，等一下會自動送進去' : '這段剛剛沒送成，先排進待存記憶，背景會自動再送', 'info');
+            else if (result === 'busy') addToast('記憶宮殿正在整理別的，等一下再送', 'info');
             else if (result === 'error') addToast('送進記憶宮殿失敗', 'error');
             else if (result === 'stored') { addToast('已送進記憶宮殿', 'success'); setDupFor(null); }
             else { addToast('宮殿裡有一條很像的，這段先沒存', 'info'); setDupFor(summaryId); }
@@ -152,6 +159,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         if (!story) return;
         const summary = story.summaries?.find(item => item.id === summaryId);
         if (!summary) return;
+        await dropQueuedDateSummary(story.id, summaryId);
         await markDateSummaryInPalace(story.id, summary);
         setDupFor(null);
         trackEvent('总结送进记忆宫殿', { 范围: '分段', 方式: '算已在', 结果: '算已在' });
@@ -303,8 +311,9 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
                                                     return (
                                                         <>
                                                             {state === 'missing' && <span className="text-[10px] text-amber-600">宮殿裡找不到這段</span>}
-                                                            <button onClick={() => void sendToPalace(story, summary.id)} disabled={!palace || !!busy}
-                                                                className="text-[11px] text-primary font-bold disabled:opacity-40">{busy === summary.id ? '送出中…' : state === 'missing' ? '再送一次' : '送進記憶宮殿'}</button>
+                                                            {state === 'queued' && <span className="text-[10px] text-slate-400" data-testid="palace-queued">排隊中，等一下會自動送進去</span>}
+                                                            <button onClick={() => void sendToPalace(story, summary.id, state === 'queued' && !!summary.palaceDup)} disabled={!palace || !!busy}
+                                                                className="text-[11px] text-primary font-bold disabled:opacity-40">{busy === summary.id ? '送出中…' : state === 'missing' ? '再送一次' : state === 'queued' ? '現在送' : '送進記憶宮殿'}</button>
                                                         </>
                                                     );
                                                 })()}

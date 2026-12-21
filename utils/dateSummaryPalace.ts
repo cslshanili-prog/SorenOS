@@ -41,11 +41,11 @@ export const resolveDatePalaceConfig = (
     return { embedding, llm };
 };
 
-/** 送完要記在總結上的：存了記時間和那條記憶；撞上很像的只記撞了哪條（不打勾，讓用戶看了再決定） */
-export const palaceResultPatch = (result: DateStorySummaryImportResult, now = Date.now()): { palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup } =>
+/** 送完要記在總結上的：存了記時間和那條記憶；撞上很像的只記撞了哪條（不打勾，讓用戶看了再決定）；送過了就不在排隊 */
+export const palaceResultPatch = (result: DateStorySummaryImportResult, now = Date.now()): { palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup; palaceQueuedAt?: undefined } =>
     result.stored > 0
-        ? { palaceAt: now, palaceMemoryId: result.nodeId, palaceDup: undefined }
-        : { palaceDup: { ...(result.dupOf?.memoryId ? { memoryId: result.dupOf.memoryId } : {}), why: result.dupOf?.why || 'judged', at: now } };
+        ? { palaceAt: now, palaceMemoryId: result.nodeId, palaceDup: undefined, palaceQueuedAt: undefined }
+        : { palaceDup: { ...(result.dupOf?.memoryId ? { memoryId: result.dupOf.memoryId } : {}), why: result.dupOf?.why || 'judged', at: now }, palaceQueuedAt: undefined };
 
 /**
  * 送一段總結進宮殿；存了就在總結上記下時間和那條記憶，撞上很像的就記撞了哪條（不打勾）。回傳要給用戶看的結果。
@@ -85,9 +85,39 @@ export const sendDateSummaryToPalace = async (input: {
 /** 用戶看過很像的那條，說算它已經在宮殿裡：打勾、記那條記憶 */
 export const markDateSummaryInPalace = (storyId: string, summary: DateStorySummary) =>
     updateDateSummary(storyId, summary.id, {
-        palaceAt: Date.now(), palaceDup: undefined,
+        palaceAt: Date.now(), palaceDup: undefined, palaceQueuedAt: undefined,
         ...(summary.palaceDup?.memoryId ? { palaceMemoryId: summary.palaceDup.memoryId } : {}),
     });
+
+/**
+ * 這段總結沒送進去（宮殿正在整理別的、或沒送成）：排進待存記憶，背景會自動再送（plans/memory-palace-detail.md 5.6）。
+ * 總結上記 palaceQueuedAt，畫面顯示「排隊中」；之後用戶自己按送、或看過很像的那條，排的那筆就不送了。
+ */
+export const queueDateSummaryForPalace = async (input: {
+    char: CharacterProfile; story: DateStory; summary: DateStorySummary; happenedAt: number;
+    userName?: string; busy?: boolean; error?: unknown;
+    /** 用戶看過很像的那條、說還是要存 */
+    force?: boolean;
+}): Promise<boolean> => {
+    const { queuePendingDateSummary } = await import('./memoryPalace/pendingWrites');
+    const id = await queuePendingDateSummary({
+        charId: input.char.id, charName: input.char.name,
+        label: `見面〈${dateStoryLabel(input.story, input.char)}〉的劇情摘要`,
+        storyId: input.story.id, summaryId: input.summary.id, happenedAt: input.happenedAt,
+        ...(input.userName ? { userName: input.userName } : {}),
+        ...(input.force ? { force: true } : {}),
+        ...(input.busy ? { busy: true } : { error: input.error ?? '送進記憶宮殿沒成功' }),
+    });
+    if (!id) return false;
+    await updateDateSummary(input.story.id, input.summary.id, { palaceQueuedAt: Date.now() });
+    return true;
+};
+
+/** 用戶自己要送（或看過很像的那條決定了）：排著的那筆拿掉，之後背景不再送一次 */
+export const dropQueuedDateSummary = async (storyId: string, summaryId?: string): Promise<void> => {
+    const { dropPendingByKey, dateSummaryPendingKey } = await import('./memoryPalace/pendingWrites');
+    await dropPendingByKey(dateSummaryPendingKey(storyId, summaryId)).catch(() => 0);
+};
 
 /** 兩個字一組（拿掉空白和開頭的〔來源〕） */
 const bigrams = (text: string): Set<string> => {
@@ -137,11 +167,11 @@ export function palaceSnapshot(nodes: Pick<MemoryNode, 'id' | 'content' | 'tags'
     };
 }
 
-/** 畫面要的一段總結在宮殿裡的狀態：in＝在、missing＝打了勾但宮殿裡找不到、dup＝撞上很像的沒存、none＝還沒送 */
-export type SummaryPalaceState = 'in' | 'missing' | 'dup' | 'none';
+/** 畫面要的一段總結在宮殿裡的狀態：in＝在、missing＝打了勾但宮殿裡找不到、dup＝撞上很像的沒存、queued＝排在待存記憶等背景送、none＝還沒送 */
+export type SummaryPalaceState = 'in' | 'missing' | 'dup' | 'queued' | 'none';
 
 export function summaryPalaceState(
-    summary: { text: string; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup },
+    summary: { text: string; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup; palaceQueuedAt?: number },
     palace: PalaceSnapshot | null,
 ): SummaryPalaceState {
     if (summary.palaceAt) {
@@ -150,5 +180,6 @@ export function summaryPalaceState(
         if (summary.palaceMemoryId) return palace.ids.has(summary.palaceMemoryId) ? 'in' : 'missing';
         return findSummaryInPalace(summary.text, palace.dateNodes) ? 'in' : 'missing';
     }
+    if (summary.palaceQueuedAt) return 'queued';
     return summary.palaceDup ? 'dup' : 'none';
 }

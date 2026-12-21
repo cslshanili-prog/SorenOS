@@ -3247,7 +3247,7 @@ export interface DateStory {
   /** 自動總結做到哪一則訊息（含）；之後的才算新的 */
   summarizedThroughId?: number;
   /** 完結時寫的整場總結 */
-  finalSummary?: { text: string; createdAt: number; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup };
+  finalSummary?: { text: string; createdAt: number; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup; palaceQueuedAt?: number };
   /** 這場故事的時間（utils/dateStoryTime.ts）；沒設就是真實＋流動 */
   time?: DateStoryTime;
   /** 「線下情緒獨立」時這場故事自己的情緒（utils/dateEmotion.ts）；沒有就從私聊那份接 */
@@ -3367,6 +3367,8 @@ export interface DateStorySummary {
   palaceMemoryId?: string;
   /** 送的時候被當成「宮殿裡已經有很像的」、沒存：跟哪一條（給用戶看，讓他決定還是存進去） */
   palaceDup?: DatePalaceDup;
+  /** 送的時候記憶宮殿正忙／沒送成，排進待存記憶、背景會自動再送（plans/memory-palace-detail.md 5.6）：排隊的時間 */
+  palaceQueuedAt?: number;
 }
 
 /**
@@ -6026,6 +6028,7 @@ export interface FullBackupData {
     roomPlates?: any[];      // 房間門牌（情景→語義固化層）
     digestReports?: any[];   // 消化日誌（每角色最近 30 條）
     memoryTidyRuns?: any[];  // 記憶整理紀錄（每角色最近 30 次，plans/memory-palace-cleanup.md 3.2）
+    memoryPendingWrites?: any[];  // 待存記憶（寫好了卻沒存進去的，背景自動再存，plans/memory-palace-detail.md 5.6）
     memoryPalaceHighWaterMarks?: Record<string, number>; // charId → lastProcessedMsgId
     memoryPalaceFlags?: Record<string, string>; // mp_personality_tried_* / mp_first_archive_notice_* 等 UI 標記
     cloudBackupConfig?: CloudBackupConfig;

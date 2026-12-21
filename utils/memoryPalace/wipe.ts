@@ -23,6 +23,7 @@ const MP_STORES = [
     'room_plates',
     'digest_reports',
     'memory_tidy_runs',
+    'memory_pending_writes',
 ];
 
 /** 清空 localStorage 中所有 mp_lastMsgId_<charId> 高水位標記 */

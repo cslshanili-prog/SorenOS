@@ -350,6 +350,29 @@ Liora：網友的某場見面很重要（算里程碑），送進記憶宮殿一
 - 角色私聊的日記和他們的故事回寫也走 `importDateStorySummary`，自動用同一套標準。
 - **埋點**：`总结送进记忆宫殿`。
 
+### 5.6 補記：寫好了卻沒存進去的記憶不再丟（2026-12-21 做完）
+
+Liora：「網友使用 sully 或我們 soren 口碑其實是記憶比別人強很多，把記憶搞崩網友會崩潰」。查下去有好幾條背景寫進宮殿的路，記憶已經寫好了，只要存那一步出事就整批不見、也沒有人知道：
+
+- **他們的故事回寫**（`storyWriteback.ts` → `sendPairMemoriesToPalace` → `importDateStorySummary`）：宮殿正在整理別的（角色鎖）回 `lock`、向量化失敗回 error，都只寫一行 console，記憶就沒了。
+- **角色私聊歸檔**（`archivePairIfNeeded`）：寫完記憶先推 `archivedThru`、再 `void` 去存；存不成那段就再也不會整理。
+- **群聊、多人見面**：`storeMemoriesForOwners` 某個人的存失敗，其他人照存，那個人的就丟了（水位線照樣往前）。
+- **見面的分段總結、整場總覽**：宮殿正忙或沒送成只跳一句提示，要用戶記得自己再按。
+
+改法：一張新表 `memory_pending_writes`（DB v90，`charId` 索引，有登記進備份），模組 `utils/memoryPalace/pendingWrites.ts`：
+
+- **三種**：`nodes`（一個人的一批記憶：角色私聊、群聊、多人見面）、`summary`（一條整理好的總結：他們的故事回寫，存好了照 `then` 把 id 記回那一章的 `story.derived.palace`）、`date-summary`（見面的一段總結／整場總覽，只記是哪一段，再送時照見面故事**現在**的樣子組：改過送改過的，刪了、用戶自己送了、看過很像的那條就不送）。
+- **不重新叫模型寫**：存的是寫好的節點。日期在排隊那一刻就照故事時鐘定好（`settleNodesForQueue`／`settleSummaryContent`，跟 `vectorizeAndStore` 的 `normalizeTime: 'replace'` 同一套），再存時不用時鐘（時鐘是函式，存不進資料庫）。
+- **不存 API Key**：再存時照當下的設定解析（`resolvePendingConfig`：角色的記憶宮殿要開著；Embedding 全局優先、群聊那條 `own-first` 角色自己的優先；副 API 沒設用主 API），換了 Key 也照新的送。錯誤原因過 `pendingErrorText`（看起來像 Key 的遮掉）。
+- **不存兩次**：節點照 id 先看宮殿裡有沒有（存到一半頁面關掉的不再存一次）；總結那種排隊時先取好 id（`importDateStorySummary` 的 `nodeId`，宮殿裡已經有就回 `alreadyStored`）。
+- **先寫後存**：角色私聊歸檔先把記憶排進待存（hold，3 分鐘內背景不碰），才推 `archivedThru`，接著照原本那條路存，存好拿掉（`releasePending`）、沒存成記一次（`failPending`）、宮殿正忙不算一次（`busyPending`）；頁面中途關掉的，過了 3 分鐘背景補。他們的故事回寫每一條也先排再送。群聊、多人見面是存完才看誰的沒存成，那幾位的排進去（多人見面主角的排進去了也算整理過，主角那條線之後不再整理一次）。
+- **見面總結**：宮殿正忙或沒送成就排進去，總結上記 `palaceQueuedAt`，畫面寫「排隊中，等一下會自動送進去」並留「現在送」（`summaryPalaceState` 的 `queued`）；用戶自己按送、或算它已經在宮殿裡，排的那筆就拿掉（`dropQueuedDateSummary`，key `date:<故事>:<段>`）。
+- **再存**：OSContext 開機一分鐘後、之後每 2 分鐘跑 `retryPendingPalaceWrites`（備份、還原中不跑），一次只跑一輪。沒成功照退避 2、5、15、30、60、120、240、360 分鐘，之後一直 6 小時，**不自己放棄**；宮殿正忙一分鐘後再看、設定還沒好（宮殿關著、沒設 Embedding、沒有 API）十分鐘後再看，都不算一次。角色刪了那筆跟著拿掉；撤回一章（他們的故事）照 key `story:<章>:` 拿掉還沒存的。
+- **畫面**：記憶宮殿選角色頁與每個角色的宮殿頂端有提示條「有 N 條記憶在等著存進來」，點開是全螢幕的待存記憶頁 `components/memoryPalace/PendingWritesPage.tsx`（照角色分、每筆的來源與狀況、看寫了什麼、再試一次、不要了，上面有全部再試）。
+- **錯誤記錄**：第一次沒存成、試了 3 次還沒成，各寫一筆（來源「記憶宮殿」，只帶從哪來和原因）；正忙、還在等設定的不寫。
+- **埋點**：`记忆待存`（来源 × 结果：排队／补存了／不要了）。
+- 測試 `utils/memoryPalace/pendingWrites.test.ts`（真庫）。
+
 ## 6. 不做的
 
 - 不另開一組「整理專用 API」。照舊用副 API，API 中心本來就能選預設和備援。

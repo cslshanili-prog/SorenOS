@@ -95,7 +95,8 @@ export const writeDateFinalSummary = async (input: {
     return patchDateStory(latest.id, { finalSummary: { text, createdAt: Date.now() } });
 };
 
-export type DatePalaceOutcome = 'stored' | 'duplicate' | 'busy' | 'error' | 'skipped';
+/** queued＝宮殿正忙或沒送成，排進待存記憶了（背景會自動再送） */
+export type DatePalaceOutcome = 'stored' | 'duplicate' | 'busy' | 'error' | 'skipped' | 'queued';
 
 /**
  * 整場總結送進記憶宮殿（比分段重要），存了記下時間和那條記憶；撞上很像的只記撞了哪條（不打勾）。
@@ -132,10 +133,34 @@ export const sendDateFinalToPalace = async (input: {
 export const markDateFinalInPalace = (storyId: string) =>
     patchDateStory(storyId, prev => prev.finalSummary ? {
         finalSummary: {
-            ...prev.finalSummary, palaceAt: Date.now(), palaceDup: undefined,
+            ...prev.finalSummary, palaceAt: Date.now(), palaceDup: undefined, palaceQueuedAt: undefined,
             ...(prev.finalSummary.palaceDup?.memoryId ? { palaceMemoryId: prev.finalSummary.palaceDup.memoryId } : {}),
         },
     } : {});
+
+/**
+ * 整場總結沒送進去（宮殿正在整理別的、或沒送成）：排進待存記憶，背景會自動再送（plans/memory-palace-detail.md 5.6）。
+ * 總覽上記 palaceQueuedAt，畫面顯示「排隊中」。回傳排進去了沒
+ */
+export const queueDateFinalForPalace = async (input: {
+    char: CharacterProfile; story: DateStory; happenedAt: number; userName?: string; busy?: boolean; error?: unknown;
+    /** 用戶看過很像的那條、說還是要存 */
+    force?: boolean;
+}): Promise<boolean> => {
+    if (isFictionMeeting(input.story) || !input.story.finalSummary?.text?.trim()) return false;
+    const { queuePendingDateSummary } = await import('./memoryPalace/pendingWrites');
+    const id = await queuePendingDateSummary({
+        charId: input.char.id, charName: input.char.name,
+        label: `見面〈${dateStoryLabel(input.story, input.char)}〉的故事總覽`,
+        storyId: input.story.id, happenedAt: input.happenedAt,
+        ...(input.userName ? { userName: input.userName } : {}),
+        ...(input.force ? { force: true } : {}),
+        ...(input.busy ? { busy: true } : { error: input.error ?? '送進記憶宮殿沒成功' }),
+    });
+    if (!id) return false;
+    await patchDateStory(input.story.id, prev => prev.finalSummary ? { finalSummary: { ...prev.finalSummary, palaceQueuedAt: Date.now() } } : {});
+    return true;
+};
 
 /** 完結並總結：寫整場總結 → 標成已完結 → 選了「完結時送」才把故事總覽送進宮殿。回傳要寫回角色的欄位和宮殿結果 */
 export const finishDateStoryWithSummary = async (input: {
@@ -153,10 +178,22 @@ export const finishDateStoryWithSummary = async (input: {
     let palace: DatePalaceOutcome = 'skipped';
     if (config.palaceMode === 'final' && input.palace && done.story.finalSummary) {
         const last = storyMessages(input.messages, done.story).pop();
+        const happenedAt = last?.timestamp ?? Date.now();
+        let error: unknown;
         try {
-            palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt: last?.timestamp ?? Date.now(), userName: input.userName });
-        } catch {
+            palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt, userName: input.userName });
+        } catch (e) {
             palace = 'error';
+            error = e;
+        }
+        // 宮殿正忙、沒送成：不丟，排進待存記憶，背景會自動再送（plans/memory-palace-detail.md 5.6）
+        if (palace === 'busy' || palace === 'error') {
+            const latest = (await DB.getDateStory(done.story.id)) || done.story;
+            const queued = await queueDateFinalForPalace({
+                char: input.char, story: latest, happenedAt, userName: input.userName,
+                ...(palace === 'busy' ? { busy: true } : { error: error ?? '送進記憶宮殿沒成功' }),
+            }).catch(() => false);
+            if (queued) palace = 'queued';
         }
     }
     return { story: (await DB.getDateStory(done.story.id)) || done.story, charPatch: done.charPatch, palace };

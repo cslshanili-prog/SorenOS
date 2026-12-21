@@ -287,6 +287,8 @@ export async function archivePairIfNeeded(args: {
         if (result.uncoveredFromId !== undefined) break;
     }
     if (mark === startMark) return 0;
+    // 先把兩邊寫好的記憶放進待存記憶，再推進「整理到哪」：存到一半頁面關掉、或沒存成，背景會補，不會丟（plans/memory-palace-detail.md 5.6）
+    const held = await holdPairMemories(a, b, memories, llm, writeClock);
     const push = (owner: CharacterProfile, partner: CharacterProfile, topics: ConvTopic[]) => updateCharacter(owner.id, cur => ({
         phoneState: {
             ...cur.phoneState, records: cur.phoneState?.records || [],
@@ -306,7 +308,7 @@ export async function archivePairIfNeeded(args: {
         })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
     }
     // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
-    void storePairMemories(a, b, memories, llm, writeClock);
+    void storePairMemories(held, memories, writeClock);
     return mark;
 }
 
@@ -335,52 +337,120 @@ function readPalaceConfig(): { embedding?: any; lightLLM?: any } {
     } catch { return {}; }
 }
 
-/** 角色私聊整理出來的兩邊記憶存進各自的宮殿；失敗只記日誌 */
-async function storePairMemories(a: CharacterProfile, b: CharacterProfile, memories: Record<string, MemoryNode[]>, api: MiniApiConfig, clock?: MemoryWriteClock): Promise<void> {
+/** 角色私聊要存的那幾份：誰、用哪組設定、排在待存記憶的哪一筆 */
+interface PairHeld {
+    llm: import('./memoryPalace/pipeline').LightLLMConfig;
+    batches: Array<{ c: CharacterProfile; config: import('./dateSummaryPalace').DatePalaceConfig; pendingId: string | null }>;
+}
+
+/**
+ * 角色私聊整理出來的兩邊記憶先放進待存記憶（先寫後存，plans/memory-palace-detail.md 5.6）：
+ * 開了記憶宮殿、設了 Embedding 的才放；日期照這一對的時鐘先定好。
+ */
+async function holdPairMemories(a: CharacterProfile, b: CharacterProfile, memories: Record<string, MemoryNode[]>, api: MiniApiConfig, clock?: MemoryWriteClock): Promise<PairHeld | null> {
     try {
-        const [{ resolveDatePalaceConfig }, { storeMemoriesForOwners }] = await Promise.all([
-            import('./dateSummaryPalace'), import('./memoryPalace/pipeline'),
+        const [{ resolveDatePalaceConfig }, { queuePendingNodes }] = await Promise.all([
+            import('./dateSummaryPalace'), import('./memoryPalace/pendingWrites'),
         ]);
         const palace = readPalaceConfig();
-        const batches = [a, b].flatMap(c => {
+        const ready = [a, b].flatMap(c => {
             const config = (memories[c.id]?.length && resolveDatePalaceConfig(c, palace, api)) || null;
             return config ? [{ c, config }] : [];
         });
-        if (batches.length === 0) return;
-        await storeMemoriesForOwners(
-            batches.map(({ c, config }) => ({ charId: c.id, charName: c.name, memories: memories[c.id], embeddingConfig: config.embedding })),
-            batches[0].config.llm,
+        if (ready.length === 0) return null;
+        const batches: PairHeld['batches'] = [];
+        for (const { c, config } of ready) {
+            const partner = c.id === a.id ? b : a;
+            const pendingId = await queuePendingNodes({
+                charId: c.id, charName: c.name, origin: 'pair', label: `和「${partner.name}」私下聊的`,
+                nodes: memories[c.id], ...(clock ? { clock } : {}), bindEventBoxes: true,
+            });
+            batches.push({ c, config, pendingId });
+        }
+        return { llm: ready[0].config.llm, batches };
+    } catch (e) {
+        console.warn('[角色私聊] 記憶沒放進待存記憶（照樣接著存）', e);
+        return null;
+    }
+}
+
+/** 角色私聊整理出來的兩邊記憶存進各自的宮殿；存好拿掉待存那筆，沒存成留著讓背景補 */
+async function storePairMemories(held: PairHeld | null, memories: Record<string, MemoryNode[]>, clock?: MemoryWriteClock): Promise<void> {
+    if (!held || held.batches.length === 0) return;
+    const pending = await import('./memoryPalace/pendingWrites');
+    try {
+        const { storeMemoriesForOwners } = await import('./memoryPalace/pipeline');
+        const outcomes = await storeMemoriesForOwners(
+            held.batches.map(({ c, config }) => ({ charId: c.id, charName: c.name, memories: memories[c.id], embeddingConfig: config.embedding })),
+            held.llm,
             { bindEventBoxes: true, ...(clock ? { clock } : {}) },
         );
+        for (const { c, pendingId } of held.batches) {
+            const outcome = outcomes[c.id];
+            if (outcome && !outcome.error) await pending.releasePending(pendingId);
+            else {
+                console.warn(`[角色私聊] ${c.name} 的記憶沒存進記憶宮殿，留在待存記憶等背景再存：${outcome?.error || '沒存成'}`);
+                await pending.failPending(pendingId, outcome?.error || '沒存成');
+            }
+        }
     } catch (e) {
-        console.warn('[角色私聊] 記憶沒送進記憶宮殿', e);
+        console.warn('[角色私聊] 記憶沒送進記憶宮殿，留在待存記憶等背景再存', e);
+        for (const { pendingId } of held.batches) await pending.failPending(pendingId, e);
     }
 }
 
 /**
  * 角色之間的記憶送進 owner 的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送）。私下聊天整理、故事回寫（羈絆第 6 批）共用。
- * 回傳寫進去的節點 id（撤回時照它刪）；沒開或失敗回空陣列，失敗只記日誌。
+ * 回傳寫進去的節點 id（撤回時照它刪）；沒開回空陣列。
+ * 給了 queue：每條先放進待存記憶再送（plans/memory-palace-detail.md 5.6），宮殿正忙、沒送成、送到一半頁面關掉都留著，
+ * 背景之後自動再送、存好照 queue.then 把 id 記回去（這一輪回傳的 id 裡就不會有它）。
  */
 export async function sendPairMemoriesToPalace(
     owner: CharacterProfile, partner: CharacterProfile, items: Array<{ content: string; happenedAt: number }>, api: MiniApiConfig, baseTag: string,
     /** 這幾條從哪來（他們的故事回寫：kind 'pair'、label 章名） */
     source?: MemorySource,
+    queue?: { label: string; key: string; then?: import('./memoryPalace/pendingWrites').PendingThen },
 ): Promise<string[]> {
     if (!items.length || !owner.memoryPalaceEnabled) return [];
     const ids: string[] = [];
     try {
-        const [{ resolveDatePalaceConfig }, { importDateStorySummary }] = await Promise.all([
-            import('./dateSummaryPalace'), import('./memoryPalace/pipeline'),
+        const [{ resolveDatePalaceConfig }, { importDateStorySummary, newDateSummaryNodeId }, pending] = await Promise.all([
+            import('./dateSummaryPalace'), import('./memoryPalace/pipeline'), import('./memoryPalace/pendingWrites'),
         ]);
         const config = resolveDatePalaceConfig(owner, readPalaceConfig(), api);
         if (!config) return [];
-        for (const it of items) {
-            const r = await importDateStorySummary({
+        for (const [index, it] of items.entries()) {
+            const input = {
                 charId: owner.id, content: it.content, happenedAt: it.happenedAt, baseTags: [baseTag], tags: [partner.name],
-                ...(source ? { source } : {}), aboutIds: [partner.id], charName: owner.name,
-            }, config.embedding, config.llm);
-            if (r.nodeId) ids.push(r.nodeId);
-            else if (r.error) console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿：${r.error}`);
+                ...(source ? { source } : {}), aboutIds: [partner.id], charName: owner.name, nodeId: newDateSummaryNodeId(),
+            };
+            const held = queue
+                ? await pending.queuePendingSummary({
+                    origin: 'story', label: queue.label, key: `${queue.key}:${owner.id}:${index}`, summary: input, hold: true,
+                    ...(queue.then ? { then: queue.then } : {}),
+                })
+                : null;
+            let r: Awaited<ReturnType<typeof importDateStorySummary>>;
+            try {
+                r = await importDateStorySummary(input, config.embedding, config.llm);
+            } catch (e) {
+                console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿`, e);
+                await pending.failPending(held?.id, e);
+                continue;
+            }
+            if (r.nodeId) {
+                ids.push(r.nodeId);
+                await pending.releasePending(held?.id);
+            } else if (r.error === 'lock') {
+                console.warn(`[${baseTag}] 記憶宮殿正在整理別的，${owner.name} 的記憶${held ? '排進待存記憶，等一下自動再送' : '沒送進去'}`);
+                await pending.busyPending(held?.id);
+            } else if (r.error) {
+                console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿${held ? '，留在待存記憶等背景再送' : ''}：${r.error}`);
+                await pending.failPending(held?.id, r.error);
+            } else {
+                // 判成宮殿裡已經記過（或內文空的）：是判斷，不是沒存成
+                await pending.releasePending(held?.id);
+            }
         }
     } catch (e) {
         console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿`, e);
