@@ -4,13 +4,16 @@ import ExpandableTextarea from '../common/ExpandableTextarea';
 import type { CharacterProfile, DateStory, DateSummaryConfig, DateSummaryPreset, Message } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
+import { trackEvent } from '../../utils/analytics';
 import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import {
     DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, deleteDateSummary, isDateSummaryRunning,
     resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
 } from '../../utils/dateSummary';
-import { resolveDatePalaceConfig, sendDateSummaryToPalace } from '../../utils/dateSummaryPalace';
+import { markDateSummaryInPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, summaryPalaceState } from '../../utils/dateSummaryPalace';
+import { usePalaceSnapshot } from './usePalaceSnapshot';
+import PalaceDupPage from './PalaceDupPage';
 import { DATE_STORY_UPDATED_EVENT } from '../../utils/dateStory';
 import { formatDateHistoryTime } from '../../utils/dateHistory';
 
@@ -123,20 +126,35 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     };
 
     const palace = resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig);
-    const sendToPalace = async (target: DateStory, summaryId: string, quiet = false) => {
+    // 宮殿裡實際有沒有（以前撞上很像的也會打勾，靠這個認出打了勾、宮殿裡其實沒有的）
+    const { palace: palaceNow, reload: reloadPalace } = usePalaceSnapshot(char.id, !!palace);
+    // 撞上很像的那段：開比對頁
+    const [dupFor, setDupFor] = useState<string | null>(null);
+    const sendToPalace = async (target: DateStory, summaryId: string, force = false) => {
         if (!palace) { addToast('這個角色沒開記憶宮殿，或還沒設 Embedding', 'info'); return; }
         const summary = (await DB.getDateStory(target.id))?.summaries?.find(item => item.id === summaryId);
         if (!summary) return;
         setBusy(summaryId);
         try {
             const last = messages.find(message => message.id === summary.toMessageId);
-            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace, userName });
+            const result = await sendDateSummaryToPalace({ char, story: target, summary, happenedAt: last?.timestamp ?? summary.createdAt, config: palace, userName, force });
             if (result === 'busy') addToast('記憶宮殿正在整理別的，等一下再送', 'info');
             else if (result === 'error') addToast('送進記憶宮殿失敗', 'error');
-            else if (!quiet || result === 'duplicate') addToast(result === 'stored' ? '已送進記憶宮殿' : '宮殿裡已經有很像的記憶，這段不重複存', 'success');
+            else if (result === 'stored') { addToast('已送進記憶宮殿', 'success'); setDupFor(null); }
+            else { addToast('宮殿裡有一條很像的，這段先沒存', 'info'); setDupFor(summaryId); }
+            trackEvent('总结送进记忆宫殿', { 范围: '分段', 方式: force ? '还是存' : '一般', 结果: result === 'stored' ? '存了' : result === 'duplicate' ? '很像没存' : result === 'busy' ? '忙' : '失败' });
         } finally {
             setBusy('');
+            reloadPalace();
         }
+    };
+    const acceptInPalace = async (summaryId: string) => {
+        if (!story) return;
+        const summary = story.summaries?.find(item => item.id === summaryId);
+        if (!summary) return;
+        await markDateSummaryInPalace(story.id, summary);
+        setDupFor(null);
+        trackEvent('总结送进记忆宫殿', { 范围: '分段', 方式: '算已在', 结果: '算已在' });
     };
 
     const [editing, setEditing] = useState<Record<string, string>>({});
@@ -146,7 +164,8 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         const current = story.summaries?.find(item => item.id === summaryId)?.text;
         setEditing(map => { const next = { ...map }; delete next[summaryId]; return next; });
         if (!text || text === current) return;
-        await updateDateSummary(story.id, summaryId, { text });
+        // 改過內容，之前「撞上很像的」那次判斷就不算數了
+        await updateDateSummary(story.id, summaryId, { text, palaceDup: undefined });
         addToast('總結已修改', 'success');
     };
     const removeSummary = async (summaryId: string) => {
@@ -273,17 +292,39 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
                                             <ExpandableTextarea title="總結內容" onCommit={v => void saveEdit(summary.id, v)} value={draft ?? summary.text} rows={Math.min(8, Math.max(3, Math.ceil(summary.text.length / 28)))}
                                                 onChange={v => setEditing(map => ({ ...map, [summary.id]: v }))} onBlur={() => void saveEdit(summary.id)}
                                                 className="w-full bg-transparent text-xs text-slate-700 leading-relaxed resize-y focus:outline-none" />
-                                            <div className="flex justify-end mt-1">
-                                                {summary.palaceAt
-                                                    ? <span className="text-[10px] text-emerald-500 font-bold">✓ 已在記憶宮殿</span>
-                                                    : <button onClick={() => void sendToPalace(story, summary.id)} disabled={!palace || !!busy}
-                                                        className="text-[11px] text-primary font-bold disabled:opacity-40">{busy === summary.id ? '送出中…' : '送進記憶宮殿'}</button>}
+                                            <div className="flex justify-end items-center gap-2 mt-1">
+                                                {(() => {
+                                                    const state = summaryPalaceState(summary, palace ? palaceNow : null);
+                                                    if (state === 'in') return <span className="text-[10px] text-emerald-500 font-bold">✓ 已在記憶宮殿</span>;
+                                                    if (state === 'dup') return (
+                                                        <button onClick={() => setDupFor(summary.id)} disabled={!!busy} data-testid="palace-dup-chip"
+                                                            className="text-[11px] text-amber-600 font-bold disabled:opacity-40">宮殿裡有很像的、沒存 ›</button>
+                                                    );
+                                                    return (
+                                                        <>
+                                                            {state === 'missing' && <span className="text-[10px] text-amber-600">宮殿裡找不到這段</span>}
+                                                            <button onClick={() => void sendToPalace(story, summary.id)} disabled={!palace || !!busy}
+                                                                className="text-[11px] text-primary font-bold disabled:opacity-40">{busy === summary.id ? '送出中…' : state === 'missing' ? '再送一次' : '送進記憶宮殿'}</button>
+                                                        </>
+                                                    );
+                                                })()}
                                             </div>
                                         </li>
                                     );
                                 })}
                             </ol>
                         )}
+                        {(() => {
+                            const summary = dupFor ? story.summaries?.find(item => item.id === dupFor) : undefined;
+                            if (!summary?.palaceDup) return null;
+                            return (
+                                <PalaceDupPage title="這段總結" text={summary.text} dup={summary.palaceDup} busy={busy === summary.id}
+                                    onBack={() => setDupFor(null)}
+                                    onForce={() => void sendToPalace(story, summary.id, true)}
+                                    onAccept={() => void acceptInPalace(summary.id)}
+                                    onSend={() => void sendToPalace(story, summary.id)} />
+                            );
+                        })()}
                     </div>
                 ) : (
                     <p className="pt-3 text-[11px] text-slate-300">開始一場故事後，總結紀錄會出現在這裡。</p>

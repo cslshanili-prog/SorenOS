@@ -3247,7 +3247,7 @@ export interface DateStory {
   /** 自動總結做到哪一則訊息（含）；之後的才算新的 */
   summarizedThroughId?: number;
   /** 完結時寫的整場總結 */
-  finalSummary?: { text: string; createdAt: number; palaceAt?: number };
+  finalSummary?: { text: string; createdAt: number; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup };
   /** 這場故事的時間（utils/dateStoryTime.ts）；沒設就是真實＋流動 */
   time?: DateStoryTime;
   /** 「線下情緒獨立」時這場故事自己的情緒（utils/dateEmotion.ts）；沒有就從私聊那份接 */
@@ -3361,8 +3361,22 @@ export interface DateStorySummary {
   createdAt: number;
   /** auto：自動；all：立即總結；range：選範圍 */
   kind: 'auto' | 'all' | 'range';
-  /** 送進記憶宮殿的時間 */
+  /** 送進記憶宮殿的時間（存進去了，或用戶看過「很像的那條」說算它已經在宮殿裡） */
   palaceAt?: number;
+  /** 存進去的那條記憶（2026-12-21 以後才記；以前送的沒有，畫面照內容去宮殿裡找） */
+  palaceMemoryId?: string;
+  /** 送的時候被當成「宮殿裡已經有很像的」、沒存：跟哪一條（給用戶看，讓他決定還是存進去） */
+  palaceDup?: DatePalaceDup;
+}
+
+/**
+ * 總結送進記憶宮殿時撞上的那條（plans/memory-palace-detail.md 5.5）：
+ * identical＝一模一樣的已經在了；judged＝存前檢查的模型判斷已經記過；similar＝向量相似度 > 0.90（總結現在不走這道，留給型別）
+ */
+export interface DatePalaceDup {
+  memoryId?: string;
+  why: 'identical' | 'similar' | 'judged';
+  at: number;
 }
 
 /** 見面的對話總結設定（跟著角色走） */

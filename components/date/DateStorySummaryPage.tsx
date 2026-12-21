@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CaretLeft } from '@phosphor-icons/react';
 import type { DateStory } from '../../types';
 import { formatDateHistoryTime } from '../../utils/dateHistory';
 import { dateStoryLabel } from '../../utils/dateStory';
+import { summaryPalaceState } from '../../utils/dateSummaryPalace';
+import { usePalaceSnapshot } from './usePalaceSnapshot';
+import PalaceDupPage from './PalaceDupPage';
 
 /**
  * 見面記錄閱讀頁的「整場總結」（plans/date-story-list.md）：整場總結、送進記憶宮殿、這場的段落總結。
@@ -13,12 +16,30 @@ const DateStorySummaryPage: React.FC<{
     /** 見面記錄那列的名字（沒取名照故事裡開始的那天）；沒給照現實的那天 */
     title?: string;
     busy: boolean;
+    /** 這個角色開了記憶宮殿、設好 Embedding（沒開就不去宮殿裡核對） */
+    palaceEnabled?: boolean;
     onBack: () => void;
     onWrite: () => void;
     onSend: () => void;
-}> = ({ story, title, busy, onBack, onWrite, onSend }) => {
+    /** 撞上很像的：還是存進去／算它已經在宮殿裡 */
+    onForce?: () => void;
+    onAccept?: () => void;
+}> = ({ story, title, busy, palaceEnabled = false, onBack, onWrite, onSend, onForce, onAccept }) => {
     const final = story.finalSummary;
     const segments = [...(story.summaries || [])].sort((a, b) => a.fromMessageId - b.fromMessageId);
+    // 宮殿裡實際有沒有（以前撞上很像的也會打勾）
+    const { palace } = usePalaceSnapshot(story.charId, palaceEnabled);
+    const [showDup, setShowDup] = useState(false);
+    // 在這頁按送出、剛撞上很像的：直接打開比對頁（進來時就有的不自己跳）
+    const seenDupAt = useRef(final?.palaceDup?.at);
+    useEffect(() => {
+        const at = final?.palaceDup?.at;
+        if (at && at !== seenDupAt.current) setShowDup(true);
+        seenDupAt.current = at;
+    }, [final?.palaceDup?.at]);
+    const finalState = final ? summaryPalaceState(final, palace) : 'none';
+    const segmentNote = (state: ReturnType<typeof summaryPalaceState>) =>
+        state === 'in' ? ' · 已在記憶宮殿' : state === 'missing' ? ' · 宮殿裡找不到這段' : state === 'dup' ? ' · 宮殿裡有很像的、沒存' : '';
     return (
         <div className="absolute inset-0 z-[300] bg-slate-50 flex flex-col animate-slide-up" data-testid="date-story-summary">
             <div className="shrink-0 bg-white border-b border-slate-200" style={{ paddingTop: 'var(--safe-top)' }}>
@@ -37,9 +58,16 @@ const DateStorySummaryPage: React.FC<{
                             <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">{final.text}</p>
                             <div className="mt-3 flex items-center justify-between gap-3">
                                 <span className="text-[10px] text-slate-400">{formatDateHistoryTime(final.createdAt, true)} 寫的</span>
-                                {final.palaceAt
+                                {finalState === 'in'
                                     ? <span className="text-[11px] font-bold text-emerald-500">✓ 已在記憶宮殿</span>
-                                    : <button onClick={onSend} disabled={busy} className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{busy ? '送出中…' : '送進記憶宮殿'}</button>}
+                                    : finalState === 'dup'
+                                        ? <button onClick={() => setShowDup(true)} disabled={busy} data-testid="palace-dup-chip" className="text-[11px] font-bold text-amber-600 disabled:opacity-40">宮殿裡有很像的、沒存 ›</button>
+                                        : (
+                                            <span className="flex items-center gap-2">
+                                                {finalState === 'missing' && <span className="text-[10px] text-amber-600">宮殿裡找不到這段</span>}
+                                                <button onClick={onSend} disabled={busy} className="text-[11px] font-bold text-blue-500 disabled:opacity-40">{busy ? '送出中…' : finalState === 'missing' ? '再送一次' : '送進記憶宮殿'}</button>
+                                            </span>
+                                        )}
                             </div>
                         </>
                     ) : story.status === 'completed' ? (
@@ -57,13 +85,20 @@ const DateStorySummaryPage: React.FC<{
                         <h3 className="px-1 text-[11px] font-bold text-slate-400 tracking-wider">段落總結 · {segments.length} 段</h3>
                         {segments.map(seg => (
                             <div key={seg.id} className="rounded-2xl bg-white border border-slate-100 p-4">
-                                <div className="text-[10px] text-slate-400 mb-1.5">{formatDateHistoryTime(seg.createdAt, true)} · {seg.messageCount} 則{seg.palaceAt ? ' · 已在記憶宮殿' : ''}</div>
+                                <div className="text-[10px] text-slate-400 mb-1.5">{formatDateHistoryTime(seg.createdAt, true)} · {seg.messageCount} 則{segmentNote(summaryPalaceState(seg, palace))}</div>
                                 <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">{seg.text}</p>
                             </div>
                         ))}
                     </section>
                 )}
             </div>
+            {showDup && final?.palaceDup && (
+                <PalaceDupPage title="整場總結" text={final.text} dup={final.palaceDup} busy={busy}
+                    onBack={() => setShowDup(false)}
+                    onForce={() => onForce?.()}
+                    onAccept={() => { onAccept?.(); setShowDup(false); }}
+                    onSend={onSend} />
+            )}
         </div>
     );
 };

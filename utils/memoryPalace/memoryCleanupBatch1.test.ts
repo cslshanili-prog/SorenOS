@@ -161,7 +161,7 @@ describe('存入時的查重關卡', () => {
         await seedOld('nd-off', 'old-c', [1, 0]);
         embeddings([veryNear, near]);
         const result = await vectorizeAndStore([mem('off-1', 'x', { charId: 'nd-off' }), mem('off-2', 'y', { charId: 'nd-off' })], emb);
-        expect(result).toEqual({ stored: 1, skipped: 1, nearDupLinks: [], deepLinks: [], linksJudged: false });
+        expect(result).toEqual({ stored: 1, skipped: 1, nearDupLinks: [], deepLinks: [], linksJudged: false, dupOf: [{ newId: expect.any(String), memoryId: 'old-c', why: 'similar' }] });
         expect(fetchJson).not.toHaveBeenCalled();
     });
 

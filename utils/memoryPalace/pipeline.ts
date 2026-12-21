@@ -2648,6 +2648,8 @@ export interface DateStorySummaryImportResult {
     error?: 'lock' | 'empty' | string;
     /** 寫進去的那個節點（stored > 0 才有；角色之間的故事記下來，撤回時照它刪） */
     nodeId?: string;
+    /** 沒存的話，跟宮殿裡哪一條撞了（identical 一模一樣、judged 模型判斷已經記過）；給用戶看、讓他決定要不要還是存 */
+    dupOf?: { memoryId: string; why: import('./vectorStore').MemoryDupWhy };
 }
 
 /**
@@ -2657,6 +2659,8 @@ export interface DateStorySummaryImportResult {
  * 向量化 → 建鏈 → 鞏固。跟外部搬家一樣不碰聊天水位線（總結沒有對應的 Message ID 要推進）。
  * 房間、重要性、心情、標籤在存前檢查那一次照內容分（nearDup 的 classify，2026-12-21 Liora：標籤只有「見面、線下故事、故事名」，
  * 跟內文無關）：固定帶的標籤留在前面、內容標籤接在後面；那一次沒問到才照下面寫死的值存。
+ * 查重照總結的標準（nearDuplicate.ts 的 summary）：不走 0.90 的硬閘、日期照故事的時鐘，沒存的回 dupOf 讓用戶看是哪條、
+ * 可以帶 force 還是存進去（plans/memory-palace-detail.md 5.5）。
  * 跟一般整理共用同一把角色鎖，撞上就回 'lock'，由呼叫的人之後再送。
  */
 export async function importDateStorySummary(
@@ -2682,6 +2686,8 @@ export async function importDateStorySummary(
          * 沒給照現實（2026-12-21 Liora：見面設在 12/5，總結進宮殿卻寫成 12 月 19 日）
          */
         clock?: MemoryWriteClock;
+        /** 用戶看過「宮殿裡有一條很像的」、說還是要存：不判重複，只問是不是同一件事（是就歸進同一個事件盒）；一模一樣的照樣不存 */
+        force?: boolean;
     },
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
@@ -2717,12 +2723,15 @@ export async function importDateStorySummary(
             ...(input.source ? { source: input.source } : {}),
             ...(input.aboutIds?.length ? { aboutIds: input.aboutIds } : {}),
         };
-        // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
+        // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問。
+        // 總結不走 0.90 的硬閘（又長、又都是同兩個人，不同天的總結常常 > 0.90）：0.80 以上全交給模型照總結的標準判，
+        // 一模一樣的（同一份再送一次）直接擋（2026-12-21 Liora：里程碑那場一直被當成重複，宮殿裡卻找不到像的）
         const result = await vectorizeAndStore([node], embeddingConfig, getRemoteVectorConfig(), {
-            skipDedup: false, normalizeTime: 'replace', ...(input.clock ? { clock: input.clock } : {}),
+            skipDedup: true, skipIdentical: true, normalizeTime: 'replace', ...(input.clock ? { clock: input.clock } : {}),
             nearDup: {
                 llm: llmConfig, charId: input.charId, ...(input.charName ? { charName: input.charName } : {}),
                 linkCandidates: pickLinkCandidates(existingBefore), linkAll: true,
+                summary: input.force ? { force: true } : {},
                 classify: {
                     ...(input.userName ? { userLabel: input.userName } : {}),
                     importance: input.final ? FINAL_SUMMARY_IMPORTANCE : SUMMARY_IMPORTANCE,
@@ -2748,7 +2757,12 @@ export async function importDateStorySummary(
                 console.warn(`🏰 [DateSummary] 鞏固失敗，記憶已寫入: ${error?.message || error}`);
             }
         }
-        return { stored: result.stored, skipped: result.skipped, ...(result.stored > 0 ? { nodeId: node.id } : {}) };
+        const dup = result.dupOf?.find(item => item.newId === node.id);
+        return {
+            stored: result.stored, skipped: result.skipped,
+            ...(result.stored > 0 ? { nodeId: node.id } : {}),
+            ...(result.stored === 0 && dup ? { dupOf: { memoryId: dup.memoryId, why: dup.why } } : {}),
+        };
     } catch (error: any) {
         return { stored: 0, skipped: 0, error: error?.message || String(error) };
     } finally {
