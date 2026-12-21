@@ -2638,6 +2638,9 @@ export interface ExternalMemoryImportResult {
     error?: 'lock' | 'empty' | 'no_memories' | string;
 }
 
+/** 送進來的總結那條記憶的 id（待存記憶排隊時先取好，再送才認得出上次存進去了） */
+export const newDateSummaryNodeId = (): string => `mn_date_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
 /** 送進來的總結照內容分的重要性範圍：一段經過不會是瑣事；整場的總覽比一段重要 */
 export const SUMMARY_IMPORTANCE: [number, number] = [4, 8];
 export const FINAL_SUMMARY_IMPORTANCE: [number, number] = [6, 10];
@@ -2646,8 +2649,10 @@ export interface DateStorySummaryImportResult {
     stored: number;
     skipped: number;
     error?: 'lock' | 'empty' | string;
-    /** 寫進去的那個節點（stored > 0 才有；角色之間的故事記下來，撤回時照它刪） */
+    /** 寫進去的那個節點（stored > 0 才有；角色之間的故事記下來，撤回時照它刪）；alreadyStored 時是早就在的那條 */
     nodeId?: string;
+    /** 帶了 nodeId、那條早就在宮殿裡了（待存記憶再送一次時，上次其實存進去了）：不再存一次 */
+    alreadyStored?: true;
     /** 沒存的話，跟宮殿裡哪一條撞了（identical 一模一樣、judged 模型判斷已經記過）；給用戶看、讓他決定要不要還是存 */
     dupOf?: { memoryId: string; why: import('./vectorStore').MemoryDupWhy };
 }
@@ -2688,12 +2693,22 @@ export async function importDateStorySummary(
         clock?: MemoryWriteClock;
         /** 用戶看過「宮殿裡有一條很像的」、說還是要存：不判重複，只問是不是同一件事（是就歸進同一個事件盒）；一模一樣的照樣不存 */
         force?: boolean;
+        /**
+         * 這條記憶用的 id（待存記憶排隊時先定好，plans/memory-palace-detail.md 5.6）：
+         * 宮殿裡已經有這個 id 就當上次存進去了（回 alreadyStored），不再存一次；沒給照舊現場取
+         */
+        nodeId?: string;
     },
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
 ): Promise<DateStorySummaryImportResult> {
     const content = input.content.trim();
     if (!content) return { stored: 0, skipped: 0, error: 'empty' };
+    if (input.nodeId) {
+        try {
+            if (await MemoryNodeDB.getById(input.nodeId)) return { stored: 0, skipped: 0, nodeId: input.nodeId, alreadyStored: true };
+        } catch { /* 讀不到就照常存，存的時候還有一模一樣的那道擋 */ }
+    }
     if (processingLocks.has(input.charId)) return { stored: 0, skipped: 0, error: 'lock' };
     processingLocks.add(input.charId);
     try {
@@ -2706,7 +2721,7 @@ export async function importDateStorySummary(
             console.warn(`🏰 [DateSummary] 模型一致性檢查失敗（繼續寫入）: ${error?.message || error}`);
         }
         const node: MemoryNode = {
-            id: `mn_date_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            id: input.nodeId || newDateSummaryNodeId(),
             charId: input.charId,
             content,
             room: input.final ? 'bedroom' : 'living_room',

@@ -3318,6 +3318,22 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       return () => { window.clearTimeout(first); window.clearInterval(timer); };
   }, [isDataLoaded]);
 
+  // 待存記憶（plans/memory-palace-detail.md 5.6）：寫好了卻沒存進記憶宮殿的（向量化失敗、宮殿正忙、存到一半關掉），
+  // 開機一分鐘後、之後每 2 分鐘照退避再存一次；不重新叫模型寫，設定照當下的解析
+  useEffect(() => {
+      const tick = () => {
+          if (isBackupRunning() || isRestoreRunning() || !isDataLoaded) return;
+          void import('../utils/memoryPalace/pendingWrites').then(({ retryPendingPalaceWrites }) => retryPendingPalaceWrites({
+              characters: charactersRef.current,
+              palaceConfig: memoryPalaceConfigRef.current,
+              apiConfig: apiConfigRef.current,
+          })).catch(e => console.warn('🏰 [待存記憶] 背景再存失敗', e));
+      };
+      const first = window.setTimeout(tick, 60_000);
+      const timer = window.setInterval(tick, 2 * 60_000);
+      return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, [isDataLoaded]);
+
   // 預設內容改了（plans/preset-library.md 第 2b 批）：主動消息 2.0 的模板裡烤著私聊預設組出來的角色設定，
   // 用了自訂預設的角色要重打包。沒用的照舊是內建那一串，不碰。
   useEffect(() => {
@@ -6006,7 +6022,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               'quizzes', 'guidebook', 'scheduled_messages', 'life_sim',
               'handbook', 'trackers', 'tracker_entries', 'hotnews_snapshots',
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports', 'memory_tidy_runs',
+              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes',
               'daily_schedule', 'memory_batches',
               'pixel_home_assets', 'pixel_home_layouts',
               // 「彼方」虛擬世界各房間 store —— 早期導出清單漏了，導致備份不含房間數據
@@ -6338,7 +6354,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // Stores that never contain base64 image data — skip recursive traversal
           const noImageStores = new Set([
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports', 'memory_tidy_runs', 'affinity_records', 'affinity_events',
+              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'affinity_records', 'affinity_events',
               'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
               'character_groups',
               'story_theaters', 'story_theater_presets',
@@ -6405,6 +6421,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               room_plates: 'roomPlates',
               digest_reports: 'digestReports',
               memory_tidy_runs: 'memoryTidyRuns',
+              memory_pending_writes: 'memoryPendingWrites',
               daily_schedule: 'dailySchedules',
               memory_batches: 'memoryBatches',
               pixel_home_assets: 'pixelHomeAssets',
@@ -6717,6 +6734,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   case 'room_plates': backupData.roomPlates = processedData; break;
                   case 'digest_reports': backupData.digestReports = processedData; break;
                   case 'memory_tidy_runs': backupData.memoryTidyRuns = processedData; break;
+                  case 'memory_pending_writes': backupData.memoryPendingWrites = processedData; break;
                   case 'daily_schedule': backupData.dailySchedules = processedData; break;
                   case 'memory_batches': backupData.memoryBatches = processedData; break;
                   case 'pixel_home_assets': backupData.pixelHomeAssets = processedData; break;

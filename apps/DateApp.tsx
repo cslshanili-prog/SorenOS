@@ -20,7 +20,7 @@ import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
-import { resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
+import { dropQueuedDateSummary, resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
@@ -32,7 +32,7 @@ import { deleteBlobRefIfUnreferenced, getBlobForRef, isBlobRef, migrateDataUrlTo
 import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
-import { finishDateStoryWithSummary, markDateFinalInPalace, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
+import { finishDateStoryWithSummary, markDateFinalInPalace, queueDateFinalForPalace, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, loadPlayThreadRows, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
 import { arriveMeeting, isFictionMeeting, isGroupMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingThreadOf, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
 import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
@@ -1092,6 +1092,7 @@ const DateApp: React.FC = () => {
     const palaceToast = (outcome: DatePalaceOutcome) => {
         if (outcome === 'stored') addToast('整場總結已送進記憶宮殿', 'success');
         else if (outcome === 'duplicate') addToast('宮殿裡有一條很像的，整場總結先沒存；在見面記錄的整場總結裡可以看是哪條、還是存進去', 'info');
+        else if (outcome === 'queued') addToast('記憶宮殿正在整理別的，整場總結先排進待存記憶，等一下會自動送進去', 'info');
         else if (outcome === 'busy') addToast('記憶宮殿正在整理別的，整場總結之後可以在見面記錄裡再送', 'info');
         else if (outcome === 'error') addToast('整場總結沒送進記憶宮殿，之後可以在見面記錄裡再送', 'error');
     };
@@ -2356,17 +2357,31 @@ const DateApp: React.FC = () => {
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
             const last = msgs.filter(m => m.metadata?.dateStoryId === story.id).sort((a, b) => a.id - b.id).pop();
-            const outcome = await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now(), userName: dateUserProfile?.name || undefined, force });
+            const happenedAt = last?.timestamp ?? story.completedAt ?? Date.now();
+            const userName = dateUserProfile?.name || undefined;
+            // 自己按的送：排著的那筆拿掉（不然背景之後又送一次）
+            await dropQueuedDateSummary(story.id);
+            let outcome: DatePalaceOutcome = await sendDateFinalToPalace({ char, story, config: palace, happenedAt, userName, force });
+            // 宮殿正忙、沒送成：排進待存記憶，背景會自動再送（plans/memory-palace-detail.md 5.6）
+            if (outcome === 'busy' || outcome === 'error') {
+                const queued = await queueDateFinalForPalace({ char, story: (await DB.getDateStory(story.id)) || story, happenedAt, userName, ...(force ? { force: true } : {}), ...(outcome === 'busy' ? { busy: true } : {}) }).catch(() => false);
+                if (queued) {
+                    trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: force ? '还是存' : '一般', 结果: outcome === 'busy' ? '忙' : '失败' });
+                    outcome = 'queued';
+                }
+            }
             // 在整場總結頁上按的：撞上很像的就直接看得到那條，不用 toast 叫人去找
             if (outcome === 'duplicate' && readerPanel === 'summary') addToast('宮殿裡有一條很像的，整場總結先沒存', 'info');
+            else if (outcome === 'queued') addToast('記憶宮殿正在整理別的、或剛剛沒送成，整場總結排進待存記憶了，等一下會自動送進去', 'info');
             else palaceToast(outcome);
-            if (outcome !== 'skipped') trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: force ? '还是存' : '一般', 结果: outcome === 'stored' ? '存了' : outcome === 'duplicate' ? '很像没存' : outcome === 'busy' ? '忙' : '失败' });
+            if (outcome !== 'skipped' && outcome !== 'queued') trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: force ? '还是存' : '一般', 结果: outcome === 'stored' ? '存了' : outcome === 'duplicate' ? '很像没存' : outcome === 'busy' ? '忙' : '失败' });
             await refreshHistoryStory(story.id);
         } finally {
             setHistoryStoryBusy(null);
         }
     };
     const acceptFinalForHistory = async (story: DateStory) => {
+        await dropQueuedDateSummary(story.id);
         await markDateFinalInPalace(story.id);
         trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: '算已在', 结果: '算已在' });
         await refreshHistoryStory(story.id);
@@ -2820,7 +2835,7 @@ const DateApp: React.FC = () => {
                             palaceEnabled={!!resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig)}
                             onBack={() => setReaderPanel(null)}
                             onWrite={() => void writeFinalForHistory(story)}
-                            onSend={() => void sendFinalForHistory(story)}
+                            onSend={() => void sendFinalForHistory(story, false, !!story.finalSummary?.palaceQueuedAt && !!story.finalSummary?.palaceDup)}
                             onForce={() => void sendFinalForHistory(story, false, true)}
                             onAccept={() => void acceptFinalForHistory(story)}
                         />

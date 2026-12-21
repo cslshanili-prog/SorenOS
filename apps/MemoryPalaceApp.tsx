@@ -19,6 +19,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
 import MemoryTidyPage from '../components/memoryPalace/MemoryTidyPage';
 import MemoryRedoPage from '../components/memoryPalace/MemoryRedoPage';
+import { PendingWritesNotice } from '../components/memoryPalace/PendingWritesPage';
 import { onTidyChange, tidyJobState } from '../utils/memoryPalace/tidyRun';
 import { useOS } from '../context/OSContext';
 import {
@@ -2782,6 +2783,11 @@ export default function MemoryPalaceApp() {
                     </div>
                 )}
 
+                {/* 待存記憶：寫好了還沒存進宮殿的（所有角色；外面不包 z-index，打開的全螢幕頁才不會被蓋住） */}
+                <div style={{ marginBottom: 12 }}>
+                    <PendingWritesNotice characters={characters} palaceConfig={memoryPalaceConfig} apiConfig={apiConfig} toast={(msg, type) => addToast(msg, type)} />
+                </div>
+
                 {/* Hero 標題區 */}
                 <div style={{ textAlign: 'center', marginBottom: 28, position: 'relative', zIndex: 1 }}>
                     <div
@@ -5309,6 +5315,8 @@ create table if not exists memory_vectors (
                     <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>
                         {totalCount} 條記憶 · {boxCount} 個事件盒 · {anticipations.length} 個期盼
                     </div>
+                    {/* 待存記憶：這個角色寫好了還沒存進宮殿的 */}
+                    <PendingWritesNotice charId={char?.id} characters={characters} palaceConfig={memoryPalaceConfig} apiConfig={apiConfig} toast={(msg, type) => addToast(msg, type)} />
                     <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
                         <div
                             onClick={openAllMemories}

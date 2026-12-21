@@ -138,6 +138,7 @@ const STORE_CATEGORY: Record<string, StorageCategoryKey> = {
     room_plates: 'memory',
     digest_reports: 'memory',
     memory_tidy_runs: 'memory',
+    memory_pending_writes: 'memory',
     affinity_records: 'memory',
     affinity_events: 'memory',
 };

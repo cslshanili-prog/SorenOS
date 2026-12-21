@@ -21,7 +21,7 @@ import type { DatePalaceConfig } from './dateSummaryPalace';
 import type { DateStoryPalaceOutcome } from './dateStoryPalace';
 import type { MemoryNode } from './memoryPalace/types';
 import { DB } from './db';
-import { messageBelongsToStory, patchDateStory } from './dateStory';
+import { dateStoryLabel, messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant, normalizeMessageContent } from './messageFormat';
 import {
     dateMirrorKeyCharId, dateMirrorWithKeys, dateOnStageOf, datePresentOf, dateWriterLabel, isDateMirror, isMultiMeetingRow, isSecondaryDateMirror,
@@ -292,6 +292,20 @@ export async function extractMeetingToPalace(input: {
         { bindEventBoxes: true, userName: input.userName, ...(writeClock ? { clock: writeClock } : {}) },
     );
     const stored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.stored || 0), 0);
+    // 有人的沒存成（向量化失敗之類）：不丟，放進待存記憶（日期照這場的時鐘先定好），背景自動再存（plans/memory-palace-detail.md 5.6）
+    const queuedIds = new Set<string>();
+    const failedOwners = owners.filter(({ char }) => outcomes[char.id]?.error && (byOwner[char.id] || []).length > 0);
+    if (failedOwners.length) {
+        const { queuePendingNodes } = await import('./memoryPalace/pendingWrites');
+        for (const { char } of failedOwners) {
+            const id = await queuePendingNodes({
+                charId: char.id, charName: char.name, origin: 'meeting', label: `見面〈${title || dateStoryLabel(story, input.characters.find(c => c.id === story.charId) || null)}〉`,
+                nodes: byOwner[char.id], ...(writeClock ? { clock: writeClock } : {}), bindEventBoxes: true, userName: input.userName,
+                error: outcomes[char.id]?.error || '沒存成',
+            });
+            if (id) queuedIds.add(char.id);
+        }
+    }
 
     // 寫到哪一則：全部寫到＝這場最後一則（整理過、不用送的也算）；有沒寫到的停在它前面
     const coveredIds = new Set(plan.messages.filter(m => uncoveredFromId === undefined || m.id < uncoveredFromId).map(m => m.id));
@@ -300,7 +314,8 @@ export async function extractMeetingToPalace(input: {
         : Math.max(current, ...plan.fresh.filter(m => m.id < uncoveredFromId!).map(m => m.id));
     // 一起送了的「只有主角」那幾段記成主角整理過（主角自己那條線之後不再整理一次）
     const hostOutcome = outcomes[story.charId];
-    if (plan.hostOnlyIds.length && hostOutcome && !hostOutcome.error) {
+    // 主角的沒存成但排進待存記憶了，也算整理過（不然主角那條線之後又整理一次，存兩份）
+    if (plan.hostOnlyIds.length && hostOutcome && (!hostOutcome.error || queuedIds.has(story.charId))) {
         const done = plan.hostOnlyIds.filter(id => coveredIds.has(id));
         if (done.length) {
             try {

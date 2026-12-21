@@ -224,6 +224,18 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
             perMemberStored[member.id] = n;
             total += n;
         }
+        // 有人的沒存成（向量化失敗之類）：不丟，放進待存記憶，背景自動再存；水位線照樣往前（寫好的記憶都在）
+        const failed = owners.filter(({ member }) => outcomes[member.id]?.error && (byOwner[member.id] || []).length > 0);
+        if (failed.length) {
+            const { queuePendingNodes } = await import('./pendingWrites');
+            for (const { member } of failed) {
+                await queuePendingNodes({
+                    charId: member.id, charName: member.name, origin: 'group', label: `群聊【${group.name}】`,
+                    nodes: byOwner[member.id], bindEventBoxes: false, userName: input.userLabel, embeddingRule: 'own-first',
+                    error: outcomes[member.id]?.error || '沒存成',
+                });
+            }
+        }
         const through = nextGroupThrough(slice, uncoveredFromId, from);
         if (through > from) await setGroupPalaceThrough(group.id, through);
         console.log(`✅ [GroupPalace] 群 ${group.name}：寫了 ${extracted} 條、存入 ${total} 條，寫到 ${from} → ${through}`);

@@ -16,6 +16,7 @@ import { saveBondEntries, saveBondEntry } from '../../utils/bond/entries';
 import { bondEntryById } from '../../utils/bond/entryRegistry';
 import { addProposal } from './eventCardRun';
 import { contactOf, sendPairMemoriesToPalace } from '../../utils/pairChatRun';
+import { storyPendingKey } from '../../utils/memoryPalace/pendingWrites';
 import { pairLineId } from '../../utils/pairLine';
 import { chapterLabel } from '../../utils/bond/story';
 import { normName, upsertContact } from '../../utils/relationshipChat';
@@ -237,8 +238,11 @@ export async function applyStoryWriteback(args: {
         void (async () => {
             const palace: Array<{ charId: string; nodeId: string }> = [];
             for (const x of byChar) {
+                const chapter = chapterLabel(story) || story.title || '他們的故事';
+                // 每條先放進待存記憶再送：宮殿正忙、沒送成、送到一半頁面關掉都不會丟，背景自動再送、存好記回這一章（plans/memory-palace-detail.md 5.6）
                 const ids = await sendPairMemoriesToPalace(x.owner, x.partner, [{ content: storyPalaceContent(x.partner.name, x.topic.text), happenedAt: x.topic.createdAt }], meter as any, '角色故事',
-                    { kind: 'pair', label: chapterLabel(story) || story.title || '他們的故事', refId: pairLineId(x.owner.id, x.partner.id) });
+                    { kind: 'pair', label: chapter, refId: pairLineId(x.owner.id, x.partner.id) },
+                    { label: `他們的故事〈${chapter}〉（和「${x.partner.name}」）`, key: storyPendingKey(story.id), then: { kind: 'story-derived', entryId: story.id } });
                 ids.forEach(nodeId => palace.push({ charId: x.owner.id, nodeId }));
             }
             if (!palace.length) return;

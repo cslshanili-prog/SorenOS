@@ -11,6 +11,7 @@ import { bondEntriesOf, bondEntryById } from '../../utils/bond/entryRegistry';
 import { updateBond } from '../../utils/bond/store';
 import { planDerivedRemoval, planStoryRetract, storyDerivatives } from '../../utils/bond/derivation';
 import { undoAffinityEventIds } from '../../utils/affinity/store';
+import { dropPendingByKey, storyPendingKey } from '../../utils/memoryPalace/pendingWrites';
 import { mirrorPairContact } from '../affinity/pairSettleRun';
 
 type Updater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
@@ -84,6 +85,8 @@ export async function retractStory(args: {
     await deleteBondEntries(plan.deleteIds);
     patchTopics(args.updateCharacter, d.topics, mode === 'cascade' ? 'remove' : 'detach');
     if (mode === 'cascade') {
+        // 還排在待存記憶、沒存進去的那幾條也一起不要了
+        await dropPendingByKey(`${storyPendingKey(story.id)}:`, { prefix: true }).catch(() => 0);
         await deletePalaceNodes(d.palace, args.remoteVectorConfig);
         await undoStoryAffinity(space, d.affinity, args.updateCharacter);
     }
@@ -105,6 +108,7 @@ export async function clearForRewrite(args: {
     const d = storyDerivatives(entries, story);
     if (args.memories) {
         patchTopics(args.updateCharacter, d.topics, 'remove');
+        await dropPendingByKey(`${storyPendingKey(story.id)}:`, { prefix: true }).catch(() => 0);
         await deletePalaceNodes(d.palace, args.remoteVectorConfig);
     }
     // 好感度一律撤回：重新整理會照新內文再評一次，不撤就會算兩次
