@@ -10,6 +10,7 @@ import { settleRelativeTime } from './relativeTime';
 import type { MemoryWriteClock } from '../storyTimeMap';
 import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
 import { applyMemoryMeta } from './classifyRules';
+import { stripSourcePrefix } from './sourceLabel';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
@@ -42,7 +43,16 @@ export interface VectorizeOptions {
      * 不然新寫的會被當成重複跳掉、或被問成「已經記過」。
      */
     excludeIds?: ReadonlySet<string>;
+    /**
+     * 內文跟宮殿裡某一條一模一樣（不看開頭的〔來源〕和空白）就直接跳過，不問模型。
+     * 總結送進宮殿那條路用：它不走 0.90 的硬閘（skipDedup＋nearDup），同一份總結再送一次靠這個擋
+     * （2026-12-21 Liora：里程碑那場的總結被 0.90 硬閘當成重複，宮殿裡卻找不到像的）。
+     */
+    skipIdentical?: boolean;
 }
+
+/** 比「一模一樣」用的內文：拿掉開頭的〔見面〈…〉的劇情摘要〕這類來源、所有空白 */
+export const identityText = (content: string): string => stripSourcePrefix(content || '').replace(/\s+/g, '');
 
 /**
  * 向量化並存儲記憶節點
@@ -148,6 +158,15 @@ async function storeBatches(
         const existingVectors = compare
             ? (await MemoryVectorDB.getAllByCharId(batch.nodes[0].charId)).filter(ev => !options.excludeIds?.has(ev.memoryId))
             : [];
+        // 一模一樣的那條（skipIdentical）：內文 → 舊記憶 id
+        const identical = new Map<string, string>();
+        if (options.skipIdentical) {
+            for (const old of await MemoryNodeDB.getByCharId(batch.nodes[0].charId)) {
+                if (options.excludeIds?.has(old.id)) continue;
+                const key = identityText(old.content);
+                if (key && !identical.has(key)) identical.set(key, old.id);
+            }
+        }
         // 這批之前就在的向量數；0.80～0.90 只跟它們比（同批彼此重複由提取的 sameAs 與 0.90 硬閘管）
         const preexistingCount = existingVectors.length;
         const entries = entriesOf[b];
@@ -158,19 +177,27 @@ async function storeBatches(
             // 去重檢查 — ensureFloat32 兼容三種存儲形態（number[] / Float32Array
             // / Uint8Array），同時保護 cosineSimilarity 不被 Uint8Array 誤讀字節當數。
             const queryF32 = ensureFloat32(vector);
-            let isDuplicate = false;
+            const sameText = options.skipIdentical ? identical.get(identityText(node.content)) : undefined;
+            if (sameText) {
+                console.log(`♻️ [VectorStore] 宮殿裡已經有一模一樣的，不再存一次: "${node.content.slice(0, 30)}..."`);
+                results[b].skipped++;
+                (results[b].dupOf ||= []).push({ newId: node.id, memoryId: sameText, why: 'identical' });
+                continue;
+            }
+            let duplicateOf: string | undefined;
             const band: { memoryId: string; similarity: number }[] = [];
             if (compare) {
                 for (let k = 0; k < existingVectors.length; k++) {
                     const ev = existingVectors[k];
                     const sim = cosineSimilarity(queryF32, ensureFloat32(ev.vector));
-                    if (!options.skipDedup && sim > DEDUP_THRESHOLD) { isDuplicate = true; break; }
+                    if (!options.skipDedup && sim > DEDUP_THRESHOLD) { duplicateOf = ev.memoryId; break; }
                     if (options.nearDup && k < preexistingCount && sim >= NEAR_DUP_LOW) band.push({ memoryId: ev.memoryId, similarity: sim });
                 }
             }
-            if (isDuplicate) {
+            if (duplicateOf) {
                 console.log(`♻️ [VectorStore] Skipping duplicate memory: "${node.content.slice(0, 30)}..."`);
                 results[b].skipped++;
+                (results[b].dupOf ||= []).push({ newId: node.id, memoryId: duplicateOf, why: 'similar' });
                 continue;
             }
             const memoryVector: MemoryVector = {
@@ -187,6 +214,7 @@ async function storeBatches(
             }
             // 將新向量也加入已有列表，後續去重時可以檢測同批次內的重複
             existingVectors.push(memoryVector);
+            if (options.skipIdentical) identical.set(identityText(node.content), node.id);
             results[b].stored++;
         }
         // 0.80～0.90：問模型（判斷不了就照常存）。只有一個人時，給了 linkCandidates 就同一次順便問深層關聯
@@ -220,7 +248,10 @@ async function storeBatches(
             const b = ownerOfCandidate[k];
             const decision = decisions.get(candidate.node.id);
             if (!decision) return;
-            if (decision.verdict === 'dup') drop.add(candidate.node.id);
+            if (decision.verdict === 'dup') {
+                drop.add(candidate.node.id);
+                if (decision.targetId) (results[b].dupOf ||= []).push({ newId: candidate.node.id, memoryId: decision.targetId, why: 'judged' });
+            }
             else if (decision.verdict === 'same_event' && decision.targetId) results[b].nearDupLinks.push({ newMemoryId: candidate.node.id, existingMemoryId: decision.targetId });
             if (decision.verdict !== 'dup' && decision.links?.length) results[b].deepLinks.push(...decision.links);
             // 照內容分的類套在要存的那份上（呼叫的人手上那份也一起改，回頭讀得到）
@@ -286,7 +317,14 @@ export interface VectorizeResult {
     linksJudged: boolean;
     /** classify：照內容分好類的那幾條（沒問到的照呼叫的人寫死的值存） */
     classifiedIds?: string[];
+    /**
+     * 沒存的那幾條跟宮殿裡哪條撞了：identical＝一模一樣、similar＝向量相似度 > 0.90 的硬閘、judged＝模型判斷已經記過。
+     * 總結送進宮殿時拿去給用戶看是哪一條、讓他決定要不要還是存進去。
+     */
+    dupOf?: { newId: string; memoryId: string; why: MemoryDupWhy }[];
 }
+
+export type MemoryDupWhy = 'identical' | 'similar' | 'judged';
 
 export interface UpdateStoredMemoryNodeResult {
     node: MemoryNode;

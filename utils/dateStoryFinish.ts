@@ -15,7 +15,7 @@ import { callDateSummaryLLM, DATE_SUMMARY_PURPOSE, dateSummaryMeta, MEETING_SUMM
 import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
 import { isFictionMeeting } from './meetingCast';
-import { datePalaceSummaryContent, datePalaceSummarySource, type DatePalaceConfig } from './dateSummaryPalace';
+import { datePalaceSummaryContent, datePalaceSummarySource, palaceResultPatch, type DatePalaceConfig } from './dateSummaryPalace';
 import { meetingWriteClock } from './lineStoryTimeLoad';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
@@ -97,7 +97,10 @@ export const writeDateFinalSummary = async (input: {
 
 export type DatePalaceOutcome = 'stored' | 'duplicate' | 'busy' | 'error' | 'skipped';
 
-/** 整場總結送進記憶宮殿（進臥室、比分段重要），成功記下時間 */
+/**
+ * 整場總結送進記憶宮殿（比分段重要），存了記下時間和那條記憶；撞上很像的只記撞了哪條（不打勾）。
+ * force：用戶看過很像的那條、說還是要存
+ */
 export const sendDateFinalToPalace = async (input: {
     char: CharacterProfile;
     story: DateStory;
@@ -105,6 +108,7 @@ export const sendDateFinalToPalace = async (input: {
     happenedAt: number;
     /** 用戶在這場叫什麼（照內容分房間時用） */
     userName?: string;
+    force?: boolean;
 }): Promise<DatePalaceOutcome> => {
     // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3；演員記得的是演後筆記）
     if (isFictionMeeting(input.story)) return 'skipped';
@@ -115,12 +119,23 @@ export const sendDateFinalToPalace = async (input: {
         tags: [dateStoryLabel(input.story, input.char), '完結'], source: datePalaceSummarySource(input.story, input.char),
         clock: meetingWriteClock(input.char, input.story),
         charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
+        ...(input.force ? { force: true } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';
-    await patchDateStory(input.story.id, prev => ({ finalSummary: prev.finalSummary ? { ...prev.finalSummary, palaceAt: Date.now() } : prev.finalSummary }));
+    const patch = palaceResultPatch(result);
+    await patchDateStory(input.story.id, prev => ({ finalSummary: prev.finalSummary ? { ...prev.finalSummary, ...patch } : prev.finalSummary }));
     return result.stored > 0 ? 'stored' : 'duplicate';
 };
+
+/** 用戶看過很像的那條，說算整場總結已經在宮殿裡：打勾、記那條記憶 */
+export const markDateFinalInPalace = (storyId: string) =>
+    patchDateStory(storyId, prev => prev.finalSummary ? {
+        finalSummary: {
+            ...prev.finalSummary, palaceAt: Date.now(), palaceDup: undefined,
+            ...(prev.finalSummary.palaceDup?.memoryId ? { palaceMemoryId: prev.finalSummary.palaceDup.memoryId } : {}),
+        },
+    } : {});
 
 /** 完結並總結：寫整場總結 → 標成已完結 → 選了「完結時送」才把故事總覽送進宮殿。回傳要寫回角色的欄位和宮殿結果 */
 export const finishDateStoryWithSummary = async (input: {

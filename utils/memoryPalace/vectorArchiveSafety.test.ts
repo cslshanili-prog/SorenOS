@@ -16,7 +16,7 @@ describe('vectorization and linked archive safety', () => {
     it('commits vectors and nodes together, and creates links only for stored nodes after dedup', async () => {
         embeddings([[1, 0], [1, 0], [0, 1]]);
         const nodes = [node('first', 'dedup-safe'), node('duplicate', 'dedup-safe'), node('second', 'dedup-safe')];
-        expect(await vectorizeAndStore(nodes, config)).toEqual({ stored: 2, skipped: 1, nearDupLinks: [], deepLinks: [], linksJudged: false });
+        expect(await vectorizeAndStore(nodes, config)).toEqual({ stored: 2, skipped: 1, nearDupLinks: [], deepLinks: [], linksJudged: false, dupOf: [{ newId: 'duplicate', memoryId: 'first', why: 'similar' }] });
         const stored = await MemoryNodeDB.getByCharId('dedup-safe');
         expect(stored.map(n => n.id).sort()).toEqual(['first', 'second']);
         expect(await MemoryVectorDB.getByMemoryId('duplicate')).toBeUndefined();

@@ -32,7 +32,7 @@ import { deleteBlobRefIfUnreferenced, getBlobForRef, isBlobRef, migrateDataUrlTo
 import { getLocalDateKey } from '../utils/localDate';
 import { resolveCharTimeZone } from '../utils/timezone';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
-import { finishDateStoryWithSummary, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
+import { finishDateStoryWithSummary, markDateFinalInPalace, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, loadPlayThreadRows, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
 import { arriveMeeting, isFictionMeeting, isGroupMeeting, isMultiMeeting, leaveMeeting, meetingCast, meetingOnStage, meetingThreadOf, meetingWithLabel, pendingArrival, undoCastChange } from '../utils/meetingCast';
 import { affinityScopeOf, dateArrivalOf, dateCastChangeOf, dateOnStageOf } from '../utils/meetingCastMeta';
@@ -1091,7 +1091,7 @@ const DateApp: React.FC = () => {
 
     const palaceToast = (outcome: DatePalaceOutcome) => {
         if (outcome === 'stored') addToast('整場總結已送進記憶宮殿', 'success');
-        else if (outcome === 'duplicate') addToast('記憶宮殿裡已經有很像的記憶，整場總結不重複存', 'info');
+        else if (outcome === 'duplicate') addToast('宮殿裡有一條很像的，整場總結先沒存；在見面記錄的整場總結裡可以看是哪條、還是存進去', 'info');
         else if (outcome === 'busy') addToast('記憶宮殿正在整理別的，整場總結之後可以在見面記錄裡再送', 'info');
         else if (outcome === 'error') addToast('整場總結沒送進記憶宮殿，之後可以在見面記錄裡再送', 'error');
     };
@@ -2348,7 +2348,7 @@ const DateApp: React.FC = () => {
         if (fresh) setListStories(list => list.map(item => (item.id === id ? fresh : item)));
         return fresh;
     };
-    const sendFinalForHistory = async (story: DateStory, quietIfUnset = false) => {
+    const sendFinalForHistory = async (story: DateStory, quietIfUnset = false, force = false) => {
         if (!char) return;
         const palace = resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig);
         if (!palace) { if (!quietIfUnset) addToast('這個角色沒開記憶宮殿，或還沒設 Embedding', 'info'); return; }
@@ -2356,11 +2356,20 @@ const DateApp: React.FC = () => {
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
             const last = msgs.filter(m => m.metadata?.dateStoryId === story.id).sort((a, b) => a.id - b.id).pop();
-            palaceToast(await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now(), userName: dateUserProfile?.name || undefined }));
+            const outcome = await sendDateFinalToPalace({ char, story, config: palace, happenedAt: last?.timestamp ?? story.completedAt ?? Date.now(), userName: dateUserProfile?.name || undefined, force });
+            // 在整場總結頁上按的：撞上很像的就直接看得到那條，不用 toast 叫人去找
+            if (outcome === 'duplicate' && readerPanel === 'summary') addToast('宮殿裡有一條很像的，整場總結先沒存', 'info');
+            else palaceToast(outcome);
+            if (outcome !== 'skipped') trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: force ? '还是存' : '一般', 结果: outcome === 'stored' ? '存了' : outcome === 'duplicate' ? '很像没存' : outcome === 'busy' ? '忙' : '失败' });
             await refreshHistoryStory(story.id);
         } finally {
             setHistoryStoryBusy(null);
         }
+    };
+    const acceptFinalForHistory = async (story: DateStory) => {
+        await markDateFinalInPalace(story.id);
+        trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: '算已在', 结果: '算已在' });
+        await refreshHistoryStory(story.id);
     };
     const writeFinalForHistory = async (story: DateStory) => {
         if (!char) return;
@@ -2808,9 +2817,12 @@ const DateApp: React.FC = () => {
                             story={story}
                             title={readerItem.title}
                             busy={historyStoryBusy === story.id}
+                            palaceEnabled={!!resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig)}
                             onBack={() => setReaderPanel(null)}
                             onWrite={() => void writeFinalForHistory(story)}
                             onSend={() => void sendFinalForHistory(story)}
+                            onForce={() => void sendFinalForHistory(story, false, true)}
+                            onAccept={() => void acceptFinalForHistory(story)}
                         />
                     )}
                     <StoryRenameModal item={readerPanel === 'rename' && !joined ? readerItem : null} onClose={() => setReaderPanel(null)} onSave={renameStoryItem} />

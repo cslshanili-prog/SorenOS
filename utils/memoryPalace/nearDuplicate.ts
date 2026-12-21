@@ -19,6 +19,14 @@
  * 順便分類（classify，2026-12-21）：見面總結、角色之間的總結這種「整理好才送進來」的記憶，沒經過提取、
  * 房間標籤心情都是寫死的。開了 classify 時同一次請求照內容回 room／importance／mood／valence／arousal／tags
  * （規則跟提取同一份，classifyRules.ts），沒有很像的、沒有最近的記憶也照樣送；問不到就照原本寫死的值存。
+ *
+ * 總結的標準（summary，2026-12-21 Liora：里程碑那場的總結一直被當成重複，宮殿裡卻找不到像的）：
+ * 總結又長、又都是同兩個人，彼此本來就很像。送總結時不走 0.90 的硬閘，0.80 以上全交給模型，
+ * 照總結那套判：舊記憶「整段」講過同一段經過才算 dup，只講了其中一小段、只是人物地點心情像都不算；
+ * force＝用戶看過了說還是要存，只判斷是不是同一件事、不判 dup。
+ *
+ * 日期照故事的時鐘（utils/storyTimeMap.ts 的 MemoryNodeTime）：每條照它那條線、那場見面換成故事裡的日子，
+ * 不然在同一個現實的下午演了好幾天的故事，每條都寫「今天」，模型只好當成同一件事。整個角色都沒設時間時一字不差。
  */
 
 import type { LinkType, MemoryNode } from './types';
@@ -28,6 +36,8 @@ import { safeParseJsonArray } from './jsonUtils';
 import { formatMemoryDateWithDistance } from './memoryDate';
 import { memoryContentForRecall } from './relativeTime';
 import { MEMORY_MOODS, VA_RULE_LINES, parseMemoryMeta, roomRuleLines, type MemoryClassify, type MemoryMeta } from './classifyRules';
+import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
+import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
 
 /** 相似度落在 [NEAR_DUP_LOW, 0.90] 才問模型 */
 export const NEAR_DUP_LOW = 0.8;
@@ -78,17 +88,55 @@ export interface NearDupJudge {
     linkAll?: boolean;
     /** 每條新記憶都送，同一次照內容分房間、標籤、心情、重要性（總結送進宮殿那條路用；好幾個人一起存時不帶） */
     classify?: MemoryClassify;
+    /** 送進來的是整理好的總結（見面、角色之間）：照總結的標準判斷重複；好幾個人一起存時不帶 */
+    summary?: NearDupSummary;
 }
+
+export interface NearDupSummary {
+    /** 用戶看過了、說還是要存：不判 dup，只判斷是不是同一件事（是就歸進同一個事件盒） */
+    force?: boolean;
+}
+
+/** 一條記憶照哪把時鐘（照記憶的主人）；沒有＝照現實 */
+export type NodeTimeOf = (node: MemoryNode) => MemoryNodeTime | undefined;
 
 const DEEP_LINK_TYPES = new Set(['causal', 'person', 'metaphor']);
 
-/** 給模型看的一條記憶：日期＋內文（舊記憶裡的「昨天」補上日期，免得拿錯的日子去比） */
-function memoryLine(node: MemoryNode, now: number, limit = 400): string {
-    return `[${formatMemoryDateWithDistance(node.createdAt, now)}] ${memoryContentForRecall(node).replace(/\s+/g, ' ').trim().slice(0, limit)}`;
+/**
+ * 給模型看的一條記憶：日期＋內文（舊記憶裡的「昨天」補上日期，免得拿錯的日子去比）。
+ * time：照故事的時鐘換成故事裡的日子（沒有照現實）
+ */
+function memoryLine(node: MemoryNode, now: number, limit = 400, time?: MemoryNodeTime): string {
+    const at = time ? nodeStoryAt(time, node, node.createdAt) : node.createdAt;
+    const content = time ? memoryContentForRecall(node, undefined, time.at(node)) : memoryContentForRecall(node);
+    return `[${formatMemoryDateWithDistance(at, time ? time.now(node) : now)}] ${content.replace(/\s+/g, ' ').trim().slice(0, limit)}`;
 }
 
 /** 要分類時新記憶給全文（一段總結常常好幾百字，只看開頭分不準）；舊記憶照舊截 400 */
 const CLASSIFY_CONTENT_LIMIT = 4000;
+/** 送總結時舊記憶多給一點：只看開頭 400 字，分不出舊的那條是「整段講過」還是只講了一小段 */
+const SUMMARY_MATCH_LIMIT = 1500;
+
+/** 送總結時的判斷標準（summary 有給才換上；沒給一字不差） */
+function summaryVerdictRules(summary: NearDupSummary): string {
+    if (summary.force) return `這幾段是整理好的總結，用戶看過了、說一定要存，所以不判斷要不要存，只判斷它跟舊記憶的關係：
+
+- "same_event"：跟某條舊記憶是**同一段經過**（或同一場故事的總覽和其中一段）→ 歸成同一件事。target 寫是哪一條。
+- "new"：不同的經過。
+不要寫 "dup"。`;
+    return `這幾段是整理好的總結（一場見面、一段劇情、角色之間的一段經過），標準比一般記憶嚴：
+
+- "dup"：舊記憶裡已經有**同一段經過**的完整記錄（例如同一段劇情的總結已經送過一次），新的這條沒有多出任何事情 → 不存。target 寫是哪一條舊記憶。
+- "same_event"：跟某條舊記憶是同一段經過，但新的這條多了事情、結果或重要細節；或者是同一場故事的總覽和其中一段 → 要存，並跟那條舊記憶歸成同一件事。target 寫是哪一條。
+- "new"：不同的經過——故事裡不同天、不同場見面、同一場故事裡的另一段 → 照常存。
+
+判斷原則：
+- 只有舊記憶「整段」都已經講過這段經過才算 "dup"。舊記憶只記了其中一小段，或只是提到同樣的人、地方、心情、說話方式，都不是 "dup"。
+- 日期不同（方括號裡的日期、內文寫的日期）就是不同的經過，除非內文明顯是同一件事。
+- 〈〉裡的故事名一樣不代表是同一段：一場故事可以有好幾段摘要，寫的是不同天、不同的事。
+- 里程碑、轉折、第一次發生的事，就算跟以前的事很像也要存。
+- 拿不準就選 "new"——多存一條比漏掉一段重要的經過好。`;
+}
 
 /** 分類那段（開了 classify 才有） */
 function classifyBlock(classify: MemoryClassify, charName: string | undefined, withLinks: boolean, single: boolean): string {
@@ -111,14 +159,18 @@ ${VA_RULE_LINES}
 export function buildNearDupPrompt(
     candidates: NearDupCandidate[], charName?: string, now: number = Date.now(), linkCandidates: MemoryNode[] = [],
     classify?: MemoryClassify,
+    /** summary：照總結的標準判斷；timeOf：日期照故事的時鐘。都沒給一字不差 */
+    opts: { summary?: NearDupSummary; timeOf?: NodeTimeOf } = {},
 ): string {
     const owners = [...new Set(candidates.map(c => c.ownerName).filter((n): n is string => !!n))];
     const multi = owners.length > 0;
     const who = multi ? `${owners.join('、')}各自的` : charName ? `${charName}的` : '';
     const withLinks = linkCandidates.length > 0;
+    const { summary, timeOf } = opts;
+    const line = (node: MemoryNode, limit?: number) => memoryLine(node, now, limit, timeOf?.(node));
     const blocks = candidates.map((c, i) => [
-        `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${memoryLine(c.node, now, classify ? CLASSIFY_CONTENT_LIMIT : 400)}`,
-        ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${memoryLine(m.node, now)}`),
+        `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${line(c.node, classify ? CLASSIFY_CONTENT_LIMIT : 400)}`,
+        ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${line(m.node, summary ? SUMMARY_MATCH_LIMIT : undefined)}`),
         ...(c.matches.length === 0 ? [classify ? '  （沒有很像的舊記憶：verdict 寫 "new"）' : '  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
     ].join('\n')).join('\n\n');
     const linkBlock = withLinks ? `
@@ -130,23 +182,24 @@ export function buildNearDupPrompt(
 只列真的有關聯的，寫在那條新記憶的 links 裡，strength 0.3–0.8；沒有就不寫 links。被判成 "dup" 的不用寫。
 
 最近的記憶：
-${linkCandidates.map((n, i) => `L${i} ${memoryLine(n, now)}`).join('\n')}` : '';
+${linkCandidates.map((n, i) => `L${i} ${line(n)}`).join('\n')}` : '';
     const classified = `"room": "bedroom", "importance": 7, "mood": "tender", "valence": 0.6, "arousal": 0.2, "tags": ["舊書店", "詩集", "十年前的字"]`;
     const example = classify
         ? `[{"n": "N0", "verdict": "new", ${withLinks ? `"links": [{"to": "L2", "type": "person", "strength": 0.6}], ` : ''}${classified}}]`
         : withLinks
         ? `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new", "links": [{"to": "L2", "type": "person", "strength": 0.6}]}]`
         : `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
-    return `你在幫忙整理${who}記憶。下面每一組是一條剛寫好的新記憶（N），和幾條很像的舊記憶（O）。
-請判斷每條新記憶要不要存：${multi ? '\n（每組標了是誰的記憶，舊記憶 O 也是同一個人自己的；不同人記同一件事不算重複。）' : ''}
-
-- "dup"：舊記憶已經記過這件事，新的這條沒有新的事實、進展或細節，只是換句話說 → 不存。target 寫是哪一條舊記憶。
+    const rules = summary ? summaryVerdictRules(summary) : `- "dup"：舊記憶已經記過這件事，新的這條沒有新的事實、進展或細節，只是換句話說 → 不存。target 寫是哪一條舊記憶。
 - "same_event"：跟某條舊記憶是**同一件事**，但新的這條有新進展、結果或重要的新細節 → 要存，並跟那條舊記憶歸成同一件事。target 寫是哪一條。
 - "new"：只是主題、人物或心情像，其實是**不同的事**（不同天發生的另一次、另一個情境）→ 照常存。
 
 判斷原則：
 - 日期不同、內容像，多半是不同的事（例如每天都會發生的日常），除非明顯是同一件事的後續。
-- 拿不準就選 "new"——多存一條比漏掉一件事好。
+- 拿不準就選 "new"——多存一條比漏掉一件事好。`;
+    return `你在幫忙整理${who}記憶。下面每一組是一條剛寫好的新記憶（N），和幾條很像的舊記憶（O）。
+請判斷每條新記憶要不要存：${multi ? '\n（每組標了是誰的記憶，舊記憶 O 也是同一個人自己的；不同人記同一件事不算重複。）' : ''}
+
+${rules}
 
 ${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1) : ''}
 
@@ -176,6 +229,8 @@ function parseLinks(raw: unknown, candidate: NearDupCandidate, linkCandidates: M
 
 export function parseNearDupReply(
     parsed: unknown[], candidates: NearDupCandidate[], linkCandidates: MemoryNode[] = [], classify?: MemoryClassify,
+    /** 用戶說了還是要存（summary.force）：模型寫了 dup 也當同一件事收下 */
+    summary?: NearDupSummary,
 ): Map<string, NearDupDecision> {
     const out = new Map<string, NearDupDecision>();
     for (const item of parsed) {
@@ -185,7 +240,8 @@ export function parseNearDupReply(
         if (!n) continue;
         const candidate = candidates[Number(n[1])];
         if (!candidate) continue;
-        const said = candidate.matches.length === 0 ? 'new' : row.verdict;
+        const wrote = candidate.matches.length === 0 ? 'new' : row.verdict;
+        const said = summary?.force && wrote === 'dup' ? 'same_event' : wrote;
         // 要分類時 verdict 寫壞了也當 new 收下分類與關聯（本來就是「讀不懂＝new」）
         const verdict = classify && said !== 'dup' && said !== 'same_event' ? 'new' : said;
         if (verdict !== 'dup' && verdict !== 'same_event' && verdict !== 'new') continue;
@@ -225,6 +281,8 @@ export async function judgeNearDupAndLinks(
     if (candidates.length === 0) return { decisions, judgedIds };
     if (!judge.llm?.baseUrl || !judge.llm.apiKey || !judge.llm.model) return { decisions, judgedIds };
     const linkCandidates = judge.linkCandidates || [];
+    const timeOf = await loadNodeTimes([...candidates.flatMap(c => [c.node, ...c.matches.map(m => m.node)]), ...linkCandidates]);
+    const opts = { ...(judge.summary ? { summary: judge.summary } : {}), ...(timeOf ? { timeOf } : {}) };
     for (let start = 0; start < candidates.length; start += NEAR_DUP_BATCH) {
         const batch = candidates.slice(start, start + NEAR_DUP_BATCH);
         try {
@@ -235,7 +293,7 @@ export async function judgeNearDupAndLinks(
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${judge.llm.apiKey}` },
                     body: JSON.stringify({
                         model: judge.llm.model,
-                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName, Date.now(), linkCandidates, judge.classify) }],
+                        messages: [{ role: 'user', content: buildNearDupPrompt(batch, judge.charName, Date.now(), linkCandidates, judge.classify, opts) }],
                         temperature: 0.1,
                         max_tokens: 6000,
                         stream: false,
@@ -249,13 +307,27 @@ export async function judgeNearDupAndLinks(
                 },
             );
             const reply = data.choices?.[0]?.message?.content || '';
-            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates, judge.classify)) decisions.set(id, decision);
+            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates, judge.classify, judge.summary)) decisions.set(id, decision);
             for (const c of batch) judgedIds.add(c.node.id);
         } catch (e: any) {
             console.warn(`♻️ [NearDup] 判斷失敗，這批照常存入: ${e?.message || e}`);
         }
     }
     return { decisions, judgedIds };
+}
+
+/**
+ * 這幾條記憶各照誰的時鐘（照記憶的主人讀，一個人讀一次）。整批都沒有時鐘回 undefined＝照現實、一字不差。
+ * 讀不到（沒有角色、資料庫出錯）就當沒有。
+ */
+async function loadNodeTimes(nodes: MemoryNode[]): Promise<NodeTimeOf | undefined> {
+    const owners = [...new Set(nodes.map(n => n.charId).filter(Boolean))];
+    const times = new Map<string, MemoryNodeTime>();
+    for (const charId of owners) {
+        const time = await loadMemoryNodeTime(charId).catch(() => undefined);
+        if (time) times.set(charId, time);
+    }
+    return times.size > 0 ? node => times.get(node.charId) : undefined;
 }
 
 /** 只要重複判斷（舊的呼叫法） */
