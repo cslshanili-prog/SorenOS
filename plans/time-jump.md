@@ -14,9 +14,10 @@
   - 跳過之後又去改時間設定（`anchorAt` 晚於那次跳），從改的那刻起照新設定，之前的跳轉留著當歷史。
   - 真實時間也能跳：跳過之後這條線就是「故事時間」（`clockFromTime` 回 `custom`），不報現實的節日。
   - 帶著跳轉的時間不算「預設」（`isDefaultStoryTime`），存設定時不會被當成沒設刪掉。
-  - 下一場見面接著上一場的時間時（`nextStoryTimeAfter`），跳轉和起算點一起拿掉。
+  - 下一場見面接著上一場的時間時（`nextStoryTimeAfter`），跳轉和起算點一起拿掉，**從那場結束的那一刻接著**（2026-12-23 Liora：以前帶回舊的 `customStart`，下一場倒回那場開始的時間）；私聊是故事時間線時下一場不帶，跟著私聊（完結時私聊已經接上）；演的那場不帶；直接見面沒開口就走收回去的那場照原樣還（`storyTimeDraftBack`）。
 - **見面跳哪一個時鐘**（`utils/timeJumpRun.ts` 的 `meetingJumpHost`）：
-  - 這場見面自己設了時間 → 只跳這場。
+  - 這場見面自己設了時間 → 跳這場；**私聊是自定義或靜止就跟著往前跳到同一刻**（2026-12-23 Liora：見面跟私聊是同一個故事，見面往前走私聊就該跟著；以前只跳這場，私聊停在原地）。私聊那筆記 `mirrorOf` 指回這場那筆、帶同一個 `messageId`；私聊已經比那一刻晚就不動（只往前不往回）；撤回、重擲、刪那段一起撤；演的那場不動私聊。見面的跳轉紀錄不另列私聊那筆，在見面那筆標「私聊一起跳」；私聊設定的紀錄標「在見面裡跳的」。
+  - 見面結束（完結、存檔離開、快速離開）時這場比私聊晚 → 私聊加一筆 `catchUp` 接上這場的時間（`chatCatchUpToMeeting`，差不到一分鐘不接）；直接見面沒開口就走收回去時拿掉（`chatWithoutCatchUps`）。
   - 這場跟著私聊、私聊是自定義或靜止 → 跳私聊（見面跟著它，所以兩邊一起動）。
   - 這場跟著私聊、私聊是真實 → 只跳這場（在這場存一份帶跳轉的時間，私聊不動）。
   - 關閉 → 不能跳。
@@ -44,10 +45,14 @@
 | 純邏輯（分段、加／撤、算目標、解析、標記、提示詞那段） | `utils/timeJump.ts` |
 | 時鐘 | `utils/dateStoryTime.ts` 的 `clockFromTime`（私聊、見面、劇情、羈絆、雲端資料包、故事時間線都經它，跳轉自動跟著走） |
 | 見面存哪、撤回、AI 落地、劇情的版本 | `utils/timeJumpRun.ts` |
-| 見面接線 | `apps/DateApp.tsx`（`landReplyJump`、重擲用 `meetingWithoutMessageJumps` 算時鐘、刪除撤回）、`components/date/DateSession.tsx`（選單、分隔線） |
+| 見面接線 | `apps/DateApp.tsx`（`landReplyJump`、重擲用 `meetingWithoutMessageJumps` 算時鐘、刪除撤回、結束時 `chatCatchUpPatch` 接上私聊）、`components/date/DateSession.tsx`（選單、分隔線；卸載時的存檔讀出原角色卡只補 `savedDateState`，不把手上那份舊的整張蓋回去，私聊剛接上的時間才不會被蓋掉） |
 | 劇情接線 | `components/date/story/StoryTheaterSession.tsx`（`turnClock`、剝標記、落地、刪除撤回） |
 | 提示詞 | `utils/datePrompts.ts`（內建）、`utils/meetingPresetSession.ts`（自訂預設的 soren 段）、`utils/storyTheaterTime.ts` 的 `storyTimeNote` |
-| 測試 | `utils/timeJump.test.ts`、`utils/timeJump.wiring.test.ts`、`utils/storyTheaterTime.wiring.test.ts` |
+| 測試 | `utils/timeJump.test.ts`、`utils/timeJump.wiring.test.ts`、`utils/storyTheaterTime.wiring.test.ts`、`utils/timeJumpRun.chatFollow.test.ts`（私聊跟著跳、接上） |
+
+## 時間跳過之後的情緒
+
+上次寫情緒總結之後故事時間往前跳過半小時以上（`utils/emotionDecay.ts` 的 `emotionTimeSkipped`：時間停著時現實經過的不算），下一次情緒評估帶一句「時間跳過了……這次一定要 changed: true」，寫出上次與現在的故事時刻（`emotionSkipNote`）。私聊、見面一對一（`buildEmotionEvalPrompt`）和好幾個人那份（`planMeetingEval` 的 `skipNote`）都帶；沒跳過一字不差。2026-12-23 Liora：見面跳到隔天早上，情緒總結還寫著前一晚 23:38——評估每輪都回「沒有變化」，總結就一直沒改。
 
 ## 沒做的
 

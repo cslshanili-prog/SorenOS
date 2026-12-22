@@ -888,13 +888,19 @@ const DateSession: React.FC<DateSessionProps> = ({
         // 閱讀頁不是一場進行中的見面：不存檔、不碰「繼續上次」的哨兵
         if (reader) return;
         // Direct DB save — works during beforeunload when React state updates are useless
-        const saveStateToDB = () => {
+        // fresh：卸載時手上那份角色可能比資料庫舊（離開那一下 DateApp 才剛寫了別的欄位，例如私聊接上見面的時間），
+        // 讀出原角色卡只補存檔，不整張蓋回去（2026-12-23）
+        const saveStateToDB = (fresh = false) => {
             if (suppressAutoSaveRef?.current) return;
             try {
                 const state = stateRef.current();
                 const view = charRef.current;
                 const line = lineOf(view);
-                if (isPrimaryLine(line)) {
+                if (isPrimaryLine(line) && fresh) {
+                    void DB.getCharacter(view.id).then(raw => {
+                        if (raw) return DB.saveCharacter({ ...raw, savedDateState: state });
+                    });
+                } else if (isPrimaryLine(line)) {
                     DB.saveCharacter({ ...view, savedDateState: state });
                 } else {
                     // 關係線：char 是那條線的視圖，不能整張存回去；讀出原角色卡，把存檔寫進那條線
@@ -913,7 +919,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         document.addEventListener('visibilitychange', handleVisibilityChange);
 
         // Periodic auto-save every 30s
-        const interval = setInterval(saveStateToDB, 30000);
+        const interval = setInterval(() => saveStateToDB(), 30000);
 
         // 見面「繼續上次」崩潰自愈：只要會話穩定掛載並渲染了一小段時間沒崩，
         // 就撤銷 DateApp 在恢復前武裝的哨兵——證明這份快照能安全加載。若 iOS WebKit
@@ -933,7 +939,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             // 都會發生 —— 尤其 React.StrictMode (dev) 的「掛載→卸載→重掛載」探測：
             // 一進正式見面就被自己的卸載副作用導航回選擇頁，並彈兩次「進度已保存」。
             // 直接 DB 持久化與其它自動保存路徑（beforeunload / visibilitychange / 定時）一致。
-            saveStateToDB();
+            saveStateToDB(true);
         };
     }, []);
 

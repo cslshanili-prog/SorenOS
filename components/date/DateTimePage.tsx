@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useOS } from '../../context/OSContext';
 import type { CharacterProfile, DateStory } from '../../types';
 import { DATE_STORY_UPDATED_EVENT, loadActiveDateStory } from '../../utils/dateStory';
-import { makeDateClock, storyClock } from '../../utils/dateStoryTime';
+import { chatHasStoryTime, makeDateClock, storyClock } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar, formatCalendarClock } from '../../utils/worldCalendar';
 import { applyMeetingJump, meetingJumpHost, meetingJumps, undoMeetingJump } from '../../utils/timeJumpRun';
@@ -47,7 +47,9 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
     const scopeNote = host === 'chat'
         ? `見面跟著私聊的時間走，私聊也會一起跳：回私聊時${char.name}也知道過了多久。`
         : host === 'story'
-            ? (char.chatTime && char.chatTime.source !== 'off' && story?.time ? '只跳這場見面（這場自己設了時間）。' : '只跳這場見面，私聊照現實走、不跟著跳。')
+            ? (story?.fiction === true ? '只跳這場（這場是演的，戲裡過了多久不算私聊的）。'
+                : chatHasStoryTime(char) ? `這場自己設了時間；往前跳時私聊也跟著跳到同一刻（私聊已經比較晚就不動），見面結束時私聊也會接上這場的時間。`
+                    : '只跳這場見面，私聊照現實走、不跟著跳。')
             : undefined;
 
     return (
@@ -72,7 +74,7 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
                             if (!story) return;
                             const done = await applyMeetingJump({ char, story, to, by: 'user', updateCharacter });
                             if (!done) { addToast('這場故事現在不能跳時間', 'error'); return; }
-                            trackEvent('时间跳转', { 场景: '见面', 来源: '手动', 私聊一起跳: done.host === 'chat' ? '是' : '否' });
+                            trackEvent('时间跳转', { 场景: '见面', 来源: '手动', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否' });
                             addToast(`故事時間跳到 ${formatCalendarClock(to, tz, timeline)}`, 'success');
                         }}
                         onUndo={async jump => {

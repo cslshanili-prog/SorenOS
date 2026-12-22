@@ -154,6 +154,31 @@ const describeAge = (ms: number): string => {
     return `${Math.round(ms / (24 * HOUR))} 天`;
 };
 
+/** 故事時間跳過多少，情緒評估就一定要重寫總結 */
+export const EMOTION_SKIP_MIN_MS = 30 * 60_000;
+
+/**
+ * 上次寫情緒總結之後，故事裡的時間比現實多走了多少（往前跳過的部分）。不是故事時鐘、不知道總結哪時寫的回 0。
+ * 時間停著時現實經過的不算，只算跳過的。
+ */
+export const emotionTimeSkipped = (t: EmotionTime, writtenAt: number | undefined): number => {
+    if (!t.story || !writtenAt || !Number.isFinite(writtenAt)) return 0;
+    const storyElapsed = t.now - t.at(writtenAt);
+    const realElapsed = t.frozen ? 0 : Math.max(0, t.real - writtenAt);
+    return Math.max(0, storyElapsed - realElapsed);
+};
+
+/**
+ * 情緒評估提示詞裡「時間跳過了，這次一定要重寫」那句（2026-12-23 Liora：見面跳到隔天早上，情緒總結還寫著前一晚 23:38——
+ * 評估每輪都回「沒有變化」，總結就一直沒改）。跳過不到 EMOTION_SKIP_MIN_MS 回空字串，提示詞一字不差。
+ * fmt 照角色的時區與曆法把故事時刻寫成字。
+ */
+export const emotionSkipNote = (t: EmotionTime, writtenAt: number | undefined, fmt: (ms: number) => string): string => {
+    const skipped = emotionTimeSkipped(t, writtenAt);
+    if (skipped < EMOTION_SKIP_MIN_MS) return '';
+    return `（⏩ 時間跳過了：上一次寫情緒總結時，故事裡是 ${fmt(t.at(writtenAt!))}；現在是 ${fmt(t.now)}，中間跳過了約 ${describeAge(skipped)}。這次一定要 changed: true：照現在的時間、地點與處境重寫 injection——總結裡寫的時刻、「今天／昨天」、隔了多久都照現在改；buffs 照這段時間的沉澱或淡去調整強度與說明，不要照抄。）`;
+};
+
 /** 帶進提示詞的情緒段；沒開情緒、沒有東西、或全部淡掉都回空字串 */
 export const buildEmotionInjection = (char: Pick<CharacterProfile, 'activeBuffs' | 'buffInjection' | 'buffInjectionAt'>, now: EmotionNow = Date.now()): string => {
     const t = asTime(now);

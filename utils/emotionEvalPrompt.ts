@@ -4,7 +4,9 @@
  * 好幾個人同場的那份在 utils/meetingEval.ts，規則段落從這裡取。
  */
 import type { CharacterProfile, UserProfile } from '../types';
-import { buffsForEvaluation, chatEmotionTime, EMOTION_STALE_TIME_NOTE, type EmotionTime } from './emotionDecay';
+import { buffsForEvaluation, chatEmotionTime, EMOTION_STALE_TIME_NOTE, emotionSkipNote, type EmotionTime } from './emotionDecay';
+import { resolveCharTimeZone } from './timezone';
+import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 
 export function buildEmotionEvalPrompt(
     char: CharacterProfile,
@@ -43,6 +45,9 @@ export function buildEmotionEvalPrompt(
     const buffStr = currentBuffs.length > 0
         ? JSON.stringify(currentBuffs, null, 2)
         : '（當前無buff，情緒平穩）';
+    const hasState = currentBuffs.length > 0 || !!(char.buffInjection || '').trim();
+    // 上次寫總結之後故事時間跳過了：這次一定要重寫（沒跳過是空字串）
+    const skipNote = hasState ? emotionSkipNote(emotionTime, char.buffInjectionAt, ms => formatCalendarClock(ms, resolveCharTimeZone(char), resolveCharCalendar(char))) : '';
 
     // 即時對話 (includeContext=false): 章節結構與本地**完全一致**, 只把兩段大文本 (system prompt、
     // 對話歷史) 留成佔位符 token, 由 worker 用本次請求已有的 messages 填回**原位** —— 輸出與本地逐字
@@ -68,7 +73,7 @@ __EMOTION_EVAL_HISTORY__`;
     return `你是一個角色情緒分析系統。請分析角色「${char.name}」當前的情緒底色狀態。${contextSection}
 
 ## 當前Buff狀態（結構化數據，便於你維護演化）
-${buffStr}${currentBuffs.length > 0 || (char.buffInjection || '').trim() ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}
+${buffStr}${hasState ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}${skipNote ? `\n${skipNote}` : ''}
 
 ## 任務
 基於以上對話，完成三件事：

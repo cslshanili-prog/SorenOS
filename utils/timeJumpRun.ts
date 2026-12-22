@@ -8,11 +8,18 @@
  * - 時間關著 → 不能跳
  * - 演的那場（plans/meeting-merge.md 7.3）→ 只跳這場，戲裡過了多久不算私聊的；這場沒自己設時間時從私聊現在那份抄一份再跳
  * 私聊設定裡按的跳轉直接寫 `chatTime`；劇情寫 `StoryTheaterEntry.time`（關著不能跳）。
+ *
+ * 2026-12-23 Liora 改：見面跟私聊是同一個故事，見面往前走私聊就該跟著走。
+ * - 這場自己設了時間、私聊是故事時間線（自定義或靜止）→ 跳這場，私聊也跟著往前跳到同一刻（`mirrorOf` 指回這場那筆；
+ *   私聊已經比那一刻晚就不動，只往前不往回）；撤回、重擲、刪那段一起撤
+ * - 見面結束（完結、存檔離開、快速離開）時這場比私聊晚 → 私聊接上（`catchUp`，chatCatchUpToMeeting）
+ * - 演的那場、私聊照現實走的照舊不動私聊
  */
 
 import type { CharacterProfile, DateStory, DateStoryTime, StoryTheaterEntry, StoryTimeJump } from '../types';
 import { patchDateStory } from './dateStory';
-import { isDefaultStoryTime, isStoryTimeOff, makeChatClock, makeDateClock } from './dateStoryTime';
+import { chatHasStoryTime, isDefaultStoryTime, isStoryTimeOff, makeChatClock, makeDateClock } from './dateStoryTime';
+export { chatHasStoryTime };
 import { aiJumpTarget, jumpsForMessages, jumpsOf, newJumpId, withJump, withoutJump } from './timeJump';
 import { resolveCharTimeZone } from './timezone';
 import { resolveCharCalendar } from './worldCalendar';
@@ -26,9 +33,7 @@ export const meetingJumpHost = (
 ): MeetingJumpHost => {
     if (!story || isStoryTimeOff(char, story)) return 'none';
     if (story.time || story.fiction === true) return 'story';
-    const chat = char.chatTime;
-    if (chat && chat.source !== 'off' && !isDefaultStoryTime(chat)) return 'chat';
-    return 'story';
+    return chatHasStoryTime(char) ? 'chat' : 'story';
 };
 
 /** 一場見面的時間設定加一次跳轉後長什麼樣（沒自己設、跟著現實的，從真實＋流動開始） */
@@ -39,7 +44,20 @@ const storyTimeWithJump = (story: Pick<DateStory, 'time'>, jump: StoryTimeJump, 
 const normalizeMeetingTime = (time: DateStoryTime | undefined): DateStoryTime | undefined =>
     time && time.source === 'real' && time.flow === 'flowing' && !jumpsOf(time).length && time.anchorAt === undefined ? undefined : time;
 
-export interface MeetingJumpResult { jump: StoryTimeJump; host: Exclude<MeetingJumpHost, 'none'> }
+export interface MeetingJumpResult {
+    jump: StoryTimeJump;
+    host: Exclude<MeetingJumpHost, 'none'>;
+    /** 這場自己設了時間、私聊跟著跳的那一筆（私聊照現實、演的那場、私聊已經比較晚就沒有） */
+    chatJump?: StoryTimeJump;
+}
+
+/** 私聊跟著見面往前到 to：私聊時鐘上加的那一筆；不用跟（私聊照現實、已經比 to 晚）回 null */
+const chatFollowJump = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, to: number, realNow: number, extra: Partial<StoryTimeJump> & Pick<StoryTimeJump, 'by'>): StoryTimeJump | null => {
+    if (!chatHasStoryTime(char)) return null;
+    const clock = makeChatClock(char, realNow);
+    if (!clock || clock.off || !(to > clock.now)) return null;
+    return { id: newJumpId(), at: realNow, to, from: clock.now, frozen: char.chatTime!.flow === 'frozen' || !!clock.frozen, ...extra };
+};
 
 /** 見面裡跳到故事裡的 to；跳不了回 null */
 export const applyMeetingJump = async (args: {
@@ -63,12 +81,45 @@ export const applyMeetingJump = async (args: {
     };
     if (host === 'chat') {
         updateCharacter(char.id, { chatTime: withJump(char.chatTime, jump) });
-    } else {
-        // 演的那場跟著私聊的時鐘時：抄私聊現在那份當起點（跳之前的時間跟原本一樣，之後只動這場）
-        const base = story.fiction === true && !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
-        await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump, base) }));
+        return { jump, host };
     }
-    return { jump, host };
+    // 演的那場跟著私聊的時鐘時：抄私聊現在那份當起點（跳之前的時間跟原本一樣，之後只動這場）
+    const base = story.fiction === true && !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
+    await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump, base) }));
+    // 這場自己設了時間：私聊是故事時間線就跟著往前（演的那場不算）
+    const chatJump = story.fiction === true ? null : chatFollowJump(char, to, realNow, {
+        by, ...(messageId !== undefined ? { messageId } : {}), storyId: story.id, mirrorOf: jump.id,
+    });
+    if (chatJump) updateCharacter(char.id, { chatTime: withJump(char.chatTime, chatJump) });
+    return { jump, host, ...(chatJump ? { chatJump } : {}) };
+};
+
+/** 見面結束時私聊差多少才接（流動的時鐘幾秒的差不算） */
+export const CHAT_CATCH_UP_MIN_MS = 60_000;
+
+/**
+ * 見面結束（完結、存檔離開、快速離開）時私聊接上這場的時間：這場自己設了時間、私聊是故事時間線、這場比私聊晚才接。
+ * 演的那場、時間關著、跟著私聊走的（本來就同一個時鐘）不接。回傳新的 chatTime，不用接回 null。
+ */
+export const chatCatchUpToMeeting = (
+    char: CharacterProfile,
+    story: DateStory | null | undefined,
+    realNow = Date.now(),
+): DateStoryTime | null => {
+    if (!story || story.fiction === true || !story.time || meetingJumpHost(char, story) !== 'story') return null;
+    const clock = makeDateClock(char, story, realNow);
+    if (!clock || clock.off) return null;
+    const chat = makeChatClock(char, realNow);
+    if (chat && clock.now - chat.now < CHAT_CATCH_UP_MIN_MS) return null;
+    const jump = chatFollowJump(char, clock.now, realNow, { by: 'user', storyId: story.id, catchUp: true });
+    return jump ? withJump(char.chatTime, jump) : null;
+};
+
+/** 收掉一場（直接見面沒開口就走）時拿掉私聊為它接上的那幾筆 */
+export const chatWithoutCatchUps = (time: DateStoryTime | undefined, storyId: string): DateStoryTime | undefined => {
+    let next = time;
+    for (const j of jumpsOf(time)) if (j.catchUp && j.storyId === storyId) next = withoutJump(next, j.id);
+    return next;
 };
 
 /** 撤回見面裡的一次跳轉（兩個地方都找，找到就拿掉） */
@@ -80,9 +131,13 @@ export const undoMeetingJump = async (args: {
 }): Promise<boolean> => {
     const { char, storyId, jumpId, updateCharacter } = args;
     let found = false;
-    if (jumpsOf(char.chatTime).some(j => j.id === jumpId)) {
-        updateCharacter(char.id, { chatTime: withoutJump(char.chatTime, jumpId) });
-        found = true;
+    // 見面那筆和私聊跟著跳的那筆一起拿掉
+    const chatHits = jumpsOf(char.chatTime).filter(j => j.id === jumpId || j.mirrorOf === jumpId);
+    if (chatHits.length) {
+        let next = char.chatTime;
+        for (const j of chatHits) next = withoutJump(next, j.id);
+        updateCharacter(char.id, { chatTime: next });
+        found = chatHits.some(j => j.id === jumpId);
     }
     if (storyId) {
         await patchDateStory(storyId, prev => {
@@ -124,11 +179,18 @@ export const undoMeetingJumpsForMessages = async (args: {
     return count;
 };
 
-/** 見面現在能看到的跳轉（這場自己的＋私聊時鐘上在這場跳的；新的在前） */
-export const meetingJumps = (char: Pick<CharacterProfile, 'chatTime'>, story: Pick<DateStory, 'id' | 'time'> | null | undefined): Array<StoryTimeJump & { host: 'story' | 'chat' }> => [
-    ...jumpsOf(story?.time).map(j => ({ ...j, host: 'story' as const })),
-    ...jumpsOf(char.chatTime).map(j => ({ ...j, host: 'chat' as const })),
-].filter((j, i, all) => all.findIndex(o => o.id === j.id) === i).sort((a, b) => b.at - a.at);
+/**
+ * 見面現在能看到的跳轉（這場自己的＋私聊時鐘上在這場跳的；新的在前）。
+ * 私聊跟著跳的那筆不另列，算在見面那筆上（chatToo）；見面結束時私聊接上的那筆不是見面裡的事，不列。
+ */
+export const meetingJumps = (char: Pick<CharacterProfile, 'chatTime'>, story: Pick<DateStory, 'id' | 'time'> | null | undefined): Array<StoryTimeJump & { host: 'story' | 'chat'; chatToo?: boolean }> => {
+    const chat = jumpsOf(char.chatTime);
+    const mirrored = new Set(chat.map(j => j.mirrorOf).filter((id): id is string => !!id));
+    return [
+        ...jumpsOf(story?.time).map(j => ({ ...j, host: 'story' as const, ...(mirrored.has(j.id) ? { chatToo: true } : {}) })),
+        ...chat.filter(j => !j.mirrorOf && !j.catchUp).map(j => ({ ...j, host: 'chat' as const })),
+    ].filter((j, i, all) => all.findIndex(o => o.id === j.id) === i).sort((a, b) => b.at - a.at);
+};
 
 // ── 私聊 ──
 

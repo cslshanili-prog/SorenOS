@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUFF_STORE_MAX, buffAge, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, chatEmotionTime, dateEmotionTime, editBuff, liveBuffs, settleBuffs } from './emotionDecay';
+import { BUFF_STORE_MAX, buffAge, buffRemaining, buffStrength, buffStrengthDots, buffsForEvaluation, buildEmotionInjection, chatEmotionTime, dateEmotionTime, editBuff, emotionSkipNote, emotionTimeSkipped, liveBuffs, settleBuffs } from './emotionDecay';
 import type { CharacterBuff } from '../types';
 
 const H = 3_600_000;
@@ -145,5 +145,23 @@ describe('手動改一條情緒（2026-12-16 Liora：時間停著，評估寫錯
     it('找不到這條就原樣回', () => {
         expect(editBuff(list, 'nope', { label: 'x' }, NOW)).toEqual(list);
         expect(editBuff(undefined, 'blur', { label: 'x' }, NOW)).toEqual([]);
+    });
+});
+
+describe('上次寫總結之後故事時間跳過多少', () => {
+    const H = 3_600_000;
+    const R = 1_800_000_000_000;
+    it('流動的時鐘只算跳過的那段；照現實走、不知道哪時寫的算 0', () => {
+        // 寫總結之後過了 2 小時現實，中間往前跳了 8 小時
+        const t = { real: R + 2 * H, now: R + 10 * H, at: (ms: number) => ms, story: true };
+        expect(emotionTimeSkipped(t, R)).toBe(8 * H);
+        expect(emotionTimeSkipped({ real: R + 2 * H, now: R + 2 * H, at: (ms: number) => ms }, R)).toBe(0);
+        expect(emotionTimeSkipped(t, undefined)).toBe(0);
+        expect(emotionSkipNote(t, R, ms => String(ms))).toContain('中間跳過了約 8 小時');
+        expect(emotionSkipNote({ ...t, now: R + 2 * H + 20 * 60_000 }, R, ms => String(ms))).toBe('');
+    });
+    it('靜止的時鐘：現實經過的不算，故事裡往前多少就是跳過多少', () => {
+        const t = { real: R + 5 * H, now: R + 3 * H, at: () => R, story: true, frozen: true };
+        expect(emotionTimeSkipped(t, R)).toBe(3 * H);
     });
 });

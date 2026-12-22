@@ -148,3 +148,16 @@ describe('好幾個你、旁觀（plans/meeting-merge.md 7.2）', () => {
         expect(prompt).toContain('2. 以 TA 的身份感受小雨此刻的真實情緒');
     });
 });
+
+describe('時間跳過之後一定重寫（好幾個人那份）', () => {
+    it('跳過的那位帶「這次一定要 changed: true」，沒跳過的一字不差', () => {
+        const note = '（⏩ 時間跳過了：測試）';
+        const plain: MeetingEvalMember[] = [{ id: 'a', name: '林知夏', emotion: { buffs: [], hasInjection: true }, towardOthers: [] }];
+        const skipped: MeetingEvalMember[] = [{ id: 'a', name: '林知夏', emotion: { buffs: [], hasInjection: true, skipNote: note }, towardOthers: [] }];
+        const before = buildMeetingEvalPrompt({ ...base, members: plain });
+        const after = buildMeetingEvalPrompt({ ...base, members: skipped });
+        expect(before).not.toContain('⏩');
+        expect(after).toContain(note);
+        expect(after.replace(`\n${note}`, '')).toBe(before);
+    });
+});
