@@ -16,7 +16,7 @@
 
 import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline } from '../types';
 import { resolveCharTimeZone } from './timezone';
-import { formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
+import { calendarWallNow, formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
 import { jumpsOf, segmentedMap } from './timeJump';
 import type { StoryTimeMap } from './storyTimeMap';
 
@@ -178,16 +178,51 @@ export const describeClockNote = (clock: DateClock): string =>
 /** 每輪貼在用戶那句後面的一小句：故事裡現在幾點（放在最末尾，離生成最近，模型才不會跟著記錄裡的舊時間走） */
 export const clockTurnNote = (clock: DateClock, tz?: string, timeline?: WorldTimeline): string => `故事裡現在是 ${formatStoryClock(clock, tz, timeline)}。`;
 
+/** 私聊是故事時間線（自定義、靜止或跳過過）：見面往前走時私聊跟著（utils/timeJumpRun.ts）；照現實走的不拉離現實 */
+export const chatHasStoryTime = (char: Pick<CharacterProfile, 'chatTime'>): boolean => {
+    const chat = char.chatTime;
+    return !!chat && chat.source !== 'off' && !isDefaultStoryTime(chat);
+};
+
 /**
- * 一場故事完結後，它的時間設定留給下一場（2026-11-17 Liora 實測：故事進行中設了自定義時間，
- * 按「開始新的故事」新的一場又變回真實——設定存在那場故事身上，完結就跟著走了）。
- * 角色身上另外設了下一場的就用角色的；舊故事是真實＋流動就沒什麼好留的。起算點不帶，開新故事時重算。
+ * 一場故事收回去（直接見面沒開口就走）：它的時間設定原樣還給下一場（起算點、跳轉不帶）。
+ * 角色身上另外設了下一場的就用角色的；真實＋流動就沒什麼好留的。
  */
-export const nextStoryTimeAfter = (char: Pick<CharacterProfile, 'dateNextStoryTime'>, finished: Pick<DateStory, 'time'>): DateStoryTime | undefined => {
+export const storyTimeDraftBack = (char: Pick<CharacterProfile, 'dateNextStoryTime'>, story: Pick<DateStory, 'time'>): DateStoryTime | undefined => {
     if (!isDefaultStoryTime(char.dateNextStoryTime)) return char.dateNextStoryTime;
-    if (isDefaultStoryTime(finished.time)) return undefined;
+    if (isDefaultStoryTime(story.time)) return undefined;
+    const { anchorAt: _anchor, jumps: _jumps, ...rest } = story.time!;
+    return isDefaultStoryTime(rest) ? undefined : rest;
+};
+
+/**
+ * 一場故事完結後，下一場從哪裡接（2026-11-17 Liora 實測：故事進行中設了自定義時間，按「開始新的故事」新的一場又變回真實）。
+ * - 角色身上另外設了下一場的 → 用角色的
+ * - 演的那場 → 戲裡的時間不帶
+ * - 時間關著 → 下一場也關著
+ * - 私聊是故事時間線（自定義或靜止）→ 不帶，下一場跟著私聊（完結時私聊已經接上這場，utils/timeJumpRun.ts 的 chatCatchUpToMeeting）
+ * - 其餘故事時間跟現實不一樣（自定義、跳過）→ 從這場結束的那一刻接著（2026-12-23 Liora：以前帶回舊的起點，下一場倒回去了）
+ * - 真實＋靜止 → 照舊帶（下一場定格在它開始的那一刻）
+ */
+export const nextStoryTimeAfter = (
+    char: Pick<CharacterProfile, 'dateNextStoryTime' | 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>,
+    finished: Pick<DateStory, 'time'> & Partial<Pick<DateStory, 'fiction'>>,
+    realNow = Date.now(),
+): DateStoryTime | undefined => {
+    if (!isDefaultStoryTime(char.dateNextStoryTime)) return char.dateNextStoryTime;
+    if (finished.fiction === true) return undefined;
+    const time = finished.time;
+    if (isDefaultStoryTime(time)) return undefined;
     // 跳轉是那一場的事，下一場不帶（跟起算點一樣）
-    const { anchorAt: _anchor, jumps: _jumps, ...rest } = finished.time!;
+    const { anchorAt: _anchor, jumps: _jumps, ...rest } = time!;
+    if (rest.source === 'off') return rest;
+    if (chatHasStoryTime(char)) return undefined;
+    if (rest.source === 'custom' || jumpsOf(time).length) {
+        const tz = resolveCharTimeZone(char as CharacterProfile);
+        const timeline = resolveCharCalendar(char as CharacterProfile);
+        const clock = clockFromTime(time, tz, realNow, undefined, timeline);
+        if (clock && !clock.off) return { source: 'custom', flow: rest.flow, customStart: calendarWallNow(tz, timeline, clock.now) };
+    }
     return isDefaultStoryTime(rest) ? undefined : rest;
 };
 

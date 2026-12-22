@@ -16,7 +16,9 @@ import {
     applyDateEmotionRaw, applyMeetingGuestEmotionRaw, applySharedDateEmotionRaw, isDateEmotionIndependent, shouldEvaluateDateEmotion,
     splitForEmotionEval,
 } from '../../utils/dateEmotion';
-import { buffsForEvaluation, dateEmotionTime } from '../../utils/emotionDecay';
+import { buffsForEvaluation, dateEmotionTime, emotionSkipNote } from '../../utils/emotionDecay';
+import { resolveCharTimeZone } from '../../utils/timezone';
+import { formatCalendarClock, resolveCharCalendar } from '../../utils/worldCalendar';
 import { isEmotionEvalSkipped } from '../../utils/devDebug';
 import { affinitySectionInput, landAffinityFromEval } from '../../utils/affinity/evalRun';
 import { pairTarget } from '../../utils/affinity/registry';
@@ -53,6 +55,8 @@ export function planMeetingEval(input: {
     stage?: string[];
 }): PlannedMember[] {
     const time = dateEmotionTime(input.host, input.story);
+    // 時鐘是主角這場的：寫成字也照主角的時區與曆法
+    const fmt = (ms: number) => formatCalendarClock(ms, resolveCharTimeZone(input.host), resolveCharCalendar(input.host));
     const skipEmotion = isEmotionEvalSkipped();
     const stage = input.stage ? new Set(input.stage) : null;
     const actors = input.gathered.onStage.filter(a => !stage || stage.has(a.view.id));
@@ -60,7 +64,12 @@ export function planMeetingEval(input: {
         const view = actor.view;
         const raw = actor.isHost ? input.host : input.characters.find(c => c.id === view.id) || view;
         const emotion = !skipEmotion && shouldEvaluateDateEmotion(view)
-            ? { buffs: buffsForEvaluation(view.activeBuffs, time), hasInjection: !!(view.buffInjection || '').trim(), scheduleStyle: view.scheduleStyle }
+            ? (() => {
+                const buffs = buffsForEvaluation(view.activeBuffs, time);
+                const hasInjection = !!(view.buffInjection || '').trim();
+                const skipNote = buffs.length || hasInjection ? emotionSkipNote(time, view.buffInjectionAt, fmt) : '';
+                return { buffs, hasInjection, scheduleStyle: view.scheduleStyle, ...(skipNote ? { skipNote } : {}) };
+            })()
             : undefined;
         // 對在場的你：沒設過照它認識的那張卡；設過了每張它認識、這段在場的卡各一份（那條線的好感度），旁觀不評
         const present = input.gathered.present;

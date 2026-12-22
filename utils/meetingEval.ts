@@ -16,7 +16,11 @@ export interface MeetingEvalMember {
     id: string;
     name: string;
     /** 評情緒：給評估看的目前情緒（buffsForEvaluation 換算過的）、有沒有情緒總結、生活系或意識系 */
-    emotion?: { buffs: unknown[]; hasInjection: boolean; scheduleStyle?: CharacterProfile['scheduleStyle'] };
+    emotion?: {
+        buffs: unknown[]; hasInjection: boolean; scheduleStyle?: CharacterProfile['scheduleStyle'];
+        /** 上次寫總結之後故事時間跳過了：「這次一定要重寫」那句（utils/emotionDecay.ts 的 emotionSkipNote；沒跳過不帶） */
+        skipNote?: string;
+    };
     /** 對在場的你（照它認識的那張卡）的好感那段 */
     towardUser?: EvalSectionInput;
     /**
@@ -73,7 +77,8 @@ export function buildMeetingEvalPrompt(input: MeetingEvalInput): string {
 ## 要評情緒的人：${emotionMembers.map(m => `「${m.name}」`).join('、')}
 ${emotionMembers.map(m => {
         const buffs = m.emotion!.buffs.length ? JSON.stringify(m.emotion!.buffs, null, 2) : '（當前無buff，情緒平穩）';
-        const stale = m.emotion!.buffs.length > 0 || m.emotion!.hasInjection ? `\n${EMOTION_STALE_TIME_NOTE}` : '';
+        const stale = (m.emotion!.buffs.length > 0 || m.emotion!.hasInjection ? `\n${EMOTION_STALE_TIME_NOTE}` : '')
+            + (m.emotion!.skipNote ? `\n${m.emotion!.skipNote}` : '');
         return `### ${m.name}的當前Buff狀態（結構化數據，便於你維護演化）
 ${buffs}${stale}
 ${m.name}的內心獨白規則：

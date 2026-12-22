@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyClockToHistory, chatHistoryTimeOptions, describeClockNote, effectiveStoryTime, formatStoryClock, historyTimeOptions, isDateTimeOn, isDefaultStoryTime, makeChatClock, makeDateClock, nextStoryTimeAfter, startStoryTime, storyClock, storyTimeIsOwn } from './dateStoryTime';
+import { applyClockToHistory, chatHistoryTimeOptions, describeClockNote, effectiveStoryTime, formatStoryClock, historyTimeOptions, isDateTimeOn, isDefaultStoryTime, makeChatClock, makeDateClock, nextStoryTimeAfter, startStoryTime, storyClock, storyTimeDraftBack, storyTimeIsOwn } from './dateStoryTime';
 import { ChatPrompts } from './chatPrompts';
 import { ContextBuilder } from './context';
 import { buildNewDateStory } from './dateStory';
@@ -152,10 +152,22 @@ describe('自定義時鐘：記錄裡只剩一把尺、現在幾點貼在最後'
 // 設定存在那場故事身上，完結就跟著走了；現在完結時留給下一場。
 describe('完結後時間設定留給下一場', () => {
     const custom: DateStoryTime = { source: 'custom', flow: 'flowing', customStart: '2026-11-15T01:10', anchorAt: T0 };
-    it('舊故事的設定去掉起算點、搬到下一場；開新故事時重新起算', () => {
-        const next = nextStoryTimeAfter(char(), story(custom));
-        expect(next).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-11-15T01:10' });
-        expect(buildNewDateStory(char({ dateNextStoryTime: next }), T0 + H).time).toEqual({ ...next, anchorAt: T0 + H });
+    it('下一場從這場結束的那一刻接著（不再倒回舊的起點）；開新故事時重新起算', () => {
+        // 2026-12-23 Liora：以前帶回 customStart，下一場倒回這場開始的時間
+        const next = nextStoryTimeAfter(char(), story(custom), T0 + 2 * H);
+        expect(next).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-11-15T03:10' });
+        expect(buildNewDateStory(char({ dateNextStoryTime: next }), T0 + 5 * H).time).toEqual({ ...next, anchorAt: T0 + 5 * H });
+    });
+    it('私聊是故事時間線：下一場不帶，跟著私聊（完結時私聊已經接上）；演的那場也不帶', () => {
+        const chatTime: DateStoryTime = { source: 'custom', flow: 'frozen', customStart: '2026-11-14T22:00' };
+        expect(nextStoryTimeAfter(char({ chatTime }), story(custom), T0 + 2 * H)).toBeUndefined();
+        expect(nextStoryTimeAfter(char(), { ...story(custom), fiction: true }, T0 + 2 * H)).toBeUndefined();
+        // 關著照舊關著
+        expect(nextStoryTimeAfter(char({ chatTime }), story({ source: 'off', flow: 'flowing', anchorAt: T0 }))).toEqual({ source: 'off', flow: 'flowing' });
+    });
+    it('收回一場（沒開口就走）：時間設定原樣還給下一場', () => {
+        expect(storyTimeDraftBack(char(), story(custom))).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-11-15T01:10' });
+        expect(storyTimeDraftBack(char(), story(undefined))).toBeUndefined();
     });
     it('角色身上另外設了下一場的就用角色的；舊故事是真實＋流動就沒得留', () => {
         const mine: DateStoryTime = { source: 'real', flow: 'frozen' };

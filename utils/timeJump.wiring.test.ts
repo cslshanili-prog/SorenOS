@@ -31,4 +31,14 @@ describe('時間跳轉接線', () => {
     it('劇情：頂端有時鐘鈕', () => {
         expect(theater).toContain("data-testid='story-time-open'");
     });
+    // 2026-12-23 Liora：見面自己有時間時私聊也跟著走，結束時接上
+    it('見面結束（完結、存檔離開、快速離開）私聊接上；卸載存檔不蓋掉剛寫的私聊時間', () => {
+        expect(date).toContain("chatCatchUpPatch(c, story, '完结')");
+        expect(date).toContain("chatCatchUpPatch(char, activeStoryRef.current, '离开')");
+        expect(date).toContain("chatCatchUpPatch(char, activeStoryRef.current, '快速离开')");
+        expect(date).toContain('...timeAfter');
+        expect(date).toContain('storyTimeDraftBack(live, story)');
+        expect(session).toContain('saveStateToDB(true);');
+        expect(session).toContain("DB.saveCharacter({ ...raw, savedDateState: state })");
+    });
 });

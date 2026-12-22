@@ -14,7 +14,19 @@ type Unit = typeof UNITS[number][0];
 export interface TimeJumpRecord extends StoryTimeJump {
     /** 存在私聊時鐘上（見面跟著私聊時）：紀錄上註一句 */
     host?: 'story' | 'chat';
+    /** 見面那筆，私聊也跟著往前跳了（utils/timeJumpRun.ts 的 mirrorOf） */
+    chatToo?: boolean;
 }
+
+/** 紀錄底下那行：誰跳的、跳到哪裡（私聊設定裡列的是私聊時鐘：見面帶過來的標出來） */
+const jumpNote = (j: TimeJumpRecord): string => {
+    if (j.catchUp) return '見面結束時私聊接上見面的時間';
+    const who = j.by === 'ai' ? 'AI 寫到時間往前跳' : '你按的';
+    const where = j.host === 'chat' || j.chatToo ? '・私聊一起跳'
+        : !j.host && (j.mirrorOf || j.storyId) ? '・在見面裡跳的'
+            : '';
+    return who + where;
+};
 
 const TimeJumpPanel: React.FC<{
     /** 故事裡現在的時刻；null＝不能跳（看 disabledReason） */
@@ -127,10 +139,7 @@ const TimeJumpPanel: React.FC<{
                             <li key={j.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2">
                                 <div className="min-w-0 text-[11px] leading-relaxed text-slate-600">
                                     <div className="tabular-nums">{fmt(j.from)} → <span className="font-bold">{fmt(j.to)}</span></div>
-                                    <div className="text-[10px] text-slate-400">
-                                        {j.by === 'ai' ? 'AI 寫到時間往前跳' : '你按的'}
-                                        {j.host === 'chat' ? '・私聊一起跳' : ''}
-                                    </div>
+                                    <div className="text-[10px] text-slate-400">{jumpNote(j)}</div>
                                 </div>
                                 {confirmUndo === j.id ? (
                                     <div className="flex shrink-0 gap-1">

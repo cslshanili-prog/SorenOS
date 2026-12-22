@@ -63,12 +63,14 @@ describe('時鐘分段', () => {
         expect(makeChatClock(char, real0 + 2 * H)!.now).toBe(wall('2026-12-05T08:00'));
     });
 
-    it('下一場見面不帶上一場的跳轉', () => {
-        const finished = { time: withJump(frozenAt, jump({ at: real0 + H, to: real0 })) } as DateStory;
-        const next = nextStoryTimeAfter({}, finished)!;
-        expect(next.jumps).toBeUndefined();
-        expect(next.anchorAt).toBeUndefined();
-        expect(nextStoryTimeAfter({}, { time: withJump(undefined, jump({ at: 1, to: 2 })) } as DateStory)).toBeUndefined();
+    it('下一場見面不帶上一場的跳轉，從跳到的地方接著', () => {
+        const tzChar = { customTimezoneEnabled: true, customTimezone: TZ } as unknown as CharacterProfile;
+        const finished = { time: withJump(frozenAt, jump({ at: real0 + H, to: wall('2026-12-06T10:18'), frozen: true })) } as DateStory;
+        const next = nextStoryTimeAfter(tzChar, finished, real0 + 3 * H)!;
+        expect(next).toEqual({ source: 'custom', flow: 'frozen', customStart: '2026-12-06T10:18' });
+        // 真實＋流動跳過：也從跳到的時刻（加上之後走的）接著
+        const realJumped = nextStoryTimeAfter(tzChar, { time: withJump(undefined, jump({ at: real0, to: wall('2026-12-20T09:00') })) } as DateStory, real0 + H)!;
+        expect(realJumped).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-12-20T10:00' });
     });
 });
 

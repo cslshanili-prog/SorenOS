@@ -22,9 +22,9 @@ import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
 import { dropQueuedDateSummary, resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
-import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, type DateClock } from '../utils/dateStoryTime';
+import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, storyTimeDraftBack, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
-import { applyAiMeetingJump, applyMeetingJump, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
+import { applyAiMeetingJump, applyMeetingJump, chatCatchUpToMeeting, chatWithoutCatchUps, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene, type MomentLock } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
@@ -873,7 +873,9 @@ const DateApp: React.FC = () => {
         const recent = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 40).catch(() => null);
         if (!recent) return false;
         const live = charactersRef.current.find(x => x.id === c.id) || c;
-        if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime))) return false;
+        // 快速離開時私聊為它接上的那筆不算「跳過時間」，收掉時一起拿掉
+        if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime).filter(j => !j.catchUp))) return false;
+        const chatBack = chatWithoutCatchUps(live.chatTime, story.id);
         // 見面畫面卸載時會把手上那份角色（還掛著這場）整張存回去，先擋掉，不然下面清掉的又被寫回來
         suppressSessionSaveRef.current = true;
         await discardDateStory(story.id);
@@ -881,7 +883,8 @@ const DateApp: React.FC = () => {
             activeDateStoryId: undefined,
             savedDateState: undefined,
             dateScenario: story.scenario,
-            dateNextStoryTime: nextStoryTimeAfter(live, story),
+            dateNextStoryTime: storyTimeDraftBack(live, story),
+            ...(chatBack !== live.chatTime ? { chatTime: chatBack } : {}),
         });
         if (activeStoryRef.current?.id === story.id) setActiveStory(null);
         trackEvent('直接见面没开口就离开');
@@ -1056,6 +1059,18 @@ const DateApp: React.FC = () => {
     };
 
     /**
+     * 見面結束或離開時私聊接上這場的時間（utils/timeJumpRun.ts 的 chatCatchUpToMeeting，2026-12-23 Liora）：
+     * 這場自己設了時間、私聊是故事時間線、這場比私聊晚才接。回傳要一起存的 patch（沒要接是空的）。
+     */
+    const chatCatchUpPatch = (c: CharacterProfile, story: DateStory | null | undefined, when: '完结' | '离开' | '快速离开'): Partial<CharacterProfile> => {
+        const live = charactersRef.current.find(x => x.id === c.id) || c;
+        const chatTime = chatCatchUpToMeeting(live, story);
+        if (!chatTime) return {};
+        trackEvent('见面结束私聊接上', { 时机: when });
+        return { chatTime };
+    };
+
+    /**
      * 演的那場的演後筆記（plans/meeting-merge.md 7.4，components/date/meetingPlayNotesRun.ts）：自動開著才寫，背景跑、不擋畫面。
      * 離開、完結寫所有還沒寫的；演的過程中某位累積 12 段沒寫就先補（minPending）。所有演員一次請求寫完、用主角的對話 API。
      */
@@ -1078,6 +1093,8 @@ const DateApp: React.FC = () => {
         dateSuspend.suspend({ charId: char.id, charName: char.name, cameFromChat });
         leavingOnPurposeRef.current = true;
         autoPlayNotes(activeStoryRef.current, '离开');
+        const catchUp = chatCatchUpPatch(char, activeStoryRef.current, '快速离开');
+        if (catchUp.chatTime) updateCharacter(char.id, catchUp);
         trackEvent('见面快速离开', { 去向: target.kind === 'home' ? '桌面' : target.kind === 'chat' ? '私聊' : '所有消息' });
         if (target.kind === 'home') { closeApp(); return; }
         if (target.kind === 'chat') {
@@ -1097,11 +1114,12 @@ const DateApp: React.FC = () => {
         else if (outcome === 'error') addToast('整場總結沒送進記憶宮殿，之後可以在見面記錄裡再送', 'error');
     };
 
-    /** 完結一場故事；withSummary 就先寫整場總結（失敗就不完結，回 false） */
-    const finishStory = async (c: CharacterProfile, story: DateStory, withSummary: boolean, entry: '开新故事' | '见面菜单'): Promise<boolean> => {
+    /** 完結一場故事；withSummary 就先寫整場總結（失敗就不完結，回 false）。完結了回存進角色的時間那幾格（下一場的時間、私聊接上） */
+    const finishStory = async (c: CharacterProfile, story: DateStory, withSummary: boolean, entry: '开新故事' | '见面菜单'): Promise<false | Pick<CharacterProfile, 'dateNextStoryTime'> & Partial<Pick<CharacterProfile, 'chatTime'>>> => {
         setFinishingStory(true);
-        // 這場的時間設定留給下一場（utils/dateStoryTime.ts 的 nextStoryTimeAfter）
-        const timeForNext = { dateNextStoryTime: nextStoryTimeAfter(c, story) };
+        // 下一場從哪裡接（utils/dateStoryTime.ts 的 nextStoryTimeAfter）＋私聊接上這場的時間（照手上最新的那份角色）
+        const liveC = charactersRef.current.find(x => x.id === c.id) || c;
+        const timeForNext = { dateNextStoryTime: nextStoryTimeAfter(liveC, story), ...chatCatchUpPatch(c, story, '完结') };
         try {
             if (withSummary) {
                 const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 2000);
@@ -1130,7 +1148,7 @@ const DateApp: React.FC = () => {
             noteDateEnded(c);
             if (isFictionMeeting(story)) autoPlayNotes(story, '完结');
             if (activeStoryRef.current?.id === story.id) setActiveStory(null);
-            return true;
+            return timeForNext;
         } catch (e: any) {
             addToast(`整場總結沒寫成（${e?.message || '未知錯誤'}），故事還沒完結：可以重試，或直接結束`, 'error');
             return false;
@@ -1150,11 +1168,12 @@ const DateApp: React.FC = () => {
         // 轉舊存檔時大綱已搬進那場故事；感知用的角色要跟著改，免得新故事的開場還讀到舊大綱
         let nextChar: CharacterProfile = story && !pendingSessionChar.activeDateStoryId ? { ...pendingSessionChar, dateScenario: undefined } : pendingSessionChar;
         if (story) {
-            if (!(await finishStory(pendingSessionChar, story, withSummary, '开新故事'))) return;
+            const timeAfter = await finishStory(pendingSessionChar, story, withSummary, '开新故事');
+            if (!timeAfter) return;
             // 新會話沒有恢復快照可重放，撤銷任何殘留哨兵。
             clearDateResumeAttempt();
-            // 手上這份是點角色時的快照，剛完結那場留下的時間設定要跟著帶上，感知頁的時鐘才對
-            nextChar = { ...nextChar, activeDateStoryId: undefined, savedDateState: undefined, dateNextStoryTime: nextStoryTimeAfter(pendingSessionChar, story) };
+            // 手上這份是點角色時的快照，剛完結那場留下的時間設定（下一場的時間、私聊接上）要跟著帶上，感知頁的時鐘才對
+            nextChar = { ...nextChar, activeDateStoryId: undefined, savedDateState: undefined, ...timeAfter };
         } else {
             clearDateResumeAttempt();
             updateCharacter(pendingSessionChar.id, { savedDateState: undefined });
@@ -1519,7 +1538,7 @@ const DateApp: React.FC = () => {
                 saveMeta: async (id, meta) => { await DB.updateMessageMetadata(id, prev => ({ ...(prev || {}), ...meta })); },
             });
             if (!done) return;
-            trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' ? '是' : '否' });
+            trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否' });
             addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, resolveCharTimeZone(char), resolveCharCalendar(char))}（右上「時間」能撤回）`, 'info');
         } catch (e) {
             console.warn('[時間跳轉] 見面落地失敗', e);
@@ -2322,7 +2341,7 @@ const DateApp: React.FC = () => {
         if (char && discarded) {
             addToast('還沒開口就走了，這場不留紀錄', 'info');
         } else if (char) {
-            updateCharacter(char.id, { savedDateState: finalState });
+            updateCharacter(char.id, { savedDateState: finalState, ...chatCatchUpPatch(char, activeStoryRef.current, '离开') });
             addToast('進度已保存', 'success');
             if (activeStoryRef.current) noteDateEnded(char);
             autoPlayNotes(activeStoryRef.current, '离开');

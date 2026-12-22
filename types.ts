@@ -3348,6 +3348,13 @@ export interface StoryTimeJump {
   storyId?: string;
   /** 在哪一齣劇情跳的 */
   theaterId?: string;
+  /**
+   * 私聊跟著見面跳的那一筆（2026-12-23 Liora：見面跟私聊是同一個故事，見面往前走私聊就該跟著）：
+   * 見面自己設了時間時，私聊是故事時間線（自定義或靜止）就在私聊時鐘上記一筆，指回見面那筆的 id；撤回見面那筆一起撤
+   */
+  mirrorOf?: string;
+  /** 見面結束（完結、存檔離開、快速離開）時私聊接上見面那一刻 */
+  catchUp?: boolean;
 }
 
 /** 線下故事的一段總結（utils/dateSummary.ts） */
