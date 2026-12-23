@@ -5,7 +5,7 @@
  * 第 3 批：上面列「還沒修好的事」（可以按「好好談過、也補救了」），從羈絆搬過來的舊紀錄照時間列著、不另計、不能撤回。
  * 依戀類型第 2 批：「TA 可能想多了的事」（可以按「說清楚了」，照原量補回）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowsClockwise, CaretLeft, ChatCircleDots, HandHeart } from '@phosphor-icons/react';
 import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfile } from '../../types';
@@ -19,9 +19,12 @@ import { BUILD_HOW_LABEL, SCENE_LABEL, signed, stageLabel, visibleEvents } from 
 import { runAffinityBuild, runPairAffinityBuild } from './buildRun';
 import { AffinityEventRow } from './AffinityEventRow';
 import { useAffinityEvents, useAffinityRecord, useAffinityRecordById } from './useAffinity';
+import { AffinityStageGuide } from './AffinityStageGuide';
 import { trackEvent } from '../../utils/analytics';
 
-type PageTab = 'records' | 'adjust';
+/** 全部紀錄／調整／說明（階段怎麼升、上限、為什麼漲得慢） */
+export type AffinityRecordsTab = 'records' | 'adjust' | 'guide';
+type PageTab = AffinityRecordsTab;
 type SceneFilter = 'all' | AffinityEvent['scene'];
 
 const fmtDate = (at: number) => new Date(at).toLocaleString('zh-TW', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -46,6 +49,14 @@ export const AffinityRecordsPage: React.FC<{
     const [scene, setScene] = useState<SceneFilter>('all');
     const [showGone, setShowGone] = useState(false);
     const state = record?.start ? record.state : undefined;
+
+    // 看了說明（一次打開記一次）
+    const guideSeen = useRef(false);
+    useEffect(() => {
+        if (tab !== 'guide' || guideSeen.current) return;
+        guideSeen.current = true;
+        trackEvent('查看好感度说明', { 来源: from === 'bond' ? '羁绊' : from === 'relation' ? '角色页' : '名片' });
+    }, [tab, from]);
 
     // ── 調整 ──
     const [stage, setStage] = useState<number>(state?.stage || 1);
@@ -144,7 +155,7 @@ export const AffinityRecordsPage: React.FC<{
                     {state && <span className="text-[18px] font-black tabular-nums text-rose-500">{signed(state.actual)}</span>}
                 </div>
                 <div className="mt-2 flex gap-1.5" role="tablist">
-                    {([['records', '全部紀錄'], ['adjust', '調整']] as const).map(([id, label]) => (
+                    {([['records', '全部紀錄'], ['adjust', '調整'], ['guide', '說明']] as const).map(([id, label]) => (
                         <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
                             className={`rounded-full px-3.5 py-1 text-[12.5px] font-bold ${tab === id ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>
                     ))}
@@ -152,7 +163,7 @@ export const AffinityRecordsPage: React.FC<{
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-3" style={{ paddingBottom: 'calc(2.5rem + var(--safe-bottom, 0px))' }}>
-                {!state && (
+                {!state && tab !== 'guide' && (
                     <div className="py-16 text-center text-[13px] leading-relaxed text-slate-400">
                         <p>{record?.building ? '正在估算起點，好了這裡就會有東西。' : !affinityOn(char) ? `${char.name}的好感度關著（角色頁「關係」分頁可以打開）。` : '這條線還沒開始記。'}</p>
                         {!record?.building && affinityOn(char) && (
@@ -243,11 +254,20 @@ export const AffinityRecordsPage: React.FC<{
                     )}
                 </>}
 
+                {tab === 'guide' && (
+                    <AffinityStageGuide name={char.name} otherName={otherName} record={record} state={state}
+                        difficulty={state?.difficulty || difficultyOf(char, record)} onAdjust={state ? () => setTab('adjust') : undefined} />
+                )}
+
                 {state && tab === 'adjust' && <div className="space-y-4">
                     <p className="px-1 text-[11.5px] leading-relaxed text-slate-500">手動調整不加不扣實際好感，只改「怎麼看」；每一次都留一筆，可以在紀錄裡撤回。</p>
 
                     <section className="rounded-2xl border border-slate-100 bg-white px-4 py-3.5">
-                        <h2 className="text-[13px] font-bold text-slate-700">共同經歷階段</h2>
+                        <div className="flex items-center gap-2">
+                            <h2 className="text-[13px] font-bold text-slate-700">共同經歷階段</h2>
+                            <button type="button" onClick={() => setTab('guide')} data-affinity-action="guide"
+                                className="ml-auto text-[11.5px] font-bold text-rose-500 active:opacity-60">各階段怎麼升？</button>
+                        </div>
                         <div className="mt-2 space-y-1">
                             {STAGE_NAMES.slice(1).map((name, i) => {
                                 const n = i + 1;

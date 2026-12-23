@@ -34,7 +34,7 @@ import { formatMeterValue } from '../../utils/customMeterContext';
 import { formatRelativeAge } from '../../utils/groupChat/relativeTime';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { AffinityPanel } from '../affinity/AffinityPanel';
-import { AffinityRecordsPage } from '../affinity/AffinityRecordsPage';
+import { AffinityRecordsPage, type AffinityRecordsTab } from '../affinity/AffinityRecordsPage';
 
 // 角色頁很大，切到「設定」才載（跟桌面開神經鏈接是同一包）
 const CharacterSettings = React.lazy(() => import('../../apps/Character'));
@@ -96,7 +96,7 @@ const fmtClock = (timeZone?: string) => {
 const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, beforeLeave, meters }) => {
     const { characterGroups, openApp, setActiveCharacterId, userProfileBase } = useOS();
     const [tab, setTab] = useState<Tab>('now');
-    const [recordsOpen, setRecordsOpen] = useState(false);
+    const [recordsOpen, setRecordsOpen] = useState<false | AffinityRecordsTab>(false);
     // 這條線上的你（好感度是角色對這張卡的看法）
     const otherName = resolveUserProfileForChar(userProfileBase, char).name || '你';
     const [now, setNow] = useState(() => Date.now());
@@ -330,7 +330,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                         </div>
                         <div className="sully-char-card-body min-h-0 flex-1 space-y-3 overflow-y-auto no-scrollbar px-3 pb-6 pt-3" role="tabpanel" aria-label="關係">
                             <AffinityPanel char={char} otherName={otherName} now={now}
-                                onOpenRecords={() => { setRecordsOpen(true); trackEvent('打开好感度纪录页', { 来源: '名片' }); }}
+                                onOpenRecords={tab => { setRecordsOpen(tab || 'records'); trackEvent('打开好感度纪录页', { 来源: '名片' }); }}
                                 onOpenSettings={openRelationSettings} />
 
                             {/* 心裡的溫度（plans/affinity.md 6.1 第 8 點）：這條線的自訂數值量表，跟上面那套分開、不進公式 */}
@@ -426,7 +426,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
     );
     const withPages = <>
         {card}
-        {recordsOpen && <AffinityRecordsPage char={char} otherName={otherName} onClose={() => setRecordsOpen(false)} />}
+        {recordsOpen && <AffinityRecordsPage char={char} otherName={otherName} initialTab={recordsOpen} onClose={() => setRecordsOpen(false)} />}
     </>;
     return typeof document === 'undefined' ? withPages : createPortal(withPages, document.body);
 };
