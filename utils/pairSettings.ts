@@ -9,13 +9,18 @@
  * 私下找人 2026-12-15 起預設關，以前是開）。
  *
  * 時間（2026-12-12，Liora）：這一對現在幾點，跟私聊的「時間」同一套（真實／自定義 × 流動／靜止，
- * utils/dateStoryTime.ts 的 clockFromTime）。沒設＝真實＋流動：兩人各照自己的時區報現實時間（跟以前一字不差）。
- * 自定義的時間照存設定的那位（id 排前面）那邊的牆上時間填，換成一個絕對時刻後兩人共用；
- * 兩人不在同一個時區的話，各自看到的是自己那邊的鐘點。
+ * utils/dateStoryTime.ts 的 clockFromTime）。自定義的時間照存設定的那位（id 排前面）那邊的牆上時間填，
+ * 換成一個絕對時刻後兩人共用；兩人不在同一個時區的話，各自看到的是自己那邊的鐘點。
+ *
+ * 跟著角色的時間（2026-12-23，Liora：角色私聊的時間沒跟上角色那邊）：沒設＝跟著兩人跟你私聊（主線）的時鐘，
+ * 見面往前跳、私聊跟著跳的時候，他們之間也跟著（每次讀的時候現算，不另存）。
+ * 只有一位設了時間就跟那位；兩位都設了、又不一樣，跟著比較早的那位（誰都不會記到自己還沒走到的日子）；
+ * 兩位都照現實＝沒有時鐘（提示詞跟以前一字不差）。設定頁也能指定跟著哪一位，或自己設（`timeFrom: 'own'`）。
+ * 舊資料只有 `time`、沒有 `timeFrom` 的，照舊算自己設的。
  */
 import type { CharacterProfile, DateStoryTime } from '../types';
 import { buildActionNote } from './chatAction';
-import { clockFromTime, isDefaultStoryTime, type DateClock } from './dateStoryTime';
+import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
 import { resolveCharTimeZone } from './timezone';
 import { resolveCharCalendar } from './worldCalendar';
 
@@ -33,8 +38,13 @@ export interface PairLineSettings {
     sideDmRate?: number;
     /** 兩邊都可以用括號帶一點神態、小動作（寫法跟你私聊的「線上模式動作描寫」一樣）；預設關 */
     onlineActions?: boolean;
-    /** 這一對現在幾點；沒有＝真實＋流動（anchorAt 在改的那一刻定） */
+    /** 自己設的時間（`timeFrom` 是 'own' 才用；舊資料沒有 `timeFrom` 也算自己設）；沒有＝真實＋流動（anchorAt 在改的那一刻定） */
     time?: DateStoryTime;
+    /**
+     * 時間跟著誰：沒設＝自動跟著兩人的私聊時鐘（見檔頭）；兩人其中一位的 id＝跟著那位的私聊時鐘；
+     * 'own'＝用上面的 `time`（沒有 `time`＝照現實）。
+     */
+    timeFrom?: 'own' | string;
 }
 
 type PairChar = Pick<CharacterProfile, 'id' | 'pairLineSettings'>;
@@ -59,16 +69,50 @@ export function updatePairSettings(
 }
 
 /**
- * 設定頁改了時間：真實＋流動存成沒有（跟沒設過一樣）；其他的從這一刻起算。
+ * 設定頁「自己設」改了時間：記成自己設（不再跟著角色）；真實＋流動不存時間（＝照現實），其他的從這一刻起算。
  */
 export const pairTimePatch = (next: DateStoryTime | undefined, now = Date.now()): PairLineSettings =>
-    ({ time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : { ...next, anchorAt: now } });
+    ({ timeFrom: 'own', time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : { ...next, anchorAt: now } });
+
+/** 設定頁選了跟著誰：'auto'＝自動（清掉）、角色 id＝跟著那位；自己設走 pairTimePatch */
+export const pairTimeFromPatch = (choice: 'auto' | string): PairLineSettings =>
+    ({ timeFrom: choice === 'auto' ? undefined : choice, time: undefined });
+
+/** 這位跟你私聊（主線）設了時間沒（沒設、關閉、真實＋流動都算沒設；帶著跳轉的不算預設） */
+const chatClockSet = (c: Pick<CharacterProfile, 'chatTime'>): boolean => {
+    const t = c.chatTime;
+    return !!t && t.source !== 'off' && !isDefaultStoryTime(t);
+};
+
+export type PairTimeSource =
+    /** 自己設的（time 沒有＝照現實） */
+    | { mode: 'own'; time?: DateStoryTime }
+    /** 跟著某位的私聊時鐘；follow 沒有＝兩位都照現實。auto＝沒指定、自動挑的 */
+    | { mode: 'follow'; auto: boolean; follow?: CharacterProfile };
+
+/** 這一對的時間從哪裡來（設定頁顯示、pairClockFor 都照這個） */
+export function pairTimeSource(a: CharacterProfile, b: CharacterProfile, realNow = Date.now()): PairTimeSource {
+    const s = pairSettingsFor(a, b);
+    if (s.timeFrom === 'own' || (!s.timeFrom && s.time)) return { mode: 'own', time: s.time };
+    const picked = s.timeFrom === a.id ? a : s.timeFrom === b.id ? b : null;
+    if (picked) return { mode: 'follow', auto: false, ...(chatClockSet(picked) ? { follow: picked } : {}) };
+    const set = [a, b].filter(chatClockSet);
+    if (set.length <= 1) return { mode: 'follow', auto: true, ...(set[0] ? { follow: set[0] } : {}) };
+    // 兩位都設了：跟著比較早的那位；一樣早就跟存設定的那位
+    const [owner, other] = ownerOf(a, b);
+    const ownerAt = makeChatClock(owner, realNow)?.now ?? realNow;
+    const otherAt = makeChatClock(other, realNow)?.now ?? realNow;
+    return { mode: 'follow', auto: true, follow: otherAt < ownerAt ? other : owner };
+}
 
 /**
- * 這一對的時鐘：沒設回 null（照現實，提示詞一字不差）。自定義的牆上時間照存設定那位的時區和曆法換算。
+ * 這一對的時鐘：照 pairTimeSource。兩位都照現實（或自己設了真實＋流動）回 null（照現實，提示詞一字不差）。
+ * 自己設的牆上時間照存設定那位的時區和曆法換算；跟著某位就是那位的私聊時鐘（連同跳轉）。
  */
 export function pairClockFor(a: CharacterProfile, b: CharacterProfile, realNow = Date.now()): DateClock | null {
-    const time = pairSettingsFor(a, b).time;
+    const src = pairTimeSource(a, b, realNow);
+    if (src.mode === 'follow') return src.follow ? makeChatClock(src.follow, realNow) : null;
+    const time = src.time;
     if (!time || time.source === 'off' || isDefaultStoryTime(time)) return null;
     const [owner] = ownerOf(a, b);
     return clockFromTime(time, resolveCharTimeZone(owner), realNow, undefined, resolveCharCalendar(owner));

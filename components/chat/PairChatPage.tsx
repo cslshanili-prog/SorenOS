@@ -18,7 +18,7 @@ import { noteSideThinkScene, rollSideRoundNow, sideMotiveOf } from '../../utils/
 import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
 import SideRateSlider from './SideRateSlider';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
-import { ownerOf, pairClockFor, pairSettingsFor, pairTimePatch, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
+import { ownerOf, pairClockFor, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
 import { formatStoryClock } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
@@ -527,32 +527,52 @@ const PairChatPage: React.FC<{
 /**
  * 這段私聊的時間（2026-12-12，Liora）：跟私聊的「時間」同一套欄位。自定義照存設定那位（id 排前面）那邊的時間填，
  * 兩人共用同一個時刻；不在同一個時區就各自看到自己那邊的鐘點。改了當下就存、從這一刻起算。
+ * 2026-12-23：沒設＝跟著兩人跟你私聊的時間（utils/pairSettings.ts 的 pairTimeSource），也能指定跟著哪一位或自己設。
  */
 const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings; onChange: (patch: PairLineSettings) => void }> = ({ left, right, settings, onChange }) => {
     const [owner, other] = ownerOf(left, right);
     const tz = resolveCharTimeZone(owner);
     const timeline = resolveCharCalendar(owner);
-    const current = settings.time || DEFAULT_TIME_MODE;
     const [, tick] = useState(0);
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
+    const src = pairTimeSource(left, right);
+    const choice: 'auto' | 'own' | string = src.mode === 'own' ? 'own' : src.auto ? 'auto' : (settings.timeFrom || 'auto');
+    const current = (src.mode === 'own' && src.time) || DEFAULT_TIME_MODE;
     const clock = pairClockFor(left, right);
     const otherTz = resolveCharTimeZone(other);
     const otherTimeline = resolveCharCalendar(other);
     const sameClock = (otherTz || '') === (tz || '') && !otherTimeline === !timeline;
+    const choices: Array<[string, string]> = [['auto', '自動'], [left.id, `跟著 ${left.name}`], [right.id, `跟著 ${right.name}`], ['own', '自己設']];
+    const pick = (v: string) => {
+        if (v === choice) return;
+        onChange(v === 'own' ? pairTimePatch(undefined) : pairTimeFromPatch(v));
+        trackEvent('改角色私聊设定', { 项目: '时间来源', 来源: v === 'own' ? '自己设' : v === 'auto' ? '自动' : '跟着角色' });
+    };
+    const followName = src.mode === 'follow' ? src.follow?.name : undefined;
     return (
         <div className="rounded-[1.5rem] bg-white border border-slate-100 px-5 py-4 space-y-3" data-pair-time>
             <div>
                 <div className="text-[15px] font-bold text-slate-800">時間</div>
                 <div className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                    他們聊天時現在幾點。沒設就跟著現實，兩人各照自己的時區。自定義的時間照 {owner.name} 那邊填，兩人共用同一個時刻。哪位的「時間感知」調成「不知道」，那位就照舊不帶時間。
+                    他們聊天時現在幾點。預設跟著兩人跟你私聊的時間走（見面往前跳、私聊跟著跳，這裡也跟著）：只有一位設了時間就跟那位，兩位都設了又不一樣就跟比較早的那位，都照現實就照現實。也可以指定跟著哪一位，或自己設。哪位的「時間感知」調成「不知道」，那位就照舊不帶時間。
                 </div>
             </div>
-            <TimeModeFields value={current} tz={tz} timeline={timeline}
-                onChange={next => { onChange(pairTimePatch(next)); trackEvent('改角色私聊设定', { 项目: '时间', 开关: next.source === 'real' && next.flow === 'flowing' ? '关' : '开' }); }} />
+            <div role="radiogroup" aria-label="時間跟著誰" className="flex flex-wrap gap-1.5" data-pair-time-from>
+                {choices.map(([v, text]) => (
+                    <button key={v} type="button" role="radio" aria-checked={choice === v} onClick={() => pick(v)}
+                        className={`rounded-full px-3 py-1.5 text-xs transition border ${choice === v ? 'bg-primary/10 border-primary/30 text-primary font-bold' : 'bg-slate-50 border-slate-100 text-slate-500'}`}>{text}</button>
+                ))}
+            </div>
+            {choice === 'own' && (
+                <TimeModeFields value={current} tz={tz} timeline={timeline}
+                    onChange={next => { onChange(pairTimePatch(next)); trackEvent('改角色私聊设定', { 项目: '时间', 开关: next.source === 'real' && next.flow === 'flowing' ? '关' : '开' }); }} />
+            )}
             <p className="text-[10px] leading-relaxed text-slate-400" data-pair-clock>
-                {!clock && '跟著現實時間走（原本的樣子）。'}
-                {clock && !clock.custom && '停在改設定的那一刻。'}
-                {clock?.custom && (clock.frozen ? '停在填的時間：' : '從填的時間起，跟著現實往前走：')}
+                {src.mode === 'follow' && !followName && (src.auto ? `${left.name} 和 ${right.name} 跟你私聊都照現實時間，這裡也照現實。` : '那位跟你私聊照現實時間，這裡也照現實。')}
+                {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間：`}
+                {src.mode === 'own' && !clock && '跟著現實時間走。'}
+                {src.mode === 'own' && clock && !clock.custom && '停在改設定的那一刻。'}
+                {src.mode === 'own' && clock?.custom && (clock.frozen ? '停在填的時間：' : '從填的時間起，跟著現實往前走：')}
                 {clock && <span className="font-bold text-slate-500"> {owner.name} 那邊現在是 {formatStoryClock(clock, tz, timeline)}{!sameClock ? `，${other.name} 那邊是 ${formatStoryClock(clock, otherTz, otherTimeline)}` : ''}</span>}
             </p>
             <p className="text-[10px] leading-relaxed text-slate-400">查手機裡讓他們聊、群聊裡私訊過去回的那句也照這裡。訊息旁邊顯示的時間照現實。</p>
