@@ -19,7 +19,7 @@ const whereOf = (from: Record<string, unknown> | undefined): '群聊' | '角色�
 const isAfterThink = (from: Record<string, unknown> | undefined): boolean => !!(from?.think || (from?.sideFrom as any)?.think);
 import { lineFor } from './chatLine';
 import { personaKeyForChar, resolveUserProfileForChar } from './userPersona';
-import { commitPairToPhones, loadPairMessages, runPairRound, type PairRoundResult } from './pairChatRun';
+import { commitPairToPhones, loadPairMessages, runPairRound, settlePairLine, type PairRoundResult } from './pairChatRun';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { pairLineId, pairMessage, pairTranscript } from './pairLine';
 import { flipTranscript, parseTranscript, serializeTurns } from './relationshipChat';
@@ -177,6 +177,12 @@ async function runSideDm(args: Parameters<typeof deliverSideDm>[0], pairId: stri
     }
     // 好感度（plans/affinity.md 13.3）：整段來回結束後兩個方向各結算一次
     void settlePairRound({ a: from, b: to, messageIds: roundIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
+    // 整段來回落下來之後照線上現在的樣子看要不要整理：滿 100 行寫話題盒＋兩邊的記憶（以前只在「讓他們聊一輪」之後看，私訊再多也不整理）
+    // 拾光片段照舊跟著「讓他們聊一輪」和每日總結寫，私訊來回不另外補
+    if (added) {
+        void settlePairLine({ a: from, b: to, api: args.apiConfig, apiA: apiOf(from), apiB: apiOf(to), updateCharacter: args.updateCharacter, fragments: false })
+            .catch(e => console.warn('[私下找人] 私訊來回落下來之後沒整理成', e));
+    }
     // 第 2 批（plans/side-messages-lively.md 2.4）：被找的人回完也想一次要不要再找人（你、或別的角色）；一串最多傳 2 手（第 11 節）。
     // 照被找那位自己的「允許 TA 私下找別人」（沒設＝關）和多常（第 10 節，在這裡擲）；按過「全部停下」就不接著想
     const chain = chainOfMeta(args.meta) || nextChain(null, from.id, to.id, () => Math.random().toString(36).slice(2, 10));
@@ -235,6 +241,12 @@ export async function landCloudSideDm(args: {
     }
     if (args.apiConfig && savedIds.length) {
         void settlePairRound({ a: from, b: to, messageIds: savedIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
+        // 跟本機那段一樣：落下來之後看要不要整理（滿 100 行）
+        const apiConfig = args.apiConfig;
+        void settlePairLine({
+            a: from, b: to, api: apiConfig, apiA: resolveCharacterAmsgApi(from, apiConfig), apiB: resolveCharacterAmsgApi(to, apiConfig),
+            updateCharacter: args.updateCharacter, fragments: false,
+        }).catch(e => console.warn('[私下找人] 雲端私訊落下來之後沒整理成', e));
     }
     markSideDm(pairId, at);
     noteSideSent({ from: from.id, kind: 'dm', toName: to.name, gist: args.content, at, timing: 'after' });

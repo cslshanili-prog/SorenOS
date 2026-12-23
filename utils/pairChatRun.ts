@@ -10,7 +10,7 @@ import {
     applyRealConversationToPhoneState, flipTranscript, normName, parseTranscript, runRealConversation,
     serializeTurns, topicText, type MiniApiConfig, type RealConversationResult,
 } from './relationshipChat';
-import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript } from './pairLine';
+import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript, parsePairLineId } from './pairLine';
 import { syncPairPhones } from './pairLineEdit';
 import { pairClockFor, pairSettingsFor } from './pairSettings';
 import { writeClockOf, type MemoryWriteClock } from './storyTimeMap';
@@ -18,6 +18,10 @@ import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
 import { pairAffinityBuilt, pairAffinityLines } from './affinity/promptBlock';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
+import { claimPairArchive, notePairMarks, pairMarksFor, releasePairArchive } from './pairArchiveMarks';
+import { getRegisteredCharacter } from './charNameRegistry';
+import { SCENE_GAP_MS } from './memoryPalace/scenes';
+import { trackEvent } from './analytics';
 
 type Updater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
 
@@ -170,12 +174,6 @@ export function commitPairToPhones(args: {
     side(b, a, round.bFull, deltaOf(b, a, round.result.bDelta), round.result.bLearnedNew);
 }
 
-export const PAIR_ARCHIVE_EVERY = 100;
-
-/**
- * 聊滿 100 條：A、B 各自第一人稱濃縮成一條話題盒記憶，推進兩邊聯繫人的水位線（原文照留在線上）。
- * 回傳歸檔到第幾條；沒滿 100 回 0。
- */
 /**
  * 角色私聊這條線的腳本（「我:／對方:」一行一行，A 視角）換回一則一則帶時間、說話的人的訊息，
  * 好照時間切場景（plans/memory-palace-detail.md 3.2）。id 是行號＋1（水位線 archivedThru 照行算）。
@@ -214,25 +212,33 @@ export function pairLinesAsMessages(
     } as Message));
 }
 
-export async function archivePairIfNeeded(args: {
-    a: CharacterProfile; b: CharacterProfile; aFull: string; api: MiniApiConfig; updateCharacter: Updater;
-    /**
-     * 開口那位的主動消息 API（resolveCharacterAmsgApi）。整理是一次請求寫兩邊（plans/memory-palace-detail.md 3.2），
-     * 用 A 的（沒給＝api）；B 的只在 A 沒給時當備用。拾光、自動日記照舊用 api
-     */
-    apiA?: MiniApiConfig; apiB?: MiniApiConfig;
-}): Promise<number> {
-    const { a, b, aFull, api, updateCharacter } = args;
-    // 拾光改版（plans/bond-moments-v2.md）：聊完一輪順手把他們前幾天還沒寫的拾光片段補上（空間開著才寫，今天的等過了再寫）
-    void import('../components/bond/fragmentRun').then(m => m.autoFragmentsForPair({ a, b, apiConfig: api as any }))
-        .catch(e => console.warn('[角色之間] 拾光片段沒寫成', e));
-    const lines = parseTranscript(aFull);
-    const startMark = contactOf(a, b)?.archivedThru ?? 0;
-    if (lines.length - startMark < PAIR_ARCHIVE_EVERY) return 0;
+export const PAIR_ARCHIVE_EVERY = 100;
+/**
+ * 停了多久，把還沒寫進記憶宮殿的那段寫進去（跟記憶切場景的空檔一樣長：停這麼久，下一句就是新的一場，
+ * 之後滿 100 行整理時，寫過的這段照場景分得乾淨、不會跟新的混在同一條記憶裡）
+ */
+export const PAIR_IDLE_FLUSH_MS = SCENE_GAP_MS;
 
+/** 整理出來的兩邊（話題盒照 topics 才有） */
+interface PairExtracted {
+    mark: number;
+    aTopics: ConvTopic[];
+    bTopics: ConvTopic[];
+    memories: Record<string, MemoryNode[]>;
+}
+
+/**
+ * 從第 from 行整理到第 to 行（不含）：一次請求寫兩邊各自的記憶（照場景），topics 才順便寫話題盒。
+ * fullChunksOnly：一次只拿滿 100 行的（滿 100 整理）；不然剩幾行就拿幾行（停下來寫進宮殿）。
+ * palaceThru 之前那幾行的記憶已經寫過（停下來時先寫的），範圍整段落在那之前的記憶不再要。
+ */
+async function extractPairRange(args: {
+    a: CharacterProfile; b: CharacterProfile; asMessages: Message[]; from: number; to: number;
+    topics: boolean; fullChunksOnly: boolean; palaceThru: number;
+    llm: MiniApiConfig; writeClock?: MemoryWriteClock;
+}): Promise<PairExtracted> {
+    const { a, b, asMessages, to, topics, llm, writeClock } = args;
     const pairId = pairLineId(a.id, b.id);
-    const asMessages = pairLinesAsMessages(lines, await loadPairMessages(a.id, b.id).catch(() => []), a, b);
-    const llm = args.apiA || args.apiB || api;
     const nameOf = (id: string | undefined) => (id === a.id ? a.name : id === b.id ? b.name : '');
     const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
     const { charAliases, charOneLiner } = await import('./charIdentity');
@@ -240,23 +246,20 @@ export async function archivePairIfNeeded(args: {
         id: c.id, name: c.name, aliases: charAliases(c),
         brief: charOneLiner(c).replace(/\s+/g, ' ').trim().slice(0, 80) || undefined,
     });
-
-    // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
-    const writeClock = writeClockOf(pairClockFor(a, b)?.map);
-    let mark = startMark;
+    let mark = args.from;
     const aTopics: ConvTopic[] = [];
     const bTopics: ConvTopic[] = [];
     const memories: Record<string, MemoryNode[]> = { [a.id]: [], [b.id]: [] };
-    while (lines.length - mark >= PAIR_ARCHIVE_EVERY) {
-        const chunk = asMessages.slice(mark, mark + PAIR_ARCHIVE_EVERY);
-        // 一次請求寫兩邊：各自的記憶（照場景）＋各自的話題盒
+    while (args.fullChunksOnly ? to - mark >= PAIR_ARCHIVE_EVERY : mark < to) {
+        const chunk = asMessages.slice(mark, Math.min(to, mark + PAIR_ARCHIVE_EVERY));
+        // 一次請求寫兩邊：各自的記憶（照場景）＋（滿 100 整理才要的）各自的話題盒
         const result = await extractPerspectives({
             messages: chunk,
             owners: [owner(a), owner(b)],
             lineOf: m => `${nameOf(pairSpeakerOf(m)) || a.name}: ${m.content}`,
             setting: { kind: 'pair', label: `${a.name}與${b.name}`, refId: pairId },
             intro: `下面是「${a.name}」和「${b.name}」兩個人私下的聊天，用戶不在場。`,
-            topics: true,
+            topics,
             people: [a, b].map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
             meta: { appName: '角色私聊', purpose: `私下聊天整理 · ${a.name}／${b.name}`, charId: a.id, charName: a.name },
@@ -267,16 +270,20 @@ export async function archivePairIfNeeded(args: {
             ? chunk.length
             : Math.max(0, result.uncoveredFromId - 1 - mark);
         if (covered === 0) break;
-        const ts = Date.now();
-        const mk = () => `tp-${ts}-${Math.random().toString(36).slice(2, 7)}`;
-        const topicFor = (c: CharacterProfile) => result.topics[c.id]
-            || (result.byOwner[c.id] || []).slice(0, 3).map(n => n.content).join('\n');
-        const aText = topicFor(a);
-        const bText = topicFor(b);
-        if (aText) aTopics.push({ id: mk(), text: aText, createdAt: ts, span: covered });
-        if (bText) bTopics.push({ id: mk(), text: bText, createdAt: ts, span: covered });
+        if (topics) {
+            const ts = Date.now();
+            const mk = () => `tp-${ts}-${Math.random().toString(36).slice(2, 7)}`;
+            const topicFor = (c: CharacterProfile) => result.topics[c.id]
+                || (result.byOwner[c.id] || []).slice(0, 3).map(n => n.content).join('\n');
+            const aText = topicFor(a);
+            const bText = topicFor(b);
+            if (aText) aTopics.push({ id: mk(), text: aText, createdAt: ts, span: covered });
+            if (bText) bTopics.push({ id: mk(), text: bText, createdAt: ts, span: covered });
+        }
         for (const [self, partner] of [[a, b], [b, a]] as const) {
             for (const node of result.byOwner[self.id] || []) {
+                // 行的 id 是行號＋1：整段都在 palaceThru 之前的，停下來時已經寫過了
+                if (alreadyInPalace(node.source, args.palaceThru)) continue;
                 node.content = `〔這是你跟「${partner.name}」私下聊的，用戶不在場〕${node.content}`;
                 node.source = pairNodeSource(node.source, partner.name, pairId, asMessages);
                 if (!node.aboutIds?.includes(partner.id)) node.aboutIds = [...(node.aboutIds || []), partner.id];
@@ -286,30 +293,221 @@ export async function archivePairIfNeeded(args: {
         mark += covered;
         if (result.uncoveredFromId !== undefined) break;
     }
-    if (mark === startMark) return 0;
-    // 先把兩邊寫好的記憶放進待存記憶，再推進「整理到哪」：存到一半頁面關掉、或沒存成，背景會補，不會丟（plans/memory-palace-detail.md 5.6）
-    const held = await holdPairMemories(a, b, memories, llm, writeClock);
-    const push = (owner: CharacterProfile, partner: CharacterProfile, topics: ConvTopic[]) => updateCharacter(owner.id, cur => ({
+    return { mark, aTopics, bTopics, memories };
+}
+
+/** 一條記憶整段都落在 palaceThru 之前（停下來時已經寫進宮殿）。範圍不明的照留，存前檢查會認重複 */
+export const alreadyInPalace = (source: Pick<MemorySource, 'lastMsgId'> | undefined, palaceThru: number): boolean =>
+    palaceThru > 0 && typeof source?.lastMsgId === 'number' && source.lastMsgId <= palaceThru;
+
+/** 兩邊聯絡人推一條水位線（找得到那位才寫） */
+function pushPairMarks(a: CharacterProfile, b: CharacterProfile, updateCharacter: Updater, patch: { archivedThru?: number; palaceThru?: number; aTopics?: ConvTopic[]; bTopics?: ConvTopic[] }) {
+    const push = (owner: CharacterProfile, partner: CharacterProfile, topics: ConvTopic[] | undefined) => updateCharacter(owner.id, cur => ({
         phoneState: {
             ...cur.phoneState, records: cur.phoneState?.records || [],
             contacts: (cur.phoneState?.contacts || []).map(c => (c.linkedCharId === partner.id || normName(c.name) === normName(partner.name))
-                ? { ...c, topicBox: [...(c.topicBox || []), ...topics], archivedThru: mark } : c),
+                ? {
+                    ...c,
+                    ...(topics ? { topicBox: [...(c.topicBox || []), ...topics] } : {}),
+                    ...(patch.archivedThru !== undefined ? { archivedThru: patch.archivedThru } : {}),
+                    ...(patch.palaceThru !== undefined ? { palaceThru: Math.max(c.palaceThru ?? 0, patch.palaceThru) } : {}),
+                } : c),
         },
     }));
-    push(a, b, aTopics);
-    push(b, a, bTopics);
-    // 羈絆第 6 批：這段關係沒關掉自動日記、兩人都在戲上時，各留一篇日記（來源記這段的話題盒）
-    if (isOnStage(a) && isOnStage(b) && (aTopics.length || bTopics.length)) {
-        // 日記上的「今天」照角色私聊的時鐘（設了過去的時間就寫那天），沒設照現實
-        const pairClock = pairClockFor(a, b);
-        const date = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date(pairClock ? pairClock.now : Date.now())));
-        void import('../components/bond/pairRun').then(m => m.autoPairDiaries({
-            a, b, aTopicIds: aTopics.map(t => t.id), bTopicIds: bTopics.map(t => t.id), date, apiConfig: api as any,
-        })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
+    push(a, b, patch.aTopics);
+    push(b, a, patch.bTopics);
+}
+
+/** 兩邊聯絡人上的水位線（照登記表裡最新的角色卡讀，剛整理完的照記下的那份） */
+const marksOfPair = (a: CharacterProfile, b: CharacterProfile, now = Date.now()) => {
+    const fa = getRegisteredCharacter<CharacterProfile>(a.id) || a;
+    const fb = getRegisteredCharacter<CharacterProfile>(b.id) || b;
+    return pairMarksFor([contactOf(fa, b), contactOf(fb, a)], pairLineId(a.id, b.id), now);
+};
+
+/**
+ * 聊滿 100 條：A、B 各自第一人稱濃縮成一條話題盒記憶，推進兩邊聯繫人的水位線（原文照留在線上），兩邊的記憶寫進各自的宮殿。
+ * 停下來時先寫進宮殿的那段（palaceThru 之前）記憶不再重寫。同一對同時只整理一份。
+ * 回傳歸檔到第幾條；沒滿 100 回 0。
+ */
+export async function archivePairIfNeeded(args: {
+    a: CharacterProfile; b: CharacterProfile; aFull: string; api: MiniApiConfig; updateCharacter: Updater;
+    /**
+     * 開口那位的主動消息 API（resolveCharacterAmsgApi）。整理是一次請求寫兩邊（plans/memory-palace-detail.md 3.2），
+     * 用 A 的（沒給＝api）；B 的只在 A 沒給時當備用。拾光、自動日記照舊用 api
+     */
+    apiA?: MiniApiConfig; apiB?: MiniApiConfig;
+    /** 順手補拾光片段（預設補；背景掃線時不補，拾光有自己的時機） */
+    fragments?: boolean;
+}): Promise<number> {
+    const { a, b, aFull, api, updateCharacter } = args;
+    // 拾光改版（plans/bond-moments-v2.md）：聊完一輪順手把他們前幾天還沒寫的拾光片段補上（空間開著才寫，今天的等過了再寫）
+    if (args.fragments !== false) {
+        void import('../components/bond/fragmentRun').then(m => m.autoFragmentsForPair({ a, b, apiConfig: api as any }))
+            .catch(e => console.warn('[角色之間] 拾光片段沒寫成', e));
     }
-    // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
-    void storePairMemories(held, memories, writeClock);
-    return mark;
+    const lines = parseTranscript(aFull);
+    const pairId = pairLineId(a.id, b.id);
+    const marks = marksOfPair(a, b);
+    const startMark = Math.min(marks.archivedThru, lines.length);
+    if (lines.length - startMark < PAIR_ARCHIVE_EVERY) return 0;
+    if (!claimPairArchive(pairId)) return 0;
+    try {
+        const asMessages = pairLinesAsMessages(lines, await loadPairMessages(a.id, b.id).catch(() => []), a, b);
+        const llm = args.apiA || args.apiB || api;
+        // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
+        const writeClock = writeClockOf(pairClockFor(a, b)?.map);
+        const { mark, aTopics, bTopics, memories } = await extractPairRange({
+            a, b, asMessages, from: startMark, to: lines.length, topics: true, fullChunksOnly: true,
+            palaceThru: marks.palaceThru, llm, writeClock,
+        });
+        if (mark === startMark) return 0;
+        // 先把兩邊寫好的記憶放進待存記憶，再推進「整理到哪」：存到一半頁面關掉、或沒存成，背景會補，不會丟（plans/memory-palace-detail.md 5.6）
+        const held = await holdPairMemories(a, b, memories, llm, writeClock);
+        pushPairMarks(a, b, updateCharacter, { archivedThru: mark, aTopics, bTopics });
+        notePairMarks(pairId, { archivedThru: mark });
+        trackEvent('角色私聊整理记忆', { 时机: '满一百' });
+        // 羈絆第 6 批：這段關係沒關掉自動日記、兩人都在戲上時，各留一篇日記（來源記這段的話題盒）
+        if (isOnStage(a) && isOnStage(b) && (aTopics.length || bTopics.length)) {
+            // 日記上的「今天」照角色私聊的時鐘（設了過去的時間就寫那天），沒設照現實
+            const pairClock = pairClockFor(a, b);
+            const date = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date(pairClock ? pairClock.now : Date.now())));
+            void import('../components/bond/pairRun').then(m => m.autoPairDiaries({
+                a, b, aTopicIds: aTopics.map(t => t.id), bTopicIds: bTopics.map(t => t.id), date, apiConfig: api as any,
+            })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
+        }
+        // 兩邊各自的記憶送進各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），存前檢查兩人併一次
+        void storePairMemories(held, memories, writeClock);
+        return mark;
+    } finally {
+        releasePairArchive(pairId);
+    }
+}
+
+/** 這一對裡有誰開了記憶宮殿、設了 Embedding（都沒有就不用叫模型寫） */
+async function palaceReadyOf(a: CharacterProfile, b: CharacterProfile, api: MiniApiConfig): Promise<boolean> {
+    const { resolveDatePalaceConfig } = await import('./dateSummaryPalace');
+    const palace = readPalaceConfig();
+    return [a, b].some(c => !!resolveDatePalaceConfig(c, palace, api));
+}
+
+/**
+ * 停了 PAIR_IDLE_FLUSH_MS、還沒寫進記憶宮殿的那段（還沒滿 100 行，或私訊來回落下來的幾行）：
+ * 一次請求寫兩邊的記憶進各自的宮殿，只推 palaceThru，不寫話題盒、不推 archivedThru——他們下次聊照樣看得到原文。
+ * 兩邊都沒開宮殿就不送請求。回傳寫到第幾行；沒做回 0。
+ */
+export async function flushPairTail(args: {
+    a: CharacterProfile; b: CharacterProfile; api: MiniApiConfig; updateCharacter: Updater;
+    apiA?: MiniApiConfig; apiB?: MiniApiConfig; now?: number;
+    /** 已經讀好的線上訊息（沒給自己讀） */
+    msgs?: Message[];
+}): Promise<number> {
+    const { a, b, api, updateCharacter } = args;
+    const now = args.now ?? Date.now();
+    const pairId = pairLineId(a.id, b.id);
+    const msgs = args.msgs ?? await loadPairMessages(a.id, b.id).catch(() => [] as Message[]);
+    const lastAt = msgs.reduce((m, x) => Math.max(m, x.timestamp || 0), 0);
+    if (!lastAt || now - lastAt < PAIR_IDLE_FLUSH_MS) return 0;
+    const lines = parseTranscript(pairTranscript(msgs, a.id));
+    const marks = marksOfPair(a, b, now);
+    const from = Math.min(marks.palaceThru, lines.length);
+    // 滿 100 的那段交給 archivePairIfNeeded（要寫話題盒）
+    if (from >= lines.length || lines.length - marks.archivedThru >= PAIR_ARCHIVE_EVERY) return 0;
+    const llm = args.apiA || args.apiB || api;
+    if (!(await palaceReadyOf(a, b, llm))) return 0;
+    if (!claimPairArchive(pairId)) return 0;
+    try {
+        const asMessages = pairLinesAsMessages(lines, msgs, a, b);
+        const writeClock = writeClockOf(pairClockFor(a, b, now)?.map);
+        const { mark, memories } = await extractPairRange({
+            a, b, asMessages, from, to: lines.length, topics: false, fullChunksOnly: false,
+            palaceThru: marks.palaceThru, llm, writeClock,
+        });
+        if (mark === from) return 0;
+        const held = await holdPairMemories(a, b, memories, llm, writeClock);
+        pushPairMarks(a, b, updateCharacter, { palaceThru: mark });
+        notePairMarks(pairId, { palaceThru: mark }, now);
+        trackEvent('角色私聊整理记忆', { 时机: '停下来' });
+        void storePairMemories(held, memories, writeClock);
+        return mark;
+    } finally {
+        releasePairArchive(pairId);
+    }
+}
+
+/**
+ * 照線上現在的樣子看這一對要不要整理（私訊來回落地之後、背景掃線用）：
+ * 滿 100 行照舊寫話題盒＋記憶；idle 時再把停了一陣子、還沒寫進宮殿的寫進去。腳本照線上全文自己組。
+ * 回傳線上一共幾行（背景掃線拿來判斷是不是都寫完了）。
+ */
+export async function settlePairLine(args: {
+    a: CharacterProfile; b: CharacterProfile; api: MiniApiConfig; updateCharacter: Updater;
+    apiA?: MiniApiConfig; apiB?: MiniApiConfig;
+    /** 也看停下來的那段（背景掃線） */
+    idle?: boolean;
+    fragments?: boolean;
+    now?: number;
+}): Promise<number> {
+    const { a, b } = args;
+    const msgs = await loadPairMessages(a.id, b.id).catch(() => [] as Message[]);
+    if (!msgs.length) return 0;
+    const aFull = pairTranscript(msgs, a.id);
+    await archivePairIfNeeded({ a, b, aFull, api: args.api, apiA: args.apiA, apiB: args.apiB, updateCharacter: args.updateCharacter, fragments: args.fragments });
+    if (args.idle) {
+        await flushPairTail({ a, b, api: args.api, apiA: args.apiA, apiB: args.apiB, updateCharacter: args.updateCharacter, msgs, now: args.now });
+    }
+    return parseTranscript(aFull).length;
+}
+
+/** 背景掃線看過的那幾條：最後一則沒變之前，都寫完的不再看、沒寫成的過一陣子再試 */
+const idleChecked = new Map<string, { lastAt: number; retryAt: number }>();
+/** 沒寫成（沒開宮殿、請求沒成、正在整理）的那條，隔多久再試 */
+export const PAIR_IDLE_RETRY_MS = 30 * 60_000;
+
+/**
+ * 背景每幾分鐘掃一次所有角色私聊線（OSContext）：最後一則停了 PAIR_IDLE_FLUSH_MS 的，
+ * 把還沒整理、還沒寫進宮殿的補上。兩位都在戲上才跑；一次最多看 maxLines 條。說話用開口那位（A）的主動消息 API。
+ * 回傳這次看了幾條。
+ */
+export async function settleIdlePairLines(args: {
+    characters: CharacterProfile[];
+    apiConfig: MiniApiConfig;
+    updateCharacter: Updater;
+    resolveApi: (c: CharacterProfile) => MiniApiConfig;
+    now?: number;
+    maxLines?: number;
+}): Promise<number> {
+    const now = args.now ?? Date.now();
+    const byId = new Map(args.characters.map(c => [c.id, c]));
+    let tried = 0;
+    for (const pairId of await DB.getPairLineIds()) {
+        if (tried >= (args.maxLines ?? 3)) break;
+        const ids = parsePairLineId(pairId);
+        const a = ids ? byId.get(ids[0]) : undefined;
+        const b = ids ? byId.get(ids[1]) : undefined;
+        if (!a || !b || !isOnStage(a) || !isOnStage(b)) continue;
+        const [last] = await DB.getRecentMessagesByCharId(pairId, 1, true);
+        const lastAt = last?.timestamp || 0;
+        if (!lastAt || now - lastAt < PAIR_IDLE_FLUSH_MS) continue;
+        const seen = idleChecked.get(pairId);
+        if (seen && seen.lastAt === lastAt && now < seen.retryAt) continue;
+        // 兩位都沒開宮殿的線不佔名額（滿 100 行的話題盒照舊在聊完一輪、私訊落下來時整理）
+        if (!(await palaceReadyOf(a, b, args.resolveApi(a)))) {
+            idleChecked.set(pairId, { lastAt, retryAt: now + PAIR_IDLE_RETRY_MS });
+            continue;
+        }
+        tried += 1;
+        const before = marksOfPair(a, b, now);
+        const total = await settlePairLine({
+            a, b, api: args.apiConfig, apiA: args.resolveApi(a), apiB: args.resolveApi(b),
+            updateCharacter: args.updateCharacter, idle: true, fragments: false, now,
+        });
+        const after = marksOfPair(a, b, now);
+        if (after.palaceThru >= total) idleChecked.set(pairId, { lastAt, retryAt: Number.POSITIVE_INFINITY });
+        else if (after.palaceThru === before.palaceThru) idleChecked.set(pairId, { lastAt, retryAt: now + PAIR_IDLE_RETRY_MS });
+        else idleChecked.delete(pairId);
+    }
+    return tried;
 }
 
 /**

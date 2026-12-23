@@ -667,11 +667,15 @@ ${groupLogStr}\n`;
         // 3b. 角色私聊（關係線第 6 批 6d，utils/pairContext.ts）：它私下跟別人聊過什麼自己記得，用戶不在場
         const pairContextPromise: Promise<string> = (async () => {
             try {
-                const sources = await loadPairContextSources(char.id);
+                const sources = await loadPairContextSources(char);
+                // 時間照每一對自己的時鐘（換算在 loadPairContextSources 做好），寫法跟私聊歷史、群聊那段同一套（架空曆法、時間感知三檔）
+                const pairTimeline = resolveCharCalendar(char);
                 return formatPairContext({
                     selfId: char.id, selfName: char.name, sources,
-                    formatDate: ts => ChatPrompts.formatDate(ts, charTz),
+                    formatDate: ts => calendarStamp(ts, charTz, pairTimeline),
+                    formatDay: ts => dateStamp(ts, charTz, pairTimeline),
                     relativeAge: forFirePack ? undefined : formatRelativeAge,
+                    awareness: resolveTimeAwareness(char),
                 });
             } catch (e) {
                 console.error('Failed to load pair chat context', e);

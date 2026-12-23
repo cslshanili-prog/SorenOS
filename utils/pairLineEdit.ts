@@ -13,6 +13,7 @@ import { rollbackAffinityForMessages } from './affinity/store';
 import { mirrorPairContact } from '../components/affinity/pairSettleRun';
 import { normName } from './relationshipChat';
 import { pairLineId, pairSpeakerOf, pairTranscript } from './pairLine';
+import { forgetPairMarks } from './pairArchiveMarks';
 
 type Updater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
 
@@ -152,6 +153,8 @@ export async function syncPairPhones(args: {
     updateCharacter: Updater;
 }): Promise<void> {
     const { a, b, msgs, updateCharacter } = args;
+    // 水位線照聯絡人上改過的算，剛整理完記下的那份不要了
+    if (args.clear || args.removedTurns?.length || args.grow) forgetPairMarks(pairLineId(a.id, b.id));
     for (const [owner, partner] of [[a, b], [b, a]] as const) {
         const contact = owner.phoneState?.contacts?.find(c => c.linkedCharId === partner.id || normName(c.name) === normName(partner.name));
         const detail = args.clear ? '' : pairTranscript(msgs, owner.id);
@@ -169,8 +172,13 @@ export async function syncPairPhones(args: {
                 : records.filter(r => !isChatWith(r, contact?.id, partner.name));
             const contacts = (cur.phoneState?.contacts || []).map(c => {
                 if (!contact || c.id !== contact.id) return c;
-                if (args.clear) return { ...c, topicBox: [], archivedThru: 0 };
-                return { ...c, archivedThru: adjustArchivedThru(c.archivedThru, args.removedTurns || [], args.grow) };
+                if (args.clear) return { ...c, topicBox: [], archivedThru: 0, palaceThru: 0 };
+                // 記憶寫進宮殿到哪（utils/pairArchiveMarks.ts）跟話題盒那條同一把尺，一起挪
+                return {
+                    ...c,
+                    archivedThru: adjustArchivedThru(c.archivedThru, args.removedTurns || [], args.grow),
+                    ...(c.palaceThru !== undefined ? { palaceThru: adjustArchivedThru(c.palaceThru, args.removedTurns || [], args.grow) } : {}),
+                };
             });
             return { phoneState: { ...cur.phoneState, records: nextRecords, contacts } };
         });

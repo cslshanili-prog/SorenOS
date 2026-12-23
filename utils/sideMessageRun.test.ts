@@ -13,6 +13,7 @@ vi.mock('./pairChatRun', () => ({
     }),
     commitPairToPhones: vi.fn(),
     loadPairMessages: vi.fn(async () => savedPair.map((m, i) => ({ ...m, id: i + 1 }))),
+    settlePairLine: vi.fn(async () => 0),
 }));
 const savedPair: any[] = [];
 vi.mock('./db', () => ({ DB: { saveMessage: vi.fn(async (m: any) => { savedPair.push(m); return 1; }) } }));
@@ -20,7 +21,7 @@ vi.mock('./analytics', () => ({ trackEvent: vi.fn() }));
 // 好感度結算（plans/affinity.md 13.3）另外測；這裡只看它被叫到
 vi.mock('../components/affinity/pairSettleRun', () => ({ settlePairRound: vi.fn(async () => []) }));
 
-import { commitPairToPhones } from './pairChatRun';
+import { commitPairToPhones, settlePairLine } from './pairChatRun';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { deliverSideDm, landCloudSideDm, lastSideDmAt, PAIR_UNREAD_EVENT, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
 import { readSideThinkLines, sideLogFor } from './sideThink';
@@ -60,6 +61,17 @@ describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）',
         await deliverSideDm({ ...base, now: 1 });
         expect(vi.mocked(settlePairRound)).toHaveBeenCalledTimes(1);
         expect(vi.mocked(settlePairRound).mock.calls[0][0]).toMatchObject({ a: from, b: to, messageIds: [11, 12, 13] });
+    });
+    it('整段來回落下來之後看一次要不要整理記憶（不另外補拾光）；一句都沒落就不看', async () => {
+        vi.mocked(settlePairLine).mockClear();
+        script = [{ ...replied(), savedIds: [11, 12] }, { ...replied(1, true), savedIds: [13] }];
+        await deliverSideDm({ ...base, now: 1 });
+        expect(vi.mocked(settlePairLine)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(settlePairLine).mock.calls[0][0]).toMatchObject({ a: from, b: to, fragments: false });
+        vi.mocked(settlePairLine).mockClear();
+        script = [{ aReplied: false, added: 0, result: {} }];
+        await deliverSideDm({ ...base, now: 10_000_000 });
+        expect(vi.mocked(settlePairLine)).not.toHaveBeenCalled();
     });
     it('對方不回就停，回傳 false', async () => {
         script = [{ aReplied: false, added: 1, result: {} }];
@@ -155,5 +167,14 @@ describe('landCloudSideDm · 雲端跑完的一段私訊落地（第 3 批）', 
         expect(unread).toEqual([{ pairId: pairLineId('Camille', 'Julian'), count: 5 }]);
         // 被找的那位雲端已經想過了：本機不再登記
         expect(Object.values(readSideThinkLines())).toEqual([]);
+    });
+    it('有 apiConfig 才在落地之後看一次要不要整理記憶', async () => {
+        vi.mocked(settlePairLine).mockClear();
+        const args = { ...base, pairId: pairLineId('Camille', 'Julian'), content: '在嗎', at: 1000, rounds: [{ speakerId: 'Julian', lines: ['在'], delta: 0, learned: '', at: 2000 }] };
+        await landCloudSideDm({ ...args, apiConfig: undefined } as any);
+        expect(vi.mocked(settlePairLine)).not.toHaveBeenCalled();
+        await landCloudSideDm({ ...args, apiConfig: { baseUrl: 'https://x', apiKey: 'k', model: 'm' } } as any);
+        expect(vi.mocked(settlePairLine)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(settlePairLine).mock.calls[0][0]).toMatchObject({ a: from, b: to, fragments: false });
     });
 });
