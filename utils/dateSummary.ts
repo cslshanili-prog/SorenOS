@@ -256,9 +256,14 @@ export const resolveDateSummaryApi = (
     lightLLM: Partial<DateSummaryApi> | null | undefined,
     char: CharacterProfile,
     apiConfig: DateSummaryApi,
-): DateSummaryApi => usableLight(lightLLM)
-    ? { baseUrl: lightLLM.baseUrl, apiKey: lightLLM.apiKey || '', model: lightLLM.model }
-    : resolveCharacterChatApi(char, apiConfig);
+): DateSummaryApi => memoryLightOr(lightLLM, resolveCharacterChatApi(char, apiConfig));
+
+/**
+ * 記憶副 API 填好了（網址和模型）就用它，沒有就用 fallback。總結和演後筆記這類「整理成記憶」的請求共用
+ * （2026-12-23 Liora：演後筆記也可以改副 API）：見面演的那場的演後筆記 fallback 是主角的對話模型，劇情的是主 API。
+ */
+export const memoryLightOr = <T extends DateSummaryApi>(lightLLM: Partial<DateSummaryApi> | null | undefined, fallback: T): DateSummaryApi | T =>
+    usableLight(lightLLM) ? { baseUrl: lightLLM.baseUrl, apiKey: lightLLM.apiKey || '', model: lightLLM.model } : fallback;
 
 /**
  * 見面總結這一類（分段總結、整場總結、拍照寫畫面）在 API 調用記錄裡標成「見面」＋用途＋角色（2026-12-21：

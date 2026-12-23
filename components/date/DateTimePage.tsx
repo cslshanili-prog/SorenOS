@@ -5,7 +5,7 @@ import { DATE_STORY_UPDATED_EVENT, loadActiveDateStory } from '../../utils/dateS
 import { chatHasStoryTime, makeDateClock, storyClock } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar, formatCalendarClock } from '../../utils/worldCalendar';
-import { applyMeetingJump, meetingJumpHost, meetingJumps, undoMeetingJump } from '../../utils/timeJumpRun';
+import { applyMeetingJump, meetingFollowerLines, meetingJumpHost, meetingJumps, undoMeetingJump, type MeetingFollowers } from '../../utils/timeJumpRun';
 import { trackEvent } from '../../utils/analytics';
 import TimeJumpPanel from '../common/TimeJumpPanel';
 import DateStoryTimeSettings from './DateStoryTimeSettings';
@@ -23,7 +23,9 @@ const Card: React.FC<{ title: string; defaultOpen?: boolean; children: React.Rea
 );
 
 const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = ({ char, onBack }) => {
-    const { updateCharacter, addToast } = useOS();
+    const { updateCharacter: updateCharacterRaw, updateLine, addToast, characters, userProfileBase } = useOS();
+    // char 是這場那條線的視圖：時間那幾格（chatTime、dateNextStoryTime）跟著線走，寫回那條線
+    const updateCharacter = (id: string, patch: Partial<CharacterProfile>) => (id === char.id ? updateLine(char, patch) : updateCharacterRaw(id, patch));
     const [story, setStory] = useState<DateStory | null>(null);
     const [, tick] = useState(0);
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
@@ -38,6 +40,10 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
 
     const tz = resolveCharTimeZone(char);
     const timeline = resolveCharCalendar(char);
+    // 好幾個人的見面：其他人的私聊也跟著這場的時間走（utils/timeJumpRun.ts 的 meetingFollowerLines）
+    const followerLines = meetingFollowerLines(story, characters, userProfileBase);
+    const followers: MeetingFollowers | undefined = followerLines.length ? { lines: followerLines, updateLine } : undefined;
+    const followerChatNames = [...new Set(followerLines.filter(v => chatHasStoryTime(v)).map(v => v.name))];
     const host = meetingJumpHost(char, story);
     const clock = story ? makeDateClock(char, story) : null;
     const storyNow = host === 'none' ? null : (storyClock(clock)?.now ?? Date.now());
@@ -51,6 +57,10 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
                 : chatHasStoryTime(char) ? `這場自己設了時間；往前跳時私聊也跟著跳到同一刻（私聊已經比較晚就不動），見面結束時私聊也會接上這場的時間。`
                     : '只跳這場見面，私聊照現實走、不跟著跳。')
             : undefined;
+    const followNote = host !== 'none' && story?.fiction !== true && followerChatNames.length
+        ? `${followerChatNames.join('、')}的私聊也是故事時間，會一起往前跳、見面結束時接上。`
+        : '';
+    const fullScopeNote = [scopeNote, followNote].filter(Boolean).join('') || undefined;
 
     return (
         <div className="h-full w-full bg-slate-50 flex flex-col" data-date-time-page>
@@ -68,17 +78,17 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
                         tz={tz}
                         timeline={timeline}
                         disabledReason={disabledReason}
-                        scopeNote={scopeNote}
-                        jumps={meetingJumps(char, story).filter(j => !j.storyId || j.storyId === story?.id)}
+                        scopeNote={fullScopeNote}
+                        jumps={meetingJumps(char, story, followerLines).filter(j => !j.storyId || j.storyId === story?.id)}
                         onJump={async to => {
                             if (!story) return;
-                            const done = await applyMeetingJump({ char, story, to, by: 'user', updateCharacter });
+                            const done = await applyMeetingJump({ char, story, to, by: 'user', updateCharacter, followers });
                             if (!done) { addToast('這場故事現在不能跳時間', 'error'); return; }
-                            trackEvent('时间跳转', { 场景: '见面', 来源: '手动', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否' });
-                            addToast(`故事時間跳到 ${formatCalendarClock(to, tz, timeline)}`, 'success');
+                            trackEvent('时间跳转', { 场景: '见面', 来源: '手动', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否', 其他人跟着跳: done.followed?.length ? '是' : '否' });
+                            addToast(`故事時間跳到 ${formatCalendarClock(to, tz, timeline)}${done.followed?.length ? `（${done.followed.join('、')}的私聊也跟著跳）` : ''}`, 'success');
                         }}
                         onUndo={async jump => {
-                            const ok = await undoMeetingJump({ char, storyId: story?.id, jumpId: jump.id, updateCharacter });
+                            const ok = await undoMeetingJump({ char, storyId: story?.id, jumpId: jump.id, updateCharacter, followers });
                             addToast(ok ? '已撤回這次跳轉' : '找不到這次跳轉', ok ? 'success' : 'error');
                         }}
                     />

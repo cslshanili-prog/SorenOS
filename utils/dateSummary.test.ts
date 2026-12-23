@@ -3,7 +3,7 @@ import {
     buildDateRecap, buildDateSummaryMessages, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize,
     summaryMessageText, unsummarizedMessages, updateDateSummary, deleteDateSummary,
     DEFAULT_DATE_SUMMARY_PROMPT, DEFAULT_MEETING_SUMMARY_PROMPT, MEETING_SUMMARY_CAST_RULE, formatMeetingTranscript, summaryCastOf,
-    dateSummaryApiSource, resolveDateSummaryApi,
+    dateSummaryApiSource, memoryLightOr, resolveDateSummaryApi,
 } from './dateSummary';
 import { DB } from './db';
 import type { CharacterProfile, DateStory, DateStorySummary, Message } from '../types';
@@ -54,6 +54,12 @@ describe('總結用哪組 API（2026-12-23：改用記憶副 API）', () => {
 
     it('副 API 沒設、角色也沒另外設：用主 API', () => {
         expect(resolveDateSummaryApi(undefined, char(), main)).toEqual(main);
+    });
+
+    it('演後筆記（劇情）：副 API 填好了用它，沒有就是帶進來的那組', () => {
+        expect(memoryLightOr(light, main)).toEqual(light);
+        expect(memoryLightOr({ baseUrl: light.baseUrl, model: '' }, main)).toBe(main);
+        expect(memoryLightOr(undefined, main)).toBe(main);
     });
 });
 

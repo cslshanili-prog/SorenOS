@@ -16,7 +16,8 @@ interface Props {
     actors: CharacterProfile[];
     present: StoryPresent[];
     profileBase: UserProfile;
-    apiConfig: APIConfig;
+    /** 記憶副 API，沒設是主 API（utils/dateSummary.ts 的 memoryLightOr） */
+    apiConfig: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'>;
     onEntryChange: (entry: StoryTheaterEntry) => Promise<void> | void;
     onClose: () => void;
 }

@@ -23,7 +23,7 @@
 - **自動**（`StoryTheaterEntry.playMemoryAuto`，沒設＝開，頁面上能關）：
   - 離開劇情頁、帶去陪伴時，補上還沒寫的（有 1 段就寫）；
   - 演的過程中，某位累積 `PLAY_RECAP_AUTO_EVERY`（12）段沒寫，就先補一則。
-- 模組層級的背景工作（`components/date/story/playMemoryRun.ts`），離開頁面也會寫完；同一齣戲同時只跑一份。用主 API。
+- 模組層級的背景工作（`components/date/story/playMemoryRun.ts`），離開頁面也會寫完；同一齣戲同時只跑一份。用記憶副 API（網址和模型填好了才算），沒設才用主 API（2026-12-23 Liora，`utils/dateSummary.ts` 的 `memoryLightOr`）。
 
 ## 3. 檔案
 

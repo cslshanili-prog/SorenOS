@@ -1,9 +1,9 @@
-import type { CharacterProfile, DateStory } from '../../types';
+import type { CharacterProfile, DateStory, StoryTimeJump } from '../../types';
 import { DB } from '../../utils/db';
 import { buildNewDateStory, DATE_STORY_UPDATED_EVENT, patchDateStory } from '../../utils/dateStory';
 import { planStoryMerge, storyFromLegacy, type DateStoryListItem } from '../../utils/dateStoryList';
 import { rollbackAffinityForMessages } from '../../utils/affinity/store';
-import { undoMeetingJumpsForMessages } from '../../utils/timeJumpRun';
+import { undoMeetingJumpsForMessages, type MeetingFollowers } from '../../utils/timeJumpRun';
 import { jumpsOf } from '../../utils/timeJump';
 import { dateSuspend } from '../../utils/dateSuspend';
 import { deleteDateRows, loadStoryMirrors, retitleMeetingMirrors } from '../../utils/meetingMirrorRun';
@@ -17,6 +17,8 @@ import { affinityScopeOf } from '../../utils/meetingCastMeta';
  */
 
 type UpdateCharacter = (id: string, patch: Partial<CharacterProfile>) => void;
+/** 好幾個人的見面：其他人跟著這場時間走的那幾條私聊線（utils/timeJumpRun.ts 的 meetingFollowerLines） */
+type FollowersOf = (story: DateStory | null | undefined) => MeetingFollowers | undefined;
 
 const notifyStories = () => {
     try { window.dispatchEvent(new Event(DATE_STORY_UPDATED_EVENT)); } catch { /* 測試環境沒有 window */ }
@@ -61,9 +63,9 @@ export async function renameListItem(char: CharacterProfile, item: DateStoryList
 /**
  * 合併：照時間從舊到新接成一場（每一項變成一章），回傳合完的那場。
  * 勾到進行中的那場，合完還是進行中，角色的 activeDateStoryId 指到合完那場；
- * 私聊時鐘上記著「在哪場跳的」跳轉，跟著改指合完那場。
+ * 私聊時鐘上記著「在哪場跳的」跳轉，跟著改指合完那場（好幾個人的見面，其他人那幾條線也改）。
  */
-export async function mergeListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<DateStory | null> {
+export async function mergeListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter, followersOf?: FollowersOf): Promise<DateStory | null> {
     // 演的那場的訊息在演戲線程裡，接不進別場（清單頁也不給按）
     if (items.some(item => isFictionMeeting(item.story))) return null;
     const plan = planStoryMerge(items, char.activeDateStoryId, { ...blankStory(char), status: 'completed' });
@@ -87,6 +89,16 @@ export async function mergeListItems(char: CharacterProfile, items: DateStoryLis
         patch.chatTime = { ...char.chatTime, jumps: chatJumps.map(j => (j.storyId && removed.has(j.storyId) ? { ...j, storyId: plan.story.id } : j)) };
     }
     if (Object.keys(patch).length) updateCharacter(char.id, patch);
+    // 其他人那幾條線上記著被合掉那幾場的跳轉
+    const retarget = (j: StoryTimeJump): StoryTimeJump => (j.storyId && removed.has(j.storyId) ? { ...j, storyId: plan.story.id } : j);
+    for (const item of items) {
+        if (!item.story || !removed.has(item.story.id)) continue;
+        const followers = followersOf?.(item.story);
+        for (const view of followers?.lines || []) {
+            if (!jumpsOf(view.chatTime).some(j => j.storyId && removed.has(j.storyId))) continue;
+            followers!.updateLine(view, prev => (prev.chatTime ? { chatTime: { ...prev.chatTime, jumps: jumpsOf(prev.chatTime).map(retarget) } } : {}));
+        }
+    }
     notifyStories();
     return plan.story;
 }
@@ -95,8 +107,9 @@ export async function mergeListItems(char: CharacterProfile, items: DateStoryLis
  * 刪除：訊息、故事一起刪，好感度照訊息撤回、這幾場裡跳過的時間撤回。
  * 刪到進行中的那場：角色回到沒有進行中的故事（存檔清掉、掛著的見面放掉），下次見面就是新的一場。
  * 已經整理進記憶宮殿的記憶不動（要刪去宮殿刪）。演的那場連演戲線程、演後筆記一起刪。
+ * 好幾個人的見面：其他人那幾條線為這幾段跟著跳的一起撤回（見面結束時接上的那筆照留，跟主角一樣）。
  */
-export async function deleteListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter): Promise<{ messages: number; stories: number }> {
+export async function deleteListItems(char: CharacterProfile, items: DateStoryListItem[], updateCharacter: UpdateCharacter, followersOf?: FollowersOf): Promise<{ messages: number; stories: number }> {
     let messages = 0;
     let stories = 0;
     let working = char;
@@ -104,7 +117,7 @@ export async function deleteListItems(char: CharacterProfile, items: DateStoryLi
     for (const item of items) {
         const ids = item.messages.map(m => m.id);
         if (ids.length) {
-            await undoMeetingJumpsForMessages({ char: working, storyId: item.story?.id, messageIds: ids, updateCharacter: localUpdate }).catch(() => 0);
+            await undoMeetingJumpsForMessages({ char: working, storyId: item.story?.id, messageIds: ids, updateCharacter: localUpdate, followers: followersOf?.(item.story) }).catch(() => 0);
             // 多人見面的段落連各角色線上的副本一起刪
             await deleteDateRows(item.messages);
             // 好幾個人的見面：那幾段可能被在場每一位算過，所有人的紀錄都看

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { CharacterProfile, DateStory } from '../../types';
 import { useOS } from '../../context/OSContext';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
+import { dateSummaryApiSource, resolveDateSummaryApi } from '../../utils/dateSummary';
 import { meetingPlayNotesAutoOn } from '../../utils/meetingPlayMemory';
 import { useMeetingMasks } from './meetingMasks';
 import {
@@ -20,7 +20,7 @@ const MeetingPlayNotesPanel: React.FC<{
     onToggleAuto: () => void;
     addToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }> = ({ char, story, onToggleAuto, addToast }) => {
-    const { characters, userProfileBase, apiConfig } = useOS();
+    const { characters, userProfileBase, apiConfig, memoryPalaceConfig } = useOS();
     const masks = useMeetingMasks();
     const [rows, setRows] = useState<MeetingPlayActorState[] | null>(null);
     const [status, setStatus] = useState<MeetingPlayNotesStatus>(() => meetingPlayNotesStatus(story.id));
@@ -45,8 +45,10 @@ const MeetingPlayNotesPanel: React.FC<{
     const pendingTotal = (rows || []).reduce((sum, r) => sum + r.pending, 0);
     const writeNow = async () => {
         const host = characters.find(c => c.id === story.charId) || char;
-        const api = resolveCharacterChatApi(host, apiConfig);
-        if (!api.baseUrl || !api.apiKey) { addToast('還沒設好對話 API，寫不了', 'error'); return; }
+        // 記憶副 API 填好了用它，沒有用主角的對話模型（2026-12-23 Liora）
+        const light = dateSummaryApiSource(memoryPalaceConfig?.lightLLM) === 'memory';
+        const api = resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, host, apiConfig);
+        if (!api.baseUrl || (!light && !api.apiKey)) { addToast('還沒設好記憶副 API 或對話 API，寫不了', 'error'); return; }
         const out = await writeMeetingPlayNotes({
             story, characters, profileBase: userProfileBase, masks, api, trigger: '手动',
         });
