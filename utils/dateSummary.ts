@@ -22,6 +22,7 @@ import { dateOnStageOf, datePresentOf, dateWriterNames, meetingYouAcross, type M
 import { getCharNameById } from './charNameRegistry';
 import { recordApiCall, withApiCallMeta, type ApiCallMeta } from './apiCallLog';
 import { emitSystemLog } from './systemLogStore';
+import { resolveCharacterChatApi } from './characterApi';
 
 /** 解析好的送宮殿設定：不送／完結時送一份故事總覽 */
 export type DatePalaceMode = 'off' | 'final';
@@ -235,10 +236,34 @@ export const buildDateRecap = (story: DateStory | null | undefined, maxChars = D
 
 export interface DateSummaryApi { baseUrl: string; apiKey: string; model: string }
 
+/** 見面總結用的是哪一組：記憶副 API，或（沒設副 API 時）角色的對話模型 */
+export type DateSummaryApiSource = 'memory' | 'chat';
+
+const usableLight = (light: Partial<DateSummaryApi> | null | undefined): light is DateSummaryApi =>
+    !!light?.baseUrl?.trim() && !!light?.model?.trim();
+
+/** 見面總結這一次走哪一組（畫面上寫出來、錯誤記錄也照它寫） */
+export const dateSummaryApiSource = (lightLLM: Partial<DateSummaryApi> | null | undefined): DateSummaryApiSource =>
+    usableLight(lightLLM) ? 'memory' : 'chat';
+
+/**
+ * 見面總結（分段總結：自動、手動、選範圍；整場總結：完結時、見面記錄裡補寫）用哪組 API
+ * （2026-12-23 Liora：總結改用記憶副 API）：記憶副 API（API 中心那格，記憶宮殿的 lightLLM）網址和模型都填了就用它，
+ * 沒填才用這個角色的對話模型（角色沒另外設就是主 API），總結不會因為沒設副 API 就停。
+ * 拍照寫畫面不是總結，照舊用角色的對話模型。走記憶副 API 時那格的備援鏈也接得住（全局攔截器照網址＋Key＋模型認槽）。
+ */
+export const resolveDateSummaryApi = (
+    lightLLM: Partial<DateSummaryApi> | null | undefined,
+    char: CharacterProfile,
+    apiConfig: DateSummaryApi,
+): DateSummaryApi => usableLight(lightLLM)
+    ? { baseUrl: lightLLM.baseUrl, apiKey: lightLLM.apiKey || '', model: lightLLM.model }
+    : resolveCharacterChatApi(char, apiConfig);
+
 /**
  * 見面總結這一類（分段總結、整場總結、拍照寫畫面）在 API 調用記錄裡標成「見面」＋用途＋角色（2026-12-21：
  * 以前是裸 fetch 沒帶標籤，記錄裡只看得到「見面」，跟一般見面回覆分不出來）。
- * 用的一律是角色的對話模型（resolveCharacterChatApi：角色自己設了就用它，沒設就是主 API）。
+ * 分段與整場總結用記憶副 API（resolveDateSummaryApi，沒設才用角色的對話模型）；拍照寫畫面用角色的對話模型（resolveCharacterChatApi）。
  */
 export const DATE_SUMMARY_PURPOSE: Record<DateStorySummary['kind'] | 'final', string> = {
     auto: '見面總結（自動）',
@@ -269,7 +294,9 @@ const noteDateSummaryFailure = (api: DateSummaryApi, meta: ApiCallMeta | undefin
             `用的模型：${api.model || '（沒填）'}`,
             `API：${apiHost(api.baseUrl || '')}`,
             ...(said ? [`對方回：${said.slice(0, 400)}`] : []),
-            '見面的總結一律用角色的對話模型（角色設定裡那組 API；角色沒設就是主 API）。',
+            /拍照/.test(what)
+                ? '見面拍照寫畫面用角色的對話模型（角色設定裡那組 API；角色沒設就是主 API）。'
+                : '見面總結用記憶副 API（系統設置 → API 中心）；沒設才用角色的對話模型（角色沒設就是主 API）。',
         ].join('\n'),
     });
 };
