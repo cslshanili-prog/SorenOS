@@ -12,16 +12,19 @@ const NEAR_BOTTOM_PX = 48;
  * - 滾輪往上一格就不跟
  * - 跟著的時候，內容長高（字、卡片的高度回報、圖片撐開）就捲到底：照內容的大小變化，不照字數
  * 不跟的時候 `detached` 為真，畫面可以放一顆「回到最新」。
+ * `startFollowing` 為假＝一打開先不跟（例如要跳到某一則的時候），使用者捲到底或按「回到最新」才開始跟。
+ * 角色私聊頁也用這個（components/chat/PairChatPage.tsx，2026-12-23）。
  */
 export function useStickToBottom(
     scrollRef: RefObject<HTMLElement | null>,
     contentRef: RefObject<HTMLElement | null>,
     enabled = true,
+    startFollowing = true,
 ) {
-    const followRef = useRef(true);
+    const followRef = useRef(startFollowing);
     const touchingRef = useRef(false);
     const autoAtRef = useRef(0);
-    const [detached, setDetached] = useState(false);
+    const [detached, setDetached] = useState(!startFollowing);
     const enabledRef = useRef(enabled);
     enabledRef.current = enabled;
 
