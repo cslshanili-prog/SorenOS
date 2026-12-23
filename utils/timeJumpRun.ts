@@ -14,10 +14,20 @@
  *   私聊已經比那一刻晚就不動，只往前不往回）；撤回、重擲、刪那段一起撤
  * - 見面結束（完結、存檔離開、快速離開）時這場比私聊晚 → 私聊接上（`catchUp`，chatCatchUpToMeeting）
  * - 演的那場、私聊照現實走的照舊不動私聊
+ *
+ * 2026-12-23 Liora 定：好幾個人的見面，被找來的角色私聊也跟著這場的時間走（`MeetingFollowers`）。
+ * - 跟著走的線＝這場裡其他角色認識在場那張卡的那條線（跟副本落的線一樣），主角別條線認識在場的卡也算；
+ *   主角這場掛的那條線照上面那套
+ * - 那條線是故事時間線（自定義或靜止）才跟：往前跳到同一刻（`mirrorOf` 指回這場那筆，帶同一個 `messageId`、`storyId`），
+ *   已經比較晚就不動；撤回、重擲、刪那段一起撤；見面結束時接上（`catchUp`）
+ * - 這場照現實走（沒自己設時間、主角私聊也照現實）結束時不接；演的那場一律不動
  */
 
-import type { CharacterProfile, DateStory, DateStoryTime, StoryTheaterEntry, StoryTimeJump } from '../types';
+import type { CharacterProfile, DateStory, DateStoryTime, StoryTheaterEntry, StoryTimeJump, UserProfile } from '../types';
 import { patchDateStory } from './dateStory';
+import { knowsPersona, lineFor, lineKey, lineView, withLineFields } from './chatLine';
+import { hasMeetingPresence, isFictionMeeting, isMultiMeeting, meetingGuests } from './meetingCast';
+import { meetingLinePersonaKey, meetingPresentPersonaKeys, resolveMeetingPresence } from './meetingPresence';
 import { chatHasStoryTime, isDefaultStoryTime, isStoryTimeOff, makeChatClock, makeDateClock } from './dateStoryTime';
 export { chatHasStoryTime };
 import { aiJumpTarget, jumpsForMessages, jumpsOf, newJumpId, withJump, withoutJump } from './timeJump';
@@ -49,7 +59,132 @@ export interface MeetingJumpResult {
     host: Exclude<MeetingJumpHost, 'none'>;
     /** 這場自己設了時間、私聊跟著跳的那一筆（私聊照現實、演的那場、私聊已經比較晚就沒有） */
     chatJump?: StoryTimeJump;
+    /** 好幾個人的見面：其他人的私聊也跟著跳的那幾條線（角色名字，同一位好幾條線只列一次） */
+    followed?: string[];
 }
+
+// ── 好幾個人的見面：其他人的私聊線 ──
+
+type UpdateLine = (view: Pick<CharacterProfile, 'id'>, updates: Partial<CharacterProfile> | ((prev: CharacterProfile) => Partial<CharacterProfile>)) => void;
+
+/** 跟著這場時間走的其他私聊線：線視圖（lineView）＋寫回那條線的方法（OSContext 的 updateLine） */
+export interface MeetingFollowers {
+    lines: CharacterProfile[];
+    updateLine: UpdateLine;
+}
+
+/**
+ * 這場裡除了主角掛的那條線，還有哪幾條私聊線跟著這場的時間走（回傳線視圖）。
+ * 一對一、演的那場回空的。characters 要給原始角色卡（不是某條線的視圖）。
+ * 在場的你沒設過＝這條線那張卡；設過照現在在場的身份卡（旁觀就沒有）。
+ */
+export function meetingFollowerLines(
+    story: DateStory | null | undefined,
+    characters: CharacterProfile[],
+    profileBase: UserProfile,
+): CharacterProfile[] {
+    if (!story || isFictionMeeting(story)) return [];
+    const multi = isMultiMeeting(story);
+    if (!multi && !hasMeetingPresence(story)) return [];
+    const byId = new Map(characters.map(c => [c.id, c] as const));
+    const rawHost = byId.get(story.charId);
+    const host = rawHost ? withLineFields(profileBase, rawHost) : undefined;
+    const meetingKey = meetingLinePersonaKey(story, host, profileBase);
+    const keys = hasMeetingPresence(story)
+        ? meetingPresentPersonaKeys(resolveMeetingPresence(story, meetingKey, profileBase, characters))
+        : (meetingKey ? [meetingKey] : []);
+    if (!keys.length) return [];
+    const out: CharacterProfile[] = [];
+    const seen = new Set<string>();
+    const add = (char: CharacterProfile, key: string, skip?: string) => {
+        if (!knowsPersona(char, key)) return;
+        const line = lineFor(char, key);
+        const k = lineKey(line);
+        if (k === skip || seen.has(k)) return;
+        seen.add(k);
+        out.push(lineView(char, line));
+    };
+    if (host) {
+        const own = lineKey(lineFor(host, meetingKey));
+        for (const key of keys) add(host, key, own);
+    }
+    for (const id of multi ? meetingGuests(story) : []) {
+        const raw = byId.get(id);
+        if (!raw) continue;
+        const guest = withLineFields(profileBase, raw);
+        for (const key of keys) add(guest, key);
+    }
+    return out;
+}
+
+const followerNames = (lines: Array<Pick<CharacterProfile, 'id' | 'name'>>): string[] => {
+    const seen = new Set<string>();
+    return lines.filter(c => (seen.has(c.id) ? false : (seen.add(c.id), true))).map(c => c.name);
+};
+
+/** 見面往前跳到 to：其他人那幾條線跟著跳；回傳跟著跳的那幾條線 */
+const followMeetingJump = (followers: MeetingFollowers | undefined, jump: StoryTimeJump, to: number, realNow: number): CharacterProfile[] => {
+    if (!followers?.lines.length) return [];
+    const done: CharacterProfile[] = [];
+    for (const view of followers.lines) {
+        const j = chatFollowJump(view, to, realNow, {
+            by: jump.by, ...(jump.messageId !== undefined ? { messageId: jump.messageId } : {}), ...(jump.storyId ? { storyId: jump.storyId } : {}), mirrorOf: jump.id,
+        });
+        if (!j) continue;
+        followers.updateLine(view, prev => ({ chatTime: withJump(prev.chatTime, j) }));
+        done.push(view);
+    }
+    return done;
+};
+
+/** 其他人那幾條線上拿掉符合的跳轉（照寫進去那一刻最新的那份算） */
+const dropFollowerJumps = (followers: MeetingFollowers | undefined, match: (j: StoryTimeJump) => boolean): number => {
+    if (!followers?.lines.length) return 0;
+    let count = 0;
+    for (const view of followers.lines) {
+        const hits = jumpsOf(view.chatTime).filter(match);
+        if (!hits.length) continue;
+        count += hits.length;
+        followers.updateLine(view, prev => {
+            let next = prev.chatTime;
+            for (const j of jumpsOf(prev.chatTime)) if (match(j)) next = withoutJump(next, j.id);
+            return { chatTime: next };
+        });
+    }
+    return count;
+};
+
+/**
+ * 見面結束（完結、存檔離開、快速離開）時其他人那幾條線接上這場的時間。
+ * 這場在故事時間線上（自己設了時間，或跟著主角的私聊、那是故事時間線）、那條線是故事時間線、這場比它晚才接；
+ * 演的那場、時間關著不接。回傳接上了的那幾條線。
+ */
+export const catchUpMeetingFollowers = (
+    host: CharacterProfile,
+    story: DateStory | null | undefined,
+    followers: MeetingFollowers | undefined,
+    realNow = Date.now(),
+): CharacterProfile[] => {
+    if (!story || story.fiction === true || !followers?.lines.length) return [];
+    if (meetingJumpHost(host, story) === 'none') return [];
+    if (!(story.time && !isDefaultStoryTime(story.time)) && !chatHasStoryTime(host)) return [];
+    const clock = makeDateClock(host, story, realNow);
+    if (!clock || clock.off) return [];
+    const done: CharacterProfile[] = [];
+    for (const view of followers.lines) {
+        const chat = makeChatClock(view, realNow);
+        if (chat && clock.now - chat.now < CHAT_CATCH_UP_MIN_MS) continue;
+        const j = chatFollowJump(view, clock.now, realNow, { by: 'user', storyId: story.id, catchUp: true });
+        if (!j) continue;
+        followers.updateLine(view, prev => ({ chatTime: withJump(prev.chatTime, j) }));
+        done.push(view);
+    }
+    return done;
+};
+
+/** 收掉一場（直接見面沒開口就走）時拿掉其他人那幾條線為它接上的那幾筆 */
+export const dropFollowerCatchUps = (followers: MeetingFollowers | undefined, storyId: string): number =>
+    dropFollowerJumps(followers, j => !!j.catchUp && j.storyId === storyId);
 
 /** 私聊跟著見面往前到 to：私聊時鐘上加的那一筆；不用跟（私聊照現實、已經比 to 晚）回 null */
 const chatFollowJump = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, to: number, realNow: number, extra: Partial<StoryTimeJump> & Pick<StoryTimeJump, 'by'>): StoryTimeJump | null => {
@@ -67,6 +202,8 @@ export const applyMeetingJump = async (args: {
     by: StoryTimeJump['by'];
     messageId?: number;
     updateCharacter: (id: string, patch: Partial<CharacterProfile>) => void;
+    /** 好幾個人的見面：其他人那幾條線（meetingFollowerLines） */
+    followers?: MeetingFollowers;
     realNow?: number;
 }): Promise<MeetingJumpResult | null> => {
     const { char, story, to, by, messageId, updateCharacter } = args;
@@ -79,9 +216,14 @@ export const applyMeetingJump = async (args: {
         id: newJumpId(), at: realNow, to, from: clock?.now ?? realNow, frozen, by,
         ...(messageId !== undefined ? { messageId } : {}), storyId: story.id,
     };
+    // 其他人那幾條線跟著往前（演的那場不算）
+    const follow = () => {
+        const done = story.fiction === true ? [] : followMeetingJump(args.followers, jump, to, realNow);
+        return done.length ? { followed: followerNames(done) } : {};
+    };
     if (host === 'chat') {
         updateCharacter(char.id, { chatTime: withJump(char.chatTime, jump) });
-        return { jump, host };
+        return { jump, host, ...follow() };
     }
     // 演的那場跟著私聊的時鐘時：抄私聊現在那份當起點（跳之前的時間跟原本一樣，之後只動這場）
     const base = story.fiction === true && !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
@@ -91,7 +233,7 @@ export const applyMeetingJump = async (args: {
         by, ...(messageId !== undefined ? { messageId } : {}), storyId: story.id, mirrorOf: jump.id,
     });
     if (chatJump) updateCharacter(char.id, { chatTime: withJump(char.chatTime, chatJump) });
-    return { jump, host, ...(chatJump ? { chatJump } : {}) };
+    return { jump, host, ...(chatJump ? { chatJump } : {}), ...follow() };
 };
 
 /** 見面結束時私聊差多少才接（流動的時鐘幾秒的差不算） */
@@ -128,9 +270,12 @@ export const undoMeetingJump = async (args: {
     storyId: string | undefined;
     jumpId: string;
     updateCharacter: (id: string, patch: Partial<CharacterProfile>) => void;
+    followers?: MeetingFollowers;
 }): Promise<boolean> => {
     const { char, storyId, jumpId, updateCharacter } = args;
     let found = false;
+    // 其他人那幾條線跟著跳的那幾筆
+    dropFollowerJumps(args.followers, j => j.mirrorOf === jumpId);
     // 見面那筆和私聊跟著跳的那筆一起拿掉
     const chatHits = jumpsOf(char.chatTime).filter(j => j.id === jumpId || j.mirrorOf === jumpId);
     if (chatHits.length) {
@@ -155,10 +300,16 @@ export const undoMeetingJumpsForMessages = async (args: {
     storyId: string | undefined;
     messageIds: number[];
     updateCharacter: (id: string, patch: Partial<CharacterProfile>) => void;
+    followers?: MeetingFollowers;
 }): Promise<number> => {
     const { char, storyId, messageIds, updateCharacter } = args;
     if (!messageIds.length) return 0;
     let count = 0;
+    // 其他人那幾條線為這幾段跟著跳的（一定記著是哪場）
+    if (storyId) {
+        const ids = new Set(messageIds);
+        dropFollowerJumps(args.followers, j => j.storyId === storyId && j.messageId !== undefined && ids.has(j.messageId));
+    }
     const fromChat = jumpsForMessages(char.chatTime, messageIds).filter(j => !storyId || !j.storyId || j.storyId === storyId);
     if (fromChat.length) {
         let next = char.chatTime;
@@ -182,13 +333,22 @@ export const undoMeetingJumpsForMessages = async (args: {
 /**
  * 見面現在能看到的跳轉（這場自己的＋私聊時鐘上在這場跳的；新的在前）。
  * 私聊跟著跳的那筆不另列，算在見面那筆上（chatToo）；見面結束時私聊接上的那筆不是見面裡的事，不列。
+ * 給了其他人那幾條線：跟著跳的角色名字列在 alsoNames。
  */
-export const meetingJumps = (char: Pick<CharacterProfile, 'chatTime'>, story: Pick<DateStory, 'id' | 'time'> | null | undefined): Array<StoryTimeJump & { host: 'story' | 'chat'; chatToo?: boolean }> => {
+export const meetingJumps = (
+    char: Pick<CharacterProfile, 'chatTime'>,
+    story: Pick<DateStory, 'id' | 'time'> | null | undefined,
+    followerLines: Array<Pick<CharacterProfile, 'id' | 'name' | 'chatTime'>> = [],
+): Array<StoryTimeJump & { host: 'story' | 'chat'; chatToo?: boolean; alsoNames?: string[] }> => {
     const chat = jumpsOf(char.chatTime);
     const mirrored = new Set(chat.map(j => j.mirrorOf).filter((id): id is string => !!id));
+    const also = (id: string): { alsoNames?: string[] } => {
+        const names = followerNames(followerLines.filter(v => jumpsOf(v.chatTime).some(j => j.mirrorOf === id)));
+        return names.length ? { alsoNames: names } : {};
+    };
     return [
-        ...jumpsOf(story?.time).map(j => ({ ...j, host: 'story' as const, ...(mirrored.has(j.id) ? { chatToo: true } : {}) })),
-        ...chat.filter(j => !j.mirrorOf && !j.catchUp).map(j => ({ ...j, host: 'chat' as const })),
+        ...jumpsOf(story?.time).map(j => ({ ...j, host: 'story' as const, ...(mirrored.has(j.id) ? { chatToo: true } : {}), ...also(j.id) })),
+        ...chat.filter(j => !j.mirrorOf && !j.catchUp).map(j => ({ ...j, host: 'chat' as const, ...also(j.id) })),
     ].filter((j, i, all) => all.findIndex(o => o.id === j.id) === i).sort((a, b) => b.at - a.at);
 };
 
@@ -238,13 +398,14 @@ export const applyAiMeetingJump = async (args: {
     /** 這一輪生成時故事裡的現在（沒有故事時鐘就是現實） */
     storyNow: number;
     updateCharacter: (id: string, patch: Partial<CharacterProfile>) => void;
+    followers?: MeetingFollowers;
     saveMeta: (replyId: number, meta: { timeJump: { id: string; to: number; from: number; host: 'story' | 'chat' } }) => Promise<void>;
 }): Promise<MeetingJumpResult | null> => {
     const { char, story, raws, replyId, storyNow, updateCharacter, saveMeta } = args;
     if (!raws.length || !story) return null;
     const to = aiJumpTarget(raws, storyNow, resolveCharTimeZone(char), resolveCharCalendar(char));
     if (to === null) return null;
-    const done = await applyMeetingJump({ char, story, to, by: 'ai', messageId: replyId, updateCharacter });
+    const done = await applyMeetingJump({ char, story, to, by: 'ai', messageId: replyId, updateCharacter, followers: args.followers });
     if (!done) return null;
     await saveMeta(replyId, { timeJump: { id: done.jump.id, to, from: done.jump.from, host: done.host } });
     return done;

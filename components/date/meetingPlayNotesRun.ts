@@ -3,7 +3,8 @@
  *
  * 模組層級的背景工作：離開見面、完結時也會跑完，不跟著元件卸載。
  * 同一場同時只跑一份；所有演員的筆記一次請求寫完；進度用 subscribeMeetingPlayNotes 聽。
- * 用主角的對話 API（跟這場見面一樣）。
+ * 用記憶副 API，沒設才用主角的對話 API（2026-12-23 Liora；呼叫端照 utils/dateSummary.ts 的 resolveDateSummaryApi 選好帶進來）。
+ * 記憶副 API 可以沒有 Key（本機模型），所以只看網址和模型。
  */
 import type { CharacterProfile, DateStory, Message, StoryTheaterMask, UserProfile } from '../../types';
 import type { ApiCallMeta } from '../../utils/apiCallLog';
@@ -143,7 +144,7 @@ export async function writeMeetingPlayNotes(input: WriteMeetingPlayNotesInput): 
     const { story, profileBase, api } = input;
     const idle: MeetingPlayNotesResult = { attempted: false, done: [], failed: [] };
     if (!meetingPlayNotesApply(story) || inFlight.has(story.id)) return idle;
-    if (!api?.baseUrl || !api?.apiKey) return idle;
+    if (!api?.baseUrl || !api?.model) return idle;
     const minPending = Math.max(1, input.minPending ?? 1);
     const status: MeetingPlayNotesStatus = { running: true, done: [], failed: [] };
     let attempted = false;

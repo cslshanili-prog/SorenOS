@@ -90,6 +90,7 @@ import {
 import { equalsAnyScript, scriptKey } from '../../../utils/scriptKey';
 import { withGlobalWorldbooks } from '../../../utils/globalWorldbooks';
 import { buildCompanionOpeningTask, companionScenarioNote, fromCompanionOf } from '../../../utils/companionToStory';
+import { memoryLightOr } from '../../../utils/dateSummary';
 
 interface Props {
     entry: StoryTheaterEntry;
@@ -731,10 +732,10 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
     const autoPlayMemory = useCallback((minPending: number) => {
         const current = entryRef.current;
         if (!playRecapApplies(current) || !playRecapAutoOn(current) || actors.length === 0) return;
-        void writePlayMemory({ entry: current, actors, profileBase: userProfileBase, present, apiConfig, minPending })
+        void writePlayMemory({ entry: current, actors, profileBase: userProfileBase, present, apiConfig: memoryLightOr(memoryPalaceConfig?.lightLLM, apiConfig), minPending })
             .then(names => { if (names.length > 0) trackEvent('剧情写进角色记忆', { 方式: '自动' }); })
             .catch(error => console.warn('[StoryPlayMemory] auto failed', error));
-    }, [actors, apiConfig, present, userProfileBase]);
+    }, [actors, apiConfig, memoryPalaceConfig?.lightLLM, present, userProfileBase]);
     useEffect(() => subscribePlayMemory(entry.id, status => setPlayStatus(status.running && status.actorName ? `${status.actorName}正在寫演後筆記……` : '')), [entry.id]);
     const leave = useCallback(() => { autoPlayMemory(1); onBack(); }, [autoPlayMemory, onBack]);
 
@@ -1247,7 +1248,7 @@ const StoryTheaterSession: React.FC<Props> = ({ entry, preset, masks, onBack, on
             actors={actors}
             present={present}
             profileBase={userProfileBase}
-            apiConfig={apiConfig}
+            apiConfig={memoryLightOr(memoryPalaceConfig?.lightLLM, apiConfig)}
             onEntryChange={onEntryChange}
             onClose={() => setShowPlayMemory(false)}
         />}

@@ -3,6 +3,7 @@
  *
  * 模組層級的背景工作：離開劇情頁、帶去陪伴時也會跑完，不跟著元件卸載。
  * 同一齣戲同時只跑一份；進度用 subscribePlayMemory 聽。
+ * 用記憶副 API，沒設才用主 API（2026-12-23 Liora；呼叫端照 utils/dateSummary.ts 的 memoryLightOr 選好帶進來）。
  */
 import type { APIConfig, CharacterProfile, Message, StoryTheaterEntry, UserProfile } from '../../../types';
 import type { ApiCallMeta } from '../../../utils/apiCallLog';
@@ -77,7 +78,8 @@ export interface WritePlayMemoryInput {
     actors: CharacterProfile[];
     profileBase: UserProfile;
     present: StoryPresent[];
-    apiConfig: APIConfig;
+    /** 記憶副 API 或主 API（memoryLightOr 選好的） */
+    apiConfig: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'>;
     /** 只寫這幾位（沒給＝全部） */
     actorIds?: string[];
     /** 至少累積這麼多段才寫（自動用；手動是 1） */
@@ -88,7 +90,7 @@ export interface WritePlayMemoryInput {
 export async function writePlayMemory(input: WritePlayMemoryInput): Promise<string[]> {
     const { entry, profileBase, present, apiConfig } = input;
     if (playMemoryStatus(entry.id).running) return [];
-    if (!apiConfig?.baseUrl || !apiConfig?.apiKey) return [];
+    if (!apiConfig?.baseUrl || !apiConfig?.model) return [];
     const targets = input.actors.filter(a => !input.actorIds || input.actorIds.includes(a.id));
     if (targets.length === 0) return [];
     const minPending = Math.max(1, input.minPending ?? 1);
@@ -160,7 +162,7 @@ export async function writePlayMemory(input: WritePlayMemoryInput): Promise<stri
     }
 }
 
-async function complete(apiConfig: APIConfig, messages: Array<{ role: string; content: string }>, who: { charId: string; charName: string }): Promise<string> {
+async function complete(apiConfig: Pick<APIConfig, 'baseUrl' | 'apiKey' | 'model'>, messages: Array<{ role: string; content: string }>, who: { charId: string; charName: string }): Promise<string> {
     const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.apiKey}` },

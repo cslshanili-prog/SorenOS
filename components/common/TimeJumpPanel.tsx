@@ -16,6 +16,8 @@ export interface TimeJumpRecord extends StoryTimeJump {
     host?: 'story' | 'chat';
     /** 見面那筆，私聊也跟著往前跳了（utils/timeJumpRun.ts 的 mirrorOf） */
     chatToo?: boolean;
+    /** 好幾個人的見面：這幾位的私聊也跟著跳了 */
+    alsoNames?: string[];
 }
 
 /** 紀錄底下那行：誰跳的、跳到哪裡（私聊設定裡列的是私聊時鐘：見面帶過來的標出來） */
@@ -25,7 +27,8 @@ const jumpNote = (j: TimeJumpRecord): string => {
     const where = j.host === 'chat' || j.chatToo ? '・私聊一起跳'
         : !j.host && (j.mirrorOf || j.storyId) ? '・在見面裡跳的'
             : '';
-    return who + where;
+    const also = j.alsoNames?.length ? `・${j.alsoNames.join('、')}的私聊也跟著跳` : '';
+    return who + where + also;
 };
 
 const TimeJumpPanel: React.FC<{

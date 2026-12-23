@@ -125,7 +125,7 @@
 |---|---|
 | 情緒＋好感度評估 | **一次請求評所有在場的角色**：每位的情緒變化、對每位在場的你的好感事件、對其他在場角色的好感（角色之間）。用主角的情緒 API；落地照現在那套分別寫（`landAffinityFromEval`、角色之間 `pairTarget`）。重新生成、刪除照訊息 id 撤回 |
 | 線下情緒獨立 | 每位各一份（`emotions`），主角照舊 `emotion` |
-| 時間跳轉 | 跳的是這場故事的時鐘，跟現在一樣 |
+| 時間跳轉 | 跳的是這場故事的時鐘，跟現在一樣；其他在場過的人私聊是故事時間的也跟著往前（2026-12-23，`plans/time-jump.md`） |
 | 總結、完結 | 同一套，提示詞寫出在場的人；完結整理記憶照第 3 節 |
 | 語音 | 台詞的語音標籤帶說話的人，照那個人的聲音合成；沒標的照主角 |
 | 觀測卡 | 每位在場角色可以各一張，卡上寫是誰 |
@@ -209,6 +209,7 @@
   - **落哪條線**：照 `storyMirrorTargets`（TA 認識的在場身份卡那幾條線；面具、你演的角色、旁觀、都不認識時落主線）。用戶那邊那句照 TA 認識的卡寫（`playYouLine`：認識的在場、不認識的、你私下認識的人演了誰、旁觀當導演），不能透露 TA 不認識的卡是誰。
   - **存法**：隱藏的 assistant 訊息，`theaterId` 寫 `meet-play:<故事 id>`、`theaterTitle` 是這場的名字、寫到哪記 `theaterRecapThrough`。**不帶 `dateStoryId`**（不然見面記錄、故事時間線、讀見面歷史會把它當成見面的一段）。讀進度走索引 `DB.getMessagesBySourceAllLines(角色, 'story_theater_memory')`，不掃整條私聊。
   - 純邏輯在 `utils/meetingPlayMemory.ts`（段落、誰要寫、進度、提示詞、解析），跑法在 `components/date/meetingPlayNotesRun.ts`（`writeMeetingPlayNotes`、`loadMeetingPlayNotesState`、同一場不會同時跑兩次），DateApp 的 `autoPlayNotes` 接離開、完結、每輪之後。
+  - **用哪組 API**（2026-12-23 Liora）：記憶副 API，沒設才用主角的對話模型，跟見面總結同一份（`resolveDateSummaryApi`）；自動和「現在寫一則」都是。
   - 見面設定「這場見面」的演的那區多「演後筆記」（`components/date/MeetingPlayNotesPanel.tsx`）：自動開關、各演員寫過幾則、還有幾段沒寫進去、點開看最近那則、「現在寫一則」。
 - **見面記錄**：演的那場在主角和每位演員的見面記錄裡都列出來（讀演戲線程，`utils/meetingMirrorRun.ts` 的 `loadPlayThreadRows`），標「演的」；演員那邊跟被找去的那場一樣只能讀。不能跟別場合併（線程不同）。刪除連演戲線程、每位演員寫的演後筆記一起刪（`deletePlayLeftovers`）。導出照常。
 - **埋點**：`见面在场的你`（人數、來源）、`开始演戏见面`（演員人數、你是誰、帶不帶記憶）、`见面演后笔记`（結果、觸發）、`见面这场设定` 多「演后笔记自动」。

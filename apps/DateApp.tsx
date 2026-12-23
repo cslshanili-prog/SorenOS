@@ -24,7 +24,7 @@ import { dropQueuedDateSummary, resolveDatePalaceConfig } from '../utils/dateSum
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, storyTimeDraftBack, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
-import { applyAiMeetingJump, applyMeetingJump, chatCatchUpToMeeting, chatWithoutCatchUps, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages } from '../utils/timeJumpRun';
+import { applyAiMeetingJump, applyMeetingJump, catchUpMeetingFollowers, chatCatchUpToMeeting, chatWithoutCatchUps, dropFollowerCatchUps, meetingFollowerLines, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages, type MeetingFollowers } from '../utils/timeJumpRun';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene, type MomentLock } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
@@ -377,6 +377,21 @@ const DateApp: React.FC = () => {
         [listMessages, listStories, char?.activeDateStoryId, listOrder, characters],
     );
     const readerItem = readerKey ? storyItems.find(item => item.key === readerKey) ?? null : null;
+    // 好幾個人的見面：其他人的私聊也跟著這場的時間走（utils/timeJumpRun.ts 的 meetingFollowerLines，2026-12-23 Liora）
+    const rawCharactersRef = useRef(rawCharacters);
+    rawCharactersRef.current = rawCharacters;
+    const followersOf = (story: DateStory | null | undefined): MeetingFollowers | undefined => {
+        const lines = meetingFollowerLines(story, rawCharactersRef.current, userProfileBase);
+        return lines.length ? { lines, updateLine } : undefined;
+    };
+    /** 照訊息記的那場找故事：進行中那場、閱讀中那場、見面記錄裡的 */
+    const followersOfStoryId = (storyId: string | undefined): MeetingFollowers | undefined => {
+        if (!storyId) return undefined;
+        const story = activeStoryRef.current?.id === storyId ? activeStoryRef.current
+            : readerItem?.story?.id === storyId ? readerItem.story
+                : storyItems.find(item => item.story?.id === storyId)?.story;
+        return followersOf(story);
+    };
     const readerChapters = useMemo(() => chapterBreaks(readerItem?.story, readerItem?.messages || []), [readerItem]);
     // 被找去的多人見面（plans/meeting-merge.md）：原文在主角線上，讀的時候照主角那場（角色、預設、時間）
     const readerHostId = char && readerItem ? joinedHostOf(readerItem, char.id, lineOf(char)) : undefined;
@@ -876,6 +891,7 @@ const DateApp: React.FC = () => {
         // 快速離開時私聊為它接上的那筆不算「跳過時間」，收掉時一起拿掉
         if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime).filter(j => !j.catchUp))) return false;
         const chatBack = chatWithoutCatchUps(live.chatTime, story.id);
+        dropFollowerCatchUps(followersOf(story), story.id);
         // 見面畫面卸載時會把手上那份角色（還掛著這場）整張存回去，先擋掉，不然下面清掉的又被寫回來
         suppressSessionSaveRef.current = true;
         await discardDateStory(story.id);
@@ -1064,15 +1080,19 @@ const DateApp: React.FC = () => {
      */
     const chatCatchUpPatch = (c: CharacterProfile, story: DateStory | null | undefined, when: '完结' | '离开' | '快速离开'): Partial<CharacterProfile> => {
         const live = charactersRef.current.find(x => x.id === c.id) || c;
+        // 好幾個人的見面：其他人的私聊也接上（直接寫到那幾條線）
+        const others = catchUpMeetingFollowers(live, story, followersOf(story));
+        if (others.length) trackEvent('见面结束私聊接上', { 时机: when, 谁: '其他人' });
         const chatTime = chatCatchUpToMeeting(live, story);
         if (!chatTime) return {};
-        trackEvent('见面结束私聊接上', { 时机: when });
+        trackEvent('见面结束私聊接上', { 时机: when, 谁: '主角' });
         return { chatTime };
     };
 
     /**
      * 演的那場的演後筆記（plans/meeting-merge.md 7.4，components/date/meetingPlayNotesRun.ts）：自動開著才寫，背景跑、不擋畫面。
-     * 離開、完結寫所有還沒寫的；演的過程中某位累積 12 段沒寫就先補（minPending）。所有演員一次請求寫完、用主角的對話 API。
+     * 離開、完結寫所有還沒寫的；演的過程中某位累積 12 段沒寫就先補（minPending）。所有演員一次請求寫完；
+     * 用記憶副 API，沒設才用主角的對話 API（2026-12-23 Liora，utils/dateSummary.ts 的 resolveDateSummaryApi）。
      */
     const autoPlayNotes = (story: DateStory | null | undefined, trigger: MeetingPlayNotesTrigger, minPending = 1) => {
         if (!story || !meetingPlayNotesAutoOn(story)) return;
@@ -1080,7 +1100,7 @@ const DateApp: React.FC = () => {
         if (!host) return;
         void writeMeetingPlayNotes({
             story, characters: rawCharacters, profileBase: userProfileBase, masks: meetingMasks,
-            api: resolveCharacterChatApi(host, apiConfig), trigger, minPending,
+            api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, host, apiConfig), trigger, minPending,
         }).then(out => {
             // 演到一半補的那次不打擾；離開、完結的那次說一聲
             if (out.done.length && trigger !== '累积') addToast(`${out.done.join('、')}寫好了這場戲的演後筆記`, 'success');
@@ -1233,7 +1253,7 @@ const DateApp: React.FC = () => {
                     const target = peekClockFor(char)?.now;
                     const current = makeDateClock(char, story)?.now;
                     if (target !== undefined && current !== undefined && target - current > 60_000) {
-                        await applyMeetingJump({ char, story, to: target, by: 'user', updateCharacter }).catch(e => console.warn('[時間跳轉] 接回那場對時失敗', e));
+                        await applyMeetingJump({ char, story, to: target, by: 'user', updateCharacter, followers: followersOf(story) }).catch(e => console.warn('[時間跳轉] 接回那場對時失敗', e));
                     }
                 }
                 setHasSavedOpening(true);
@@ -1535,11 +1555,12 @@ const DateApp: React.FC = () => {
                 char, story: activeStoryRef.current, raws, replyId,
                 storyNow: storyClock(clock)?.now ?? Date.now(),
                 updateCharacter,
+                followers: followersOf(activeStoryRef.current),
                 saveMeta: async (id, meta) => { await DB.updateMessageMetadata(id, prev => ({ ...(prev || {}), ...meta })); },
             });
             if (!done) return;
-            trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否' });
-            addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, resolveCharTimeZone(char), resolveCharCalendar(char))}（右上「時間」能撤回）`, 'info');
+            trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否', 其他人跟着跳: done.followed?.length ? '是' : '否' });
+            addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, resolveCharTimeZone(char), resolveCharCalendar(char))}${done.followed?.length ? `，${done.followed.join('、')}的私聊也跟著跳` : ''}（右上「時間」能撤回）`, 'info');
         } catch (e) {
             console.warn('[時間跳轉] 見面落地失敗', e);
         }
@@ -1888,7 +1909,7 @@ const DateApp: React.FC = () => {
             // 生成成功後才刪舊回覆：以前先刪後調 API，請求一失敗上一條劇情就永久消失
             // 舊回覆那一輪記下的好感度先撤回（plans/affinity.md 第 2 批），新回覆再評一次
             await rollbackAffinityForMessages(affinityScopeOf(char.id, [lastMsg]), [lastMsg.id, lastUserMsg.id], 'regenerate').catch(e => console.warn('[好感度] 見面重擲撤回失敗', e));
-            await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
+            await undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: [lastMsg.id], updateCharacter, followers: followersOf(activeStoryRef.current) }).catch(e => console.warn('[時間跳轉] 重擲撤回失敗', e));
             await deleteDateRow(lastMsg);
             const jumpTags = extractTimeJumpTags(parsed.canonical);
             const landing = multi && rerollStory
@@ -1924,7 +1945,7 @@ const DateApp: React.FC = () => {
     const handleDeleteMessage = async (msg: Message) => {
         await deleteDateRow(msg);
         if (char) void rollbackAffinityForMessages(affinityScopeOf(char.id, [msg]), [msg.id], 'message').catch(() => {});
-        if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
+        if (char) void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter, followers: followersOfStoryId(msg.metadata?.dateStoryId) }).catch(() => {});
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
         trackEvent('删除一条见面消息');
@@ -1935,7 +1956,7 @@ const DateApp: React.FC = () => {
         // 多人見面的段落連副本一起刪（utils/meetingMirrorRun.ts）；一對一就是照 id 刪
         await deleteDateRows(ids.map(id => dateMessages.find(m => m.id === id) || { id, metadata: undefined }));
         if (char) void rollbackAffinityForMessages(affinityScopeOf(char.id, ids.map(id => dateMessages.find(m => m.id === id))), ids, 'message').catch(() => {});
-        if (char) void undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: ids, updateCharacter }).catch(() => {});
+        if (char) void undoMeetingJumpsForMessages({ char, storyId: activeStoryRef.current?.id, messageIds: ids, updateCharacter, followers: followersOf(activeStoryRef.current) }).catch(() => {});
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
         addToast(`已刪除 ${ids.length} 條記錄`, 'success');
@@ -1974,7 +1995,7 @@ const DateApp: React.FC = () => {
         if (!char) return;
         await deleteDateRow(msg);
         void rollbackAffinityForMessages(affinityScopeOf(char.id, [msg]), [msg.id], 'message').catch(() => {});
-        void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter }).catch(() => {});
+        void undoMeetingJumpsForMessages({ char, storyId: msg.metadata?.dateStoryId, messageIds: [msg.id], updateCharacter, followers: followersOfStoryId(msg.metadata?.dateStoryId) }).catch(() => {});
         setListMessages(prev => prev.filter(m => m.id !== msg.id));
         setDateMessages(prev => prev.filter(m => m.id !== msg.id));
         markDateTurnDirty();
@@ -1986,7 +2007,7 @@ const DateApp: React.FC = () => {
         if (!char || ids.length === 0) return;
         await deleteDateRows(ids.map(id => listMessages.find(m => m.id === id) || { id, metadata: undefined }));
         void rollbackAffinityForMessages(affinityScopeOf(char.id, ids.map(id => listMessages.find(m => m.id === id))), ids, 'message').catch(() => {});
-        void undoMeetingJumpsForMessages({ char, storyId: readerItem?.story?.id, messageIds: ids, updateCharacter }).catch(() => {});
+        void undoMeetingJumpsForMessages({ char, storyId: readerItem?.story?.id, messageIds: ids, updateCharacter, followers: followersOf(readerItem?.story) }).catch(() => {});
         setListMessages(prev => prev.filter(m => !ids.includes(m.id)));
         setDateMessages(prev => prev.filter(m => !ids.includes(m.id)));
         markDateTurnDirty();
@@ -2519,7 +2540,7 @@ const DateApp: React.FC = () => {
         if (!char || items.length < 2 || items.some(i => joinedHostOf(i, char.id, lineOf(char)))) return null;
         setHistoryBusy(true);
         try {
-            const story = await mergeListItems(char, items, updateCharacter);
+            const story = await mergeListItems(char, items, updateCharacter, followersOf);
             if (!story) return null;
             if (activeStory && items.some(i => i.story?.id === activeStory.id)) setActiveStory(story.status === 'ongoing' ? story : null);
             await reloadStoryList(char);
@@ -2545,7 +2566,7 @@ const DateApp: React.FC = () => {
         if (!items.length) return;
         setHistoryBusy(true);
         try {
-            const result = await deleteListItems(char, items, updateCharacter);
+            const result = await deleteListItems(char, items, updateCharacter, followersOf);
             if (activeStory && items.some(i => i.story?.id === activeStory.id)) setActiveStory(null);
             await reloadStoryList(char);
             markDateTurnDirty();
