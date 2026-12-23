@@ -45,7 +45,7 @@ import { ensureCompanionVoiceAssetsForBackup, isCompanionVoiceAssetId } from '..
 import { collectCharacterCompanionVoiceAssetIds } from '../utils/companionPresets';
 import { encodeVectorsForBackupChunked } from '../utils/memoryPalace/db';
 import { ProactiveChat } from '../utils/proactiveChat';
-import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
+import { resolveCharacterAmsgApi, resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
 import { tickCustomMeterTurnsForChar } from '../utils/customMeterGenerator';
 import { makeTransferLedgerCallbacks, registerRealBalanceWriters } from '../utils/realBalanceLedger';
 import { hasDueRecurring, settleRecurring } from '../utils/financeRecurring';
@@ -3331,6 +3331,23 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       };
       const first = window.setTimeout(tick, 60_000);
       const timer = window.setInterval(tick, 2 * 60_000);
+      return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, [isDataLoaded]);
+
+  // 角色私聊的記憶：停了三小時、還沒寫進記憶宮殿的那段（沒滿 100 行、或私訊來回落下來的幾行）寫進兩邊的宮殿；
+  // 滿 100 行卻沒整理的也補（utils/pairChatRun.ts 的 settleIdlePairLines）。說話用開口那位的主動消息 API
+  useEffect(() => {
+      const tick = () => {
+          if (isBackupRunning() || isRestoreRunning() || !isDataLoaded) return;
+          void import('../utils/pairChatRun').then(({ settleIdlePairLines }) => settleIdlePairLines({
+              characters: charactersRef.current,
+              apiConfig: apiConfigRef.current,
+              resolveApi: c => resolveCharacterAmsgApi(c, apiConfigRef.current),
+              updateCharacter: (id, patch) => { void updateCharacterRef.current(id, patch); },
+          })).catch(e => console.warn('[角色私聊] 背景整理記憶失敗', e));
+      };
+      const first = window.setTimeout(tick, 3 * 60_000);
+      const timer = window.setInterval(tick, 5 * 60_000);
       return () => { window.clearTimeout(first); window.clearInterval(timer); };
   }, [isDataLoaded]);
 

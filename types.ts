@@ -1235,6 +1235,11 @@ export interface PhoneContact {
     topicBox?: ConvTopic[];
     /** 已被總結歸檔的原文條數（水位線）：record.detail 裡這之前的內容不再進上下文，只進話題盒 */
     archivedThru?: number;
+    /**
+     * 角色私聊：兩邊的記憶寫進記憶宮殿到第幾行（照行算，跟 archivedThru 同一把尺）。
+     * 停了一陣子、還沒滿 100 行的那段先寫進宮殿時只推這條，原文照樣留在他們的對話裡（utils/pairArchiveMarks.ts）。
+     */
+    palaceThru?: number;
     avatar?: string;
     /** 真假甄別結果：real=神經鏈接裡真有這人；npc=純虛構 */
     kind: 'real' | 'npc';

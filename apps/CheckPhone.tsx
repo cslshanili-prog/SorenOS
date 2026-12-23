@@ -28,6 +28,7 @@ import { applyPairEdit, clearPairLine, pairTurnRefs, planDeleteTurns, planEditTu
 import { noteSideThinkScene, rollSideRoundNow } from '../utils/sideThink';
 import { SIDE_RATE_LINE_DEFAULT } from '../utils/sideRate';
 import { pairLineId as pairLineIdOf } from '../utils/pairLine';
+import { forgetPairMarks } from '../utils/pairArchiveMarks';
 import { pairSettingsFor } from '../utils/pairSettings';
 import PersonaSim, { LifeLog, generatePersonaScript, buildPersonaScriptMessages, PERSONA_SCRIPT_TEMPERATURE, PERSONA_SCRIPT_MAX_TOKENS } from './PersonaSim';
 import { cloudGenGate, submitCloudGen } from '../utils/cloudGen/submit';
@@ -2120,11 +2121,12 @@ ${olderText}
             phoneState: {
                 ...cur.phoneState,
                 records: (cur.phoneState?.records || []).filter(r => !isChatWith(r, contact.id, contact.name)),
-                contacts: (cur.phoneState?.contacts || []).map(c => c.id === contact.id ? { ...c, topicBox: [], archivedThru: 0 } : c),
+                contacts: (cur.phoneState?.contacts || []).map(c => c.id === contact.id ? { ...c, topicBox: [], archivedThru: 0, palaceThru: 0 } : c),
             },
         }));
         // 對方側鏡像（真人）：同樣清記錄 + 話題盒/水位線
         if (contact.kind === 'real' && contact.linkedCharId) {
+            forgetPairMarks(pairLineIdOf(targetChar.id, contact.linkedCharId));
             const b = characters.find(c => c.id === contact.linkedCharId);
             if (b) {
                 const bContact = (b.phoneState?.contacts || []).find(c => c.linkedCharId === targetChar.id || normName(c.name) === normName(targetChar.name));
@@ -2134,7 +2136,7 @@ ${olderText}
                     phoneState: {
                         ...cur.phoneState,
                         records: (cur.phoneState?.records || []).filter(r => !isChatWith(r, bContact?.id, targetChar.name)),
-                        contacts: (cur.phoneState?.contacts || []).map(c => (bContact && c.id === bContact.id) ? { ...c, topicBox: [], archivedThru: 0 } : c),
+                        contacts: (cur.phoneState?.contacts || []).map(c => (bContact && c.id === bContact.id) ? { ...c, topicBox: [], archivedThru: 0, palaceThru: 0 } : c),
                     },
                 }));
             }
