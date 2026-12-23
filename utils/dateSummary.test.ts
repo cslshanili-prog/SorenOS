@@ -3,6 +3,7 @@ import {
     buildDateRecap, buildDateSummaryMessages, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize,
     summaryMessageText, unsummarizedMessages, updateDateSummary, deleteDateSummary,
     DEFAULT_DATE_SUMMARY_PROMPT, DEFAULT_MEETING_SUMMARY_PROMPT, MEETING_SUMMARY_CAST_RULE, formatMeetingTranscript, summaryCastOf,
+    dateSummaryApiSource, resolveDateSummaryApi,
 } from './dateSummary';
 import { DB } from './db';
 import type { CharacterProfile, DateStory, DateStorySummary, Message } from '../types';
@@ -26,6 +27,33 @@ describe('設定', () => {
     it('舊的三檔搬成兩檔：每次都送 → 完結時送；手動 → 不送', () => {
         const mode = (palaceMode: any) => resolveDateSummaryConfig(char({ dateSummaryConfig: { palaceMode } })).palaceMode;
         expect([mode('each'), mode('final'), mode('manual'), mode('off'), mode(undefined)]).toEqual(['final', 'final', 'off', 'off', 'off']);
+    });
+});
+
+describe('總結用哪組 API（2026-12-23：改用記憶副 API）', () => {
+    const main = { baseUrl: 'https://main.test/v1', apiKey: 'main-key', model: 'main-model' };
+    const light = { baseUrl: 'https://light.test/v1', apiKey: 'light-key', model: 'light-model' };
+    const own = { baseUrl: 'https://own.test/v1', apiKey: 'own-key', model: 'own-model' };
+
+    it('記憶副 API 網址和模型都填了：用它', () => {
+        expect(resolveDateSummaryApi(light, char({ chatApi: own } as any), main)).toEqual(light);
+        expect(dateSummaryApiSource(light)).toBe('memory');
+    });
+
+    it('副 API 沒填 Key 也照用（有的中轉不用 Key）', () => {
+        expect(resolveDateSummaryApi({ baseUrl: light.baseUrl, model: light.model }, char(), main))
+            .toEqual({ baseUrl: light.baseUrl, apiKey: '', model: light.model });
+    });
+
+    it('副 API 沒設、少了網址或模型、只填空白：用角色自己的對話模型', () => {
+        for (const bad of [undefined, null, {}, { baseUrl: light.baseUrl }, { model: light.model }, { baseUrl: '  ', model: '  ' }]) {
+            expect(resolveDateSummaryApi(bad as any, char({ chatApi: own } as any), main)).toEqual(own);
+            expect(dateSummaryApiSource(bad as any)).toBe('chat');
+        }
+    });
+
+    it('副 API 沒設、角色也沒另外設：用主 API', () => {
+        expect(resolveDateSummaryApi(undefined, char(), main)).toEqual(main);
     });
 });
 

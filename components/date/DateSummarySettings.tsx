@@ -5,11 +5,10 @@ import type { CharacterProfile, DateStory, DateSummaryConfig, DateSummaryPreset,
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import { trackEvent } from '../../utils/analytics';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import {
-    DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, deleteDateSummary, isDateSummaryRunning,
-    resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
+    DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, dateSummaryApiSource, deleteDateSummary, isDateSummaryRunning,
+    resolveDateSummaryApi, resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
 } from '../../utils/dateSummary';
 import { dropQueuedDateSummary, markDateSummaryInPalace, queueDateSummaryForPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, summaryPalaceState } from '../../utils/dateSummaryPalace';
 import { usePalaceSnapshot } from './usePalaceSnapshot';
@@ -103,7 +102,12 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     const [rangeFrom, setRangeFrom] = useState('');
     const [rangeTo, setRangeTo] = useState('');
     const userName = resolveUserProfileForChar(userProfileBase, char).name;
-    const summaryApi = { own: !!char.chatApi?.baseUrl, model: resolveCharacterChatApi(char, apiConfig).model };
+    // 總結走記憶副 API，沒設才用角色的對話模型（utils/dateSummary.ts 的 resolveDateSummaryApi）
+    const summaryApi = {
+        source: dateSummaryApiSource(memoryPalaceConfig?.lightLLM),
+        own: !!char.chatApi?.baseUrl,
+        model: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig).model,
+    };
     const runSummary = async (kind: 'all' | 'range') => {
         if (!story || busy || isDateSummaryRunning(story.id)) return;
         let range: { fromMessageId: number; toMessageId: number } | undefined;
@@ -115,7 +119,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         }
         setBusy(kind);
         try {
-            const done = await runDateSummary({ char, story, userName, api: resolveCharacterChatApi(char, apiConfig), messages, kind, range });
+            const done = await runDateSummary({ char, story, userName, api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig), messages, kind, range });
             if (!done) { addToast(kind === 'all' ? '沒有還沒總結的劇情' : '這個範圍沒有內容', 'info'); return; }
             addToast('總結好了', 'success');
         } catch (e: any) {
@@ -185,7 +189,9 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         <Section title="對話總結 (Summary)">
             <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">把劇情一段段整理成總結，見面時當「前情提要」帶給角色，故事再長也接得上。見面原文照舊會進記憶宮殿。</p>
             <p className="text-[10px] text-slate-400 -mt-2 mb-3 leading-relaxed">
-                總結用的是{summaryApi.own ? '這個角色自己的對話模型' : '主 API（這個角色沒另外設對話模型）'}：<span className="font-mono text-slate-500">{summaryApi.model || '（沒填模型）'}</span>。
+                總結用的是{summaryApi.source === 'memory'
+                    ? '記憶副 API（系統設置 → API 中心）'
+                    : summaryApi.own ? '這個角色自己的對話模型（還沒設記憶副 API）' : '主 API（還沒設記憶副 API，這個角色也沒另外設對話模型）'}：<span className="font-mono text-slate-500">{summaryApi.model || '（沒填模型）'}</span>。
                 API 調用記錄裡標「見面 · 見面總結」；沒成功會寫進設置的錯誤記錄。
             </p>
 

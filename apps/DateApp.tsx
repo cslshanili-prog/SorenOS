@@ -19,7 +19,7 @@ import { dateEmotionTime } from '../utils/emotionDecay';
 import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
-import { buildDateRecap, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
+import { buildDateRecap, resolveDateSummaryApi, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
 import { dropQueuedDateSummary, resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, storyTimeDraftBack, type DateClock } from '../utils/dateStoryTime';
@@ -1125,7 +1125,7 @@ const DateApp: React.FC = () => {
                 const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 2000);
                 const done = await finishDateStoryWithSummary({
                     char: c, story, userName: resolveUserProfileForChar(userProfileBase, c).name,
-                    api: resolveCharacterChatApi(c, apiConfig), messages: msgs,
+                    api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, c, apiConfig), messages: msgs,
                     palace: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
                 });
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
@@ -1504,7 +1504,7 @@ const DateApp: React.FC = () => {
             if (!shouldAutoSummarize(config, story, dateMsgs)) return;
             const done = await runDateSummary({
                 char: live, story, userName: resolveUserProfileForChar(userProfileBase, live).name,
-                api: resolveCharacterChatApi(live, apiConfig), messages: dateMsgs, kind: 'auto',
+                api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, live, apiConfig), messages: dateMsgs, kind: 'auto',
             });
             if (!done) return;
             if (activeStoryRef.current?.id === done.story.id) setActiveStory(done.story);
@@ -2411,7 +2411,7 @@ const DateApp: React.FC = () => {
         let written: DateStory | null = null;
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
-            written = await writeDateFinalSummary({ char, story, userName: dateUserProfile?.name || '', api: resolveCharacterChatApi(char, apiConfig), messages: msgs });
+            written = await writeDateFinalSummary({ char, story, userName: dateUserProfile?.name || '', api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig), messages: msgs });
             await refreshHistoryStory(story.id);
             if (!written?.finalSummary) addToast('這場沒有內容可以總結', 'info');
             else addToast('整場總結寫好了', 'success');

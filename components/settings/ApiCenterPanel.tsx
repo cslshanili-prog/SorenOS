@@ -19,7 +19,7 @@ import { CaretDown, CaretUp } from '@phosphor-icons/react';
 type SlotKey = 'memory' | 'meter' | 'amsg' | 'moments';
 
 const SLOTS: Array<{ key: SlotKey; title: string; who: string; fallback: string; accent: string }> = [
-    { key: 'memory', title: '記憶副 API', who: '記憶整理、月度總結、門牌整理、Sore 預設用它、回覆草稿。便宜一點的模型就夠。', fallback: '沒設就不跑這些背景活兒（不會拿主 API 去跑）。', accent: 'emerald' },
+    { key: 'memory', title: '記憶副 API', who: '記憶整理、月度總結、門牌整理、見面總結（自動、手動、整場）、Sore 預設用它、回覆草稿。便宜一點的模型就夠。', fallback: '沒設就不跑這些背景活兒（不會拿主 API 去跑）；見面總結例外，沒設就用角色的對話模型。', accent: 'emerald' },
     { key: 'meter', title: '情緒／日程 API', who: '情緒評估、意識流、日程生成（含行事曆的一週、批量、自動）、已讀不回判定。想細膩點就填好一點的模型。', fallback: '角色自己設了的照角色的；都沒設就用主 API。', accent: 'pink' },
     { key: 'amsg', title: '主動消息單獨 API', who: '主動消息到點生成（1.0 和 2.0 都是）。', fallback: '角色自己開了「使用副 API」的照角色的；都沒設就用角色的對話模型，再沒有用主 API。', accent: 'violet' },
     { key: 'moments', title: '朋友圈 API', who: '朋友圈的一切：自動發文、↻ 重整發文、查手機軌跡裡生成的貼文、大家來留言、角色回你的留言。', fallback: '設了就全部用它，連角色自己設了對話模型的也一樣；沒設就照舊用角色的對話模型（配角用自己的 API），再沒有用主 API。', accent: 'sky' },
