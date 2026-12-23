@@ -2103,7 +2103,7 @@ export const amsgHooks = {
       selfLogTexts: null,
       // 跟下面 renderFirePack 填「你此刻在聽」用的是同一個時刻、同一份 scene、同一個種子
       // （resolveFireSceneSong 與 renderFireSceneBlock 共用判定），凍的必然是正文裡那首。
-      sceneSong: resolveFireSceneSong(pack.scene, ctx.now.getTime(), tz),
+      sceneSong: resolveFireSceneSong(pack.scene, ctx.now.getTime(), tz, fireStoryNow(pack.clock, ctx.now.getTime())),
       instant,
       delayedReply: replyLike && !instant,
       // 預設自帶思考格式：送來的 messages 裡有那一行（utils/presetThinking.ts），心象卡片只放標籤裡的

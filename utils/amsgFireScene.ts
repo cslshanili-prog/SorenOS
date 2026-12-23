@@ -43,6 +43,12 @@ export interface AmsgFireScene {
    */
   dateKey: string;
   /**
+   * dateKey 是故事裡的日子：主線私聊設了時間，日程照故事的日子存（utils/scheduleStoryDay.ts）。
+   * 到點照聊天的時鐘（slotNowMs）比日期——時間停著，過了現實的午夜這份表照樣是「今天」的。
+   * 舊 worker 不認這欄就照現實比，對不上整段不用，不會念錯日子。
+   */
+  storyDay?: boolean;
+  /**
    * 打包時那天的日程；到點由 worker 按角色時區挑出當前時段。
    *
    * 只帶渲染會讀的字段（見 RenderableSchedule）——整份 DailySchedule 裡掛著每個時段
@@ -73,22 +79,31 @@ export const resolveFireSceneSong = (
   scene: AmsgFireScene | null,
   nowMs: number,
   tz: AmsgTzRef,
+  /** 聊天的時鐘算出的故事時刻（同 renderFireSceneBlock 的 slotNowMs）；沒給＝nowMs */
+  slotNowMs?: number,
 ): AmsgFireSong | null => {
   if (!scene?.schedule?.slots?.length) return null;
-  const wallNow = nowInTimeZone(tz.tzId, new Date(nowMs));
+  const { slotWall, dayWall } = sceneWalls(scene, nowMs, tz, slotNowMs);
   // 跨天的包整段作廢，「此刻在聽」跟著走：那首歌是從當前時段推出來的，日程都不算數了，
   // 它就沒有依據了（同 renderFireSceneBlock 的日期門檻）。
-  if (getLocalDateKey(wallNow) !== scene.dateKey) return null;
+  if (getLocalDateKey(dayWall) !== scene.dateKey) return null;
   if (scene.songPool.length === 0) return null;
 
-  const { current } = resolveScheduleSlots(scene.schedule, wallNow);
+  const { current } = resolveScheduleSlots(scene.schedule, slotWall);
   if (!current || !slotIsListening(current)) return null;
   return pickSongFromPool(
     scene.songPool,
     current.startTime,
-    getLocalDateKey(wallNow),
+    getLocalDateKey(dayWall),
     scene.charId,
   );
+};
+
+/** 挑時段用的牆鍾（故事時刻）和比日期用的牆鍾（storyDay 的表照故事比，其餘照現實） */
+const sceneWalls = (scene: AmsgFireScene, nowMs: number, tz: AmsgTzRef, slotNowMs?: number) => {
+  const wallNow = nowInTimeZone(tz.tzId, new Date(nowMs));
+  const slotWall = slotNowMs != null && slotNowMs !== nowMs ? nowInTimeZone(tz.tzId, new Date(slotNowMs)) : wallNow;
+  return { slotWall, dayWall: scene.storyDay ? slotWall : wallNow };
 };
 
 /**
@@ -112,13 +127,10 @@ export const renderFireSceneBlock = (
   if (!scene?.schedule?.slots?.length) return '';
 
   // 角色所在地的牆鍾：日程表裡的 "08:00" 說的是角色那邊的八點。
-  const wallNow = nowInTimeZone(tz.tzId, new Date(nowMs));
+  const { slotWall, dayWall } = sceneWalls(scene, nowMs, tz, options?.slotNowMs);
   // 跨天的包整段不用：這是 scene.dateKey 那天的安排，第二天再照著念就是在說昨天的事。
-  // 寧缺勿錯，跟「實時世界拉不到就整段消失」同一條線。
-  if (getLocalDateKey(wallNow) !== scene.dateKey) return '';
-  const slotWall = options?.slotNowMs != null && options.slotNowMs !== nowMs
-    ? nowInTimeZone(tz.tzId, new Date(options.slotNowMs))
-    : wallNow;
+  // 寧缺勿錯，跟「實時世界拉不到就整段消失」同一條線。表是故事的日子（storyDay）就照故事的鐘比。
+  if (getLocalDateKey(dayWall) !== scene.dateKey) return '';
   const scheduleText = buildScheduleInjection(
     scene.schedule,
     scene.evolvedNarrative,
@@ -135,7 +147,7 @@ export const renderFireSceneBlock = (
   const lines: string[] = [];
   if (scheduleText) lines.push(scheduleText);
 
-  const song = resolveFireSceneSong(scene, nowMs, tz);
+  const song = resolveFireSceneSong(scene, nowMs, tz, options?.slotNowMs);
   if (song) lines.push(`你此刻在聽：《${song.name}》— ${song.artists}`);
 
   if (lines.length === 0) return '';

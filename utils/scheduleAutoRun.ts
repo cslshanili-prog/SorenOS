@@ -16,6 +16,8 @@ import { resolveCharacterMeterApi } from './characterApi';
 import { resolveUserProfileForChar, REAL_IDENTITY_PERSONA_ID } from './userPersona';
 import { markAmsgStateDirty } from './amsgStateSync';
 import { nowInTimeZone } from './timezone';
+import { scheduleTodayKey, scheduleWallAt } from './scheduleStoryDay';
+import { moveShiftedSchedulesOnce } from './scheduleStoryMove';
 
 const HEADER = '📅 [ScheduleAuto]';
 /** 提早一天：那邊幾點之後才排明天 */
@@ -42,7 +44,9 @@ export interface AutoTarget {
 /** 純判斷：這個人此刻該不該排、排哪天（exists 回這天有沒有日程） */
 export const decideAutoTarget = (person: SchedulePerson, auto: ScheduleAutoConfig | undefined, now: Date, cloud: boolean): { dateKey: string; mode: 'day' | 'week' } | null => {
     if (!auto?.enabled) return null;
-    const local = nowInTimeZone(person.timezone, now);
+    // 角色的主線私聊設了時間：今天、幾點照故事裡的（日程照故事的日子存，utils/scheduleStoryDay.ts）；
+    // 時間停著就停在那天，不會每天重排；跳到下一天就補新的那天
+    const local = person.kind === 'char' && person.char ? scheduleWallAt(person.char, now) : nowInTimeZone(person.timezone, now);
     const today = personTodayKey(person, now);
     if (auto.every === 'week' && !cloud) return { dateKey: today, mode: 'week' };
     // 雲端負責明天；本機只在今天還沒排時補今天
@@ -51,7 +55,8 @@ export const decideAutoTarget = (person: SchedulePerson, auto: ScheduleAutoConfi
     return { dateKey: today, mode: 'day' };
 };
 
-const attemptKey = (person: SchedulePerson, dateKey: string, mode: string) => `${person.scheduleId}|${mode}|${dateKey}`;
+// 帶上現實的這天：故事時間停著時排的那天一直是同一天，沒排成的隔天還能再試（一天最多兩次照舊）
+const attemptKey = (person: SchedulePerson, dateKey: string, mode: string, now: Date) => `${person.scheduleId}|${mode}|${dateKey}|${now.toISOString().slice(0, 10)}`;
 
 export interface ScheduleAutoScope {
     characters: CharacterProfile[];
@@ -68,6 +73,8 @@ export const runScheduleAutoTick = async (scope: ScheduleAutoScope, now = new Da
     if (running) return;
     running = true;
     try {
+        // 12/16～12/23 那版照現實日子存的日程，搬到當初寫的故事日子（每個角色一次，utils/scheduleStoryMove.ts）
+        await moveShiftedSchedulesOnce(scope.characters.filter(c => !isAltChar(c) && isScheduleFeatureOn(c))).catch(() => 0);
         const people: Array<{ person: SchedulePerson; auto: ScheduleAutoConfig | undefined; api: ScheduleAutoScope['apiConfig']; userProfile: UserProfile; char?: CharacterProfile }> = [];
         for (const c of scope.characters) {
             if (isAltChar(c) || !isScheduleFeatureOn(c) || !c.scheduleAuto?.enabled) continue;
@@ -88,7 +95,7 @@ export const runScheduleAutoTick = async (scope: ScheduleAutoScope, now = new Da
             const cloud = !!entry.char?.scheduleAuto?.cloud && !isAmsgMasterPausedSync();
             const target = decideAutoTarget(entry.person, entry.auto, now, cloud);
             if (!target) continue;
-            const key = attemptKey(entry.person, target.dateKey, target.mode);
+            const key = attemptKey(entry.person, target.dateKey, target.mode, now);
             const rec = attempts[key];
             if (rec && (rec.n >= MAX_ATTEMPTS_PER_DAY || now.getTime() - rec.at < RETRY_GAP_MS)) continue;
             if (target.mode === 'day') {
@@ -123,14 +130,15 @@ const refreshCloudJobsDaily = async (scope: ScheduleAutoScope, chars: CharacterP
     if (!chars.length) return;
     let done: Record<string, string> = {};
     try { done = JSON.parse(localStorage.getItem(REFRESH_KEY) || '{}') || {}; } catch { /* 空 */ }
-    const today = now.toISOString().slice(0, 10);
-    const due = chars.filter(c => done[c.id] !== today);
+    // 現實換天刷一次；主線私聊的故事日變了（時間跳轉）也刷，雲端標的「這天是故事裡哪天」才跟得上
+    const stamp = (c: CharacterProfile) => `${now.toISOString().slice(0, 10)}|${scheduleTodayKey(c, now.getTime())}`;
+    const due = chars.filter(c => done[c.id] !== stamp(c));
     if (!due.length) return;
     const { refreshScheduleJobInput } = await import('./scheduleAutoCloud');
     for (const c of due) {
         try {
             await refreshScheduleJobInput(c, { userProfileBase: scope.userProfileBase, apiConfig: scope.apiConfig, groups: scope.groups, realtimeConfig: scope.realtimeConfig });
-            done[c.id] = today;
+            done[c.id] = stamp(c);
         } catch (e) {
             console.warn(`${HEADER} ${c.name} 的雲端輸入沒刷成（下次 tick 再試）`, e);
         }

@@ -30,6 +30,7 @@ import { generateDailyScheduleForChar, isScheduleFeatureOn } from '../utils/sche
 import { generateInnerVoiceContent, generateAffinityValue, checkCustomMetersAutoUpdate } from '../utils/customMeterGenerator';
 import { resolveCharacterMeterApi } from '../utils/characterApi';
 import { getDailyScheduleForChar } from '../utils/dailySchedule';
+import { moveShiftedSchedulesOnce } from '../utils/scheduleStoryMove';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
 import { resolveCharTimeZone, nowInTimeZone } from '../utils/timezone';
 import { resolveTimeAwareness, coarseNowText } from '../utils/timeAwareness';
@@ -1348,7 +1349,8 @@ const Chat: React.FC = () => {
             setScheduleData(null);
             return;
         }
-        getDailyScheduleForChar(char).then(existing => {
+        // 先把 12/16～12/23 照現實日子存的那幾天搬到故事的日子（每個角色一次，utils/scheduleStoryMove.ts），再看今天有沒有
+        moveShiftedSchedulesOnce([characters.find(c => c.id === char.id) || char]).catch(() => 0).then(() => getDailyScheduleForChar(char)).then(existing => {
             if (!existing) {
                 // Generate in background, don't block chat
                 generateDailySchedule(char, false);
@@ -1356,7 +1358,8 @@ const Chat: React.FC = () => {
                 setScheduleData(existing);
             }
         }).catch(() => {});
-    }, [activeCharacterId, char?.scheduleFeatureEnabled, char?.customTimezoneEnabled, char?.customTimezone, charDateKey]);
+    // chatTime：私聊設了時間時日程照故事的日子走（utils/scheduleStoryDay.ts），時間跳轉換了天要再看一次
+    }, [activeCharacterId, char?.scheduleFeatureEnabled, char?.customTimezoneEnabled, char?.customTimezone, charDateKey, char?.chatTime]);
 
     // 心聲/好感度裡設了「每隔 N 小時」節奏的條目，進聊天時順手檢查一遍是否到期——
     // 跟日程同一個觸發時機；到期的在後台重新生成，不阻塞聊天。turns 節奏另外在每輪發消息時推進

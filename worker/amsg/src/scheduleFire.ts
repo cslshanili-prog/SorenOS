@@ -11,7 +11,7 @@
 import { AMSG_JOB_NAMESPACE } from '../../../utils/amsgTaskKinds';
 import {
   SCHEDULE_GENERATE_RESULT_KIND, type ScheduleJobInput,
-  buildScheduleGenerateResult, buildScheduleJobMessages, extractScheduleJson, parseScheduleJobInput, scheduleJobKey, scheduleJobTargetDay,
+  buildScheduleGenerateResult, buildScheduleJobMessages, extractScheduleJson, parseScheduleJobInput, scheduleJobKey, scheduleJobStoryDate, scheduleJobTargetDay,
 } from '../../../utils/amsgScheduleJob';
 import { unpackStateValue } from '../../../utils/amsgFirePack';
 import { SCHEDULE_LLM_TIMEOUT_MS } from '../../../utils/schedulePromptCore';
@@ -49,7 +49,7 @@ export const scheduleGenerateHandler: FireKindHandler = {
     const dateKey = scheduleJobTargetDay(job, ctx.now.getTime());
     const messages = buildScheduleJobMessages(job, dateKey);
     if (!messages) {
-      return { skip: true, reason: `日程自動生成 ${charId}：輸入裡沒有 ${dateKey} 那天的段（客戶端還沒刷到）` };
+      return { skip: true, reason: `日程自動生成 ${charId}：輸入裡沒有 ${dateKey} 那天的段（那天已經排好、故事時間停著，或客戶端還沒刷到）` };
     }
     return { messages, totalTimeoutMs: SCHEDULE_LLM_TIMEOUT_MS, state: { job, dateKey } satisfies ScheduleFireState };
   },
@@ -69,7 +69,8 @@ export const scheduleGenerateHandler: FireKindHandler = {
     }
     try {
       await ctx.emitResult({
-        ...buildScheduleGenerateResult({ charId: job.charId, dateKey, parsed, generatedAt: Date.now() }),
+        // storyDate 原樣帶回：客戶端存到故事裡的那天（utils/scheduleStoryDay.ts）
+        ...buildScheduleGenerateResult({ charId: job.charId, dateKey, storyDate: scheduleJobStoryDate(job, dateKey), parsed, generatedAt: Date.now() }),
         notification: { show: false },
       });
     } catch (error) {

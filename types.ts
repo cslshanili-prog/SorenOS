@@ -1009,6 +1009,11 @@ export interface DailySchedule {
     date: string;         // YYYY-MM-DD
     slots: ScheduleSlot[];
     generatedAt: number;
+    /**
+     * 這份照故事的日子存（2026-12-23 起：角色的主線私聊設了時間，date 是故事裡的那天，utils/scheduleStoryDay.ts）。
+     * 舊資料搬家（utils/scheduleStoryMove.ts）只搬沒有這個記號的。
+     */
+    storyDay?: true;
     coverImage?: string;  // 用戶自定義角色看板圖 (持久化)
     /**
      * 按時段生成的意識流獨白。

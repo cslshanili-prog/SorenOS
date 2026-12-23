@@ -954,7 +954,7 @@ export const renderFirePack = (
   out = fillSlot(out, AMSG_SLOT_TASK_LIST, extras?.taskListBlock ?? '');
   out = fillSlot(out, AMSG_SLOT_SCENE, renderFireSceneBlock(pack.scene, nowMs, tz, {
     includeClock: extras?.includeClock !== false,
-    // 日程照真實的今天讀（日程是按真實日子生成的），「現在是哪個時段」照聊天的時鐘——跟本機一樣
+    // 「現在是哪個時段」照聊天的時鐘——跟本機一樣；表是故事的日子（scene.storyDay）時日期也照它比
     slotNowMs: storyNow,
   }));
   // 實時世界那一段是獨立的一整塊，前導空行在這裡補：拉到東西才隔開成段，
