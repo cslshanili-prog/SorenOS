@@ -25,7 +25,7 @@ import { affinityById, affinityIdForPair, affinityIdForPersona, affinityRecordsO
 import { applyDefaultDifficulty, applyWeightsToRecords, personaTarget, rebaseAffinityStart, requestAffinityBuild, saveAffinitySetup } from '../../utils/affinity/store';
 import { runAffinityBuild, runPairAffinityBuild } from './buildRun';
 import { signed, stageLabel } from '../../utils/affinity/view';
-import { AffinityRecordsPage } from './AffinityRecordsPage';
+import { AffinityRecordsPage, type AffinityRecordsTab } from './AffinityRecordsPage';
 import { useAffinityRecordById, useAffinityTick } from './useAffinity';
 import { trackEvent } from '../../utils/analytics';
 
@@ -48,7 +48,9 @@ const LineSetup: React.FC<{
     record?: AffinityRecord;
     /** 照起始關係重新估（叫一次 AI）；回 false＝沒估出來 */
     rebuild: () => Promise<boolean>;
-}> = ({ owner, target, record, rebuild }) => {
+    /** 開好感度頁的「說明」（八個階段的條件與上限） */
+    onGuide: () => void;
+}> = ({ owner, target, record, rebuild, onGuide }) => {
     const state = record?.start ? record.state : undefined;
     const setup = record?.setup || {};
     const [startStage, setStartStage] = useState<number>(setup.start?.stage || 0);
@@ -112,7 +114,10 @@ const LineSetup: React.FC<{
                 </div>
             </div>
             <div>
-                <div className="text-[11.5px] font-bold text-slate-600">起始關係</div>
+                <div className="flex items-center gap-2">
+                    <div className="text-[11.5px] font-bold text-slate-600">起始關係</div>
+                    <button type="button" onClick={onGuide} data-affinity-action="guide" className="ml-auto text-[11px] font-bold text-rose-500 active:opacity-60">各階段要什麼？</button>
+                </div>
                 <p className="text-[10.5px] leading-relaxed text-slate-400">
                     {state
                         ? '已經建過檔了：存下去會照這個重新估一次（階段照你選的，六維照這段前史重估）；只想換階段、六維不動，按「只換階段」。'
@@ -149,8 +154,9 @@ const LineRow: React.FC<{
     personaKey: string;
     personaName: string;
     onOpen: () => void;
+    onGuide: () => void;
     rebuild: (view: CharacterProfile) => Promise<boolean>;
-}> = ({ char, personaKey, personaName, onOpen, rebuild }) => {
+}> = ({ char, personaKey, personaName, onOpen, onGuide, rebuild }) => {
     const view = useMemo(() => lineView(char, lineFor(char, personaKey)), [char, personaKey]);
     const record: AffinityRecord | undefined = useAffinityRecordById(affinityIdForPersona(char.id, personaKey));
     const state = record?.start ? record.state : undefined;
@@ -173,13 +179,13 @@ const LineRow: React.FC<{
                 <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="rounded-full px-2 py-1 text-[11.5px] font-bold text-slate-400 active:bg-slate-100">{open ? '收起' : '設定'}</button>
             </div>
             {record?.buildError && !state && <p className="mt-1 text-[11px] text-rose-500">上次沒估出來：{record.buildError}</p>}
-            {open && <LineSetup owner={view} target={personaTarget(view)} record={record} rebuild={() => rebuild(view)} />}
+            {open && <LineSetup owner={view} target={personaTarget(view)} record={record} rebuild={() => rebuild(view)} onGuide={onGuide} />}
         </div>
     );
 };
 
 /** 對另一個角色（plans/affinity.md 13.3）：階段、實際好感；沒建檔可以先開始記；設定跟身份卡那條同一套 */
-const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpen: () => void; rebuild: () => Promise<boolean> }> = ({ char, other, onOpen, rebuild }) => {
+const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpen: () => void; onGuide: () => void; rebuild: () => Promise<boolean> }> = ({ char, other, onOpen, onGuide, rebuild }) => {
     const target = useMemo(() => pairTarget(char.id, other.id), [char.id, other.id]);
     const record = useAffinityRecordById(affinityIdForPair(char.id, other.id));
     const state = record?.start ? record.state : undefined;
@@ -201,7 +207,7 @@ const PairRow: React.FC<{ char: CharacterProfile; other: CharacterProfile; onOpe
                 <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="rounded-full px-2 py-1 text-[11.5px] font-bold text-slate-400 active:bg-slate-100">{open ? '收起' : '設定'}</button>
             </div>
             {record?.buildError && !state && <p className="mt-1 text-[11px] text-rose-500">上次沒估出來：{record.buildError}</p>}
-            {open && <LineSetup owner={char} target={target} record={record} rebuild={rebuild} />}
+            {open && <LineSetup owner={char} target={target} record={record} rebuild={rebuild} onGuide={onGuide} />}
         </div>
     );
 };
@@ -232,6 +238,8 @@ export const CharacterRelationTab: React.FC<{
     const [editing, setEditing] = useState<Record<string, string> | null>(null);
     const [suggesting, setSuggesting] = useState(false);
     const [openLine, setOpenLine] = useState<string | null>(null);
+    /** 紀錄頁開在哪個分頁（「各階段要什麼？」開說明） */
+    const [openTab, setOpenTab] = useState<AffinityRecordsTab>('records');
 
     const set = (patch: Partial<CharacterAffinitySettings>) => onChange({ affinity: { ...settings, ...patch } });
     const keys = (char.knownPersonaKeys?.length ? char.knownPersonaKeys : char.primaryPersonaKey ? [char.primaryPersonaKey] : []);
@@ -379,7 +387,9 @@ export const CharacterRelationTab: React.FC<{
                     <h3 className="px-1 text-[13px] font-bold text-slate-700">每一條線</h3>
                     {keys.length === 0 && <p className="px-1 text-[12px] text-slate-400">{char.name}還不認識任何一張身份卡。</p>}
                     {keys.map(k => (
-                        <LineRow key={k} char={char} personaKey={k} personaName={personaNameForKey(userProfileBase, k)} rebuild={rebuildLine} onOpen={() => { setOpenLine(k); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
+                        <LineRow key={k} char={char} personaKey={k} personaName={personaNameForKey(userProfileBase, k)} rebuild={rebuildLine}
+                            onOpen={() => { setOpenTab('records'); setOpenLine(k); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }}
+                            onGuide={() => { setOpenTab('guide'); setOpenLine(k); }} />
                     ))}
                 </section>
 
@@ -388,7 +398,9 @@ export const CharacterRelationTab: React.FC<{
                         <h3 className="px-1 text-[13px] font-bold text-slate-700">對其他角色</h3>
                         <p className="px-1 text-[11px] leading-relaxed text-slate-400">{char.name}和別的角色私下聊天、寫進他們的故事、在家園裡相處，也照同一套記。</p>
                         {pairOthers.map(o => (
-                            <PairRow key={o.id} char={char} other={o} rebuild={() => rebuildPair(o)} onOpen={() => { setOpenPair(o.id); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }} />
+                            <PairRow key={o.id} char={char} other={o} rebuild={() => rebuildPair(o)}
+                                onOpen={() => { setOpenTab('records'); setOpenPair(o.id); trackEvent('打开好感度纪录页', { 来源: '角色页' }); }}
+                                onGuide={() => { setOpenTab('guide'); setOpenPair(o.id); }} />
                         ))}
                     </section>
                 )}
@@ -396,11 +408,11 @@ export const CharacterRelationTab: React.FC<{
 
             {openPair && (() => {
                 const other = characters.find(c => c.id === openPair);
-                return other ? <AffinityRecordsPage char={char} toChar={other} otherName={other.name} onClose={() => setOpenPair(null)} from="relation" /> : null;
+                return other ? <AffinityRecordsPage char={char} toChar={other} otherName={other.name} initialTab={openTab} onClose={() => setOpenPair(null)} from="relation" /> : null;
             })()}
 
             {openChar && (
-                <AffinityRecordsPage char={openChar} otherName={resolveUserProfileForChar(userProfileBase, openChar).name || '你'} onClose={() => setOpenLine(null)} from="relation" />
+                <AffinityRecordsPage char={openChar} otherName={resolveUserProfileForChar(userProfileBase, openChar).name || '你'} initialTab={openTab} onClose={() => setOpenLine(null)} from="relation" />
             )}
         </div>
     );

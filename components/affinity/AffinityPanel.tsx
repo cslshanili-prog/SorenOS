@@ -3,7 +3,7 @@
  * 照目前聊天的那條線（char 是線視圖）。「心裡的溫度」那塊由名片自己接在底下（children）。
  */
 import React, { useState } from 'react';
-import { CaretRight, Sparkle, Warning } from '@phosphor-icons/react';
+import { CaretRight, Question, Sparkle, Warning } from '@phosphor-icons/react';
 import type { CharacterProfile } from '../../types';
 import { affinityOn } from '../../utils/affinity/registry';
 import { requestAffinityBuild } from '../../utils/affinity/store';
@@ -14,12 +14,13 @@ import { AffinityRadar } from './AffinityRadar';
 import { AffinityEventRow } from './AffinityEventRow';
 import { useAffinityEvents, useAffinityRecord } from './useAffinity';
 import { trackEvent } from '../../utils/analytics';
+import type { AffinityRecordsTab } from './AffinityRecordsPage';
 
 export const AffinityPanel: React.FC<{
     char: CharacterProfile;
     otherName: string;
-    /** 全部紀錄／調整（全螢幕頁） */
-    onOpenRecords: () => void;
+    /** 全部紀錄／調整／說明（全螢幕頁）；點階段開「說明」 */
+    onOpenRecords: (tab?: AffinityRecordsTab) => void;
     /** 角色頁的「關係」分頁（開關、難度、權重在那裡） */
     onOpenSettings?: () => void;
     now?: number;
@@ -79,14 +80,15 @@ export const AffinityPanel: React.FC<{
                     )}
                 </div>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    <span className="rounded-full bg-rose-500 px-2.5 py-0.5 text-[11px] font-bold text-white">{stageChipText(state)}</span>
+                    <button type="button" onClick={() => onOpenRecords('guide')} data-affinity-action="guide" aria-label={`${stageChipText(state)}，看各階段怎麼升`}
+                        className="inline-flex items-center gap-1 rounded-full bg-rose-500 px-2.5 py-0.5 text-[11px] font-bold text-white active:bg-rose-600">{stageChipText(state)}<Question size={12} weight="bold" /></button>
                     <span className="rounded-full border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-500">{difficultyText(state)}</span>
                     <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-500">{weightsLabel(state)}</span>
                     {record!.start && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">{BUILD_HOW_LABEL[record!.start.how]}</span>}
                 </div>
                 {stageFact && <p className="mt-2 text-[12px] leading-relaxed text-slate-600">「{stageFact}」</p>}
                 {record!.start?.flagged && (
-                    <button type="button" onClick={onOpenRecords} className="mt-2 flex w-full items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-2 text-left text-[11.5px] leading-relaxed text-amber-700">
+                    <button type="button" onClick={() => onOpenRecords()} className="mt-2 flex w-full items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-2 text-left text-[11.5px] leading-relaxed text-amber-700">
                         <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />估出來的數字跟你們相處的量對不上，先往下收了。點這裡看一下、調整或重估。
                     </button>
                 )}
@@ -132,7 +134,7 @@ export const AffinityPanel: React.FC<{
             <section className="sully-affinity-recent space-y-1.5" aria-label="最近">
                 <div className="flex items-center justify-between px-1">
                     <span className="text-[10px] font-bold tracking-widest text-slate-400">最近</span>
-                    <button type="button" onClick={onOpenRecords} data-affinity-action="records"
+                    <button type="button" onClick={() => onOpenRecords()} data-affinity-action="records"
                         className="flex items-center gap-0.5 py-1 text-[12px] font-bold text-slate-500 active:opacity-60">全部紀錄・調整<CaretRight size={12} weight="bold" /></button>
                 </div>
                 {recent.length

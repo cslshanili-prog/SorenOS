@@ -106,10 +106,14 @@ export const affinityTagLabel = (tag?: string): string => (tag ? AFFINITY_TAGS[t
 export const MISREAD_MAX = 3;
 /** 還沒澄清的最多留幾件（再多，最舊的那件就淡了：不補回、不再列） */
 export const MISREAD_KEEP = 8;
-const REPEAT_FACTOR = [1, 0.5, 0.2, 0];
+/** 同一類的事 24 小時內第幾次（照順序乘）；紀錄頁的「說明」也讀這份 */
+export const REPEAT_FACTOR: readonly number[] = [1, 0.5, 0.2, 0];
 /** 一天合計有上限的正向類別（單維正向加總） */
-const CAPPED_TAGS = new Set(['gift', 'praise', 'please']);
-const CAPPED_DAILY = 3;
+export const CAPPED_TAGS: ReadonlySet<string> = new Set(['gift', 'praise', 'please']);
+export const CAPPED_DAILY = 3;
+/** 道歉：一週內第一次最多加多少；第二次不加，再來扣一點信任 */
+export const APOLOGY_WINDOW_DAYS = 7;
+export const APOLOGY_BUDGET = 2;
 const DAY = 86_400_000;
 /** 背叛、劈腿：記成重大的傷 */
 const MAJOR_HURT_TAGS = new Set(['betrayal', 'cheating']);
@@ -493,8 +497,8 @@ export function farmPlan(tag: string | undefined, at: number, prior: PriorFact[]
     const sameDay = (p: PriorFact) => at - p.at < DAY;
     if (!tag || tag === 'other') return { factor: 1 };
     if (tag === 'apology') {
-        const n = facts.filter(p => p.tag === 'apology' && at - p.at < 7 * DAY).length;
-        if (n === 0) return { factor: 1, positiveBudget: 2 };
+        const n = facts.filter(p => p.tag === 'apology' && at - p.at < APOLOGY_WINDOW_DAYS * DAY).length;
+        if (n === 0) return { factor: 1, positiveBudget: APOLOGY_BUDGET };
         if (n === 1) return { factor: 0 };
         return { factor: 0, forced: { key: 'trust', level: 'tiny', dir: -1, amount: 2, why: '一再道歉卻沒有行動' } };
     }
