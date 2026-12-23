@@ -23,6 +23,7 @@ import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
 import { formatStoryClock } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { useStickToBottom } from '../date/useStickToBottom';
 import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
 
 const LONG_PRESS_MS = 480;
@@ -71,6 +72,12 @@ const PairChatPage: React.FC<{
     const right = ids ? characters.find(c => c.id === ids[1]) : undefined;
     const charOf = (id: string) => characters.find(c => c.id === id);
 
+    // 打開就在最新那則、有新的跟著捲；往上翻著看就不拉回去，右下角「回到最新」（2026-12-23，Liora：
+    // 「進去位置定位在最頭部，每次都需滑到最底部」）。跳到某一則的時候一開始先不跟。
+    const scrollRef = useRef<HTMLDivElement | null>(null);
+    const contentRef = useRef<HTMLDivElement | null>(null);
+    const stick = useStickToBottom(scrollRef, contentRef, !!(pairId && left && right), !focusMessageId);
+
     const reload = useCallback(async () => {
         if (!ids) return;
         setMsgs(await loadPairMessages(ids[0], ids[1]));
@@ -105,6 +112,8 @@ const PairChatPage: React.FC<{
      */
     const run = async (replyTo?: string) => {
         if (!left || !right || busy) return;
+        // 你按了就是想看他們聊：捲到最新、接著跟
+        stick.jumpToLatest();
         // 讓 X 回：A＝回話的那位，B＝你代說的那位；不然誰最後說話就換另一個先開口
         const [aId, bId] = replyTo ? [replyTo === left.id ? right.id : left.id, replyTo] : nextOpener(msgs, left.id, right.id);
         const a = charOf(aId) as CharacterProfile;
@@ -180,6 +189,7 @@ const PairChatPage: React.FC<{
         try {
             await addImpersonatedPairMessage({ a: left, b: right, speakerId: asId, text, updateCharacter });
             setDraft('');
+            stick.jumpToLatest();
             await reload();
         } catch (e: any) {
             console.error(e);
@@ -309,7 +319,9 @@ const PairChatPage: React.FC<{
     return createPortal(
         <div className="fixed inset-0 z-[110] flex flex-col bg-slate-50 animate-fade-in">
             {header}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2">
+            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4" data-pair-scroll>
+            <div ref={contentRef} className="space-y-2">
                 {msgs.length === 0 && <div className="py-16 text-center text-xs text-slate-400">他們還沒私下聊過，按下面讓他們聊一輪</div>}
                 {msgs.map(m => {
                     const speaker = pairSpeakerOf(m);
@@ -354,6 +366,14 @@ const PairChatPage: React.FC<{
                         </div>
                     );
                 })}
+            </div>
+            </div>
+            {stick.detached && msgs.length > 0 && (
+                <button type="button" onClick={stick.jumpToLatest} data-pair-latest
+                    className="absolute bottom-3 right-3 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-bold text-violet-500 shadow-md border border-violet-100 active:opacity-70">
+                    回到最新 ↓
+                </button>
+            )}
             </div>
             {selecting ? (
                 <div className="shrink-0 bg-white border-t border-slate-100 px-4 pt-3" style={{ paddingBottom: 'calc(0.8rem + var(--safe-bottom))' }}>
