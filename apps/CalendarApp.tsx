@@ -12,7 +12,8 @@ import type { CalendarEvent, CharacterProfile, CharScheduleIncidentConfig, Daily
 import { DB } from '../utils/db';
 import { isAltChar } from '../utils/charAlt';
 import { isSupporting } from '../utils/castRole';
-import { isScheduleFeatureOn } from '../utils/scheduleGenerator';
+import { isScheduleFeatureOn, personTodayKey } from '../utils/scheduleGenerator';
+import { scheduleStoryAt, scheduleTodayKey, scheduleUsesStoryDays } from '../utils/scheduleStoryDay';
 import { charSchedulePerson, personaScheduleId, personaSchedulePerson, type SchedulePerson } from '../utils/schedulePerson';
 import { REAL_IDENTITY_PERSONA_ID, personaNameForKey } from '../utils/userPersona';
 import { cancelScheduleAutoTask, refreshScheduleJobInput, scheduleAutoCloudGate, submitScheduleAutoTask } from '../utils/scheduleAutoCloud';
@@ -184,6 +185,15 @@ const CalendarApp: React.FC = () => {
     const [, tick] = useState(0);
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 60_000); return () => clearInterval(t); }, []);
     const nowMs = Date.now();
+    // 「TA 的」那頁的今天跟著 TA：主線私聊設了時間就是故事裡的今天，日程排在故事的日子（utils/scheduleStoryDay.ts）
+    const theirTodayKey = whoChar ? scheduleTodayKey(whoChar, nowMs) : todayKey;
+    const viewTodayKey = tab === 'theirs' ? theirTodayKey : todayKey;
+    // 停在「今天」時換頁、換人、故事換了天就跟著換到那邊的今天；自己翻到別天的不動
+    const lastTodayRef = useRef(todayKey);
+    useEffect(() => {
+        if (lastTodayRef.current !== viewTodayKey && dayKey === lastTodayRef.current) setDayKey(viewTodayKey);
+        lastTodayRef.current = viewTodayKey;
+    }, [viewTodayKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ── 約定層的寫 ──
     const saveEvent = async (e: CalendarEvent) => { await DB.saveCalendarEvent(e); reloadEvents(); };
@@ -202,6 +212,9 @@ const CalendarApp: React.FC = () => {
 
     // 生成頁（全螢幕）：角色或身份卡
     const [generating, setGenerating] = useState<SchedulePerson | null>(null);
+    // 空白那天按「生成這天」：生成頁一進來就排這天
+    const [generateDay, setGenerateDay] = useState<string | null>(null);
+    const openGenerate = (p: SchedulePerson, day?: string) => { setGenerateDay(day || null); setGenerating(p); };
     const personaPerson = useMemo(() => personaSchedulePerson(userProfileBase, persona.key), [userProfileBase, persona.key]);
     const savePromptFor = (p: SchedulePerson, text: string) => {
         const schedulePrompt = text || undefined;
@@ -288,7 +301,9 @@ const CalendarApp: React.FC = () => {
     const saveSlot = async (slot: ScheduleSlot) => {
         if (!editingSlot) return;
         const { scheduleId, dayKey: key, schedule, index } = editingSlot;
-        const base: DailySchedule = schedule || { id: `${scheduleId}_${key}`, charId: scheduleId, date: key, slots: [], generatedAt: Date.now() };
+        // 新的一天：角色的主線私聊設了時間就是照故事的日子存的（舊資料搬家不碰，utils/scheduleStoryMove.ts）
+        const ownerChar = editingSlot.isChar ? characters.find(c => c.id === scheduleId) : undefined;
+        const base: DailySchedule = schedule || { id: `${scheduleId}_${key}`, charId: scheduleId, date: key, slots: [], generatedAt: Date.now(), ...(ownerChar && scheduleUsesStoryDays(ownerChar) ? { storyDay: true as const } : {}) };
         const next = applySlotEdit(base, index, slot);
         if (!next) { addToast('寫上在做什麼、時間要完整才能存', 'error'); return; }
         await DB.saveDailySchedule(next);
@@ -340,7 +355,7 @@ const CalendarApp: React.FC = () => {
     };
 
     // ── 共用：待辦清單 ──
-    const renderTodos = (owner: Participant, label: string) => {
+    const renderTodos = (owner: Participant, label: string, today: string = todayKey) => {
         const mine = ownedBy(events, owner).filter(e => e.kind === 'todo');
         const open = openTodos(events, owner);
         const sorted = [...mine].sort((a, b) => Number(!!a.done) - Number(!!b.done) || a.start.localeCompare(b.start));
@@ -348,7 +363,7 @@ const CalendarApp: React.FC = () => {
             <section className="rounded-[1.75rem] bg-white/85 border border-white p-4 space-y-2 shadow-sm">
                 <h2 className="text-[13px] font-black text-slate-700">📝 {label} <span className="font-normal text-slate-400">{open.length} 條沒做</span></h2>
                 <form onSubmit={e => { e.preventDefault(); void addQuickTodo(owner); }} className="flex gap-2">
-                    <input value={quickTodo} onChange={e => setQuickTodo(e.target.value)} placeholder={`加一條（截止 ${dayKey === todayKey ? '今天' : dayKey}）`} aria-label="新待辦"
+                    <input value={quickTodo} onChange={e => setQuickTodo(e.target.value)} placeholder={`加一條（截止 ${dayKey === today ? '今天' : dayKey}）`} aria-label="新待辦"
                         className="min-w-0 flex-1 rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-[13px] outline-none focus:border-pink-200" />
                     <button type="submit" disabled={!quickTodo.trim()} className="rounded-xl bg-pink-400 px-3 text-[12px] font-bold text-white disabled:opacity-40">加</button>
                 </form>
@@ -360,8 +375,8 @@ const CalendarApp: React.FC = () => {
                         </button>
                         <button onClick={() => setEditing({ event: t, owner: t.owner, kind: 'todo' })} className="min-w-0 flex-1 text-left">
                             <span className={`block text-[14px] leading-snug ${t.done ? 'line-through text-slate-300' : 'text-slate-700'}`}>{t.title}</span>
-                            <span className={`block text-[11px] ${t.start === todayKey ? 'text-pink-400' : 'text-slate-400'}`}>
-                                📅 {t.start === todayKey ? '今天' : t.start.slice(0, 10)}{t.source === 'char' ? ' · 自己記的' : ''}{t.done && t.doneBy === 'ai' ? ' · AI 勾的' : ''}
+                            <span className={`block text-[11px] ${t.start === today ? 'text-pink-400' : 'text-slate-400'}`}>
+                                📅 {t.start === today ? '今天' : t.start.slice(0, 10)}{t.source === 'char' ? ' · 自己記的' : ''}{t.done && t.doneBy === 'ai' ? ' · AI 勾的' : ''}
                             </span>
                         </button>
                         <button onClick={() => void deleteEvent(t.id)} aria-label={`刪掉：${t.title}`} className="shrink-0 text-slate-300"><Trash size={16} /></button>
@@ -405,8 +420,8 @@ const CalendarApp: React.FC = () => {
         }, 150);
         return () => window.clearInterval(timer);
     }, [scrollIncident]);
-    const renderIncident = (inc: ScheduleIncident, tz: string | undefined) => {
-        const happened = nowMs >= wallToMs(dayKey, inc.time, tz);
+    const renderIncident = (inc: ScheduleIncident, tz: string | undefined, at: number = nowMs) => {
+        const happened = at >= wallToMs(dayKey, inc.time, tz);
         const time = dualTime(dayKey, inc.time, tz, yourTz);
         const hidden = !happened && peekIncident !== inc.id;
         return (
@@ -437,8 +452,8 @@ const CalendarApp: React.FC = () => {
             </div>
         );
     };
-    const renderRange = (r: ReturnType<typeof slotRanges>[number], tz: string | undefined, onEdit: () => void) => {
-        const state = rangeState(dayKey, r, tz, nowMs);
+    const renderRange = (r: ReturnType<typeof slotRanges>[number], tz: string | undefined, onEdit: () => void, at: number = nowMs) => {
+        const state = rangeState(dayKey, r, tz, at);
         const time = dualTime(dayKey, r.start, tz, yourTz);
         const endTime = r.end ? dualTime(dayKey, r.end, tz, yourTz) : undefined;
         const people = slotPeople(r.slot);
@@ -469,7 +484,8 @@ const CalendarApp: React.FC = () => {
             </div>
         );
     };
-    const renderTimeline = (schedule: DailySchedule, tz: string | undefined, onDelete: () => void, owner: SlotOwner) => {
+    /** at：「過了沒」照哪個鐘（角色的主線私聊設了時間是故事裡的這一刻）；沒給＝現在 */
+    const renderTimeline = (schedule: DailySchedule, tz: string | undefined, onDelete: () => void, owner: SlotOwner, at: number = nowMs) => {
         const ranges = slotRanges(schedule.slots);
         // 時段和突發事件照時間排一起（同一分鐘時段在前）
         const items: Array<{ t: string; r?: typeof ranges[number]; inc?: ScheduleIncident }> = [
@@ -480,8 +496,8 @@ const CalendarApp: React.FC = () => {
             <div className="relative pl-16">
                 <div className="absolute left-[3.2rem] top-2 bottom-2 w-0.5 bg-pink-200" />
                 <div className="space-y-3">
-                    {items.map(item => item.inc ? renderIncident(item.inc, tz)
-                        : item.r ? renderRange(item.r, tz, () => setEditingSlot({ ...owner, dayKey, schedule, index: item.r!.index })) : null)}
+                    {items.map(item => item.inc ? renderIncident(item.inc, tz, at)
+                        : item.r ? renderRange(item.r, tz, () => setEditingSlot({ ...owner, dayKey, schedule, index: item.r!.index }), at) : null)}
                     <button onClick={() => setEditingSlot({ ...owner, dayKey, schedule, index: null })}
                         className="w-full rounded-2xl border border-dashed border-pink-200 bg-white/60 py-2 text-[12px] font-bold text-pink-400">＋ 加一段</button>
                     <div className="flex items-center justify-between pt-1">
@@ -494,7 +510,7 @@ const CalendarApp: React.FC = () => {
     };
 
     // ── 共用：旅行清單 ──
-    const renderTrips = (who: Participant) => {
+    const renderTrips = (who: Participant, today: string = todayKey) => {
         const list = tripsOf(trips, who);
         return (
             <section className="rounded-[1.75rem] bg-white/85 border border-white p-4 space-y-2 shadow-sm">
@@ -504,8 +520,8 @@ const CalendarApp: React.FC = () => {
                 </div>
                 {list.length === 0 && <div className="text-[12px] text-slate-400">沒有排旅行。期間時區換成目的地、日程會寫成在那邊的一天、天氣跟著目的地。</div>}
                 {list.map(t => {
-                    const past = t.to < todayKey;
-                    const now = t.from <= todayKey && todayKey <= t.to;
+                    const past = t.to < today;
+                    const now = t.from <= today && today <= t.to;
                     return (
                         <button key={t.id} onClick={() => setEditingTrip({ trip: t, owner: t.owner })} className={`w-full text-left flex items-start gap-2 py-1 ${past ? 'opacity-50' : ''}`}>
                             <span className="text-[16px] leading-6">{t.kind === 'business' ? '💼' : t.kind === 'travel' ? '✈️' : '🧳'}</span>
@@ -641,7 +657,7 @@ const CalendarApp: React.FC = () => {
                         {myTrip && <div className="text-[11px] font-bold text-teal-600">{tripLabel(myTrip, dayKey)}</div>}
                         <div className="text-[11px] text-slate-400">{myTz ? tzLabel(myTz) : '跟設備時間'} · 今天 {dayTitle(todayKey)}</div>
                     </div>
-                    <button onClick={() => setGenerating(personaPerson)} aria-label="生成我的日程" className="h-11 w-11 rounded-full bg-white grid place-items-center text-pink-500 shadow-md"><Sparkle size={20} weight="fill" /></button>
+                    <button onClick={() => openGenerate(personaPerson)} aria-label="生成我的日程" className="h-11 w-11 rounded-full bg-white grid place-items-center text-pink-500 shadow-md"><Sparkle size={20} weight="fill" /></button>
                 </section>
                 {renderDayNav()}
                 {day.length > 0 && (
@@ -653,7 +669,10 @@ const CalendarApp: React.FC = () => {
                 {mySchedule
                     ? renderTimeline(mySchedule, myTz, () => void deleteDay(personaScheduleId(persona.key), dayKey), { scheduleId: personaScheduleId(persona.key), name: persona.name, isChar: false })
                     : <div className="rounded-[1.75rem] bg-white/70 border border-white p-5 text-center text-[13px] text-slate-400 leading-relaxed">{day.length === 0 ? '這天沒有安排。' : ''}右下角 ＋ 加一條；右上角 ✦ 讓 AI 照這張卡的人設排一天或一週。
-                        <button onClick={() => setEditingSlot({ scheduleId: personaScheduleId(persona.key), name: persona.name, isChar: false, dayKey, schedule: null, index: null })} className="mt-2 block mx-auto rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button></div>}
+                        <div className="mt-2 flex justify-center gap-2">
+                            <button onClick={() => openGenerate(personaPerson, dayKey)} className="rounded-full bg-pink-400 px-3 py-1.5 text-[12px] font-bold text-white">✦ 生成這天</button>
+                            <button onClick={() => setEditingSlot({ scheduleId: personaScheduleId(persona.key), name: persona.name, isChar: false, dayKey, schedule: null, index: null })} className="rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button>
+                        </div></div>}
                 {renderTrips(me)}
                 {renderTodos(me, '待辦清單')}
             </div>
@@ -672,7 +691,10 @@ const CalendarApp: React.FC = () => {
         const timeline = resolveCharCalendar(person);
         const schedule = hasSchedule ? scheduleOf(person, dayKey) : null;
         const ranges = schedule ? slotRanges(schedule.slots) : [];
-        const nowSlot = schedule ? currentActivity(dayKey, schedule.slots, tz, nowMs) : undefined;
+        // TA 那邊的這一刻：主線私聊設了時間是故事裡的（時段過了沒、現在在做什麼都照它）
+        const theirNow = scheduleStoryAt(person, nowMs);
+        const storyDays = theirNow !== nowMs || theirTodayKey !== todayKey;
+        const nowSlot = schedule ? currentActivity(dayKey, schedule.slots, tz, theirNow) : undefined;
         const hisDay = sortByTime(eventsOn(eventsInvolving(events, who), dayKey)).filter(e => e.kind !== 'todo');
         const rowPeople = [who, ...recent.filter(p => !sameParticipant(p, who))].filter(exists).slice(0, RECENT_LIMIT);
         return (
@@ -698,19 +720,19 @@ const CalendarApp: React.FC = () => {
                     <div className="min-w-0 flex-1">
                         <div className="text-[18px] font-black text-slate-800 truncate">{person.name}{isSupporting(person) && <span className="ml-1.5 align-middle rounded-full bg-violet-50 px-1.5 text-[10px] font-bold text-violet-500">配角</span>}</div>
                         <div className="text-[12px] text-slate-500 truncate">
-                            {!hasSchedule ? '沒開日程功能' : dayKey === todayKey && nowSlot ? `${nowSlot.emoji || ''} ${nowSlot.activity}` : schedule ? '這天有日程' : '這天還沒排'}
+                            {!hasSchedule ? '沒開日程功能' : dayKey === theirTodayKey && nowSlot ? `${nowSlot.emoji || ''} ${nowSlot.activity}` : schedule ? '這天有日程' : '這天還沒排'}
                         </div>
                         {trip && <div className="text-[11px] font-bold text-teal-600">{tripLabel(trip, dayKey)}</div>}
-                        <div className="text-[11px] text-slate-400">{timeline ? '架空曆法' : tz ? tzLabel(tz) : '跟設備時間'}</div>
+                        <div className="text-[11px] text-slate-400">{timeline ? '架空曆法' : tz ? tzLabel(tz) : '跟設備時間'}{storyDays ? ` · 故事裡的今天 ${dayTitle(theirTodayKey, timeline)}` : ''}</div>
                     </div>
                     {hasSchedule && (
-                        <button onClick={() => setGenerating(charSchedulePerson(person))} aria-label="生成日程"
+                        <button onClick={() => openGenerate(charSchedulePerson(person))} aria-label="生成日程"
                             className="h-11 w-11 rounded-full bg-white grid place-items-center text-pink-500 shadow-md">
                             <Sparkle size={20} weight="fill" />
                         </button>
                     )}
                 </section>
-                {renderDayNav(timeline ? dayTitle(dayKey, timeline) : undefined)}
+                {renderDayNav(timeline ? dayTitle(dayKey, timeline) : undefined, theirTodayKey, storyDays)}
                 {hisDay.length > 0 && (
                     <section className="space-y-2">
                         <h2 className="px-1 text-[12px] font-bold text-slate-500">約好的事</h2>
@@ -721,26 +743,30 @@ const CalendarApp: React.FC = () => {
                     <div className="rounded-[1.75rem] bg-white/70 border border-white p-6 text-center text-[13px] text-slate-400 leading-relaxed">這個角色沒開日程功能：神經鏈接 → 角色的「日程／情緒」打開，就能生成 TA 的一天。</div>
                 ) : !schedule ? (
                     <div className="rounded-[1.75rem] bg-white/70 border border-white p-6 text-center text-[13px] text-slate-400 leading-relaxed">
-                        這天沒有日程。右上角 ✦ 生成今天或這週的。
-                        <button onClick={() => setEditingSlot({ scheduleId: person.id, name: person.name, isChar: true, dayKey, schedule: null, index: null })} className="mt-2 block mx-auto rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button>
+                        這天沒有日程。{dayKey < theirTodayKey ? '過去的日子也能補，AI 會照聊天記錄和記憶裡那天的事寫。' : '右上角 ✦ 也能排一整週。'}
+                        <div className="mt-2 flex justify-center gap-2">
+                            <button onClick={() => openGenerate(charSchedulePerson(person), dayKey)} className="rounded-full bg-pink-400 px-3 py-1.5 text-[12px] font-bold text-white">✦ 生成這天</button>
+                            <button onClick={() => setEditingSlot({ scheduleId: person.id, name: person.name, isChar: true, dayKey, schedule: null, index: null })} className="rounded-full bg-white px-3 py-1.5 text-[12px] font-bold text-pink-400">自己排一段</button>
+                        </div>
                     </div>
-                ) : renderTimeline(schedule, tz, () => void deleteDay(person.id, dayKey), { scheduleId: person.id, name: person.name, isChar: true })}
-                {renderTrips(who)}
-                {renderTodos(who, `${person.name} 的待辦`)}
+                ) : renderTimeline(schedule, tz, () => void deleteDay(person.id, dayKey), { scheduleId: person.id, name: person.name, isChar: true }, theirNow)}
+                {renderTrips(who, theirTodayKey)}
+                {renderTodos(who, `${person.name} 的待辦`, theirTodayKey)}
             </div>
         );
     };
 
-    function renderDayNav(title?: string) {
-        const isToday = dayKey === todayKey;
+    /** today：這頁的今天（TA 的是 TA 那邊的；主線私聊設了時間是故事裡的今天，story 標出來） */
+    function renderDayNav(title?: string, today: string = todayKey, story = false) {
+        const isToday = dayKey === today;
         return (
             <div className="flex items-center justify-between">
                 <button onClick={() => setDayKey(addDays(dayKey, -1))} aria-label="前一天" className="h-8 w-8 rounded-full bg-white/80 grid place-items-center text-slate-500"><CaretLeft size={14} /></button>
                 <div className="flex flex-col items-center leading-tight">
                     <button onClick={() => setPickingDay(true)} aria-label="選一天" className="text-[15px] font-black text-slate-800">{title || dayTitle(dayKey)}</button>
                     {isToday
-                        ? <span className="text-[10px] text-pink-400">今天</span>
-                        : <button onClick={() => setDayKey(todayKey)} className="text-[10px] font-bold text-pink-500">回到今天</button>}
+                        ? <span className="text-[10px] text-pink-400">{story ? '故事裡的今天' : '今天'}</span>
+                        : <button onClick={() => setDayKey(today)} className="text-[10px] font-bold text-pink-500">{story ? '回到故事裡的今天' : '回到今天'}</button>}
                 </div>
                 <button onClick={() => setDayKey(addDays(dayKey, 1))} aria-label="後一天" className="h-8 w-8 rounded-full bg-white/80 grid place-items-center text-slate-500"><CaretRight size={14} /></button>
             </div>
@@ -811,7 +837,9 @@ const CalendarApp: React.FC = () => {
                     person={generating}
                     userProfile={generating.char ? resolveUserProfileForChar(userProfileBase, generating.char) : userProfileBase}
                     api={generating.char ? resolveCharacterMeterApi(generating.char, apiConfig) : apiConfig}
-                    hasToday={!!monthSchedules.get(`${generating.scheduleId}_${todayKey}`)}
+                    hasToday={!!monthSchedules.get(`${generating.scheduleId}_${personTodayKey(generating)}`)}
+                    initialDay={generateDay || undefined}
+                    hasScheduleOn={key => !!monthSchedules.get(`${generating.scheduleId}_${key}`)}
                     batch={generating.kind === 'char' ? batchFor() : undefined}
                     onSavePrompt={text => savePromptFor(generating, text)}
                     onGenerated={afterGenerated}
@@ -822,13 +850,13 @@ const CalendarApp: React.FC = () => {
                     onSaveIncidentSettings={generating.kind === 'char' ? saveIncidentSettings : undefined}
                     charIncident={generating.kind === 'char' ? characters.find(c => c.id === generating.scheduleId)?.scheduleIncident : undefined}
                     onSaveCharIncident={generating.kind === 'char' ? c => saveCharIncident(generating, c) : undefined}
-                    onClose={() => setGenerating(null)}
+                    onClose={() => { setGenerating(null); setGenerateDay(null); }}
                 />
             )}
             {pickingDay && (
                 <DayPickerPage
                     value={dayKey}
-                    todayKey={todayKey}
+                    todayKey={viewTodayKey}
                     hasMark={key => (tab === 'theirs' && who ? eventsInvolving(events, who) : eventsInvolving(events, me)).some(e => eventOnDay(e, key)) || (tab === 'theirs' && !!whoChar && !!scheduleOf(whoChar, key))}
                     onPick={key => { setDayKey(key); setPickingDay(false); }}
                     onClose={() => setPickingDay(false)}

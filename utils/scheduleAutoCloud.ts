@@ -17,7 +17,7 @@ import { SCHEDULE_GENERATE_KIND, addDaysKey, buildScheduleJobInput, scheduleJobK
 import { loadCalendarEvents } from './calendarEvents';
 import { ownBirthdayEvents } from './calendarBirthdays';
 import { buildAgreementsBlock, buildSchedulePromptBlock, buildTodosBlock, buildTripBlock, type NamedParticipant } from './scheduleGenParts';
-import { buildCharContext, loadNamedParticipants, personTodayKey } from './scheduleGenerator';
+import { buildCharContext, loadNamedParticipants, personRealTodayKey } from './scheduleGenerator';
 import { scheduleStoryShift, storyDayLabels } from './scheduleStoryDay';
 import { charSchedulePerson } from './schedulePerson';
 import { SCHEDULE_LLM_MAX_TOKENS, SCHEDULE_LLM_TEMPERATURE } from './schedulePromptCore';
@@ -68,23 +68,27 @@ export const buildScheduleJobForChar = async (
         buildCharContext(char, userProfile),
     ]);
     const nameOf = (p: { kind: string; id: string }) => people.find(x => x.participant.kind === p.kind && x.participant.id === p.id)?.name || '';
-    const today = personTodayKey(person);
+    // 雲端照現實的日子到點（worker 照 tzId 算今天、明天），所以 date 是現實的日子
+    const today = personRealTodayKey(person);
     const incidentPlan = resolveIncidentPlan(scope.userProfileBase.scheduleIncidents, char.scheduleIncident);
-    const days = Array.from({ length: JOB_DAYS }, (_, i) => addDaysKey(today, i)).map(date => {
-        // 私聊設了時鐘：給模型看的「這天」換成故事裡的日子（utils/scheduleStoryDay.ts）；沒設時不帶 storyDate
+    const plan = Array.from({ length: JOB_DAYS }, (_, i) => addDaysKey(today, i)).map(date => {
+        // 主線私聊設了時間：這天落在故事裡哪天（日程照故事的日子存，utils/scheduleStoryDay.ts）；沒設時就是 date
         const { toStory } = storyDayLabels(scheduleStoryShift(ctx.clock, person.timezone, date, ctx.realNow));
-        const storyDate = toStory(date);
-        return {
-            date,
-            ...(storyDate !== date ? { storyDate } : {}),
-            extra: buildSchedulePromptBlock(person.schedulePrompt)
-                + buildTripBlock(tripOn(trips, person.participant, date), date)
-                + buildAgreementsBlock(events, person.participant, date, nameOf)
-                + buildTodosBlock(events, person.participant, date, undefined, toStory)
-                // 突發事件（plans/schedule-incidents.md）：段跟本機同一份，雲端回的 incidents 落地時解析
-                + buildIncidentDayBlock(incidentPlan),
-        };
+        return { date, storyDate: toStory(date) };
     });
+    // 已經排好的那天、跟前一天落在同一個故事日的（時間停著）不帶：worker 到點找不到那天就跳過，不白打 API
+    const had = await Promise.all(plan.map(d => DB.getDailySchedule(char.id, d.storyDate).then(Boolean).catch(() => false)));
+    const days = plan.filter((d, i) => !had[i] && !plan.slice(0, i).some(p => p.storyDate === d.storyDate)).map(({ date, storyDate }) => ({
+        date,
+        ...(storyDate !== date ? { storyDate } : {}),
+        // 約定、出行、待辦照日曆上那天（就是故事的日子）
+        extra: buildSchedulePromptBlock(person.schedulePrompt)
+            + buildTripBlock(tripOn(trips, person.participant, storyDate), storyDate)
+            + buildAgreementsBlock(events, person.participant, storyDate, nameOf)
+            + buildTodosBlock(events, person.participant, storyDate)
+            // 突發事件（plans/schedule-incidents.md）：段跟本機同一份，雲端回的 incidents 落地時解析
+            + buildIncidentDayBlock(incidentPlan),
+    }));
     return buildScheduleJobInput({
         charId: char.id, charName: char.name, userName: userProfile.name || '',
         style: person.style, tzId: resolveCharTimeZone(char) ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -97,7 +101,7 @@ export const buildScheduleJobForChar = async (
 export const refreshScheduleJobInput = async (char: CharacterProfile, scope: ScheduleAutoCloudScope): Promise<void> => {
     const job = await buildScheduleJobForChar(char, scope);
     await ActiveMsgClient.putBackgroundJobInput(scheduleJobKey(char.id), job);
-    console.log(`${HEADER} ${char.name} 的輸入刷好了（${job.days[0].date}～${job.days[job.days.length - 1].date}）`);
+    console.log(`${HEADER} ${char.name} 的輸入刷好了（${job.days.length ? `${job.days[0].date}～${job.days[job.days.length - 1].date}` : '接下來幾天都排好了'}）`);
 };
 
 /** 排一條每天到點的後台任務；回 cloud 記錄（調用方寫回角色卡） */
@@ -108,7 +112,8 @@ export const submitScheduleAutoTask = async (char: CharacterProfile, scope: Sche
     const job = await buildScheduleJobForChar(char, scope);
     const ahead = char.scheduleAuto?.ahead ?? 1;
     // 到點時刻：提早一天 → 那邊 20:00；當天 → 00:30。從明天的那個時刻起（今天的那一輪本機已經在做了）
-    const firstDay = addDaysKey(job.days[0].date, 1);
+    // 現實的明天（輸入裡的日子可能因為已經排好被拿掉，不能拿第一天推）
+    const firstDay = addDaysKey(personRealTodayKey(charSchedulePerson(char)), 1);
     const firstSendTime = `${firstDay}T${ahead === 1 ? '20:00:00' : '00:30:00'}`;
     const { uuid } = await ActiveMsgClient.scheduleBackgroundJob({
         kind: SCHEDULE_GENERATE_KIND, charId: char.id, charName: char.name,

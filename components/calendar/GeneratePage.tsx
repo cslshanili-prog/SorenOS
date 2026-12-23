@@ -3,6 +3,7 @@ import { ArrowClockwise, CaretLeft, CheckCircle, Lightning, Sparkle, XCircle } f
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import TokenImg from '../os/TokenImg';
 import SchedulePreviewPage from './SchedulePreviewPage';
+import DayPickerPage from './DayPickerPage';
 import type { CharScheduleIncidentConfig, ScheduleAutoConfig, ScheduleIncidentSettings, ScheduleIncidentStyle, UserProfile } from '../../types';
 import type { SchedulePerson } from '../../utils/schedulePerson';
 import { DB } from '../../utils/db';
@@ -11,10 +12,13 @@ import {
 } from '../../utils/scheduleGenerator';
 import { DEFAULT_INCIDENT_SETTINGS, INCIDENT_DISPLAY_LABELS, INCIDENT_FREQUENCY_LABELS, INCIDENT_STYLE_LABELS } from '../../utils/scheduleIncident';
 import { trackEvent } from '../../utils/analytics';
+import { scheduleUsesStoryDays } from '../../utils/scheduleStoryDay';
+import { dayTitle } from '../../utils/calendarView';
 
 /**
  * 行事曆的「生成」全螢幕頁（plans/calendar.md 第 3 批）：行程提示詞、生成今天／這週、所有人今天。
  * 角色和身份卡同一頁；批量只有角色那邊有。
+ * 「選一天生成」能補過去的日子、也能排以後的（2026-12-23）；角色的主線私聊設了時間，今天是故事裡的今天（utils/scheduleStoryDay.ts）。
  */
 
 interface ApiConfig { baseUrl: string; apiKey: string; model: string }
@@ -25,6 +29,10 @@ export interface GeneratePageProps {
     api: ApiConfig;
     /** 這個人今天有沒有日程了 */
     hasToday: boolean;
+    /** 從行事曆空白那天「生成這天」進來：一進來就生成這天 */
+    initialDay?: string;
+    /** 選一天時哪幾天已經有日程（打點用；沒給就不打） */
+    hasScheduleOn?: (dayKey: string) => boolean;
     /** 批量：其他開了日程的角色（含自己也行）；身份卡頁不給 */
     batch?: Array<{ person: SchedulePerson; userProfile: UserProfile; api: ApiConfig }>;
     onSavePrompt: (text: string) => void;
@@ -44,13 +52,13 @@ export interface GeneratePageProps {
     onClose: () => void;
 }
 
-type PreviewKind = { kind: 'today'; force: boolean } | { kind: 'week'; force: boolean };
+type PreviewKind = { kind: 'day'; date: string; force: boolean } | { kind: 'week'; force: boolean };
 
 const STYLES: ScheduleIncidentStyle[] = ['daily', 'drama', 'humor', 'custom'];
 
 type Row = { label: string; state: 'running' | 'ok' | 'fail' | 'skip' | 'info' };
 
-const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, hasToday, batch, onSavePrompt, onGenerated, auto, onSaveAuto, onCloudToggle, incidentSettings, onSaveIncidentSettings, charIncident, onSaveCharIncident, onClose }) => {
+const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, hasToday, initialDay, hasScheduleOn, batch, onSavePrompt, onGenerated, auto, onSaveAuto, onCloudToggle, incidentSettings, onSaveIncidentSettings, charIncident, onSaveCharIncident, onClose }) => {
     const [cloudBusy, setCloudBusy] = useState(false);
     const [cloudNote, setCloudNote] = useState<string | null>(null);
     const setAuto = (patch: Partial<ScheduleAutoConfig>) => onSaveAuto({ enabled: auto?.enabled ?? false, every: auto?.every ?? 'day', ahead: auto?.ahead ?? 1, cloud: auto?.cloud, ...patch });
@@ -68,8 +76,13 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
     const incidents = incidentSettings || DEFAULT_INCIDENT_SETTINGS;
     const draftOpts = { incidentSettings: incidents };
 
-    const makeToday = async (): Promise<ScheduleDraft> => {
-        const dateKey = personTodayKey(person);
+    // 這個人的今天：角色的主線私聊設了時間就是故事裡的今天
+    const today = personTodayKey(person);
+    const storyDays = person.kind === 'char' && !!person.char && scheduleUsesStoryDays(person.char);
+    const dayLabel = (key: string) => (key === today ? '今天' : dayTitle(key));
+    const [pickingDay, setPickingDay] = useState(false);
+
+    const makeDay = async (dateKey: string): Promise<ScheduleDraft> => {
         const { day, doneTodos } = await generateScheduleDayDraft(withPrompt(), userProfile, api, { dateKey, force: true, ...draftOpts });
         return { days: [day], newTodos: [], doneTodos, keptDays: [], calls: 1 };
     };
@@ -91,18 +104,35 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
         return d;
     };
 
-    const runToday = async (force: boolean) => {
+    /** 生成某一天（今天、選的那天、行事曆空白那天）：先出草稿進預覽 */
+    const runDay = async (date: string, force: boolean) => {
         if (busy) return;
-        setBusy('today');
-        setRows([{ label: `${person.name} · 今天`, state: 'running' }]);
+        setBusy('day');
+        const label = `${person.name} · ${dayLabel(date)}`;
+        setRows([{ label, state: 'running' }]);
         if (dirty) savePrompt();
         try {
-            const d = await makeToday();
+            const d = await makeDay(date);
             const ok = !d.days[0]?.failed;
-            setRows([{ label: `${person.name} · 今天`, state: ok ? 'ok' : 'fail' }]);
-            if (ok) { setDraft(d); setPreviewOf({ kind: 'today', force }); }
+            setRows([{ label, state: ok ? 'ok' : 'fail' }]);
+            if (ok) { setDraft(d); setPreviewOf({ kind: 'day', date, force }); }
+            if (date !== today) trackEvent('生成某天日程', { when: date < today ? 'past' : 'future' });
         } finally { setBusy(null); }
     };
+    const runToday = (force: boolean) => runDay(today, force);
+    // 選好一天：那天已經有日程就是重排（預覽看過才蓋）
+    const pickDay = async (key: string) => {
+        setPickingDay(false);
+        const had = hasScheduleOn ? hasScheduleOn(key) : !!(await DB.getDailySchedule(person.scheduleId, key).catch(() => null));
+        void runDay(key, had);
+    };
+    // 從行事曆空白那天「生成這天」進來：一進來就排那天（只跑一次）
+    const startedRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!initialDay || startedRef.current) return;
+        startedRef.current = true;
+        void runDay(initialDay, false);
+    }, [initialDay]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const runWeek = async (force: boolean) => {
         if (busy) return;
@@ -121,7 +151,7 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
 
     const retry = async () => {
         if (!previewOf) return;
-        const d = previewOf.kind === 'today' ? await makeToday() : await makeWeek(previewOf.force);
+        const d = previewOf.kind === 'day' ? await makeDay(previewOf.date) : await makeWeek(previewOf.force);
         if (d.days.length) setDraft(d);
     };
     const redoDay = async (date: string) => {
@@ -196,6 +226,8 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
                     </button>
                     <button onClick={() => void runWeek(false)} disabled={!!busy} className={`${btn} bg-white text-pink-500 border border-pink-100`}>生成這週（今天起 7 天，已有的不動）</button>
                     <button onClick={() => void runWeek(true)} disabled={!!busy} className={`${btn} bg-white text-slate-500 border border-slate-100`}>這週全部重生</button>
+                    <button onClick={() => setPickingDay(true)} disabled={!!busy} className={`${btn} bg-white text-pink-500 border border-pink-100`}>選一天生成<span className="block text-[11px] font-normal text-slate-400">過去的日子也能補，會照聊天記錄和記憶裡那天的事寫</span></button>
+                    {storyDays && <div className="rounded-xl bg-pink-50/70 px-3 py-2 text-[11px] leading-relaxed text-pink-600">私聊設了時間：{person.name}的今天是故事裡的 {dayTitle(today)}，日程照故事的日子排、行事曆也排在那天。時間跳到下一天，自動生成會補新的那天。</div>}
                     <div className="text-[11px] text-slate-400 leading-relaxed">生成好先到預覽頁，看過、改過按「確定套用」才存。一週是一次請求排完 7 天；偶爾沒排齊，沒排到的那幾天會再分批補（一批最多 4 天，最多 3 次）。約好的事和沒做完的待辦會一起餵進去；模型說做完的待辦、這週想做的事都在預覽頁讓你勾。</div>
                 </section>
 
@@ -318,6 +350,15 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
                     </section>
                 )}
             </div>
+            {pickingDay && (
+                <DayPickerPage
+                    value={today}
+                    todayKey={today}
+                    hasMark={hasScheduleOn}
+                    onPick={key => void pickDay(key)}
+                    onClose={() => setPickingDay(false)}
+                />
+            )}
             {draft && previewOf && (
                 <SchedulePreviewPage
                     name={person.name}

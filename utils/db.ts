@@ -2738,6 +2738,21 @@ export const DB = {
       transaction.objectStore(STORE_DAILY_SCHEDULE).put(schedule);
   },
 
+  /** 把一天的日程搬到另一天（同一個交易：寫新的、刪舊的；utils/scheduleStoryMove.ts） */
+  moveDailySchedule: async (schedule: DailySchedule, toDate: string): Promise<void> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_DAILY_SCHEDULE)) return;
+      await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_DAILY_SCHEDULE, 'readwrite');
+          const store = tx.objectStore(STORE_DAILY_SCHEDULE);
+          store.put({ ...schedule, id: `${schedule.charId}_${toDate}`, date: toDate, storyDay: true });
+          store.delete(schedule.id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error);
+      });
+  },
+
   deleteDailySchedule: async (charId: string, date: string): Promise<void> => {
       const db = await openDB();
       if (!db.objectStoreNames.contains(STORE_DAILY_SCHEDULE)) return;

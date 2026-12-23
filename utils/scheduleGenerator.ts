@@ -46,7 +46,7 @@ const personaLines = (person: SchedulePerson): string => {
 import { tripOn } from './trips';
 import { describeClockNote, makeChatClock, memoryTimeOf, type DateClock } from './dateStoryTime';
 import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
-import { scheduleStoryShift, storyDayLabels } from './scheduleStoryDay';
+import { buildPastDayBlock, scheduleStoryAt, scheduleTodayKey, scheduleUsesStoryDays } from './scheduleStoryDay';
 
 export { getFlowNarrativeKey, isScheduleFeatureOn } from './scheduleFeature';
 
@@ -126,8 +126,15 @@ export interface GenerateScheduleOptions {
     incidentSettings?: ScheduleIncidentSettings;
 }
 
-/** 這個人那邊的今天 */
-export const personTodayKey = (person: Pick<SchedulePerson, 'timezone'>, base = new Date()): string => getLocalDateKey(nowInTimeZone(person.timezone, base));
+/**
+ * 這個人那邊的今天。角色的主線私聊設了時間：故事裡的今天（日程照故事的日子存，utils/scheduleStoryDay.ts）；
+ * 身份卡、沒設時間的角色照現實。
+ */
+export const personTodayKey = (person: Pick<SchedulePerson, 'timezone'> & Partial<Pick<SchedulePerson, 'kind' | 'char'>>, base = new Date()): string =>
+    person.kind === 'char' && person.char ? scheduleTodayKey(person.char, base.getTime()) : personRealTodayKey(person, base);
+
+/** 這個人那邊現實的今天（雲端到點照現實的日子算，utils/scheduleAutoCloud.ts） */
+export const personRealTodayKey = (person: Pick<SchedulePerson, 'timezone'>, base = new Date()): string => getLocalDateKey(nowInTimeZone(person.timezone, base));
 
 /** 所有能當參與者的人：角色（主角、配角，藏小號）、身份卡 */
 export async function loadNamedParticipants(profileBase?: UserProfile | null): Promise<NamedParticipant[]> {
@@ -190,7 +197,7 @@ export interface CharScheduleContext {
     sections: CoreContextSections;
     /** 讀到的聊天範圍 */
     historyMessages: Message[];
-    /** 私聊的時鐘（沒設時間是 null）：給模型看的「這天」照它換成故事裡的日子（utils/scheduleStoryDay.ts） */
+    /** 私聊的時鐘（沒設時間是 null）：雲端標「這天是故事裡哪天」用（utils/scheduleStoryDay.ts） */
     clock: DateClock | null;
     /** 組上下文那一刻的現實時間，算 shift 用 */
     realNow: number;
@@ -264,15 +271,16 @@ export async function buildSchedulePrompt(
     const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
     const withIncidents = !!plan;
     const charContext = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile, { inspect: build.inspect }) : undefined;
-    // 給模型看的「這天」：私聊設了時鐘就換成故事裡的日子（存的 key 照舊是 dateKey）
-    const { toStory } = storyDayLabels(charContext ? scheduleStoryShift(charContext.clock, person.timezone, dateKey, charContext.realNow) : 0);
+    // dateKey 就是這個人日曆上的那天：主線私聊設了時間就是故事裡的日子（utils/scheduleStoryDay.ts），不再另外換算
     const extra = buildSchedulePromptBlock(person.schedulePrompt)
         + buildTripBlock(tripOn(trips, person.participant, dateKey), dateKey)
         + buildAgreementsBlock(events, person.participant, dateKey, nameOf)
-        + buildTodosBlock(events, person.participant, dateKey, undefined, toStory)
+        + buildTodosBlock(events, person.participant, dateKey)
         + buildOutlineBlock(opts.outline)
-        + buildIncidentDayBlock(plan);
-    const shownDay = toStory(dateKey);
+        + buildIncidentDayBlock(plan)
+        // 補寫已經過去的那天（選一天生成）：照記錄裡那天發生過的事寫；今天和以後一字不差
+        + buildPastDayBlock(dateKey, personTodayKey(person));
+    const shownDay = dateKey;
     const dayOfWeek = weekdayOf(shownDay);
 
     if (charContext && person.char) {
@@ -350,6 +358,7 @@ export async function applyScheduleDraft(person: SchedulePerson, draft: Schedule
     }
     const out: DailySchedule[] = [];
     const now = Date.now();
+    const storyKeyed = person.kind === 'char' && !!person.char && scheduleUsesStoryDays(person.char, now);
     // 預覽頁改過「跟誰」的時段：participants 被清掉了，照名字重新對回 id
     const needPeople = draft.days.some(d => d.slots.some(sl => sl.with?.trim() && !sl.participants));
     const people = needPeople ? await loadNamedParticipants().catch(() => [] as NamedParticipant[]) : [];
@@ -363,13 +372,17 @@ export async function applyScheduleDraft(person: SchedulePerson, draft: Schedule
         const slots = day.slots.filter(sl => sl.activity.trim()).map(fixPeople).sort((a, b) => a.startTime.localeCompare(b.startTime));
         if (!slots.length) continue;
         const sortedIncidents = day.incidents?.length ? [...day.incidents].sort((a, b) => a.time.localeCompare(b.time)) : undefined;
-        const incidents = opts.seenAt ? markPastIncidentsSeen(sortedIncidents, day.date, person.timezone, opts.seenAt) : sortedIncidents;
+        // 過了沒照日程的時鐘比（故事裡的鐘點）；記上的 shownAt 照舊是現實這一刻
+        const seenStory = opts.seenAt && person.kind === 'char' && person.char ? scheduleStoryAt(person.char, opts.seenAt) : opts.seenAt;
+        const incidents = opts.seenAt ? markPastIncidentsSeen(sortedIncidents, day.date, person.timezone, seenStory!, opts.seenAt) : sortedIncidents;
         const schedule: DailySchedule = {
             id: `${person.scheduleId}_${day.date}`,
             charId: person.scheduleId,
             date: day.date,
             slots,
             generatedAt: now,
+            // 照故事的日子存的（主線私聊設了時間）：舊資料搬家不碰
+            ...(storyKeyed ? { storyDay: true as const } : {}),
             coverImage,
             ...(day.flowNarrative && Object.keys(day.flowNarrative).length ? { flowNarrative: day.flowNarrative } : {}),
             ...(incidents ? { incidents } : {}),
@@ -473,14 +486,13 @@ export async function generateWeekDraft(
     const plan = await incidentPlanFor(person, userProfile, opts.incidentSettings);
     const withIncidents = !!plan;
     const charCtx = person.kind === 'char' && person.char ? await buildCharContext(person.char, userProfile) : null;
-    // 私聊設了時鐘：整批照第一天換成故事裡的日子寫（連續幾天），模型回的再換回真實日子（utils/scheduleStoryDay.ts）
-    const { toStory } = storyDayLabels(charCtx ? scheduleStoryShift(charCtx.clock, person.timezone, toGen[0], charCtx.realNow) : 0);
+    // 日子就是這個人日曆上的日子：主線私聊設了時間就是故事裡的（utils/scheduleStoryDay.ts），不再另外換算
     const commonExtra = buildSchedulePromptBlock(person.schedulePrompt)
-        + buildTodosBlock(events, person.participant, start, 12, toStory)
+        + buildTodosBlock(events, person.participant, start, 12)
         + buildIncidentWeekBlock(plan);
     const dayOf = (d: string) => ({
-        date: toStory(d),
-        dayOfWeek: weekdayOf(toStory(d)),
+        date: d,
+        dayOfWeek: weekdayOf(d),
         extra: buildTripBlock(tripOn(trips, person.participant, d), d)
             + buildAgreementsBlock(events, person.participant, d, nameOf),
     });
@@ -495,9 +507,9 @@ export async function generateWeekDraft(
             .filter(d => !dates.includes(d))
             .map(d => {
                 const k = kept.get(d);
-                if (k) return summarizeScheduleDay(toStory(d), k.slots, k.incidents);
+                if (k) return summarizeScheduleDay(d, k.slots, k.incidents);
                 const g = got.get(d);
-                return g ? summarizeScheduleDay(toStory(d), g.slots, g.incidents) : '';
+                return g ? summarizeScheduleDay(d, g.slots, g.incidents) : '';
             })
             .filter(Boolean).join('\n');
         const promptArgs = { days: dates.map(dayOf), commonExtra, contextDays, askTodos: first, withIncidents };
@@ -511,7 +523,7 @@ export async function generateWeekDraft(
         } catch (e) {
             console.error('[Schedule] week batch failed:', e);
         }
-        const result = parseMultiDayResult(parsed, dates, people, person.participant, todos, withIncidents, toStory);
+        const result = parseMultiDayResult(parsed, dates, people, person.participant, todos, withIncidents);
         for (const [d, day] of result.days) got.set(d, day);
         if (first) newTodos = result.todos;
         for (const t of resolveDoneTodos(result.doneTodos, todos)) if (!doneTodos.includes(t)) doneTodos.push(t);

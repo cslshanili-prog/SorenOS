@@ -11,6 +11,7 @@ import { DB } from '../../utils/db';
 import { isAltChar } from '../../utils/charAlt';
 import { isOnStage } from '../../utils/castRole';
 import { isScheduleFeatureOn } from '../../utils/scheduleFeature';
+import { scheduleStoryAt } from '../../utils/scheduleStoryDay';
 import { resolveCharTimeZone, nowInTimeZone } from '../../utils/timezone';
 import { getLocalDateKey } from '../../utils/localDate';
 import { addDays } from '../../utils/calendarView';
@@ -36,9 +37,15 @@ export async function scanIncidentAlerts(scope: IncidentAlertScope, now = Date.n
         for (const c of scope.characters) {
             if (isAltChar(c) || !isOnStage(c) || !isScheduleFeatureOn(c) || c.scheduleIncident?.off) continue;
             const tz = resolveCharTimeZone(c);
-            const today = getLocalDateKey(nowInTimeZone(tz, new Date(now)));
+            // 「到了沒」照日程的時鐘：主線私聊設了時間就是故事裡的鐘（時間停著，後面的事就不會到；utils/scheduleStoryDay.ts）
+            const storyNow = scheduleStoryAt(c, now);
+            const today = getLocalDateKey(nowInTimeZone(tz, new Date(storyNow)));
             const schedules = await DB.getDailySchedulesInRange(c.id, addDays(today, -1), today).catch(() => []);
-            hits.push(...collectDueIncidents(c.id, tz, schedules, now).filter(h => !handedOut.has(h.incident.id)));
+            // 發生的那一刻換回現實的尺（跟其他角色一起排、算剛到還是錯過）
+            const shift = now - storyNow;
+            hits.push(...collectDueIncidents(c.id, tz, schedules, storyNow)
+                .filter(h => !handedOut.has(h.incident.id))
+                .map(h => (shift ? { ...h, at: h.at + shift } : h)));
         }
         const plan = planIncidentAlerts(hits, scope.settings, now);
         if (plan.kind === 'none') return plan;

@@ -25,8 +25,8 @@ export interface ScheduleJobDay {
     /** 'YYYY-MM-DD' */
     date: string;
     /**
-     * 給模型看的「這天」：私聊設了時鐘（自定義、靜止、跳過）時是故事裡的日子（utils/scheduleStoryDay.ts），
-     * 沒設時不帶、照 date。存回來的 key 照舊是 date。舊 worker 不認這欄就照 date 寫，不會壞。
+     * 這天落在故事裡哪天：主線私聊設了時鐘（自定義、靜止、跳過）時才帶（utils/scheduleStoryDay.ts）。
+     * 給模型看的「這天」照它寫；結果原樣帶回 storyDate，客戶端存到故事的那天。舊 worker 不帶回就由客戶端照時鐘推。
      */
     storyDate?: string;
     /** 這天要帶的段（行程提示詞、出行、約定、待辦；scheduleGenParts 渲染好的字串） */
@@ -105,6 +105,10 @@ export const scheduleJobTargetDay = (job: Pick<ScheduleJobInput, 'tzId' | 'ahead
     return addDaysKey(today, job.ahead);
 };
 
+/** 到點那天帶的 storyDate（故事裡的那天）；沒帶回 undefined */
+export const scheduleJobStoryDate = (job: Pick<ScheduleJobInput, 'days'>, dateKey: string): string | undefined =>
+    job.days.find(d => d.date === dateKey)?.storyDate;
+
 /** 這次 fire 要發給 LLM 的話（提示詞跟本機那條路同一份） */
 export function buildScheduleJobMessages(job: ScheduleJobInput, dateKey: string): Array<{ role: 'user'; content: string }> | null {
     const day = job.days.find(d => d.date === dateKey);
@@ -124,13 +128,16 @@ export interface ScheduleGenerateResult {
     v: 1;
     charId: string;
     dateKey: string;
+    /** 輸入那天帶的 storyDate（故事裡的那天）；沒帶＝照 dateKey 存 */
+    storyDate?: string;
     /** 模型回的 JSON（原樣，客戶端用 scheduleGenParts 對回）：slots、flowNarrative、doneTodos */
     parsed: Record<string, unknown>;
     generatedAt: number;
 }
 
-export function buildScheduleGenerateResult(args: { charId: string; dateKey: string; parsed: Record<string, unknown>; generatedAt: number }): ScheduleGenerateResult {
-    return { resultKind: SCHEDULE_GENERATE_RESULT_KIND, v: 1, ...args };
+export function buildScheduleGenerateResult(args: { charId: string; dateKey: string; storyDate?: string; parsed: Record<string, unknown>; generatedAt: number }): ScheduleGenerateResult {
+    const { storyDate, ...rest } = args;
+    return { resultKind: SCHEDULE_GENERATE_RESULT_KIND, v: 1, ...rest, ...(isDay(storyDate) && storyDate !== args.dateKey ? { storyDate } : {}) };
 }
 
 export function parseScheduleGenerateResult(raw: unknown): ScheduleGenerateResult | null {
@@ -139,7 +146,11 @@ export function parseScheduleGenerateResult(raw: unknown): ScheduleGenerateResul
     if (o.resultKind !== SCHEDULE_GENERATE_RESULT_KIND || o.v !== 1) return null;
     if (typeof o.charId !== 'string' || !o.charId || !isDay(o.dateKey)) return null;
     if (!o.parsed || typeof o.parsed !== 'object' || Array.isArray(o.parsed)) return null;
-    return { resultKind: SCHEDULE_GENERATE_RESULT_KIND, v: 1, charId: o.charId, dateKey: o.dateKey, parsed: o.parsed as Record<string, unknown>, generatedAt: typeof o.generatedAt === 'number' ? o.generatedAt : 0 };
+    return {
+        resultKind: SCHEDULE_GENERATE_RESULT_KIND, v: 1, charId: o.charId, dateKey: o.dateKey,
+        ...(isDay(o.storyDate) && o.storyDate !== o.dateKey ? { storyDate: o.storyDate } : {}),
+        parsed: o.parsed as Record<string, unknown>, generatedAt: typeof o.generatedAt === 'number' ? o.generatedAt : 0,
+    };
 }
 
 /**

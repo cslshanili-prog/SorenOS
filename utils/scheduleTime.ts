@@ -1,14 +1,17 @@
-import type { CharacterProfile, ScheduleSlot } from '../types';
+import type { ScheduleSlot } from '../types';
 import { getLocalDateKey } from './localDate';
-import { nowInTimeZone, resolveCharTimeZone } from './timezone';
+import { scheduleWallAt, type ScheduleClockChar } from './scheduleStoryDay';
 
-type ScheduleCharacter = Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'>;
+type ScheduleCharacter = ScheduleClockChar;
 
-/** 當前絕對時刻 → 角色所在地的牆上時間；未啟用自定義時區時跟隨設備。 */
+/**
+ * 當前絕對時刻 → 角色所在地的牆上時間；未啟用自定義時區時跟隨設備。
+ * 主線私聊設了時間（自定義、靜止、跳過）就照故事裡的鐘點：日程照故事的日子走（utils/scheduleStoryDay.ts）。
+ */
 export const getScheduleWallClock = (
     char?: ScheduleCharacter | null,
     base: Date = new Date(),
-): Date => nowInTimeZone(resolveCharTimeZone(char), base);
+): Date => scheduleWallAt(char, base);
 
 /** 角色所在地的日曆日 key。 */
 export const getScheduleDateKey = (

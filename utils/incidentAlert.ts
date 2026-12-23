@@ -88,8 +88,11 @@ export const markIncidentsShown = <T extends Pick<DailySchedule, 'incidents'>>(s
     return changed ? { ...schedule, incidents } : schedule;
 };
 
-/** 套用預覽時：你已經在預覽頁看過、而且時間已經過了的，當作呈現過（不然一套用就跳「你不在的時候」） */
-export const markPastIncidentsSeen = (incidents: ScheduleIncident[] | undefined, dateKey: string, tz: string | undefined, seenAt: number): ScheduleIncident[] | undefined => {
+/**
+ * 套用預覽時：你已經在預覽頁看過、而且時間已經過了的，當作呈現過（不然一套用就跳「你不在的時候」）。
+ * seenAt 照日程的時鐘比（私聊設了時間是故事裡的那一刻，utils/scheduleStoryDay.ts）；stampAt 是寫進 shownAt 的現實時刻，沒給＝seenAt。
+ */
+export const markPastIncidentsSeen = (incidents: ScheduleIncident[] | undefined, dateKey: string, tz: string | undefined, seenAt: number, stampAt: number = seenAt): ScheduleIncident[] | undefined => {
     if (!incidents?.length) return incidents;
-    return incidents.map(i => (i.shownAt || incidentAt(dateKey, i.time, tz) > seenAt ? i : { ...i, shownAt: seenAt }));
+    return incidents.map(i => (i.shownAt || incidentAt(dateKey, i.time, tz) > seenAt ? i : { ...i, shownAt: stampAt }));
 };

@@ -106,6 +106,7 @@ import {
   AMSG_TASK_KIND_KEY,
 } from './amsgTaskKinds';
 import type { AmsgFireScene } from './amsgFireScene';
+import { scheduleTodayKey, scheduleUsesStoryDays } from './scheduleStoryDay';
 import { buildSongPool } from './charMusicSchedule';
 import { getDailyScheduleForChar } from './dailySchedule';
 import { getLocalDateKey } from './localDate';
@@ -804,7 +805,10 @@ export const buildFirePack = async (
     ? {
         charId: char.id,
         // 這份表是角色當地「今天」的安排，到點先比日期再用（見 renderFireSceneBlock）。
-        dateKey: getLocalDateKey(nowInTimeZone(tzId)),
+        // 主線私聊設了時間：表是故事裡今天的（utils/scheduleStoryDay.ts），到點照聊天的時鐘比
+        ...(scheduleUsesStoryDays(char, packedAt)
+          ? { dateKey: scheduleTodayKey(char, packedAt), storyDay: true }
+          : { dateKey: getLocalDateKey(nowInTimeZone(tzId)) }),
         schedule: {
           slots: schedule.slots.map((s) => ({
             startTime: s.startTime,

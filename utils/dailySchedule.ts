@@ -2,6 +2,7 @@ import { CharacterProfile, DailySchedule } from '../types';
 import { DB } from './db';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
+import { scheduleTodayKey, scheduleUsesStoryDays } from './scheduleStoryDay';
 
 /**
  * Load a schedule for the requested calendar timezone (device time by default).
@@ -55,10 +56,14 @@ export async function getLocalDailySchedule(
     return null;
 }
 
-/** 按角色自己的日曆日讀取日程；未開啟自定義時區時保持原本的手機時間行為。 */
+/**
+ * 按角色自己的日曆日讀取日程；未開啟自定義時區時保持原本的手機時間行為。
+ * 主線私聊設了時間：日程照故事的日子存，這裡就照故事裡的今天讀（utils/scheduleStoryDay.ts），不走舊 key 的搬遷。
+ */
 export function getDailyScheduleForChar(
-    char: Pick<CharacterProfile, 'id' | 'customTimezoneEnabled' | 'customTimezone'>,
+    char: Pick<CharacterProfile, 'id' | 'customTimezoneEnabled' | 'customTimezone'> & Partial<Pick<CharacterProfile, 'chatTime'>>,
     at: Date = new Date(),
 ): Promise<DailySchedule | null> {
+    if (scheduleUsesStoryDays(char)) return DB.getDailySchedule(char.id, scheduleTodayKey(char, at.getTime()));
     return getLocalDailySchedule(char.id, at, resolveCharTimeZone(char));
 }
