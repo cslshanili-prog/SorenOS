@@ -67,6 +67,9 @@ const FailoverChainPage: React.FC<{
             </div>
             <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-4 space-y-4" style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}>
                 <p className="text-[11px] text-slate-500 leading-relaxed">這格現在用的那組掛了（網路錯、逾時、429、5xx、額度或餘額用完）就照這個順序換下一家再發一次。單純 Key 錯（401／403、沒寫額度不足）不算掛，不換。換了家會在 API 調用記錄的用途後面標出來。</p>
+                {(slot === 'chat' || slot === 'meter' || slot === 'amsg') && (
+                    <p className="text-[11px] text-slate-500 leading-relaxed">角色自己設的那組（{slot === 'chat' ? '對話模型' : slot === 'meter' ? '情緒／日程 API' : '主動消息單獨 API'}）掛了，會先退回這一格現在用的那組；這組也不行，才照這條鏈換。不用把角色的那組排進來。</p>
+                )}
                 <FailoverDutyCard slot={slot} />
                 <div className="rounded-2xl bg-white border border-slate-100 px-3 py-2.5 text-[11px] text-slate-500 leading-relaxed space-y-1">
                     <div><span className="rounded-full bg-slate-100 px-1.5 text-[9px] font-bold text-slate-500">這格現在用的</span>：副 API 中心那格選的就是它，平常都先用它，不用再排進鏈裡。</div>
