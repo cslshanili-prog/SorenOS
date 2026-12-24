@@ -91,6 +91,11 @@ export function buildGroupTopicPrompt(
     userNameOf?: (m: Message) => string,
     /** 成員各自私下認識的人不同時的說明（utils/groupChat/knownPeople.ts 的 buildKnownPeopleSummaryNote） */
     knownPeopleNote: string = '',
+    /**
+     * 群有故事時鐘時每行前面的時間（utils/groupChat/groupClock.ts 的 groupTopicTimeLabel），回空字串＝不標（時間停著）。
+     * 不給照現實、一字不差
+     */
+    timeLabel?: (m: Message) => string,
 ): string {
     const nameOf = (m: Message) => m.role === 'user'
         ? (userNameOf ? userNameOf(m) : userName)
@@ -102,6 +107,10 @@ export function buildGroupTopicPrompt(
         return `### ${charNameLine(c)}（${c.id}）\n角色簡介：${charOneLiner(c) || '無'}\n核心設定：${c.systemPrompt || '無'}\n世界觀：${c.worldview || '無'}\n寫作人格：${c.writerPersona || '無'}\n核心記憶：${c.refinedMemories ? JSON.stringify(c.refinedMemories) : '無'}`;
     }).join('\n\n');
     const logs = batch.map(m => {
+        if (timeLabel) {
+            const label = timeLabel(m);
+            return `${label ? `[${label}] ` : ''}${nameOf(m)}: ${messageLogText(m)}`;
+        }
         const time = new Date(m.timestamp).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
         return `[${time}] ${nameOf(m)}: ${messageLogText(m)}`;
     }).join('\n');

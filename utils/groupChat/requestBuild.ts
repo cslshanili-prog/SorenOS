@@ -27,6 +27,14 @@ import { buildKnownPeopleNote, membersKnownPeople } from './knownPeople';
 import { buildDirectorInstruction, buildEmojiContextStr, buildGroupHistoryBlock, buildRoundRobinInstruction, groupRoundBubbles, withoutGroupStyle, type GroupHistoryBlock } from './prompts';
 import { buildGroupTopicContext } from './topicBoxes';
 import { assembleGroupPreset, loadGroupPresetDoc } from '../groupPresetSession';
+import { describeClockNote } from '../dateStoryTime';
+import { loadLineStoryTime, chatMemoryTimeFor } from '../lineStoryTimeLoad';
+import type { LineStoryTime } from '../lineStoryTime';
+import type { StoryTimeMap } from '../storyTimeMap';
+import { nowInTimeZone, resolveCharTimeZone } from '../timezone';
+import { calendarStamp, formatCalendarText, resolveCharCalendar } from '../worldCalendar';
+import { formatRelativeAge } from './relativeTime';
+import { groupClockFor, type GroupClock } from './groupClock';
 
 type Emoji = { name: string; url: string; categoryId?: string };
 type GroupApiMessage = { role: string; content: any };
@@ -67,13 +75,13 @@ export const memberLanguageBlock = (member: CharacterProfile): string => {
     return rules ? `\n\n${rules}` : '';
 };
 
-/** 群裡上一則到現在多久 */
-export const groupTimeGapHint = (lastMsgTimestamp: number, now = Date.now()): string => {
+/** 群裡上一則到現在多久（有故事時鐘時兩個時刻都是故事裡的，深夜照時鐘那個時區的鐘點判斷） */
+export const groupTimeGapHint = (lastMsgTimestamp: number, now = Date.now(), tz?: string): string => {
     const diffHours = Math.floor((now - lastMsgTimestamp) / (1000 * 60 * 60));
     const diffMins = Math.floor((now - lastMsgTimestamp) / (1000 * 60));
     const diffDays = Math.floor(diffHours / 24);
 
-    const currentHour = new Date(now).getHours();
+    const currentHour = tz ? nowInTimeZone(tz, new Date(now)).getHours() : new Date(now).getHours();
     const isNight = currentHour >= 23 || currentHour <= 6;
 
     if (diffMins < 10) return '聊天正在火熱進行中，大家都很活躍。';
@@ -84,13 +92,21 @@ export const groupTimeGapHint = (lastMsgTimestamp: number, now = Date.now()): st
     return `距離群裡上一條消息已經過了 ${diffDays} 天（${diffHours} 小時）。這段時間是真實流逝的——各自都過了好幾天的生活，之前那個話題早就不是"剛才"的事了。除非有人明確重新提起，別當無事發生、直接續上幾天前那句話；更自然的是有種"好久沒聊了"的重啟感，或者乾脆聊點新的。`;
 };
 
-/** 這條線上次私聊是多久以前 */
-export const privateTimeGap = async (charId: ReturnType<typeof lineArgOf>, now = Date.now()): Promise<string> => {
+/**
+ * 這條線上次私聊是多久以前。有故事時鐘時（群的時鐘或那條線自己的，utils/groupChat/groupClock.ts）
+ * 給 `time`：上一則照那條線的故事時間線放、現在照群裡的故事時刻；沒給照現實、一字不差。
+ */
+export const privateTimeGap = async (
+    charId: ReturnType<typeof lineArgOf>,
+    now = Date.now(),
+    time?: { at: (m: Message) => number },
+): Promise<string> => {
     // includeProcessed=true：私聊被記憶宮殿歸檔（高水位以下）後仍然算"聊過"，
     // 否則全量歸檔過的角色會被誤報成"從未私聊過"
     const [lastMsg] = await DB.getRecentMessagesByCharId(charId, 1, true);
     if (!lastMsg) return '從未私聊過';
-    const diffMins = Math.floor((now - lastMsg.timestamp) / (1000 * 60));
+    const lastAt = time ? time.at(lastMsg) : lastMsg.timestamp;
+    const diffMins = Math.floor((now - lastAt) / (1000 * 60));
     const diffHours = Math.floor(diffMins / 60);
     const diffDays = Math.floor(diffHours / 24);
 
@@ -106,6 +122,31 @@ export const activeGroupMembers = (env: Pick<GroupPromptEnv, 'group' | 'characte
 const liveOf = (env: GroupPromptEnv, msgs: Message[]) => msgs.filter(m => m.id > (env.group.archivedThroughMessageId || 0));
 
 /**
+ * 這個群現在幾點（utils/groupChat/groupClock.ts）：沒設＝跟著成員跟你私聊的時鐘。沒有時鐘＝null，提示詞一字不差。
+ * 同一個 env 算一次（群頭、每位成員、歷史用同一個時刻）。
+ */
+const clockCache = new WeakMap<GroupPromptEnv, GroupClock | null>();
+export const groupClockOf = (env: GroupPromptEnv): GroupClock | null => {
+    if (clockCache.has(env)) return clockCache.get(env)!;
+    const gc = groupClockFor({
+        group: env.group, characters: env.characters, profileBase: env.profileBase,
+        presentKeys: env.presentKeys, groupPersonaKey: env.groupPersonaKey, userTz: env.groupUserProfile.timezone,
+    }, env.now ?? Date.now());
+    clockCache.set(env, gc);
+    return gc;
+};
+
+/**
+ * 群裡召回的記憶、記憶庫的日期照哪把尺：「現在」是群裡的故事時刻；記憶照它那條線（見面來的照那場見面）換，
+ * 那條線照現實的就照群的時鐘。群沒有時鐘時照那條線自己的（也沒有就 undefined＝照現實、一字不差）。
+ */
+export async function groupMemoryTime(gc: GroupClock | null, line: CharacterProfile | null, realNow = Date.now()): Promise<StoryTimeMap | undefined> {
+    const own = line ? await chatMemoryTimeFor(line, realNow).catch(() => undefined) : undefined;
+    if (!gc || gc.clock.off) return own;
+    return { now: gc.clock.now, at: own?.at ?? gc.clock.map, ...(own?.atStory ? { atStory: own.atStory } : {}) };
+}
+
+/**
  * 兩種模式共用：系統頭（群名/時間/共享場景）。
  * 共享場景塊（用戶檔案 + 共有世界書 + 共有 worldview）——每個角色都"看見"的
  * 舞台只描述一次，避免按成員數 N 倍複製；角色的人設/印象/記憶仍保持完整。
@@ -114,12 +155,19 @@ export const buildGroupSystemHeader = (env: GroupPromptEnv, currentMsgs: Message
     const { group, characters, groupUserProfile, presentKeys, profileBase, virtualTime } = env;
     const lastMsg = currentMsgs[currentMsgs.length - 1];
     const now = env.now ?? Date.now();
-    const timeGapInfo = lastMsg ? groupTimeGapHint(lastMsg.timestamp, now) : "這是群聊的第一條消息。";
+    // 群的故事時鐘（自訂時間、跟著成員的私聊）：現在幾點、隔了多久都照故事裡的；時間停著就不說隔了多久
+    const gc = groupClockOf(env);
+    const timeGapInfo = gc
+        ? (gc.clock.frozen ? null : lastMsg ? groupTimeGapHint(gc.clock.map(lastMsg.timestamp), gc.clock.now, gc.tz) : "這是群聊的第一條消息。")
+        : lastMsg ? groupTimeGapHint(lastMsg.timestamp, now) : "這是群聊的第一條消息。";
     // 帶上完整日期（年月日 + 星期），只給 HH:MM 時角色感知不到"過了幾天"——
     // 這正是"很久以後還無縫續上舊話題"的一個來源。virtualTime 只有時分，日期取真實當天。
     const nowDate = new Date(now);
     const weekNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
-    const currentTimeStr = `${nowDate.getFullYear()}年${nowDate.getMonth() + 1}月${nowDate.getDate()}日 ${weekNames[nowDate.getDay()]} ${virtualTime.hours.toString().padStart(2, '0')}:${virtualTime.minutes.toString().padStart(2, '0')}`;
+    const clockNote = gc ? describeClockNote(gc.clock) : '';
+    const currentTimeStr = gc
+        ? `${formatCalendarText(gc.clock.now, gc.tz, gc.timeline)}${gc.followName ? `（跟著${gc.followName}那邊的時間）` : ''}${clockNote ? `。${clockNote}` : ''}`
+        : `${nowDate.getFullYear()}年${nowDate.getMonth() + 1}月${nowDate.getDate()}日 ${weekNames[nowDate.getDay()]} ${virtualTime.hours.toString().padStart(2, '0')}:${virtualTime.minutes.toString().padStart(2, '0')}`;
     const sharedScene = ContextBuilder.buildGroupSharedScene(groupMembers, groupUserProfile, liveOf(env, currentMsgs), {
         userAbsent: isLurking(env),
         presentUsers: presentKeys.length >= 2 ? presentKeys.map(k => profileForPersonaKey(profileBase, k)) : undefined,
@@ -145,9 +193,8 @@ export const buildGroupSystemHeader = (env: GroupPromptEnv, currentMsgs: Message
     const topic = buildGroupTopicContext(group);
     const header = `【系統：群聊模擬器配置】
 當前群名: "${group.name}"
-${announcementLine}${ownerLine}${mutedLine}當前系統時間: ${currentTimeStr}
-時間流逝感知: ${timeGapInfo}
-
+${announcementLine}${ownerLine}${mutedLine}${gc ? '群裡現在是' : '當前系統時間'}: ${currentTimeStr}
+${timeGapInfo !== null ? `時間流逝感知: ${timeGapInfo}\n` : ''}
 ${sharedScene.text}${topic}`;
     return { header, sharedScene, topic };
 };
@@ -192,8 +239,15 @@ export const buildGroupMemberBlock = async (
     const knownProfile = resolveUserProfileForChar(profileBase, view);
     const useNames = presentKeys.length >= 2;
     const nameOfKey = (key: string) => personaNameForKey(profileBase, key);
+    // 時間（utils/groupChat/groupClock.ts）：群的時鐘決定「現在」；這條線自己的時鐘決定私聊那幾則放在故事裡的哪裡。
+    // 兩個都沒有就照現實、一字不差
+    const realNow = env.now ?? Date.now();
+    const gc = groupClockOf(env);
+    const lineTime = samePerson ? await loadLineStoryTime(view, realNow).catch(() => null) : null;
+    const storyNow = gc ? gc.clock.now : lineTime ? lineTime.chat.now : realNow;
+    const memoryTime = await groupMemoryTime(gc, samePerson ? view : null, realNow);
     if (env.inspect) await prepareInspectRecall(view, knownProfile.name);
-    else await injectMemoryPalace(view, palaceQueryMsgs, undefined, knownProfile.name);
+    else await injectMemoryPalace(view, palaceQueryMsgs, undefined, knownProfile.name, memoryTime ? { storyTime: memoryTime } : undefined);
     // 對話範例：成員看得到自己的私聊＋這個群的原話，兩邊加起來到門檻就不附（見 utils/dialogueExamples.ts）
     const totalMessages = member.dialogueExamples?.trim()
         ? (await DB.countMessagesByCharId(member.id).catch(() => 0)) + Math.max(env.totalMsgCount, currentMsgs.length)
@@ -205,9 +259,14 @@ export const buildGroupMemberBlock = async (
         skipWorldbookIds: sharedScene.sharedWorldbookIds,
         headerOverride: `[Group Member Profile: ${member.name}]`,
     // conversational：群聊同樣是用戶正在說話的場合（見 buildTimeAwarenessBlock）
-    }, { worldbookMessages: liveGroupMsgs, conversational: true, totalMessages });
+    }, {
+        worldbookMessages: liveGroupMsgs, conversational: true, totalMessages,
+        ...(gc ? { now: gc.clock.now, clockNote: describeClockNote(gc.clock) } : {}),
+        ...(memoryTime ? { memoryTime } : {}),
+    });
     const coreContext = core.text;
-    const privateGapInfo = samePerson ? await privateTimeGap(lineArgOf(view), env.now) : '';
+    const gapTime = gc || lineTime ? { at: (m: Message) => (lineTime ? lineTime.at(m) : m.timestamp) } : undefined;
+    const privateGapInfo = samePerson ? await privateTimeGap(lineArgOf(view), gapTime ? storyNow : env.now, gapTime) : '';
 
     // 私聊+群聊合併時間線：讓角色看清兩條線的先後關係，感情才能銜接。
     // 私聊側遵守角色的原文範圍，再與本群獨立窗口合併。群裡沒有它認識的你時只給群聊。
@@ -216,16 +275,40 @@ export const buildGroupMemberBlock = async (
     const extraLines = await Promise.all((lurking ? [] : known.filter(k => k !== focalKey)).map(async key => {
         const lv = lineView(member, lineFor(member, key));
         const profile = resolveUserProfileForChar(profileBase, lv);
-        const sections = ContextBuilder.buildCoreSections(lv, profile, false);
+        const lvMemory = await groupMemoryTime(gc, lv, realNow);
+        const sections = ContextBuilder.buildCoreSections(lv, profile, false, undefined, undefined, lvMemory ? { memoryTime: lvMemory } : undefined);
         // 這條線沒有記憶時那段只是一句佔位，不放
         const about = [sections.impression, sections.bond, sections.affinity, sections.memoryBank.includes('暫無特定記憶') ? '' : sections.memoryBank]
             .join('').trim().split('\n').filter(Boolean).map(x => `  ${x}`).join('\n');
+        const lvTime = await loadLineStoryTime(lv, realNow).catch(() => null);
+        const lvGap = gc || lvTime ? { at: (m: Message) => (lvTime ? lvTime.at(m) : m.timestamp) } : undefined;
         return {
-            key, name: nameOfKey(key), about,
+            key, name: nameOfKey(key), about, lineTime: lvTime,
             msgs: await loadCharacterContextMessages(lv).catch(() => [] as Message[]),
-            gap: await privateTimeGap(lineArgOf(lv), env.now),
+            gap: await privateTimeGap(lineArgOf(lv), lvGap ? (gc ? gc.clock.now : lvTime ? lvTime.chat.now : realNow) : env.now, lvGap),
         };
     }));
+    // 時間線每一行照哪把尺：群的照群的時鐘，私聊的照那條線自己的（別條線的照那條線的）
+    const extraLineTime = new Map<number, LineStoryTime | null>();
+    for (const l of extraLines) for (const m of l.msgs) extraLineTime.set(m.id, l.lineTime);
+    const anyClock = !!gc || !!lineTime || extraLines.some(l => l.lineTime);
+    // 跟著成員的時鐘照那位的時區（沒設＝裝置的），別退回這位成員自己的
+    const stampTz = gc ? gc.tz : resolveCharTimeZone(view);
+    const stampTimeline = gc ? gc.timeline : resolveCharCalendar(view);
+    const stampOf = anyClock ? (m: Message, isGroup: boolean): string => {
+        let at: number;
+        let nowAt = gc ? gc.clock.now : realNow;
+        if (isGroup) {
+            if (gc?.clock.frozen) return '';
+            at = gc ? gc.clock.map(m.timestamp) : m.timestamp;
+        } else {
+            const lt = extraLineTime.has(m.id) ? extraLineTime.get(m.id) : lineTime;
+            if (lt?.chat.frozen) return '';
+            at = lt ? lt.at(m) : m.timestamp;
+            if (!gc && lt) nowAt = lt.chat.now;
+        }
+        return `${calendarStamp(at, stampTz, stampTimeline)} · ${formatRelativeAge(at, nowAt)}`;
+    } : undefined;
     const otherPersonaNames: string[] = [];
     const memberTimeline = buildMemberTimeline({
         privateMsgs,
@@ -237,6 +320,7 @@ export const buildGroupMemberBlock = async (
             ? '我'
             : (characters.find(c => c.id === m.charId)?.name || '未知成員'),
         stickerName: url => stickerNameFromUrl(emojis, url),
+        ...(stampOf ? { stampOf } : {}),
         // 群裡你那一行：只在場一張、又是它主看的那張 → 「用戶」；其他一律寫卡名。它不認識的記下來，後面提醒是別人
         userSpeaker: (m) => {
             const key = groupMessagePersonaKey(m, groupPersonaKey);
@@ -344,7 +428,10 @@ export const buildGroupHistory = (env: GroupPromptEnv, preparedHistory: Message[
         env.emojis,
         env.groupUserProfile.name,
         3,
-        { useVisionDescriptions, userLabel: groupHistoryUserLabel(env), userClaimantName: groupClaimantName(env) },
+        {
+            useVisionDescriptions, userLabel: groupHistoryUserLabel(env), userClaimantName: groupClaimantName(env),
+            ...(() => { const gc = groupClockOf(env); return gc ? { time: { at: gc.clock.map, now: gc.clock.now, frozen: gc.clock.frozen } } : {}; })(),
+        },
     );
 
 /** 導演模式那一則各段（只看不送時統計用） */
