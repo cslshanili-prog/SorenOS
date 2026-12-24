@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CharacterProfile, DateStory, DateStoryTime } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
-import { formatStoryClock, isDefaultStoryTime, makeDateClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
+import { formatStoryClock, isDefaultStoryTime, makeChatClock, makeDateClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -51,7 +51,9 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
     };
 
     const previewChar = { ...char, dateTimeAwarenessEnabled: undefined, chatTime: undefined };
-    const preview = (off ? null : makeDateClock(previewChar, story ? { ...story, time: isDefaultStoryTime(saved) ? undefined : saved } : { id: 'preview', charId: char.id, status: 'ongoing', createdAt: 0, updatedAt: 0, time: isDefaultStoryTime(saved) ? undefined : saved }))
+    // 跟著私聊：預覽就是私聊那個時鐘現在幾點（連同流動、跳轉）。以前拿私聊的設定重起一個時鐘，
+    // 錨點拿掉了，永遠顯示填的那一刻（2026-12-24，Liora：私聊已經流到 19:29，這裡還寫 19:00）
+    const preview = (off ? null : followingChat ? makeChatClock(char) : makeDateClock(previewChar, story ? { ...story, time: isDefaultStoryTime(saved) ? undefined : saved } : { id: 'preview', charId: char.id, status: 'ongoing', createdAt: 0, updatedAt: 0, time: isDefaultStoryTime(saved) ? undefined : saved }))
         ?? { now: Date.now() };
 
     return (
@@ -64,6 +66,9 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
                 <TimeModeFields value={saved} onChange={onChange} tz={tz} timeline={timeline} allowOff onCustomCommitted={() => addToast('故事時間已更新', 'success')} />
                 {!off && (
                     <p className="text-[10px] text-slate-400 leading-relaxed" data-story-clock>
+                        {followingChat ? <>
+                            跟著私聊的時間：<span className="font-bold text-slate-500">故事裡現在是 {formatStoryClock(preview, tz, timeline)}</span>
+                        </> : <>
                         {saved.source === 'real' && saved.flow === 'flowing' && '跟著現實時間走（原本的樣子）。'}
                         {saved.source === 'real' && saved.flow === 'frozen' && (story ? '停在切換的那一刻：' : '停在故事開始那一刻。')}
                         {saved.source === 'custom' && saved.flow === 'flowing' && (story ? '從填的時間起，跟著現實往前走：' : '故事開始時從填的時間起，跟著現實往前走。')}
@@ -71,6 +76,7 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
                         {(story || saved.source === 'custom') && !(saved.source === 'real' && saved.flow === 'flowing') && (
                             <span className="font-bold text-slate-500"> 故事裡現在是 {formatStoryClock(preview, tz, timeline)}</span>
                         )}
+                        </>}
                     </p>
                 )}
                 {own && !!char.chatTime && (

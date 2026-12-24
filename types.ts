@@ -4456,6 +4456,14 @@ export interface GroupProfile {
      * 見 utils/groupChat/npcMembers.ts。禁言沿用 mutedMemberIds。
      */
     npcMemberIds?: string[];
+    /**
+     * 這個群現在幾點（2026-12-24，utils/groupChat/groupClock.ts）：跟著誰的時間。
+     * 沒設＝自動跟著成員跟你私聊的時鐘；成員 id＝跟著那位；'own'＝用下面的 `time`（沒有 `time`＝照現實）。
+     * 舊資料只有 `time`、沒有 `timeFrom` 的算自己設。
+     */
+    timeFrom?: 'own' | string;
+    /** 自己設的時間（真實／自定義 × 流動／靜止，能跳轉）；自定義照你那張卡所在地的牆上時間填 */
+    time?: DateStoryTime;
 }
 
 export interface GroupTopicBox {

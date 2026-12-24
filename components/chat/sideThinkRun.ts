@@ -27,6 +27,9 @@ import { sideTargets, type SideTargets } from '../../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate, isViewingPair } from '../../utils/sideMessageRun';
 import { strangerMotiveNote } from '../../utils/strangerFriend';
 import { sideNowText, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
+import { groupClockForGroup } from '../../utils/groupChat/groupClock';
+import { describeClockNote } from '../../utils/dateStoryTime';
+import { formatCalendarText } from '../../utils/worldCalendar';
 import {
     buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
     parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
@@ -330,14 +333,18 @@ export async function prepareGroupSideThink(args: {
     const api = globalAmsgApi(args.apiConfig) || args.apiConfig;
     if (!api.baseUrl || !api.apiKey) return null;
     const users = members.map(m => resolveUserProfileForChar(profileBase, m.speaker));
+    // 群的故事時鐘（utils/groupChat/groupClock.ts）：「現在」照群裡的時間；沒有＝照現實、一字不差
+    const gc = groupClockForGroup(group, characters, profileBase, now);
+    const nowText = gc ? formatCalendarText(gc.clock.now, gc.tz, gc.timeline) : sideNowText(now, undefined);
+    const timeOptions = gc ? { now: gc.clock.now, clockNote: describeClockNote(gc.clock) } : undefined;
     const prompt = buildGroupSideThinkPrompt({
-        groupName: group.name, history, allowPrivate, allowDm, nowText: sideNowText(now, undefined),
+        groupName: group.name, history, allowPrivate, allowDm, nowText,
         members: members.map((m, i) => ({
             name: m.speaker.name, aliases: m.speaker.aliases, userName: users[i].name, targets: m.targets, recent: sideLogFor(m.speaker.id, now),
         })),
     });
     const profiles = members.map((m, i) => `<<< 角色檔案 START: ${m.speaker.name} >>>
-${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` })}
+${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` }, timeOptions)}
 <<< 角色檔案 END >>>`).join('\n\n');
     return {
         group, members, allowPrivate, allowDm, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },

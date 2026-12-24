@@ -7,6 +7,7 @@ import { avatarDecorationImageStyle, isAnniversaryFrame } from '../utils/anniver
 import { newSideBudget, resolveDmTarget, resolvePrivateTarget, sideBudgetFor, sideTargets, type SideBudget } from '../utils/sideMessage';
 import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_GROUP_DEFAULT, type SideRoll } from '../utils/sideRate';
 import SideRateSlider from '../components/chat/SideRateSlider';
+import GroupTimeSection from '../components/chat/GroupTimeSection';
 import { deliverSideDm, deliverSidePrivate } from '../utils/sideMessageRun';
 import { noteGroupRoundThink, rollSideRoundNow, setViewingGroup, sideActsLeft } from '../utils/sideThink';
 
@@ -86,7 +87,9 @@ import {
 } from '../utils/groupChat/topicBoxes';
 
 import { withApiCallMeta } from '../utils/apiCallLog';
-import { buildGroupDirectorRequest, buildGroupHistory, buildGroupMemberBlock, buildGroupSystemHeader as buildGroupSystemHeaderFor, buildGroupTurnMessages, groupHistoryUserLabel, groupPresentUserNames, type GroupPromptEnv, type GroupSharedScene } from '../utils/groupChat/requestBuild';
+import { buildGroupDirectorRequest, buildGroupHistory, buildGroupMemberBlock, buildGroupSystemHeader as buildGroupSystemHeaderFor, buildGroupTurnMessages, groupClockOf, groupHistoryUserLabel, groupPresentUserNames, type GroupPromptEnv, type GroupSharedScene } from '../utils/groupChat/requestBuild';
+import { groupTopicTimeLabel } from '../utils/groupChat/groupClock';
+import { writeClockOf } from '../utils/storyTimeMap';
 const TWEMOJI_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72';
 const twemojiUrl = (codepoint: string) => `${TWEMOJI_BASE}/${codepoint}.png`;
 
@@ -1633,6 +1636,8 @@ const GroupChat: React.FC = () => {
             }
             setGroupPalaceStatus(`正在把 ${batchPlan.messages.length} 條舊群聊整理成公共話題盒…`);
             setSummaryProgress(`正在整理 ${batchPlan.messages.length} 條舊群聊…`);
+            // 群的故事時鐘（自訂時間、跟著成員的私聊）：話題盒原文的時間、群記憶的日期照故事裡的
+            const archiveClock = groupClockOf({ ...promptEnv(), group: groupForArchive });
             // 旁觀時打的不給角色看，也不進公共話題盒；你那一行照當時用的卡寫名字
             const prompt = buildGroupTopicPrompt(
                 groupForArchive,
@@ -1643,6 +1648,7 @@ const GroupChat: React.FC = () => {
                 buildKnownPeopleSummaryNote(membersKnownPeople(
                     charactersRef.current.filter(c => groupForArchive.members.includes(c.id)), userProfileBase,
                 )),
+                archiveClock ? groupTopicTimeLabel(archiveClock) : undefined,
             );
             const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
                 method: 'POST',
@@ -1702,6 +1708,7 @@ const GroupChat: React.FC = () => {
                     ? personaNameForKey(userProfileBase, groupMessagePersonaKey(m, groupPersonaKey))
                     : (m.charId && nameById.get(m.charId)) || '群友',
                 people: charactersRef.current.map(ch => ({ id: ch.id, name: ch.name, aliases: ch.aliases })),
+                ...(archiveClock ? { clock: writeClockOf(archiveClock.clock.map) } : {}),
             });
             // 話題盒卡片是直接寫進成員私聊歷史的，也就是 fire_pack 轉寫的直接來源
             markGroupMembersDirty(groupForArchive.members);
@@ -2703,6 +2710,18 @@ const GroupChat: React.FC = () => {
                             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-violet-300 transition-all resize-none placeholder:text-slate-300"
                         />
                     </div>
+
+                    {/* 群裡現在幾點（utils/groupChat/groupClock.ts）：自動跟著成員的私聊／跟著誰／自己設，即時生效 */}
+                    {activeGroup && (
+                        <GroupTimeSection
+                            env={{ group: activeGroup, characters, profileBase: userProfileBase, presentKeys, groupPersonaKey, userTz: groupUserProfile.timezone }}
+                            onSave={async patch => {
+                                await updateGroup(activeGroup.id, patch);
+                                setActiveGroup({ ...activeGroup, ...patch });
+                            }}
+                            addToast={addToast}
+                        />
+                    )}
 
                     {/* 在場的身份（關係線預覽）：一張、好幾張或一張都不選（旁觀），即時生效 */}
                     {personaLinesEnabled && (

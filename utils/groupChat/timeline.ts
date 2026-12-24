@@ -40,6 +40,11 @@ export interface MemberTimelineOptions {
     privateName?: string;
     /** 它也認識、也在場的其他卡，各自那條線的私聊（標 `[私聊·名字]`）。 */
     extraPrivate?: Array<{ msgs: Message[]; name: string }>;
+    /**
+     * 群或私聊有故事時鐘時（utils/groupChat/groupClock.ts）：每一行時間怎麼標，回空字串＝不標（時間停著）。
+     * 回的是括號裡那段（例如 `2026-12-06 19:29 · 約 3 小時前`）。不給照現實、一字不差。
+     */
+    stampOf?: (m: Message, isGroup: boolean) => string;
 }
 
 /**
@@ -53,7 +58,7 @@ export interface MemberTimelineOptions {
  *   [群聊][07-11 09:02] 小夏: 早啊！
  */
 export function buildMemberTimeline(opts: MemberTimelineOptions): string {
-    const { privateMsgs, groupMsgs, cap, resolveSpeaker, stickerName, userSpeaker, privateName, extraPrivate } = opts;
+    const { privateMsgs, groupMsgs, cap, resolveSpeaker, stickerName, userSpeaker, privateName, extraPrivate, stampOf } = opts;
 
     const tagged: Array<{ m: Message; isGroup: boolean; lineName?: string }> = [
         ...privateMsgs.slice(-cap).map(m => ({ m, isGroup: false, lineName: privateName })),
@@ -76,6 +81,10 @@ export function buildMemberTimeline(opts: MemberTimelineOptions): string {
             const logText = isGroup && m.role === 'assistant' ? stripLeakedReasoning(messageLogText(m, stickerName)).content : messageLogText(m, stickerName);
             if (!logText.trim()) return '';
             const text = truncate(logText, LINE_MAX_CHARS);
+            if (stampOf) {
+                const stamp = stampOf(m, isGroup);
+                return `${tag}${stamp ? `[${stamp}]` : ''} ${speaker}: ${text}`;
+            }
             return `${tag}[${formatTime(m.timestamp)} · ${formatRelativeAge(m.timestamp)}] ${speaker}: ${text}`;
         })
         .filter(Boolean)

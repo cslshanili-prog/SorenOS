@@ -66,6 +66,7 @@ import { formatMoney } from './realBalance';
 import { getLocalDateKey } from './localDate';
 import { getDailyScheduleForChar } from './dailySchedule';
 import { formatRelativeAge } from './groupChat/relativeTime';
+import { groupClockForGroup, type GroupClock } from './groupChat/groupClock';
 import { isBlobRef } from './blobRef';
 import { voiceLanguagePromptLabel } from './voiceLanguage';
 import { buildAcquaintanceLine, buildRelationshipPrompt } from './chatRelationship';
@@ -594,6 +595,8 @@ export const ChatPrompts = {
                         const present = personaBase ? presentPersonaKeys(personaBase, g, getCharRefs()) : undefined;
                         return {
                             groupName: g.name,
+                            // 群的故事時鐘（utils/groupChat/groupClock.ts）：這個群的話照群裡的時間標；沒有＝照現實、一字不差
+                            groupClock: personaBase ? groupClockForGroup(g, registered, personaBase) : null,
                             groupPersonaKey: personaBase ? (present?.[0] ?? personaKeyForGroup(personaBase, g, getCharRefs())) : undefined,
                             // 還沒成盒的全看得到（熱區＋待整理），成了盒靠私聊裡的話題盒卡片——中間不留空檔
                             cap: privateGroupContextWindow(g),
@@ -606,9 +609,9 @@ export const ChatPrompts = {
                         };
                     }))
                 );
-                const allGroupMsgs: (Message & { groupName: string; groupPersonaKey?: string })[] = [];
-                for (const { groupName, groupPersonaKey, cap, msgs } of perGroup) {
-                    for (const m of msgs.slice(-cap)) allGroupMsgs.push({ ...m, groupName, groupPersonaKey });
+                const allGroupMsgs: (Message & { groupName: string; groupPersonaKey?: string; groupClock?: GroupClock | null })[] = [];
+                for (const { groupName, groupPersonaKey, groupClock, cap, msgs } of perGroup) {
+                    for (const m of msgs.slice(-cap)) allGroupMsgs.push({ ...m, groupName, groupPersonaKey, groupClock });
                 }
                 allGroupMsgs.sort((a, b) => a.timestamp - b.timestamp);
                 const recentGroupMsgs = allGroupMsgs;
@@ -636,13 +639,16 @@ export const ChatPrompts = {
                     // 時間戳按角色所在時區讀：同一份 prompt 裡私聊歷史用的就是角色的鐘
                     // （下面 buildMessageHistory 走 formatDate(ts, charTz)），群聊這行要是
                     // 跟著設備走，紐約角色會看到兩套時間。
-                    const dateStr = calendarStamp(m.timestamp, charTz, resolveCharCalendar(char));
+                    // 群有自己的故事時鐘：時刻照群裡的（時區、曆法跟著群），「多久以前」對著群裡的現在；時間停著就不標
+                    const gc = m.groupClock;
+                    const at = gc ? gc.clock.map(m.timestamp) : m.timestamp;
+                    const dateStr = gc ? calendarStamp(at, gc.tz, gc.timeline) : calendarStamp(m.timestamp, charTz, resolveCharCalendar(char));
                     // 「約 X 分鐘前」是相對打包時刻算的，fire_pack 到點渲染時早就不是那個「剛才」了
                     // ——角色會把昨天的群聊說成「剛才群裡說晚上一起吃飯」。絕對時間戳留著，角色
                     // 自己對著當前時間就能判斷遠近。
-                    const relativeAge = forFirePack ? '' : ` · ${formatRelativeAge(m.timestamp)}`;
+                    const relativeAge = forFirePack ? '' : ` · ${gc ? formatRelativeAge(at, gc.clock.now) : formatRelativeAge(m.timestamp)}`;
                     // 關了時間感知的角色，群裡那幾句也不標時間（私聊歷史同樣不標）
-                    const groupLevel = resolveTimeAwareness(char);
+                    const groupLevel = gc?.clock.frozen ? 'none' : resolveTimeAwareness(char);
                     const stamp = groupLevel === 'none' ? '' : groupLevel === 'coarse' ? `[${dateStr.slice(0, 10)}] ` : `[${dateStr}${relativeAge}] `;
                     return `${stamp}[群：${m.groupName}] ${speakerOf(m)}: ${summarizeGroupMsgContent(m)}`;
                 }).join('\n');

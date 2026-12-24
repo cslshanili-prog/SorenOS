@@ -20,6 +20,7 @@ import { isMessageSemanticallyRelevant } from '../messageFormat';
 import { charNameLine, charAliases, charOneLiner } from '../charIdentity';
 import type { ExtractionPerson } from './extraction';
 import { extractPerspectives, type PerspectiveOwner } from './perspectiveExtraction';
+import type { MemoryWriteClock } from '../storyTimeMap';
 
 /** 一次請求最多替幾位成員寫（再多就拆） */
 export const GROUP_OWNERS_PER_CALL = 6;
@@ -124,6 +125,11 @@ export interface GroupPalaceInput {
     speakerOf: (m: Message) => string;
     /** 認人用的名單（所有角色）；沒給就用成員 */
     people?: ReadonlyArray<ExtractionPerson>;
+    /**
+     * 群的故事時鐘（utils/groupChat/groupClock.ts，plans/time-system.md）：送去整理的行首時間、場景標頭、
+     * 存前把「今天、昨天」換成日期都照它；不給照現實、一字不差
+     */
+    clock?: MemoryWriteClock;
     onProgress?: (stage: string) => void;
 }
 
@@ -193,6 +199,7 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
                 people,
                 llm: lightLLM,
                 meta: { appName: '記憶宮殿', purpose: `群記憶整理 · ${group.name}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}` },
+                ...(input.clock ? { timeOf: input.clock.timeOf } : {}),
             });
             if (!result.failed) anyOk = true;
             if (result.uncoveredFromId !== undefined) {
@@ -214,7 +221,7 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
                 charId: member.id, charName: member.name, memories: byOwner[member.id] || [], embeddingConfig: embedding,
             })),
             lightLLM,
-            { bindEventBoxes: false, userName: input.userLabel },
+            { bindEventBoxes: false, userName: input.userLabel, ...(input.clock ? { clock: input.clock } : {}) },
         );
 
         const perMemberStored: Record<string, number> = {};
@@ -232,6 +239,7 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
                 await queuePendingNodes({
                     charId: member.id, charName: member.name, origin: 'group', label: `群聊【${group.name}】`,
                     nodes: byOwner[member.id], bindEventBoxes: false, userName: input.userLabel, embeddingRule: 'own-first',
+                    ...(input.clock ? { clock: input.clock } : {}),
                     error: outcomes[member.id]?.error || '沒存成',
                 });
             }

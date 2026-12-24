@@ -99,6 +99,11 @@ export function buildGroupHistoryBlock(
         userLabel?: (m: Message) => string;
         /** 紅包領取者是你的哪張卡（'user:身份鍵'）→ 名字（關係線第 5 批） */
         userClaimantName?: (id: string) => string | undefined;
+        /**
+         * 群的故事時鐘（utils/groupChat/groupClock.ts）：記錄上的「多久以前」、隔了多久照故事裡的時間算；
+         * 時間停著就不標、不插「隔了多久」。不給照現實、一字不差
+         */
+        time?: { at: (realMs: number) => number; now: number; frozen: boolean };
     },
 ): GroupHistoryBlock {
     const nameOf = (id: string) => (id === 'user' || id.startsWith('user:')
@@ -107,7 +112,9 @@ export function buildGroupHistoryBlock(
     // 以前漏進群裡、被拆成一則一則氣泡的思考過程，整串認出來拿掉（見 reasoningLeak.ts）
     const leaked = leakedBubbleIds(msgs as any);
     if (leaked.size) msgs = msgs.filter(m => !leaked.has(m.id));
-    const now = Date.now();
+    const time = options?.time;
+    const now = time ? time.now : Date.now();
+    const at = (ts: number) => (time ? time.at(ts) : ts);
     const validImageWindowIdx: number[] = [];
     msgs.forEach((m, i) => {
         if (m.type === 'image') {
@@ -128,11 +135,12 @@ export function buildGroupHistoryBlock(
     msgs.forEach((m, i) => {
         // 相鄰消息隔得久時插一條分隔行，讓導演直接在記錄裡"看見"時間跳變——
         // 否則用戶隔幾天回來發一句，模型會把幾天前那條當"剛才"無縫續上舊話題。
-        if (prevTs != null && typeof m.timestamp === 'number' && m.timestamp - prevTs >= GROUP_HISTORY_GAP_THRESHOLD_MS) {
-            lines.push(`———（這裡隔了 ${formatGapDuration(m.timestamp - prevTs)}，中間群裡沒人說話）———`);
+        const ts = typeof m.timestamp === 'number' && !time?.frozen ? at(m.timestamp) : null;
+        if (prevTs != null && ts != null && ts - prevTs >= GROUP_HISTORY_GAP_THRESHOLD_MS) {
+            lines.push(`———（這裡隔了 ${formatGapDuration(ts - prevTs)}，中間群裡沒人說話）———`);
         }
-        if (typeof m.timestamp === 'number') prevTs = m.timestamp;
-        const timePrefix = typeof m.timestamp === 'number' ? `[${formatRelativeAge(m.timestamp, now)}] ` : '';
+        if (ts != null) prevTs = ts;
+        const timePrefix = ts != null ? `[${formatRelativeAge(ts, now)}] ` : '';
 
         let name = m.role === 'user' && options?.userLabel ? options.userLabel(m) : '用戶';
         if (m.role === 'assistant') {
