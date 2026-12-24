@@ -33,6 +33,7 @@ import { DEFAULT_MEMBER_TIMELINE_CAP } from './groupChat/timeline';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { personaKeyForGroup, profileForPersonaKey } from './userPersona';
 import type { CoreContextSections } from './context';
+import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText } from './otherChatsContext';
 
 /** 副本：組提示詞會把召回結果寫在角色身上，不能動到畫面上那份 */
 const copyOf = (char: CharacterProfile): CharacterProfile => ({ ...char });
@@ -156,8 +157,13 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true,
             joinSuggest: c.dateJoinSuggest !== false,
         };
-        const others = (g: MeetingGathered): RawPart[] => g.onStage.filter(a => !a.isHost)
-            .map(a => ({ group: 'members' as const, key: `date.member.${a.view.id}`, label: a.view.name, text: '', chars: a.block.length }));
+        const others = (g: MeetingGathered): RawPart[] => [
+            ...g.onStage.filter(a => !a.isHost)
+                .map(a => ({ group: 'members' as const, key: `date.member.${a.view.id}`, label: a.view.name, text: '', chars: a.block.length })),
+            // 主角在別處聊過的（近期群聊＋角色私聊）；其他人的算在各自的檔案裡
+            ...g.onStage.filter(a => a.isHost && a.parts.others)
+                .map(a => ({ group: 'memory' as const, key: 'date.otherChats', label: '親歷的近期群聊、私下跟別人聊的（角色私聊）', text: a.parts.others })),
+        ];
         if (preset) {
             const payload = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: '', model: resolveCharacterChatApi(c, deps.apiConfig).model });
             const g = payload.gathered;
@@ -192,14 +198,22 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     }
     // 跟 DateApp 的 joinPlanFor 同一套：AI 能提議誰加進來（plans/companion-to-story.md）
     const joinRule = c.dateJoinSuggest === false ? '' : buildJoinRule(joinProposalPool(c, deps.characters || []));
+    // 在別處聊過的（近期群聊＋角色私聊）：跟 meetingTurnRun 一對一那份同一條路
+    const others = await loadOtherChats(storyChar, userProfile, { scene: 'date' }).catch(() => EMPTY_OTHER_CHATS);
+    const otherChats = otherChatsText(others);
+    const otherParts: RawPart[] = [
+        { group: 'memory', key: 'date.groupContext', label: '你親歷的近期群聊', text: others.group.trim() },
+        { group: 'memory', key: 'date.pairContext', label: '你私下跟別人聊的（角色私聊）', text: others.pair.trim() },
+    ];
     if (preset) {
         const payload = await buildMeetingPresetPayload({
             preset: preset.doc, char: storyChar, userProfile, allMsgs: range.messages, emojis, userText: '',
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true,
-            model: resolveCharacterChatApi(c, deps.apiConfig).model, recap, clock, inspect: true, joinRule,
+            model: resolveCharacterChatApi(c, deps.apiConfig).model, recap, clock, inspect: true, otherChats, joinRule,
         });
         const ins = payload.inspection!;
         const parts: RawPart[] = [
+            ...otherParts,
             { group: 'task', key: 'date.scenario', label: '這場故事的劇情大綱', text: ins.slots.scenario || '' },
             { group: 'memory', key: 'date.recap', label: '這場故事的前情提要', text: ins.slots.recap || '' },
             { group: 'live', key: 'date.time', label: '故事裡的時間', text: ins.slots.time && ins.slots.time !== ins.core.timeAwareness ? ins.slots.time : '' },
@@ -215,11 +229,12 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     }
     const payload = await DatePrompts.buildSessionPayload({
         char: storyChar, userProfile, allMsgs: range.messages, emojis, userText: '', variant: 'send',
-        useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true, joinRule,
+        useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true, recap, clock, inspect: true, otherChats, joinRule,
     });
     const ins = payload.inspection!;
     const proseRest = Math.max(0, ins.prose.length - ins.scenario.length - ins.recap.length);
     const parts: RawPart[] = [
+        ...otherParts,
         { group: 'task', key: 'date.prose', label: '見面的寫法（文風、視角、格式、場景規則）', text: '', chars: proseRest },
         { group: 'task', key: 'date.scenario', label: '這場故事的劇情大綱', text: '', chars: ins.prose.includes(ins.scenario) ? ins.scenario.length : 0 },
         { group: 'memory', key: 'date.recap', label: '這場故事的前情提要', text: '', chars: ins.prose.includes(ins.recap) ? ins.recap.length : 0 },
@@ -256,6 +271,8 @@ export async function inspectCallContext(char: CharacterProfile, userProfile: Us
         { group: 'rules', key: 'call.thinking', label: '思考鏈', text: ins.thinkingPrompt },
         { group: 'task', key: 'call.fixed', label: '這一輪的固定台詞', text: ins.fixedLineNote },
         { group: 'you', key: 'call.bondLock', label: '羈絆的關係底線', text: ins.bondLock },
+        { group: 'memory', key: 'call.groupContext', label: '你親歷的近期群聊', text: ins.others.group.trim() },
+        { group: 'memory', key: 'call.pairContext', label: '你私下跟別人聊的（角色私聊）', text: ins.others.pair.trim() },
     ];
     const worldbook = inspectWorldbookRows(withGlobalWorldbooks(c.mountedWorldbooks), ins.history, c.name, userProfile.name, globalIds());
     return summarizeSceneInsight({
@@ -280,9 +297,10 @@ const coreChars = (core: CoreContextSections) => (Object.keys(core) as Array<key
 
 /** 一位成員檔案塊裡，角色塊以外的幾段 */
 const memberBlockParts = (block: GroupMemberBlock, own: boolean): RawPart[] => {
-    const rest = Math.max(0, block.text.length - coreChars(block.core) - block.timeline.length - block.languageBlock.length - block.extraLines.length);
+    const rest = Math.max(0, block.text.length - coreChars(block.core) - block.timeline.length - block.languageBlock.length - block.extraLines.length - block.pairContext.length);
     return own ? [
         { group: 'history', key: 'group.timeline', label: '它的近期互動時間線（私聊＋這個群）', text: '', chars: block.timeline.length },
+        { group: 'memory', key: 'group.pairContext', label: '它私下跟別人聊的（角色私聊）', text: '', chars: block.pairContext.length },
         { group: 'rules', key: 'group.language', label: '說話語言', text: '', chars: block.languageBlock.length },
         { group: 'you', key: 'group.extraLines', label: '也認識在場的其他身份卡', text: '', chars: block.extraLines.length },
         { group: 'you', key: 'group.private', label: '私聊狀態與認清你（空窗期、提醒、檔案框）', text: '', chars: rest },

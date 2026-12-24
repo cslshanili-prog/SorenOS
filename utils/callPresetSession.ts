@@ -102,6 +102,8 @@ export const buildCallPresetSlots = (input: {
     modes: string;
     /** 這輪踩中的固定台詞 */
     fixedLine: string;
+    /** 在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts）；放在記憶那格 */
+    others?: string;
 }): Partial<Record<MeetingPresetSlot, string>> => {
     const { core: c, segments: s } = input;
     return {
@@ -112,7 +114,7 @@ export const buildCallPresetSlots = (input: {
         dialogueExamples: join(c.worldbookBeforeExamples, c.dialogueExamples, c.signatureLines, c.worldbookAfterExamples),
         personaDescription: c.userProfile,
         soren: join(c.impression, c.bond, c.affinity, c.relations, c.triggeredLines, input.fixedLine),
-        memory: join(c.roomPlates, c.memoryBank, c.memoryPalace),
+        memory: join(c.roomPlates, c.memoryBank, c.memoryPalace, input.others || ''),
         emotion: c.emotionBuff,
         time: join(c.timeAwareness, s.time),
         callScene: s.scene,

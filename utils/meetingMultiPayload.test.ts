@@ -1,6 +1,6 @@
 /**
  * 好幾個人的見面送出去的東西（plans/meeting-merge.md 第 4 節）：每位的檔案、這場的經過、名單那段、加人、巨集、開場。
- * 讀資料庫的兩樣（最近的私下往來、記憶召回）用 deps 換掉。
+ * 讀資料庫的三樣（最近的私下往來、記憶召回、別處聊過的）用 deps 換掉。
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CharacterProfile, DateStory, Message, UserProfile } from '../types';
@@ -78,6 +78,7 @@ const base = (over: Partial<MeetingMultiBase> = {}): MeetingMultiBase & { recall
         deps: {
             loadRecent: async view => (view.id === 'c2' ? guestRecent : []),
             recall: async view => { recalls.push(view.id); },
+            loadOtherChats: async () => ({ pair: '', group: '' }),
         },
         ...over,
     };
@@ -135,6 +136,29 @@ describe('收集', () => {
         expect(g.onStage.map(a => a.view.id)).toEqual(['c1']);
         expect(g.castRefs.map(r => r.id)).toEqual(['c1', 'c2']);
         expect(g.castNote).toContain('現在不在場：「阿澈」');
+    });
+
+    it('每位帶自己在別處聊過的（角色私聊、近期群聊）；演的那場不帶記憶就不讀（2026-12-24）', async () => {
+        const pair = '\n### 【你私下跟別人聊的 · 用戶不在場】\n小林：明天記得去機場送小雨\n阿澈：知道了\n';
+        const group = '\n### 【群聊背景 · 你親歷的近期群聊】\n[群：學生會] 小林: 誰去送機？\n';
+        const asked: string[] = [];
+        const deps = {
+            loadRecent: async () => [] as Message[],
+            recall: async () => {},
+            loadOtherChats: async (view: CharacterProfile) => { asked.push(view.id); return view.id === 'c2' ? { pair, group } : { pair: '', group: '' }; },
+        };
+        const g = await gatherMeeting(base({ deps }), '「晚安」');
+        expect(asked.sort()).toEqual(['c1', 'c2']);
+        expect(g.onStage[1].parts.others).toBe(`${group}${pair}`.trim());
+        expect(g.onStage[1].block).toContain('明天記得去機場送小雨');
+        expect(g.onStage[1].block).toContain('[群：學生會] 小林: 誰去送機？');
+        expect(g.onStage[0].parts.others).toBe('');
+        expect(g.onStage[0].block).not.toContain('送機');
+        // 演的那場、不帶記憶：不讀
+        asked.length = 0;
+        const play = await gatherMeeting(base({ deps, story: story({ fiction: true, carryMemory: false }) }), '「晚安」');
+        expect(asked).toEqual([]);
+        expect(play.onStage.every(a => !a.block.includes('送機'))).toBe(true);
     });
 
     it('不認識在場的你：寫成剛認識', async () => {
@@ -234,6 +258,20 @@ describe('自訂預設', () => {
         expect(all).toContain('〔這一段起在場：「凱恩」「阿澈」；來了：「阿澈」〕');
         expect(all.split('學園的規矩').length - 1).toBe(1);
         expect(generation.temperature).toBe(1.1);
+    });
+
+    it('別處聊過的放在記憶那格（2026-12-24）', async () => {
+        const deps = {
+            loadRecent: async () => [] as Message[],
+            recall: async () => {},
+            loadOtherChats: async (view: CharacterProfile) => (view.id === 'c2'
+                ? { pair: '\n### 【你私下跟別人聊的 · 用戶不在場】\n小林：明天記得去機場送小雨\n', group: '' }
+                : { pair: '', group: '' }),
+        };
+        const { messages } = await buildMultiMeetingPresetPayload({ ...base({ deps }), preset: doc, userText: '「晚安」' });
+        const memory = messages.map(m => text(m.content)).find(t => t.includes('明天記得去機場送小雨'));
+        expect(memory).toBeDefined();
+        expect(memory).toContain('【阿澈】');
     });
 
     it('開場：沒有本輪的用戶訊息，經過全部進歷史', async () => {

@@ -4,6 +4,7 @@ import { stripLeakedReasoning } from './reasoningLeak';
 import { type SideMessages } from './sideMessage';
 import { extractAltTags, type AltAddTag, type OpenAltTag } from './altFriend';
 import { loadCharacterContextMessages } from './chatContextRange';
+import { prepareMeetingHistory } from './meetingHistoryView';
 import { lineArgOf } from './chatLine';
 import type { ChatLine } from '../types';
 // 人際關係系統 · 核心引擎
@@ -272,7 +273,9 @@ async function recentContextText(
     userName: string,
     brief = false,
 ): Promise<string> {
-    const all = await loadCharacterContextMessages(char);
+    // 見面的訊息跟私聊、電話讀的是同一份（utils/meetingHistoryView.ts）：套那場預設「只改送出」的正則、
+    // 完結又整理進宮殿的那場收成總結＋最後幾輪；不然角色私聊看到的見面比見面本身還多（2026-12-24）
+    const all = await prepareMeetingHistory(await loadCharacterContextMessages(char), char, userName);
     const msgs = brief ? all.slice(-BRIEF_RECENT_COUNT) : all;
     if (!msgs.length) return '（暫無最近聊天）';
     return msgs

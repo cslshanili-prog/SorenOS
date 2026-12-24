@@ -8,6 +8,9 @@
  * - 還沒整理成話題盒的（archivedThru 之後）全帶，跟群聊「還沒成盒的全看得到」一樣，不再只看最近 12 則；
  *   整理過的那段帶自己話題盒最近幾條重點，原文至少留最近 PAIR_CONTEXT_PER_LINE 行。
  * - 時間照這一對角色私聊的時鐘（pairClockFor：設了過去的時間就是那時候，停著就不標），也照角色的時間感知三檔。
+ *
+ * 2026-12-24（Liora：角色在角色私聊裡記得見面的事，見面時卻不記得角色私聊）：整段由 loadPairContextText 組，
+ * 私聊、見面（一對一、自訂預設、多人每位各帶自己的）、電話、群聊（每位成員）都讀同一份，換個地方不會像失憶。
  */
 import type { BondEntry, CharacterProfile, Message, PhoneContact } from '../types';
 import { allRegisteredBondEntries } from './bond/entryRegistry';
@@ -16,6 +19,10 @@ import { getCharNameById, getRegisteredCharacter } from './charNameRegistry';
 import { isPairLineId, pairOtherId, pairSpeakerOf, parsePairLineId } from './pairLine';
 import { pairMarksFor } from './pairArchiveMarks';
 import { pairClockFor } from './pairSettings';
+import { resolveCharTimeZone } from './timezone';
+import { calendarStamp, resolveCharCalendar } from './worldCalendar';
+import { dateStamp, resolveTimeAwareness } from './timeAwareness';
+import { formatRelativeAge } from './groupChat/relativeTime';
 
 /** 整理過的線，原文至少留最近幾行（以前只帶這麼多） */
 export const PAIR_CONTEXT_PER_LINE = 12;
@@ -178,4 +185,33 @@ export async function loadPairContextSources(char: CharacterProfile, realNow = D
         }
     }
     return out;
+}
+
+/**
+ * 「你私下跟別人聊的 · 用戶不在場」整段：私聊、見面、電話、群聊共用（私聊送出去的字跟以前一字不差）。
+ * 時間照每一對的時鐘、架空曆法與時間感知三檔；沒有任何角色私聊就是空字串，出錯也回空字串。
+ */
+export async function loadPairContextText(char: CharacterProfile, opts: {
+    /** 角色那邊的時區；沒給＝resolveCharTimeZone(char) */
+    charTz?: string;
+    /** 主動消息的模板（到點才渲染）：不標「約 X 小時前」 */
+    forFirePack?: boolean;
+    realNow?: number;
+} = {}): Promise<string> {
+    try {
+        const charTz = opts.charTz ?? resolveCharTimeZone(char);
+        const sources = await loadPairContextSources(char, opts.realNow ?? Date.now());
+        const pairTimeline = resolveCharCalendar(char);
+        return formatPairContext({
+            selfId: char.id, selfName: char.name, sources,
+            formatDate: ts => calendarStamp(ts, charTz, pairTimeline),
+            formatDay: ts => dateStamp(ts, charTz, pairTimeline),
+            relativeAge: opts.forFirePack ? undefined : formatRelativeAge,
+            awareness: resolveTimeAwareness(char),
+            ...(opts.realNow !== undefined ? { now: opts.realNow } : {}),
+        });
+    } catch (e) {
+        console.error('Failed to load pair chat context', e);
+        return '';
+    }
 }

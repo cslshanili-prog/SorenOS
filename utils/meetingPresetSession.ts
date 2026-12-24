@@ -78,6 +78,8 @@ export const buildMeetingPresetPayload = async (input: {
     inspect?: boolean;
     /** 有人加進來（plans/companion-to-story.md 的 buildJoinRule）；空的不帶 */
     joinRule?: string;
+    /** 在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts 的 otherChatsText）；放在記憶那格，空的不帶 */
+    otherChats?: string;
 }): Promise<MeetingPresetPayload> => {
     const { preset, char, userProfile, allMsgs, emojis, userText } = input;
     const userName = userProfile?.name || '';
@@ -95,6 +97,8 @@ export const buildMeetingPresetPayload = async (input: {
         skipTimeAwareness: !timeOn || !!clock,
         conversational: true,
         worldbookMessages: scan,
+        // 固定台詞放在 soren 那格（只比對說出口的部分）
+        ownFixedLines: true,
         // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
         emotionTime: emotionTimeOf(rawClock),
         // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
@@ -111,7 +115,7 @@ export const buildMeetingPresetPayload = async (input: {
         dialogueExamples: join(sections.worldbookBeforeExamples, sections.dialogueExamples, sections.signatureLines, sections.worldbookAfterExamples),
         scenario: scenarioText(char, userName),
         personaDescription: sections.userProfile,
-        memory: join(sections.roomPlates, sections.memoryBank, sections.memoryPalace),
+        memory: join(sections.roomPlates, sections.memoryBank, sections.memoryPalace, input.otherChats || ''),
         recap: input.recap || '',
         emotion: sections.emotionBuff,
         // 故事時鐘不是現實的話，換成故事裡的時間（照角色時區）

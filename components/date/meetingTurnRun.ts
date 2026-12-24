@@ -20,6 +20,7 @@ import {
 } from '../../utils/meetingMultiPayload';
 import { buildMeetingOpeningInstruction, meetingNamesLabel } from '../../utils/meetingPrompt';
 import { personaKeyForChar } from '../../utils/userPersona';
+import { loadOtherChats, otherChatsText } from '../../utils/otherChatsContext';
 
 export interface MeetingTurnEnv {
     /** 全部角色（原樣，沒套線） */
@@ -30,6 +31,13 @@ export interface MeetingTurnEnv {
     /** 原創人物（演的那場用；沒給當沒有） */
     masks?: StoryTheaterMask[];
 }
+
+/**
+ * 一對一：主角在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts）。
+ * 跟私聊同一份；以前見面不帶，角色在角色私聊裡剛被交代的事，見面時會說「沒人告訴我」。多人版每位自己讀（meetingMultiPayload 的 deps）。
+ */
+const hostOtherChats = async (host: CharacterProfile, userProfile: UserProfile): Promise<string> =>
+    otherChatsText(await loadOtherChats(host, userProfile, { scene: 'date' }).catch(() => null));
 
 /** 這場在場的你（設過才有）；沒設過回 undefined */
 export const meetingPresentFor = (env: MeetingTurnEnv, story: DateStory, host: CharacterProfile): StoryPresent[] | undefined =>
@@ -119,15 +127,16 @@ export async function buildMeetingTurnPayload(env: MeetingTurnEnv, input: {
         const built = await buildMultiSessionPayload({ ...base, userText, variant: input.variant });
         return { messages: built.messages, multi: multiTurn(env, story, host, userProfile, built.gathered) };
     }
+    const otherChats = await hostOtherChats(host, userProfile);
     if (preset) {
         const built = await buildMeetingPresetPayload({
             preset: preset.doc, char: host, userProfile, allMsgs, emojis, userText, useVisionDescriptions: env.vision,
-            model: input.model, recap, clock, joinRule: input.joinRule,
+            model: input.model, recap, clock, joinRule: input.joinRule, otherChats,
         });
         return { messages: built.messages, generation: built.generation };
     }
     const built = await DatePrompts.buildSessionPayload({
-        char: host, userProfile, allMsgs, emojis, userText, variant: input.variant, useVisionDescriptions: env.vision, recap, clock, joinRule: input.joinRule,
+        char: host, userProfile, allMsgs, emojis, userText, variant: input.variant, useVisionDescriptions: env.vision, recap, clock, joinRule: input.joinRule, otherChats,
     });
     return { messages: built.messages };
 }
@@ -153,6 +162,7 @@ export async function buildMeetingPeekPayload(env: MeetingTurnEnv, input: {
     const built = DatePrompts.buildPeekPayload({
         char: host, userProfile, allMsgs, emojis, useVisionDescriptions: env.vision,
         openingMode: input.openingMode, meetup: input.meetup, clock, bridge: input.bridge,
+        otherChats: await hostOtherChats(host, userProfile),
     });
     return { messages: built.messages };
 }
@@ -191,6 +201,7 @@ export async function buildMeetingPresetOpeningPayload(env: MeetingTurnEnv, inpu
     const built = await buildMeetingPresetPayload({
         preset: preset.doc, char: host, userProfile, allMsgs: [...allMsgs, pending], emojis,
         userText: instruction, useVisionDescriptions: env.vision, model: input.model, clock,
+        otherChats: await hostOtherChats(host, userProfile),
     });
     return { messages: built.messages, generation: built.generation };
 }

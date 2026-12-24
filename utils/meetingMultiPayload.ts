@@ -25,6 +25,7 @@ import { buildLengthLine, buildScenarioBlock, presetLengthGlobals, scenarioText 
 import { buildMeetingObserveBlock, isObserveOn } from './dateObserve';
 import { buildBlockedMeetingNote } from './chatBlock';
 import { buildTriggeredLinesPrompt } from './fixedLines';
+import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText, type OtherChatsBlocks } from './otherChatsContext';
 import { formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
 import { getVoicePromptOverride } from './ttsProvider';
 import { resolveCharTimeZone } from './timezone';
@@ -75,6 +76,8 @@ export interface MeetingMultiDeps {
     loadRecent: (view: CharacterProfile, story: DateStory) => Promise<Message[]>;
     /** 記憶召回：結果寫在 view 上（memoryPalaceInjection／roomPlatesInjection） */
     recall: (view: CharacterProfile, query: Message[], userName: string, clock: DateClock | null, inspect: boolean) => Promise<void>;
+    /** 這位在別處聊過的：角色私聊、近期群聊（utils/otherChatsContext.ts；跟私聊同一份，不然見面時會不記得角色私聊裡交代的事） */
+    loadOtherChats: (view: CharacterProfile, profile: UserProfile) => Promise<OtherChatsBlocks>;
 }
 
 export const defaultMeetingDeps: MeetingMultiDeps = {
@@ -90,6 +93,7 @@ export const defaultMeetingDeps: MeetingMultiDeps = {
         if (inspect) await prepareInspectRecall(view, userName);
         else await injectMemoryPalace(view, query, undefined, userName, { storyTime: memoryTimeOf(clock) });
     },
+    loadOtherChats: (view, profile) => loadOtherChats(view, profile, { scene: 'date' }),
 };
 
 // ── 收集這一輪要用的東西 ──
@@ -155,6 +159,8 @@ export interface MeetingActorContext {
         language: string;
         /** 演的那場、帶記憶：包好的「戲外記憶」（現實裡的記憶、關係、最近的私下往來、情緒）；其他情況是空的 */
         offstage: string;
+        /** 它在別處聊過的（近期群聊＋角色私聊）；演的那場包進戲外記憶、這裡是空的 */
+        others: string;
     };
 }
 
@@ -368,6 +374,10 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         const lineActor = storyActorLineView(actor.base, key);
         return { key, lineActor, recent: cut(await deps.loadRecent(lineActor, story).catch(() => [] as Message[])) };
     }))));
+    // 每位在別處聊過的（近期群聊、角色私聊）：跟私聊同一份；演的那場不帶記憶就不給
+    const otherChats = await Promise.all(actorsRaw.map(actor => carry
+        ? deps.loadOtherChats(actor.view, actor.profile).catch(() => EMPTY_OTHER_CHATS)
+        : Promise.resolve(EMPTY_OTHER_CHATS)));
     const presentLabel = present && present.length ? present.map(p => `「${p.name}」`).join('') : null;
 
     const seenWorldviews: string[] = [];
@@ -415,6 +425,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             return { name: lineProfile.name, about, block };
         });
         const recent = [recentOwn, ...extras.map(e => e.block)].filter(Boolean).join('\n\n');
+        const others = otherChatsText(otherChats[index]).trim();
         const presence = present
             ? meetingPresenceNote({
                 actorName: view.name,
@@ -443,7 +454,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             ].join('').trim();
             const offstage = carry ? meetingOffstageEnvelope({
                 owner: view.name,
-                content: [memory, links.trim(), recent, presence, pairs, blocked].filter(Boolean).join('\n\n'),
+                content: [memory, links.trim(), recent, others, presence, pairs, blocked].filter(Boolean).join('\n\n'),
                 originalUserName: profile.name,
                 presentNames: present?.map(p => p.name),
                 absent: !actor.knowsUser,
@@ -455,7 +466,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
                 view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser,
                 sections: bare,
                 block: [persona, offstage].filter(Boolean).join('\n\n'),
-                parts: { recent: '', presence: '', pairs: '', blocked: '', links: '', language, offstage },
+                parts: { recent: '', presence: '', pairs: '', blocked: '', links: '', language, offstage, others: '' },
             };
         }
         const core = [
@@ -464,14 +475,14 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             sections.impression, sections.bond, sections.affinity, sections.relations,
             sections.roomPlates, sections.memoryBank, sections.memoryPalace, sections.emotionBuff,
         ].join('');
-        const block = [core.trim(), links.trim(), recent, presence, pairs, blocked].filter(Boolean).join('\n\n');
+        const block = [core.trim(), links.trim(), recent, others, presence, pairs, blocked].filter(Boolean).join('\n\n');
         return {
             view, profile, isHost: actor.isHost, knowsUser: actor.knowsUser,
             ...(present ? {
                 knownKeys: actor.known,
                 lineViews: Object.fromEntries(actor.known.map(key => [key, key === actor.focal ? view : withMeetingEmotion({ ...storyActorLineView(actor.base, key) }, story)])),
             } : {}),
-            sections, block, parts: { recent, presence, pairs, blocked, links, language, offstage: '' },
+            sections, block, parts: { recent, presence, pairs, blocked, links, language, offstage: '', others },
         };
     });
 
@@ -687,7 +698,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         dialogueExamples: join(g.worldbook.beforeExamples, perActor(g, a => join(a.sections.dialogueExamples, a.sections.signatureLines)), g.worldbook.afterExamples),
         scenario: join(g.playFrame, scenarioBase, `這場見面在場的角色：${quote(g.onStageNames)}。`),
         personaDescription: join(g.userBlock, perActor(g, a => join(a.parts.links, a.parts.presence))),
-        memory: perActor(g, a => join(a.sections.roomPlates, a.sections.memoryBank, a.sections.memoryPalace, a.parts.recent, a.parts.offstage)),
+        memory: perActor(g, a => join(a.sections.roomPlates, a.sections.memoryBank, a.sections.memoryPalace, a.parts.recent, a.parts.others, a.parts.offstage)),
         recap: input.recap || '',
         emotion: perActor(g, a => a.sections.emotionBuff),
         time: !timeOn ? ''

@@ -61,6 +61,7 @@ const base = (over: Partial<MeetingMultiBase> = {}): MeetingMultiBase => ({
     deps: {
         loadRecent: async () => { calls.recent++; return [{ id: 90, charId: 'c1', role: 'user', type: 'text', content: '昨天的私聊', timestamp: NOW - 86_400_000 } as Message]; },
         recall: async view => { calls.recall++; view.memoryPalaceInjection = '上週一起去看了海'; },
+        loadOtherChats: async () => ({ pair: '', group: '' }),
     },
     ...over,
 });

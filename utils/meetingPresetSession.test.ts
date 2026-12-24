@@ -3,6 +3,7 @@ import { buildMeetingPresetPayload } from './meetingPresetSession';
 import { ContextBuilder, CORE_SECTION_ORDER } from './context';
 import type { CharacterProfile, Message, UserProfile } from '../types';
 import type { MeetingPresetDoc } from './meetingPreset/types';
+import { setGlobalWorldbooks } from './globalWorldbooks';
 
 const char = {
     id: 'c1', name: '凱恩', avatar: '', description: '會長', systemPrompt: '你是凱恩。', memories: [],
@@ -43,6 +44,49 @@ describe('buildMeetingPresetPayload', () => {
         expect(messages.slice(-2)).toEqual([{ role: 'user', content: '「你好」' }, { role: 'system', content: '深度條目' }]);
         // 內建模式的格式規則不帶
         expect(messages.some(m => m.content.includes('散文敘事') || m.content.includes('表達底線'))).toBe(false);
+    });
+});
+
+describe('自訂預設的見面：世界書關鍵詞、固定台詞、別處聊過的（2026-12-24）', () => {
+    const withMemory: MeetingPresetDoc = { ...doc, prompts: [...doc.prompts, { id: 'memory', name: 'm', enabled: true, role: 'system', content: '', slot: 'memory' }] };
+
+    it('全局啟用的世界書也照前幾輪的見面原文掃關鍵詞（不只看這一輪）', async () => {
+        // position 0＝角色設定前（這份預設放了 worldInfoBefore 那格）
+        setGlobalWorldbooks([{ id: 'g1', title: '鐘樓', content: '共用的鐘樓設定', category: '共用', global: true, constant: false, key: ['鐘樓'], scanDepth: 4, position: 0 } as any]);
+        try {
+            const { messages } = await buildMeetingPresetPayload({
+                preset: doc, char, userProfile: user, emojis: [], userText: '「走吧」',
+                allMsgs: [msg(1, 'assistant', '他望向遠處的鐘樓。'), msg(2, 'user', '「走吧」')],
+            });
+            expect(messages.map(m => m.content).join('\n')).toContain('共用的鐘樓設定');
+            const miss = await buildMeetingPresetPayload({
+                preset: doc, char, userProfile: user, emojis: [], userText: '「走吧」',
+                allMsgs: [msg(1, 'assistant', '他抬頭。'), msg(2, 'user', '「走吧」')],
+            });
+            expect(miss.messages.map(m => m.content).join('\n')).not.toContain('共用的鐘樓設定');
+        } finally {
+            setGlobalWorldbooks([]);
+        }
+    });
+
+    it('固定台詞只送一份（角色塊不再放）', async () => {
+        const fixed = { ...char, fixedLines: [{ id: 'f1', trigger: '晚安', reply: '晚安，明天見。' }] } as CharacterProfile;
+        const { messages } = await buildMeetingPresetPayload({
+            preset: { ...doc, prompts: [...doc.prompts, { id: 'soren', name: 's', enabled: true, role: 'system', content: '', slot: 'soren' }] },
+            char: fixed, userProfile: user, emojis: [], userText: '「晚安」',
+            allMsgs: [msg(1, 'assistant', '他抬頭。'), msg(2, 'user', '「晚安」')],
+        });
+        expect(messages.map(m => m.content).join('\n').split('「晚安，明天見。」').length - 1).toBe(1);
+    });
+
+    it('別處聊過的放在記憶那格；沒給一字不差', async () => {
+        const input = { preset: withMemory, char, userProfile: user, emojis: [], userText: '「你好」', allMsgs: [msg(1, 'assistant', '他抬頭。'), msg(2, 'user', '「你好」')] };
+        const none = await buildMeetingPresetPayload(input);
+        const empty = await buildMeetingPresetPayload({ ...input, otherChats: '' });
+        expect(empty.messages).toEqual(none.messages);
+        const withOthers = await buildMeetingPresetPayload({ ...input, otherChats: '\n### 【你私下跟別人聊的 · 用戶不在場】\n小林：明天記得去機場送小雨\n' });
+        const memory = withOthers.messages.find(m => m.content.includes('明天記得去機場送小雨'));
+        expect(memory?.role).toBe('system');
     });
 });
 

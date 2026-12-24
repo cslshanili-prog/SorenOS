@@ -226,7 +226,7 @@ describe('收集：好幾個你、旁觀', () => {
         ],
         emojis: [],
         clock: null,
-        deps: { loadRecent: async () => [], recall: async () => {} },
+        deps: { loadRecent: async () => [], recall: async () => {}, loadOtherChats: async () => ({ pair: '', group: '' }) },
         ...over,
     });
 
