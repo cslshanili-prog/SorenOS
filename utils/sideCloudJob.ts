@@ -118,7 +118,7 @@ export interface SideCard {
     canThink: boolean;
     /** 「允許 TA 私下找別人」多常（10～100，plans/side-messages-lively.md 第 10 節）：被私訊完要不要接著想，到點照這個擲；沒有＝100 */
     thinkRate?: number;
-    /** 角色那邊的時區（想一想的「現在是」） */
+    /** 角色那邊的時區（2026-12-24 起「現在是」照 thinkTime／那一對的 time 寫；這格留給還沒更新的 worker） */
     tz?: string;
     /** 被私訊後想一想的系統段（核心上下文，時間是記號） */
     thinkCore: string;
@@ -157,7 +157,9 @@ export interface SideThinkJob {
     notify: boolean;
     /** 核心上下文（時間是記號） */
     system: string;
+    /** 時間那段，「現在是」也照它（有私聊時鐘就帶差多少／停在哪；null＝時間感知不知道，兩樣都不寫） */
     time: SideTimeSpec | null;
+    /** 角色那邊的時區：留給還沒更新的 worker（舊的照現實寫「現在是」） */
     tz?: string;
     /** 提示詞除了「現在是」以外的參數 */
     prompt: Omit<SideThinkPromptArgs, 'nowText'>;

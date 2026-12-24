@@ -171,5 +171,5 @@
   - **不跟著的**：訊息旁邊顯示的時間照現實；群裡沒有 AI 的 `[[時間|…]]`；群裡跳時間只動群，成員的私聊不跟著跳（跳的時候跟著成員的群會先改成自己設、從群裡現在的時刻接著走，`groupTimeWithJump`）。
   - **畫面**：群組設置「時間」（`components/chat/GroupTimeSection.tsx`）：自動／跟著每位成員／自己設、時間欄位、群裡現在幾點、時間跳轉（全螢幕，跳了馬上存、可撤回）。
   - 沒有時鐘（全員照現實、自己設成真實＋流動）每一處都一字不差。測試 `utils/groupChat/groupClock.test.ts`、`utils/groupChat/groupClockPrompt.test.ts`。
-  - **還沒接**：你的私聊停 3 分鐘後的想一想（本機與雲端）照舊現實報「現在」，記在 `plans/todo.md`。
+- **私下找人的「想一想」照私聊的時鐘（2026-12-24，Liora：「好，照私聊的時間改吧」）**：你的私聊停 3 分鐘、或你離開聊天頁後，角色單獨想一次要不要私下找人；以前這次請求的核心上下文與提示詞的「現在是」都照現實，私聊設在過去的話角色會看到今天的日期。改成：跟你私聊那段照那條線的私聊時鐘（`makeChatClock`，核心上下文帶 `now`／`clockNote`／`memoryTime`，自定義的不帶你那邊的節假日，跟私聊同一套）；被私訊、角色私聊之後那段照那一對的時鐘（`pairClockFor`，跟角色私聊說話那條路同一套）；提示詞的「現在是」照時間感知三檔（`sideThinkCore.ts` 的 `sideNowTextFor`：不知道不寫、粗略只寫日期和早中晚、有架空曆法照那個世界寫）。雲端同一份：任務的時間那段帶「跟現實差多少」或「停在哪一刻」（`thinkCoreTemplate` 的 `clock`），「現在是」照它寫（`sideCloudChain.ts` 的 `sideCloudNowText`），被私訊的人接著想照名片上那一對的時間（`edgeThinkTime`）。沒設時間、精確那檔一字不差。Worker 要更新到 `2026-12-24`（舊的照現實寫「現在是」）。測試 `utils/sideThinkClock.test.ts`（本機與雲端逐字一樣）。
 - 測試：`utils/worldCalendar.test.ts`。
