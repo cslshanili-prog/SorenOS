@@ -226,6 +226,139 @@ export const identifySlot = (
 export const preferredSlotForApp = (appName: string | undefined): FailoverSlot | null =>
     appName === '朋友圈' ? 'moments' : null;
 
+// ── 角色自己設的 API 掛了：先退一層（2026-12-25）──
+
+/**
+ * 網友問：角色自己設的 API 掛了，為什麼不是跳主 API、而是跳去備援一？
+ * 以前攔截器只照網址＋Key 認是哪一格：角色那組跟主 API 同一家同一把 Key，就被當成「主 API」那格、照主 API 的鏈從備援一換
+ * （主 API 本身是那一格「原來那家」，不在候選裡）；完全是另一家另一把 Key，哪一格都對不上，就不換、直接報錯。
+ * 設定的層級明明是「角色自己的 ＞ 系統的」，掛了就該退回「沒設角色那組時本來會用的那一組」，那一組也不行再走那一格的鏈：
+ *   - 對話模型（char.chatApi）→ 主 API → 主 API 的鏈
+ *   - 情緒／日程 API（char.emotionConfig.api）→ 系統的情緒／日程 API（沒設就主 API）→ 那一格的鏈
+ *   - 主動消息單獨 API（char.proactiveConfig／activeMsg2Config 開著的 secondaryApi）→ 系統的主動消息單獨 API；
+ *     沒設就照 resolveCharacterAmsgApi 的順序：角色的對話模型 → 主 API → 主 API 的鏈
+ * 跟系統哪一格的主用一模一樣（網址、Key、模型都對上）就是那一格的請求，照舊用那一格的鏈。
+ */
+export type CharApiLayer = 'chat' | 'meter' | 'amsg';
+export const CHAR_API_LAYER_LABEL: Record<CharApiLayer, string> = { chat: '對話模型', meter: '情緒／日程 API', amsg: '主動消息單獨 API' };
+
+/** 一個角色身上自己設的那幾組（攔截器從角色卡讀出來給這裡） */
+export interface CharApiOwner {
+    id: string;
+    name: string;
+    /** 聊天設定的「對話模型」（char.chatApi） */
+    chat?: Partial<SlotApi> | null;
+    /** 日程／情緒的 API（char.emotionConfig.api） */
+    meter?: Partial<SlotApi> | null;
+    /** 主動消息的單獨 API：開著才放進來（1.0 的 proactiveConfig、2.0 的 activeMsg2Config 各一組） */
+    amsg?: Array<Partial<SlotApi> | null | undefined>;
+}
+
+/** 退一層時先試的一組 */
+export interface CharFallbackStep {
+    entry: ChainEntry;
+    /** 給人看的：「主 API」「系統的情緒／日程 API」「林小雨自己的對話模型」 */
+    label: string;
+    /** 這一組是系統那一格的主用（它也不行就照那一格的規矩走：冷卻、輪班、鏈） */
+    primary: boolean;
+}
+
+export interface CharApiFallback {
+    charId: string;
+    charName: string;
+    layer: CharApiLayer;
+    /** 「林小雨自己的對話模型」 */
+    label: string;
+    /** 照順序先試的那幾組：最後一組一定是系統那一格的主用 */
+    steps: CharFallbackStep[];
+    /** 最後退到的那一格 */
+    slot: ChatFailoverSlot;
+    /** 提示一天一次的鍵 */
+    toastKey: string;
+}
+
+const filled = (api: Partial<SlotApi> | null | undefined): api is SlotApi =>
+    !!api && !!(api.baseUrl || '').trim() && !!(api.model || '').trim();
+const usableSlot = (api: SlotApi | null | undefined): api is SlotApi => filled(api) && !!(api.apiKey || '').trim();
+
+/**
+ * 這條請求是不是知道是哪一格（呼叫方掛的 App 名、用途）：好幾格用同一組時用來挑。
+ * 情緒評估、心聲、日程、意識流、已讀不回、好感度是情緒／日程那格；主動消息、私下找人、角色私聊是主動消息那格。
+ */
+export const charLayerHint = (meta?: { appName?: string; purpose?: string } | null): CharApiLayer | null => {
+    const text = `${meta?.appName || ''} ${meta?.purpose || ''}`;
+    if (/情緒|心聲|日程|意識流|已讀不回|好感/.test(text)) return 'meter';
+    if (/主動消息|私下找|角色私聊|想一想/.test(text)) return 'amsg';
+    return null;
+};
+
+const layerApis = (owner: CharApiOwner, layer: CharApiLayer): SlotApi[] =>
+    (layer === 'chat' ? [owner.chat] : layer === 'meter' ? [owner.meter] : owner.amsg || []).filter(filled);
+
+/**
+ * 這條掛掉的請求是不是某個角色自己設的那組、該退去哪幾組。不是（或就是系統某一格的主用）回 null，照舊認槽。
+ * hint.charId：調用記錄的角色（有的話先看這位）；appName／purpose：好幾格用同一組時挑哪一格。
+ */
+export const charApiFallbackFor = (
+    failed: ApiRef,
+    owners: CharApiOwner[],
+    slots: Partial<Record<FailoverSlot, SlotApi | null>>,
+    presets: Array<{ name: string; config: SlotApi }>,
+    hint: { charId?: string; appName?: string; purpose?: string } | null = null,
+): CharApiFallback | null => {
+    // 讀不出模型（請求體不是 JSON）就分不出是哪一組，照舊
+    if (!failed?.baseUrl || !modelKeyOf(failed)) return null;
+    const main = slots.chat;
+    if (!filled(main)) return null;
+    // 就是系統哪一格的主用：那一格的請求，照舊用那一格的鏈
+    if (FAILOVER_SLOTS.some(s => sameApiModel(slots[s], failed))) return null;
+    const ordered = hint?.charId
+        ? [...owners].sort((a, b) => Number(b.id === hint.charId) - Number(a.id === hint.charId))
+        : owners;
+    const want = charLayerHint(hint);
+    const layers: CharApiLayer[] = want
+        ? [want, ...(['chat', 'amsg', 'meter'] as CharApiLayer[]).filter(l => l !== want)]
+        : ['chat', 'amsg', 'meter'];
+    let hit: { owner: CharApiOwner; layer: CharApiLayer } | null = null;
+    for (const owner of ordered) {
+        const layer = layers.find(l => layerApis(owner, l).some(a => sameApiModel(a, failed)));
+        if (layer) { hit = { owner, layer }; break; }
+    }
+    if (!hit) return null;
+    const { owner, layer } = hit;
+    const entryOf = (api: SlotApi, id: string, fallbackName: string): ChainEntry => ({
+        presetId: `__char-fallback:${id}`,
+        name: presetNameForRequest(presets, api, api.model) || fallbackName,
+        baseUrl: api.baseUrl, apiKey: api.apiKey || '', model: api.model,
+    });
+    const raw: CharFallbackStep[] = [];
+    let slot: ChatFailoverSlot = 'chat';
+    const globalOf = (s: 'meter' | 'amsg') => (usableSlot(slots[s]) ? slots[s] as SlotApi : null);
+    if (layer === 'meter' && globalOf('meter')) {
+        slot = 'meter';
+        raw.push({ entry: entryOf(globalOf('meter')!, 'meter', '系統的情緒／日程 API'), label: '系統的情緒／日程 API', primary: true });
+    } else if (layer === 'amsg' && globalOf('amsg')) {
+        slot = 'amsg';
+        raw.push({ entry: entryOf(globalOf('amsg')!, 'amsg', '系統的主動消息單獨 API'), label: '系統的主動消息單獨 API', primary: true });
+    } else {
+        // 主動消息單獨 API 沒有系統那格：照 resolveCharacterAmsgApi，下一層是角色自己的對話模型
+        if (layer === 'amsg' && filled(owner.chat)) {
+            raw.push({ entry: entryOf(owner.chat, `chat:${owner.id}`, `${owner.name}自己的對話模型`), label: `${owner.name}自己的對話模型`, primary: false });
+        }
+        raw.push({ entry: entryOf(main, 'chat', '主 API'), label: '主 API', primary: true });
+    }
+    // 去掉跟剛掛的那組一樣的、重複的（角色的對話模型跟主 API 同一組時只試一次）
+    const steps = raw.filter((st, i) => !sameApiModel(st.entry, failed)
+        && !raw.slice(i + 1).some(later => sameApiModel(later.entry, st.entry)));
+    if (!steps.some(st => st.primary)) return null;
+    const label = `${owner.name}自己的${CHAR_API_LAYER_LABEL[layer]}`;
+    return { charId: owner.id, charName: owner.name, layer, label, steps, slot, toastKey: `char:${owner.id}:${layer}` };
+};
+
+/** 退一層那一句（調用記錄、日誌）：「林小雨自己的對話模型：甲 → 主 API」；接著走了那一格的鏈就再接一段 */
+export const describeCharFallback = (fb: Pick<CharApiFallback, 'label'>, from: Pick<SlotApi, 'baseUrl'> & { name?: string; model?: string }, path: string[]): string =>
+    `${fb.label}：${from.name || `${normalizeBase(from.baseUrl)}${from.model ? `（${from.model}）` : ''}`} → ${path.join(' → ')}`;
+
 // ── 冷卻與換家記號（記憶體，重開頁面歸零） ──
 
 /**
@@ -245,7 +378,15 @@ export const failureScope = (f: { status?: number; err?: unknown; quota?: boolea
 const keyDownUntil = new Map<string, number>();
 const modelDownUntil = new Map<string, number>();
 const overrides = new Map<FailoverSlot, { from: SlotApi; to: SlotApi; until: number; scope: CooldownScope }>();
-const toasted = new Map<FailoverSlot, string>();
+/** 哪一格（或哪位角色自己的哪一格，鍵是 `char:<id>:<layer>`）今天跳過提示了 */
+const toasted = new Map<string, string>();
+/**
+ * 角色自己設的那組掛了、退到別組接住（2026-12-25）：雲端憑據行（角色那幾行）跟著指到接住的那家，冷卻到了就回去。
+ * 不佔系統那幾格的換家記號（overrides 一格只記一筆，角色的換家不能把主 API 自己的蓋掉）。
+ */
+const charRedirects = new Map<string, { from: SlotApi; to: SlotApi; until: number; scope: CooldownScope }>();
+const redirectKeyOf = (api: ApiRef, scope: CooldownScope): string =>
+    scope === 'model' && modelKeyOf(api) ? `m|${apiModelKeyOf(api)}` : `k|${apiKeyOf(api)}`;
 
 /** 記冷卻；不知道是哪個模型（請求體讀不出 model）就只能整把 Key 一起記 */
 export const markApiDown = (api: ApiRef, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS, scope: CooldownScope = 'key'): void => {
@@ -255,6 +396,8 @@ export const markApiDown = (api: ApiRef, now = Date.now(), cooldownMs = FAILOVER
 /** 打通了：這把 Key 沒壞，這個模型也活著（連著掛的次數也從頭算） */
 export const markApiUp = (api: ApiRef): void => {
     keyDownUntil.delete(apiKeyOf(api));
+    charRedirects.delete(redirectKeyOf(api, 'key'));
+    if (modelKeyOf(api)) charRedirects.delete(redirectKeyOf(api, 'model'));
     if (modelKeyOf(api)) modelDownUntil.delete(apiModelKeyOf(api));
     downStreak.delete(streakKeyOf(api, 'key'));
     if (modelKeyOf(api)) downStreak.delete(streakKeyOf(api, 'model'));
@@ -321,13 +464,30 @@ export const applyFailoverOverride = <T extends SlotApi>(slot: FailoverSlot, api
     const onDuty = stayTargetFor(slot, api);
     if (onDuty) return onDuty;
     const o = getFailoverOverride(slot, now);
-    if (!o) return api;
-    const hit = o.scope === 'model' && modelKeyOf(o.from) ? sameApiModel(o.from, api) : sameApi(o.from, api);
-    return hit ? o.to : api;
+    if (o) {
+        const hit = o.scope === 'model' && modelKeyOf(o.from) ? sameApiModel(o.from, api) : sameApi(o.from, api);
+        if (hit) return o.to;
+    }
+    // 角色自己設的那組剛掛、退到別組接住了（不看是哪一格：角色那幾行憑據帶的槽只是猜的）
+    return charRedirectFor(api, now) || api;
 };
 
-/** 同一個槽同一天只 toast 一次 */
-export const shouldToastSwitch = (slot: FailoverSlot, dayKey: string): boolean => {
+/** 角色自己設的那組掛了、這次由 to 接住：冷卻期內雲端那幾行也照 to（scope 跟角色那組的冷卻範圍一樣） */
+export const setCharApiRedirect = (from: SlotApi, to: SlotApi, now = Date.now(), cooldownMs = FAILOVER_COOLDOWN_MS, scope: CooldownScope = 'key'): void => {
+    charRedirects.set(redirectKeyOf(from, scope), { from, to, until: now + cooldownMs, scope });
+};
+/** 這組現在被退到哪一家（沒有回 null）：只是那個模型出事時，模型也要對上 */
+export const charRedirectFor = (api: ApiRef, now = Date.now()): SlotApi | null => {
+    for (const [key, r] of charRedirects) {
+        if (r.until <= now) { charRedirects.delete(key); continue; }
+        const hit = r.scope === 'model' && modelKeyOf(r.from) ? sameApiModel(r.from, api) : sameApi(r.from, api);
+        if (hit) return r.to;
+    }
+    return null;
+};
+
+/** 同一個槽同一天只 toast 一次（角色自己的那格照 `char:<id>:<layer>` 另算） */
+export const shouldToastSwitch = (slot: FailoverSlot | string, dayKey: string): boolean => {
     if (toasted.get(slot) === dayKey) return false;
     toasted.set(slot, dayKey);
     return true;
@@ -420,6 +580,26 @@ const stayCovers = (r: StayRecord, api: ApiRef): boolean =>
     apiFingerprint(api) === r.fromFp && (r.scope !== 'model' || !r.fromModel || modelKeyOf(api) === r.fromModel);
 /** 一字不差同一組（雲端憑據行要指的那家換沒換，模型連 -thinking 都要一樣） */
 const sameSlotApi = (a: SlotApi, b: SlotApi): boolean => a.baseUrl === b.baseUrl && a.apiKey === b.apiKey && a.model === b.model;
+
+/**
+ * 角色自己設的那組不輪班（2026-12-25：掛了先退一層，好了就回去用角色自己的）。以前它跟主 API 同家同 Key 時被當成主 API 那格，
+ * 輪班模式下會從它記一筆「換到誰就一直用誰」，之後永遠不回去試它——那幾筆清掉。
+ * 那一格自己的主用也被同一筆管著（同一把 Key 一起掛、主 API 本來就在輪班）就留著。回清掉的是哪幾格。
+ */
+export const clearCharApiStays = (api: ApiRef, slots: Partial<Record<FailoverSlot, SlotApi | null>>): FailoverSlot[] => {
+    loadStays();
+    const cleared: FailoverSlot[] = [];
+    for (const [key, r] of [...stays.entries()]) {
+        if (!stayCovers(r, api)) continue;
+        const primary = slots[r.slot];
+        if (primary && stayCovers(r, primary)) continue;
+        stays.delete(key);
+        stayLive.delete(key);
+        if (!cleared.includes(r.slot)) cleared.push(r.slot);
+    }
+    if (cleared.length) saveStays();
+    return cleared;
+};
 
 /** 這個槽現在有哪幾筆輪班（通常一筆；沒在輪班回空陣列），照開始時間排 */
 export const getFailoverStays = (slot: FailoverSlot): FailoverStayInfo[] => {
@@ -535,7 +715,7 @@ export const chainFromPresetIds = (
 
 /** 只給測試：清掉所有記憶體狀態（keepStorage＝模擬重開 App：記憶體清掉、localStorage 留著） */
 export const __resetFailoverState = (opts: { keepStorage?: boolean } = {}): void => {
-    keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); downStreak.clear();
+    keyDownUntil.clear(); modelDownUntil.clear(); overrides.clear(); toasted.clear(); downStreak.clear(); charRedirects.clear();
     stays.clear(); stayLive.clear(); staysLoaded = false;
     if (!opts.keepStorage) { try { storageOf()?.removeItem(STAY_STORAGE_KEY); } catch { /* 沒有就算了 */ } }
 };
