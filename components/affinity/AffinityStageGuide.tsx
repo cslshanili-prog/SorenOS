@@ -30,6 +30,18 @@ const Points: React.FC<{ items: React.ReactNode[] }> = ({ items }) => (
     </ul>
 );
 
+/** 一階的「算／不算」（資料在 utils/affinity/engine.ts 的 STAGE_EVIDENCE，跟評估、建檔的提示詞同一份） */
+const Evidence: React.FC<{ evidence: { yes: string; no: string }; small?: boolean }> = ({ evidence, small }) => {
+    if (!evidence.yes) return null;
+    const size = small ? 'text-[10.5px]' : 'text-[11.5px]';
+    return (
+        <div className={`mt-1 space-y-0.5 ${size} leading-relaxed`} data-affinity-guide-evidence>
+            <p className="text-slate-500"><b className="text-emerald-600">算</b>　{evidence.yes}</p>
+            {evidence.no && <p className="text-slate-400"><b className="text-slate-500">不算</b>　{evidence.no}</p>}
+        </div>
+    );
+};
+
 export const AffinityStageGuide: React.FC<{
     /** 看的那一方 */
     name: string;
@@ -68,6 +80,7 @@ export const AffinityStageGuide: React.FC<{
                         <div className="mt-2 rounded-xl bg-white/80 px-3 py-2" data-affinity-guide-next>
                             <div className="flex items-center gap-1 text-[11.5px] font-bold text-rose-500"><Flag size={13} weight="fill" />下一階：{next.mark} {next.name}（上限 {next.cap}）</div>
                             <p className="mt-0.5 text-[12px] text-slate-600">要真的發生過：{next.rule}。</p>
+                            <Evidence evidence={next.evidence} />
                         </div>
                     ) : (
                         <p className="mt-2 text-[12px] text-slate-600">已經是最高的一階了，好感最高可以到 100。</p>
@@ -96,6 +109,7 @@ export const AffinityStageGuide: React.FC<{
                                 <span className="ml-auto shrink-0 text-[11px] tabular-nums text-slate-400">上限 {r.cap}</span>
                             </div>
                             <p className="mt-0.5 text-[11.5px] text-slate-500">{r.rule}</p>
+                            {r.status !== 'passed' && r.stage > 1 && <Evidence evidence={r.evidence} small />}
                             {r.status === 'passed' && r.reached && (
                                 <p className="mt-0.5 text-[10.5px] text-slate-400">
                                     {fmtDay(r.reached.at)}{r.reached.start ? ' · 從這一階開始記' : ''}{r.reached.fact ? ` ·「${r.reached.fact}」` : ''}
@@ -113,6 +127,7 @@ export const AffinityStageGuide: React.FC<{
                 <Points items={[
                     <>每次結算（私聊回完、見面每一輪、電話掛斷、群聊一輪結束、劇情的真實時間陪伴、角色之間聊完）會看這次<b>新發生</b>的事。其中有一件剛好符合<b>下一階</b>的條件，而且說得出是哪件事、哪句話，才會升。</>,
                     <>一次只升一階，不能跳。</>,
+                    <>不需要配角、第三個人或世界大事：一對一的相處一樣走得到每一階，上面每一階都寫了「算」和「不算」的例子。</>,
                     <>這些都<b>不算</b>升階：過了一天、換了場景、從見面回到私聊、聊得很久、生日或節日本身。</>,
                     <>升了不會一下補分：上限變高了，好感還是靠之後的事一件一件加上去。</>,
                     <>每次升階的那件事都會記下來：紀錄裡寫「升到…」，名片上階段底下引號裡那句就是依據。</>,

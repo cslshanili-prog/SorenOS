@@ -8,7 +8,7 @@
 import type { AffinityDifficulty, AffinityStageMark } from '../../types';
 import {
     APOLOGY_BUDGET, APOLOGY_WINDOW_DAYS, CAPPED_DAILY, CAPPED_TAGS, DAY_GATE, DIFFICULTIES, DIFFICULTY_LABEL, GATED_DIFFICULTIES, NEG_CAP, REPAIR_RATIO,
-    REPEAT_FACTOR, STAGE_CAPS, STAGE_MARK, STAGE_NAMES, STAGE_RULES, STEP_CAP, TURN_GATE, TURN_GATE_SCENE_FACTOR,
+    REPEAT_FACTOR, STAGE_CAPS, STAGE_EVIDENCE, STAGE_MARK, STAGE_NAMES, STAGE_RULES, STEP_CAP, TURN_GATE, TURN_GATE_SCENE_FACTOR,
     affinityTagLabel,
 } from './engine';
 
@@ -20,6 +20,8 @@ export interface StageGuideRow {
     name: string;
     /** 這一階成立的條件（跟評估、建檔的提示詞同一句） */
     rule: string;
+    /** 怎樣算、怎樣不算（跟評估、建檔的提示詞同一份；①只有 yes、沒有 no） */
+    evidence: { yes: string; no: string };
     /** 這條線的難度下，這一階的好感上限 */
     cap: number;
     /** 四種難度各自的上限 */
@@ -52,7 +54,7 @@ export function stageGuideRows(input: { stage?: number; difficulty: AffinityDiff
             }
         }
         rows.push({
-            stage: n, mark: STAGE_MARK[n], name: STAGE_NAMES[n], rule: STAGE_RULES[n],
+            stage: n, mark: STAGE_MARK[n], name: STAGE_NAMES[n], rule: STAGE_RULES[n], evidence: { ...STAGE_EVIDENCE[n] },
             cap: STAGE_CAPS[n][input.difficulty], caps: { ...STAGE_CAPS[n] },
             status, ...(reached ? { reached } : {}),
         });
