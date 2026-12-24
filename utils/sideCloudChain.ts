@@ -11,14 +11,14 @@ import { sideRoll } from './sideRate';
 import { buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, parsePairReply, PAIR_BRIEF_MAX_LINES } from './pairSpeakerCore';
 import { stripLeakedReasoning } from './reasoningLeak';
 import {
-    buildSideThinkPrompt, chainCanContinue, interpretSideThink, nextChain, resolvePrivateInList, sideLogGist, sideNowText,
+    buildSideThinkPrompt, chainCanContinue, interpretSideThink, nextChain, resolvePrivateInList, sideLogGist, sideNowTextFor,
     SIDE_HOURLY_MAX, SIDE_LOG_DAYS, SIDE_THINK_HISTORY,
     type SideChain, type SideLogEntry, type SideTargets, type SideThinkResult, type SideWhy,
 } from './sideThinkCore';
 import {
-    fillSideCore, SIDE_CLOUD_BUDGET_MS, SIDE_CLOUD_DM_GAP_MS, SIDE_CLOUD_DM_MAX_ROUNDS, SIDE_CLOUD_MAX_CALLS,
+    fillSideCore, sideTimeNow, SIDE_CLOUD_BUDGET_MS, SIDE_CLOUD_DM_GAP_MS, SIDE_CLOUD_DM_MAX_ROUNDS, SIDE_CLOUD_MAX_CALLS,
     SIDE_SPEAK_TEMPERATURE, SIDE_THINK_MAX_TOKENS, SIDE_THINK_TEMPERATURE,
-    type SideCard, type SideCloudEvent, type SideCloudRound, type SideCloudScene, type SideThinkJob, type SideTurn,
+    type SideCard, type SideCloudEvent, type SideCloudRound, type SideCloudScene, type SideThinkJob, type SideTimeSpec, type SideTurn,
 } from './sideCloudJob';
 
 export interface SideLlmCall {
@@ -45,11 +45,29 @@ const DAY = 86_400_000;
 const unblocked = (key: string | null, blocked: string[] | undefined): string | null => (key && !(blocked || []).includes(key) ? key : null);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+/**
+ * 「現在是…」那句（2026-12-24）：照時間那段同一份設定說——有時鐘就是故事裡的時刻（跟現實差多少、或停在哪一刻），
+ * 也照時間感知三檔（不知道＝time 是 null，不寫）。跟本機 prepareSideThink 的 sideNowTextFor 同一份寫法。
+ */
+export const sideCloudNowText = (time: SideTimeSpec | null, realNow: number): string | undefined =>
+    time ? sideNowTextFor(time, sideTimeNow(time, realNow)) : undefined;
+
+/** 被私訊完想一想：時間那段照那一對的時鐘（名片上那一對的 time 帶著差多少／停在哪），等級與時區照這位自己的 */
+export function edgeThinkTime(base: SideTimeSpec | null, edge: SideTimeSpec | null | undefined): SideTimeSpec | null {
+    if (!base) return null;
+    if (!edge || (edge.frozenAt === undefined && edge.offsetMs === undefined)) return base;
+    return {
+        ...base,
+        ...(edge.clockNote ? { clockNote: edge.clockNote } : {}),
+        ...(edge.frozenAt !== undefined ? { frozenAt: edge.frozenAt } : { offsetMs: edge.offsetMs }),
+    };
+}
+
 /** 第一次想（跟你私聊那段）要送的兩段 */
 export function sideThinkMessages(job: SideThinkJob, nowMs: number): Array<{ role: 'system' | 'user'; content: string }> {
     return [
         { role: 'system', content: fillSideCore(job.system, { time: job.time }, nowMs) },
-        { role: 'user', content: buildSideThinkPrompt({ ...job.prompt, nowText: sideNowText(nowMs, job.tz) }) },
+        { role: 'user', content: buildSideThinkPrompt({ ...job.prompt, nowText: sideCloudNowText(job.time, nowMs) }) },
     ];
 }
 
@@ -195,16 +213,18 @@ export async function runSideCloudChain(args: {
         const at = now();
         const recent = [...card.log, ...logExtra.filter(e => e.from === f.charId)].filter(e => at - e.at < SIDE_LOG_DAYS * DAY).slice(-8);
         const scene: SideCloudScene = { kind: 'dm', charId: f.charId, pairId: f.pairId, otherId: f.otherId, chain: f.chain };
+        // 時間照這一對角色私聊的時鐘（本機 prepareSideThink 的 dm 場合用 pairClockFor）
+        const thinkTime = edgeThinkTime(card.thinkTime, edge?.time);
         const prompt = buildSideThinkPrompt({
             speakerName: card.name, userName: card.userName,
             where: { kind: 'dm', otherName: nameOf(f.otherId), path: f.chain.visited.filter(id => id !== f.charId).map(nameOf) },
-            history, targets, allowPrivate: true, allowDm: true, recent, motive: '', nowText: sideNowText(at, card.tz),
+            history, targets, allowPrivate: true, allowDm: true, recent, motive: '', nowText: sideCloudNowText(thinkTime, at),
         });
         let raw = '';
         try {
             raw = await call({
                 credId: card.credId, purpose: 'think', charId: f.charId, temperature: SIDE_THINK_TEMPERATURE, maxTokens: SIDE_THINK_MAX_TOKENS,
-                messages: [{ role: 'system', content: fillSideCore(card.thinkCore, { time: card.thinkTime }, at) }, { role: 'user', content: prompt }],
+                messages: [{ role: 'system', content: fillSideCore(card.thinkCore, { time: thinkTime }, at) }, { role: 'user', content: prompt }],
             });
         } catch {
             events.push({ type: 'thought', scene, thought: '', acted: 0, at: now(), outcome: 'failed' });

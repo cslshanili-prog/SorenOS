@@ -20,16 +20,18 @@ import { isPersonaLinesEnabled } from '../../utils/devDebug';
 import { DB } from '../../utils/db';
 import { normalizeMessageContent } from '../../utils/messageFormat';
 import { pairSpeakerOf } from '../../utils/pairLine';
-import { pairSettingsFor } from '../../utils/pairSettings';
 import { personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../../utils/userPersona';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { sideTargets, type SideTargets } from '../../utils/sideMessage';
 import { deliverSideDm, deliverSidePrivate, isViewingPair } from '../../utils/sideMessageRun';
 import { strangerMotiveNote } from '../../utils/strangerFriend';
-import { sideNowText, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
+import { sideNowText, sideNowTextFor, type SideNowSpec, type SideThinkPromptArgs } from '../../utils/sideThinkCore';
 import { groupClockForGroup } from '../../utils/groupChat/groupClock';
-import { describeClockNote } from '../../utils/dateStoryTime';
-import { formatCalendarText } from '../../utils/worldCalendar';
+import { chatMemoryTime, describeClockNote, makeChatClock, type DateClock } from '../../utils/dateStoryTime';
+import { formatCalendarText, resolveCharCalendar } from '../../utils/worldCalendar';
+import { pairClockFor, pairSettingsFor } from '../../utils/pairSettings';
+import { resolveTimeAwareness } from '../../utils/timeAwareness';
+import type { StoryTimeMap } from '../../utils/storyTimeMap';
 import {
     buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
     parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
@@ -91,7 +93,34 @@ export interface SceneView {
     /** 你當初為什麼加 TA（只有跟你私聊時帶） */
     motive: string;
     viewing: boolean;
+    /**
+     * 這一段照哪個時鐘說「現在」（2026-12-24）：跟你私聊＝那條線的私聊時鐘（makeChatClock），
+     * 被私訊、角色私聊＝那一對的時鐘（pairClockFor）。null＝照現實、提示詞一字不差
+     */
+    clock: DateClock | null;
+    /** 核心上下文裡記憶的日期照哪把尺（只有跟你私聊時帶，跟私聊那條路同一個 chatMemoryTime） */
+    memoryTime?: StoryTimeMap;
 }
+
+/**
+ * 想一想的核心上下文那幾個時間選項：有時鐘照它說現在、附那句話。
+ * 跟你私聊那段跟私聊那條路一樣（自定義的不給你那邊的節假日、記憶日期照私聊的尺）；
+ * 角色之間照角色私聊那條路（relationshipChat 的 buildSpeakerContext：只換現在）。
+ */
+export function sideCoreTimeOptions(sv: Pick<SceneView, 'clock' | 'memoryTime' | 'where'>): {
+    now?: number; clockNote?: string; skipUserHoliday?: boolean; memoryTime?: StoryTimeMap;
+} {
+    return {
+        ...(sv.clock ? { now: sv.clock.now, clockNote: describeClockNote(sv.clock) } : {}),
+        ...(sv.where.kind === 'chat' && sv.clock?.custom ? { skipUserHoliday: true } : {}),
+        ...(sv.memoryTime ? { memoryTime: sv.memoryTime } : {}),
+    };
+}
+
+/** 「現在是…」那句照誰的時間感知、時區、曆法（說話的那位；跟你私聊照那條線） */
+export const sideNowSpecOf = (view: CharacterProfile): SideNowSpec => ({
+    level: resolveTimeAwareness(view), tz: resolveCharTimeZone(view), timeline: resolveCharCalendar(view),
+});
 
 async function sceneViewOf(args: {
     char: CharacterProfile;
@@ -116,8 +145,10 @@ async function sceneViewOf(args: {
         if (isChatBlocked(view)) return 'skip';
         const user = profileForPersonaKey(profileBase, card);
         const recent = (await DB.getRecentMessagesByCharId(chatLine.personaKey ? chatLine : chatLine.charId, SIDE_THINK_HISTORY * 2)).filter(visible);
+        const memoryTime = chatMemoryTime(view, now);
         return {
             recent, view, user, where: { kind: 'chat' }, allowPrivate: true, allowDm: true,
+            clock: makeChatClock(view, now), ...(memoryTime ? { memoryTime } : {}),
             excludePersona: card, excludeChars: [],
             history: recent.slice(-SIDE_THINK_HISTORY).map(m => `${m.role === 'user' ? user.name : char.name}：${oneLine(normalizeMessageContent(m, char.name, user.name))}`),
             motive: strangerMotiveNote(char, card, user.name, now),
@@ -149,6 +180,7 @@ async function sceneViewOf(args: {
             : { kind: 'pair', otherName: other?.name || '某人' };
         return {
             recent, history, where, allowPrivate, allowDm, view: char, user, motive: '',
+            clock: other ? pairClockFor(char, other, now) : null,
             // 被私訊：這一串碰過的人不再找；角色私聊：對面那位不算「私下找」
             excludeChars: scene.kind === 'dm' ? scene.chain.visited : [scene.otherId],
             viewing: isViewingPair(scene.pairId),
@@ -208,11 +240,12 @@ export async function prepareSideThink(args: Parameters<typeof sideThinkInputs>[
     const { sv } = inputs;
     const lastAt = sv.recent.length ? Math.max(...sv.recent.map(m => m.timestamp || 0)) : 0;
     if (!sideThinkDue(line, { now, lastAt, viewing: sv.viewing })) return null;
-    const prompt = buildSideThinkPrompt({ ...inputs.prompt, nowText: sideNowText(now, resolveCharTimeZone(char)) });
+    // 「現在是」照這一段的時鐘（跟你私聊照那條線、角色之間照那一對），也照時間感知三檔
+    const prompt = buildSideThinkPrompt({ ...inputs.prompt, nowText: sideNowTextFor(sideNowSpecOf(sv.view), sv.clock ? sv.clock.now : now) });
     return {
         char, line, targets: inputs.targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm, api: inputs.api,
         messages: [
-            { role: 'system', content: ContextBuilder.buildCoreContext(sv.view, sv.user, true) },
+            { role: 'system', content: ContextBuilder.buildCoreContext(sv.view, sv.user, true, undefined, undefined, sideCoreTimeOptions(sv)) },
             { role: 'user', content: prompt },
         ],
     };

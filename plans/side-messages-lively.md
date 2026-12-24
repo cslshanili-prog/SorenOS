@@ -281,3 +281,14 @@ Liora 開了群聊的私下找人，讓群聊一輪後：十幾個角色私聊�
 2026-12-14 加的向量快取（`embedding.ts` 的 `embedMemo`）把同一個 `Float32Array` 交出去，召回時 `vectorSearch.ts` 的 `runInWorker` 把它的 buffer transfer 給 Worker，快取裡那份就變成長度 0，下一次同一句話拿到空向量。快取存進和取出都改成複本，`runInWorker` 也先複製再交；`embedding.test.ts` 鎖著。
 
 測試：`sideThink.test.ts`（總量、停下、私訊只留打出去的字、提示詞）、`sideCloudChain.test.ts`（left、私訊 brief）、`sideCloudParity.test.ts`（brief 時名片和本機一致）、`sideMessageRun.test.ts`（2 手）、`sideThinkRun.test.ts`。`AMSG_BUNDLE_VERSION` 升到 `2026-12-16.1`。
+
+## 12. 想一想照私聊的時鐘（2026-12-24，Liora：「好，照私聊的時間改吧」）
+
+你的私聊停 3 分鐘或你離開聊天頁之後的那次「想一想」，以前核心上下文和提示詞的「現在是」都照現實：私聊設在 12/6 19:00，角色想的時候看到的卻是今天的日期，可能寫出跟劇情對不上的私訊。
+
+- **跟你私聊那段**：照那條線的私聊時鐘（`makeChatClock`）。核心上下文帶 `now`／`clockNote`／`memoryTime`（記憶日期照同一把尺），自定義的不帶你那邊的節假日，跟私聊同一套（`sideThinkRun.ts` 的 `sideCoreTimeOptions`）。
+- **被私訊、角色私聊之後那段**：照那一對的時鐘（`pairClockFor`），只換現在，跟角色私聊說話那條路（`relationshipChat.ts` 的 `buildSpeakerContext`）同一套。
+- **「現在是」那句**照時間感知三檔（`sideThinkCore.ts` 的 `sideNowTextFor`）：不知道不寫；粗略只寫日期和早中晚；精確照舊（有架空曆法照那個世界的寫法）。以前「不知道」的角色在這裡還是會被告訴現在幾點。
+- **雲端**：任務的時間那段帶時鐘（`sideCloudCard.ts` 的 `thinkCoreTemplate` 收 `clock`，流動的記「跟現實差多少」、停著的記「停在哪一刻」，跟 `buildSideEdge` 同一個做法），「現在是」照同一份寫（`sideCloudChain.ts` 的 `sideCloudNowText`；`time` 是 null＝時間感知不知道，兩樣都不寫）；被私訊的人在雲端接著想時，時間那段和「現在是」照名片上那一對的時間（`edgeThinkTime`：差值與那句話用那一對的，等級、時區、曆法用自己的）。任務和名片的 `tz` 留給還沒更新的 Worker。
+- 沒設時間、精確那檔：送出去的字一字不差。
+- 測試 `utils/sideThinkClock.test.ts`：三檔、私聊時鐘流動／停住、角色私聊照那一對，本機和雲端（交出去 3 分鐘後到點）逐字一樣。`AMSG_BUNDLE_VERSION` 升到 `2026-12-24`。

@@ -7,8 +7,13 @@
  *
  * 往這裡加代碼前先確認：不 import 任何帶瀏覽器依賴的模塊（charIdentity、personMatch 都是零依賴）。
  */
+import type { WorldTimeline } from '../types';
 import { normalizeAliases } from './charIdentity';
 import { matchPerson } from './personMatch';
+// 下面三支跟 utils/timeBlockCore.ts 用的是同一組（worker 本來就帶著），只是純函式
+import { coarseNowText } from './timeAwareness';
+import { formatCalendarText } from './worldCalendar';
+import { nowInTimeZone } from './timezone';
 
 // ─── 名單 ───
 
@@ -447,4 +452,27 @@ export function sideNowText(nowMs: number, tz: string | undefined): string | und
     } catch {
         return undefined;
     }
+}
+
+/** 想一想那句「現在是…」要照的東西：時間感知那檔、角色那邊的時區、架空曆法 */
+export interface SideNowSpec {
+    level: 'precise' | 'coarse' | 'none';
+    tz?: string;
+    timeline?: WorldTimeline;
+}
+
+/**
+ * 照時間感知三檔寫「現在是…」（2026-12-24，Liora：「好，照私聊的時間改吧」）：
+ * nowMs 是要說的那一刻（有時鐘就是故事裡的時刻）。不知道＝不寫（undefined）；粗略＝只有日期和早中晚；
+ * 精確又沒有架空曆法時跟 sideNowText 一字不差，有架空曆法照那個世界的寫法。spec 是 null＝不寫。
+ */
+export function sideNowTextFor(spec: SideNowSpec | null | undefined, nowMs: number): string | undefined {
+    if (!spec || spec.level === 'none') return undefined;
+    try {
+        if (spec.level === 'coarse') return coarseNowText(nowMs, spec.tz, spec.timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
+        if (spec.timeline) return formatCalendarText(nowMs, spec.tz, spec.timeline);
+    } catch {
+        return undefined;
+    }
+    return sideNowText(nowMs, spec.tz);
 }

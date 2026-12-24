@@ -33,7 +33,7 @@ import { deliverSidePrivate, landCloudSideDm, readSideDmLast } from '../../utils
 import { markSideThought, readSideThinkLines, sideActsLeft, sideStoppedAt, sideThinkLineKey } from '../../utils/sideThink';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { buildSideCard, sideCardEligible, sideCardHash, sideCloudReach, thinkCoreTemplate } from './sideCloudCard';
-import { canSideThink, sideThinkInputs } from './sideThinkRun';
+import { canSideThink, sideCoreTimeOptions, sideThinkInputs } from './sideThinkRun';
 
 const HEADER = '💌 [私下找人:雲端]';
 const HOUR = 3600_000;
@@ -238,7 +238,8 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
         return false;
     }
     const { sv } = inputs;
-    const think = thinkCoreTemplate(sv.view, sv.user);
+    // 時間照這一段的時鐘（跟你私聊那條線的私聊時鐘），到點照「跟現實差多少」現寫；跟本機 prepareSideThink 同一份選項
+    const think = thinkCoreTemplate(sv.view, sv.user, { timeOptions: sideCoreTimeOptions(sv), clock: sv.clock, now });
     const blocked = inputs.targets.personas.filter(p => isChatBlocked(lineView(char, lineFor(char, p.key)))).map(p => p.key);
     const reach = sideCloudReach(char, characters, profileBase);
     const names: Record<string, string> = {};

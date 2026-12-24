@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-23";
+var AMSG_BUNDLE_VERSION = "2026-12-24";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -10411,6 +10411,16 @@ function sideNowText(nowMs, tz) {
     return void 0;
   }
 }
+function sideNowTextFor(spec, nowMs) {
+  if (!spec || spec.level === "none") return void 0;
+  try {
+    if (spec.level === "coarse") return coarseNowText(nowMs, spec.tz, spec.timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
+    if (spec.timeline) return formatCalendarText(nowMs, spec.tz, spec.timeline);
+  } catch {
+    return void 0;
+  }
+  return sideNowText(nowMs, spec.tz);
+}
 
 // utils/altTagRe.ts
 var OPEN_ALT_TAG_RE = /\[\[\s*ACTION\s*[:：]\s*(?:OPEN_ALT|NEW_ALT|開小號|开小号)\s*((?:[|｜][^\]\n]*)?)\]\]/gi;
@@ -10610,10 +10620,20 @@ ${seg.text}`;
 var DAY3 = 864e5;
 var unblocked = (key, blocked) => key && !(blocked || []).includes(key) ? key : null;
 var oneLine = (s) => s.replace(/\s+/g, " ").trim();
+var sideCloudNowText = (time, realNow) => time ? sideNowTextFor(time, sideTimeNow(time, realNow)) : void 0;
+function edgeThinkTime(base, edge) {
+  if (!base) return null;
+  if (!edge || edge.frozenAt === void 0 && edge.offsetMs === void 0) return base;
+  return {
+    ...base,
+    ...edge.clockNote ? { clockNote: edge.clockNote } : {},
+    ...edge.frozenAt !== void 0 ? { frozenAt: edge.frozenAt } : { offsetMs: edge.offsetMs }
+  };
+}
 function sideThinkMessages(job, nowMs) {
   return [
     { role: "system", content: fillSideCore(job.system, { time: job.time }, nowMs) },
-    { role: "user", content: buildSideThinkPrompt({ ...job.prompt, nowText: sideNowText(nowMs, job.tz) }) }
+    { role: "user", content: buildSideThinkPrompt({ ...job.prompt, nowText: sideCloudNowText(job.time, nowMs) }) }
   ];
 }
 async function runSideCloudChain(args) {
@@ -10747,6 +10767,7 @@ async function runSideCloudChain(args) {
     const at = now();
     const recent = [...card.log, ...logExtra.filter((e) => e.from === f.charId)].filter((e) => at - e.at < SIDE_LOG_DAYS * DAY3).slice(-8);
     const scene = { kind: "dm", charId: f.charId, pairId: f.pairId, otherId: f.otherId, chain: f.chain };
+    const thinkTime = edgeThinkTime(card.thinkTime, edge?.time);
     const prompt = buildSideThinkPrompt({
       speakerName: card.name,
       userName: card.userName,
@@ -10757,7 +10778,7 @@ async function runSideCloudChain(args) {
       allowDm: true,
       recent,
       motive: "",
-      nowText: sideNowText(at, card.tz)
+      nowText: sideCloudNowText(thinkTime, at)
     });
     let raw = "";
     try {
@@ -10767,7 +10788,7 @@ async function runSideCloudChain(args) {
         charId: f.charId,
         temperature: SIDE_THINK_TEMPERATURE,
         maxTokens: SIDE_THINK_MAX_TOKENS,
-        messages: [{ role: "system", content: fillSideCore(card.thinkCore, { time: card.thinkTime }, at) }, { role: "user", content: prompt }]
+        messages: [{ role: "system", content: fillSideCore(card.thinkCore, { time: thinkTime }, at) }, { role: "user", content: prompt }]
       });
     } catch {
       events.push({ type: "thought", scene, thought: "", acted: 0, at: now(), outcome: "failed" });

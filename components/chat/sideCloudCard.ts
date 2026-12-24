@@ -14,7 +14,8 @@ import { ContextBuilder } from '../../utils/context';
 import { isOnStage } from '../../utils/castRole';
 import { isChatBlocked } from '../../utils/chatBlock';
 import { lineFor, lineView } from '../../utils/chatLine';
-import { describeClockNote } from '../../utils/dateStoryTime';
+import { describeClockNote, type DateClock } from '../../utils/dateStoryTime';
+import type { StoryTimeMap } from '../../utils/storyTimeMap';
 import { isPersonaLinesEnabled } from '../../utils/devDebug';
 import { DB } from '../../utils/db';
 import { charCredId } from '../../utils/amsgLlmCredentials';
@@ -57,22 +58,45 @@ export function sideCloudReach(thinker: CharacterProfile, characters: CharacterP
 }
 
 /**
- * 想一想的系統段（ContextBuilder.buildCoreContext(view, user, true)）做成模板：「當前時間」換成記號。
+ * 想一想的系統段（ContextBuilder.buildCoreContext(view, user, true, …, timeOptions)）做成模板：「當前時間」換成記號。
  * 剛好跨過一分鐘兩次算的對不上就重來；真的對不上就照原樣（時間停在組的那一刻）。
+ *
+ * 有時鐘（跟你私聊那條線的私聊時鐘，2026-12-24）：timeOptions 帶本機那份（sideThinkRun 的 sideCoreTimeOptions），
+ * 時間那段到點照「跟現實差多少」或「停在哪一刻」現寫（跟 buildSideEdge 同一個做法）。沒給＝照現實、跟以前一字不差。
  */
-export function thinkCoreTemplate(view: CharacterProfile, user: UserProfile): { template: string; time: SideTimeSpec | null } {
+export function thinkCoreTemplate(
+    view: CharacterProfile,
+    user: UserProfile,
+    opts?: {
+        timeOptions?: { now?: number; clockNote?: string; skipUserHoliday?: boolean; memoryTime?: StoryTimeMap };
+        clock?: DateClock | null;
+        /** 組的這一刻（現實） */
+        now?: number;
+    },
+): { template: string; time: SideTimeSpec | null } {
+    const t = opts?.timeOptions;
+    const clock = opts?.clock || null;
     let block = '';
     let core = '';
     for (let i = 0; i < 3; i++) {
-        block = ContextBuilder.buildTimeAwarenessBlock(view, { userTz: user.timezone });
-        core = ContextBuilder.buildCoreContext(view, user, true);
+        block = ContextBuilder.buildTimeAwarenessBlock(view, {
+            ...(t?.now !== undefined ? { now: t.now, clockNote: t.clockNote } : {}), userTz: user.timezone,
+        });
+        core = t ? ContextBuilder.buildCoreContext(view, user, true, undefined, undefined, t) : ContextBuilder.buildCoreContext(view, user, true);
         if (!block || core.includes(block)) break;
     }
     const level = resolveTimeAwareness(view);
     if (!block || level === 'none' || !core.includes(block)) return { template: core, time: null };
+    const realNow = opts?.now ?? Date.now();
     return {
         template: core.replace(block, () => SIDE_TIME_TOKEN),
-        time: { level, tz: resolveCharTimeZone(view), timeline: resolveCharCalendar(view), userTz: user.timezone },
+        time: {
+            level, tz: resolveCharTimeZone(view), timeline: resolveCharCalendar(view), userTz: user.timezone,
+            ...(clock ? {
+                clockNote: describeClockNote(clock),
+                ...(clock.frozen ? { frozenAt: clock.now } : { offsetMs: clock.now - realNow }),
+            } : {}),
+        },
     };
 }
 
