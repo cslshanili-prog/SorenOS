@@ -253,6 +253,8 @@ export const ContextBuilder = {
             userTz?: string;
             /** Recent messages used to activate keyword-based worldbook entries. */
             worldbookMessages?: WorldbookScanMessage[];
+            /** 呼叫方自己把被觸發的固定台詞放在靠近開口的地方（見面、通話）：角色塊最後不再放一份 */
+            ownFixedLines?: boolean;
             /**
              * 這段對話總共幾則（私聊／群聊傳）。用來判斷對話範例還要不要附上，見 utils/dialogueExamples.ts；
              * 不傳就一直附上（見面、通話、各種小 App），跟以前範例寫在人設裡一樣。
@@ -511,8 +513,9 @@ export const ContextBuilder = {
         }
 
         // 固定台詞被對方最新一句觸發：放在角色塊最後。私聊（deferVolatile）改放易變段尾，
-        // 見面、通話由調用方自己放到更靠近開口的位置（它們不傳 worldbookMessages）。
-        if (timeOptions?.conversational && !layout?.deferVolatile && timeOptions.worldbookMessages?.length) {
+        // 見面、通話由調用方自己放到更靠近開口的位置（ownFixedLines；它們也傳 worldbookMessages 給世界書掃描，
+        // 2026-12-24 以前沒擋這裡，固定台詞會送兩份，角色塊這份還連旁白一起比對）。
+        if (timeOptions?.conversational && !layout?.deferVolatile && !timeOptions.ownFixedLines && timeOptions.worldbookMessages?.length) {
             const triggered = buildTriggeredLinesPrompt(char, latestUserText(timeOptions.worldbookMessages as any), user.name);
             if (triggered) sections.triggeredLines = `\n${triggered}\n\n`;
         }
@@ -556,6 +559,8 @@ export const ContextBuilder = {
             userTz?: string;
             /** Recent messages used to activate keyword-based worldbook entries. */
             worldbookMessages?: WorldbookScanMessage[];
+            /** 呼叫方自己把被觸發的固定台詞放在靠近開口的地方（見面、通話）：角色塊最後不再放一份 */
+            ownFixedLines?: boolean;
             /**
              * 這段對話總共幾則（私聊／群聊傳）。用來判斷對話範例還要不要附上，見 utils/dialogueExamples.ts；
              * 不傳就一直附上（見面、通話、各種小 App），跟以前範例寫在人設裡一樣。
@@ -608,6 +613,8 @@ export const ContextBuilder = {
             userTz?: string;
             /** Recent messages used to activate keyword-based worldbook entries. */
             worldbookMessages?: WorldbookScanMessage[];
+            /** 呼叫方自己把被觸發的固定台詞放在靠近開口的地方（見面、通話）：角色塊最後不再放一份 */
+            ownFixedLines?: boolean;
             /**
              * 這段對話總共幾則（私聊／群聊傳）。用來判斷對話範例還要不要附上，見 utils/dialogueExamples.ts；
              * 不傳就一直附上（見面、通話、各種小 App），跟以前範例寫在人設裡一樣。

@@ -15,6 +15,7 @@ import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { buildCallPromptParts, type CallMode, type CallPromptSegments } from './callPrompt';
 import { assembleCallPreset, buildCallPresetSlots, loadCallPresetDoc } from './callPresetSession';
+import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText, type OtherChatsBlocks } from './otherChatsContext';
 import { resolveCharTimeZone } from './timezone';
 import { buildThinkingChainPrompt } from './thinkingChainPrompt';
 import { buildTriggeredLinesPrompt } from './fixedLines';
@@ -57,6 +58,8 @@ export interface CallRequestInspection {
     /** 歷史＋本輪（還沒插深度條目） */
     history: CallMessage[];
     presetActive: boolean;
+    /** 在別處聊過的（近期群聊、角色私聊；utils/otherChatsContext.ts） */
+    others: OtherChatsBlocks;
 }
 
 export interface CallRequest {
@@ -108,17 +111,24 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
         else await injectMemoryPalace(char, await loadCharacterContextMessages(char));
     }
     // 歷史先建好：世界書關鍵詞要掃它，「聊天記錄指定深度」的條目也要插進它
-    const messages = await buildCallHistoryMessages(char, userProfile, input, req.skipDbId, req.touchContext || '');
+    // 在別處聊過的（近期群聊、角色私聊）一起讀：跟私聊同一份，電話裡才不會忘了角色私聊剛交代的事
+    const [messages, others] = await Promise.all([
+        buildCallHistoryMessages(char, userProfile, input, req.skipDbId, req.touchContext || ''),
+        char ? loadOtherChats(char, userProfile, { scene: 'call' }).catch(() => EMPTY_OTHER_CHATS) : Promise.resolve(EMPTY_OTHER_CHATS),
+    ]);
+    const otherChats = otherChatsText(others);
     // conversational：通話是實時對話，時間塊補那句語境框定（見 buildTimeAwarenessBlock）。
     // 角色塊連各段一起拿：選了自訂預設（plans/preset-library.md 第 3a 批）時要分別放進 ST 佔位
     const core = char
         ? ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, {
             conversational: true,
             worldbookMessages: messages,
+            // 固定台詞下面自己放（fixedLineNote），角色塊不再放一份
+            ownFixedLines: true,
         })
         : null;
     const callParts = char
-        ? buildCallPromptParts(userName, char.name, core!.text, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan)
+        ? buildCallPromptParts(userName, char.name, core!.text + otherChats, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan)
         : buildCallPromptParts(userName, undefined, undefined, req.voiceLang || undefined, callMode);
     const callPreset = char ? await loadCallPresetDoc(char, userProfile) : null;
     const thinkingPrompt = char?.showThinkingChain
@@ -165,6 +175,7 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
             video: [avatarPerformancePrompt, userCameraEmotionContext, withSnapshot ? USER_CAMERA_SNAPSHOT_SYSTEM_NOTE : ''].filter(Boolean).join('\n\n'),
             modes: thinkingPrompt,
             fixedLine: fixedLineNote,
+            others: otherChats,
         });
         return assembleCallPreset({ doc: callPreset, slots, history: nextMessages, char, userName });
     };
@@ -188,6 +199,7 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
                 bondLock,
                 history: messages,
                 presetActive: !!callPreset,
+                others,
             },
         } : {}),
     };

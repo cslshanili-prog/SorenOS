@@ -373,6 +373,8 @@ export interface DateSessionInspection {
     recap: string;
     history: ApiMessage[];
     scan: WorldbookScanMessage[];
+    /** 在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts）；沒有是空的 */
+    others: string;
 }
 
 const buildMeetingProseBlock = (char: CharacterProfile, userName: string, recap = '', rawClock: DateClock | null = null): string => {
@@ -511,6 +513,8 @@ export const DatePrompts = {
         clock?: DateClock | null;
         /** 從劇情帶過來（plans/story-to-companion.md）：開場接著那一刻 */
         bridge?: DateBridgeMeta | null;
+        /** 在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts 的 otherChatsText）；空的不帶 */
+        otherChats?: string;
     }): { messages: ApiMessage[] } => {
         const rawClock = input.clock ?? null;
         // 故事時鐘：這場的訊息時間換成故事裡的，「距離上次多久」不算（兩把尺混著算是亂的）
@@ -596,7 +600,7 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         const peekMsg: ApiMessage = { role: 'user', content: `[最近記錄 (Previous Context)]:${recentMsgs}${contextSeparator}${peekInstructions}\n\n(Start sensing...)` };
         return {
             messages: [
-                { role: 'system', content: baseContext },
+                { role: 'system', content: baseContext + (input.otherChats || '') },
                 ...withWorldbookDepthEntries([peekMsg], char, userProfile?.name || '', apiMessages),
             ],
         };
@@ -623,6 +627,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         inspect?: boolean;
         /** 有人加進來（plans/companion-to-story.md 的 buildJoinRule）；空的不帶 */
         joinRule?: string;
+        /** 在別處聊過的（近期群聊＋角色私聊，utils/otherChatsContext.ts 的 otherChatsText）；空的不帶 */
+        otherChats?: string;
     }): Promise<{ messages: ApiMessage[]; inspection?: DateSessionInspection }> => {
         const { char, userProfile, allMsgs, emojis, userText, variant } = input;
 
@@ -648,6 +654,8 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
             skipTimeAwareness: !isDateTimeAwarenessOn(char, rawClock) || !!clock,
             conversational: true,
             worldbookMessages: worldbookScan,
+            // 固定台詞下面接在這一輪那則（只比對說出口的部分），角色塊不再放一份
+            ownFixedLines: true,
             // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
             emotionTime: emotionTimeOf(rawClock),
             // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
@@ -655,7 +663,9 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
         });
         const prose = buildMeetingProseBlock(char, userProfile?.name || '', input.recap || '', rawClock) + (input.joinRule ? `\n${input.joinRule}\n` : '');
         const sar = ContextBuilder.buildSARModuleContext(char, userProfile, 'date');
-        const systemPrompt = core.text + prose + sar;
+        // 在別處聊過的接在角色的檔案後面（跟私聊同一份；不帶的話見面時會不記得角色私聊裡剛交代的事）
+        const others = input.otherChats || '';
+        const systemPrompt = core.text + others + prose + sar;
 
         // 每輪輪換的聚焦線索：把注意力推向不同的具體方向，相鄰回覆天然有差異
         const note = buildDateTurnNote(variant, !!char.dateVoiceEnabled, isDigDeeperOn(char.dateStyleConfig) ? pickFocusHint() : '', buildDateTurnTimeLine(char, rawClock));
@@ -678,7 +688,7 @@ ${extraBlock ? `\n${extraBlock}` : ''}${isObserveOn(char) ? `\n${buildObserveBlo
                 inspection: {
                     core: core.sections, prose, sar, turn: turnMsg,
                     scenario: buildScenarioBlock(char, userProfile?.name || ''), recap: input.recap || '',
-                    history: historyMsgs, scan: worldbookScan,
+                    history: historyMsgs, scan: worldbookScan, others,
                 },
             } : {}),
         };

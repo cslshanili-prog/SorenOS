@@ -35,6 +35,7 @@ import { nowInTimeZone, resolveCharTimeZone } from '../timezone';
 import { calendarStamp, formatCalendarText, resolveCharCalendar } from '../worldCalendar';
 import { formatRelativeAge } from './relativeTime';
 import { groupClockFor, type GroupClock } from './groupClock';
+import { loadPairContextText } from '../pairContext';
 
 type Emoji = { name: string; url: string; categoryId?: string };
 type GroupApiMessage = { role: string; content: any };
@@ -209,6 +210,8 @@ export interface GroupMemberBlock {
     /** 它也認識、也在場的其他卡各補的那一小段 */
     extraLines: string;
     languageBlock: string;
+    /** 它私下跟別人聊的（角色私聊，utils/pairContext.ts；跟私聊、見面、電話同一份）；沒有是空的 */
+    pairContext: string;
 }
 
 /** 兩種模式共用：單個成員的角色檔案塊（記憶宮殿注入 + 私聊/群聊合併時間線） */
@@ -334,13 +337,17 @@ export const buildGroupMemberBlock = async (
     const linkLines = lurking ? [] : presentLinkLines(member, profileBase, presentKeys);
     const linkNote = linkLines.length ? `\n[在場的人之間]:\n${linkLines.map(l => `- ${l}`).join('\n')}` : '';
     const languageBlock = memberLanguageBlock(member);
+    // 它私下跟別人聊的（角色私聊）：跟私聊、見面、電話同一份，群裡才不會忘了角色私聊裡剛交代的事
+    // （群裡的話它本來就看得到；別的群那段只在私聊、見面、電話帶）
+    const pairRaw = (await loadPairContextText(view, { realNow }).catch(() => '')).trim();
+    const pairContext = pairRaw ? `\n${pairRaw}` : '';
 
     if (!samePerson) {
         return {
-            core: core.sections, timeline: memberTimeline, extraLines: '', languageBlock,
+            core: core.sections, timeline: memberTimeline, extraLines: '', languageBlock, pairContext,
             text: `
 <<< 角色檔案 START: ${member.name} (ID: ${member.id}) >>>
-${coreContext}${languageBlock}
+${coreContext}${languageBlock}${pairContext}
 
 ${distinctGroupPersonaSection({ groupUserName: presentKeys.map(nameOfKey).join('」「'), knownName: knownProfile.name, timeline: memberTimeline })}${linkNote}
 - 群裡的真人群友你都不認識，不要用 PRIVATE。
@@ -357,10 +364,10 @@ ${distinctGroupPersonaSection({ groupUserName: presentKeys.map(nameOfKey).join('
     // Construct Detailed Profile Wrapper
     // CRITICAL FIX: Emphasize Private Context logic
     return {
-        core: core.sections, timeline: memberTimeline, extraLines: extraLinesBlock, languageBlock,
+        core: core.sections, timeline: memberTimeline, extraLines: extraLinesBlock, languageBlock, pairContext,
         text: `
 <<< 角色檔案 START: ${member.name} (ID: ${member.id}) >>>
-${coreContext}${languageBlock}
+${coreContext}${languageBlock}${pairContext}
 
 [重點：私聊狀態 (Private Context)]:
 - **私聊空窗期**${useNames && focalKey ? `（跟「${nameOfKey(focalKey)}」）` : ''}: ${privateGapInfo}

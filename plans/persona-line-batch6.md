@@ -140,7 +140,7 @@ role: 'assistant'
   - 查手機真角色的對話讀寫同一條線，紀錄和私聊卡片照舊從線算出來；舊的對話在預覽開著、資料載入完時搬一次（`utils/pairLineMigration.ts`，每對只搬一次，線上已經有的不碰）。
   - 埋點 `让他们聊一轮`（方式：聊一轮／冒充）。
 - **6d 角色記得 — 已做**：私聊提示詞的「私下跟別人聊的」、記憶宮殿整理角色私聊、群聊 `[[DM]]`（被私訊的人馬上回一句）。
-  - 私聊提示詞：`utils/pairContext.ts`，每條角色私聊線最近 12 則、全部最多 40 則，按時間排、標「跟某某私聊」，接在「近期群聊」後面（`chatPrompts`）。所有線都帶（記憶只有一份）；fire_pack 不帶「多久之前」。見面、通話各有自己的提示詞組法，這次沒接。
+  - 私聊提示詞：`utils/pairContext.ts`，每條角色私聊線最近 12 則、全部最多 40 則，按時間排、標「跟某某私聊」，接在「近期群聊」後面（`chatPrompts`）。所有線都帶（記憶只有一份）；fire_pack 不帶「多久之前」。見面、通話各有自己的提示詞組法，這次沒接。**2026-12-24 補上**：見面（一對一、感知開場、自訂預設、多人每位）、電話、群聊成員檔案都接了同一段（`loadPairContextText`；見面、電話連「近期群聊」一起，`utils/otherChatsContext.ts`），不然角色在見面裡不記得角色私聊交代的事。
   - 記憶宮殿：角色私聊聊滿 100 條濃縮成兩邊各自的話題記憶時，順便送進兩邊各自的記憶宮殿（開了記憶宮殿、設了 Embedding 的才送），內容前面標「這是你跟某某私下聊的，用戶不在場」，標籤「角色私聊」＋對方名字；沿用見面總結的匯入（`importDateStorySummary` 多一個 `baseTags`）。
   - 群聊私訊：群裡兩個以上角色成員、預覽開著才教 `[[DM|名字: 內容]]`（`buildMemberDmNote`，也認「私訊／私信」）；`dispatch.ts` 剝掉、交給 `onMemberDm`。GroupChat 落一行只給你看的小字（`metadata.userOnly`，`memberVisibleGroupMessages` 一律濾掉，話題盒也不收），私訊那句和對方馬上回的一句進兩人的角色私聊線（`runPairRound` 的 `asBImpersonated: false`、`asBMeta.fromGroupId`）。
 

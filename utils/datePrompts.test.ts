@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DatePrompts, DATE_STYLE_PRESETS, DATE_VOICE_GUIDE } from './datePrompts';
 import type { CharacterProfile, UserProfile, Message, MountedWorldbook } from '../types';
+import { setGlobalWorldbooks } from './globalWorldbooks';
 
 const makeChar = (overrides: Partial<CharacterProfile> = {}): CharacterProfile => ({
     id: 'char-1',
@@ -229,6 +230,55 @@ describe('見面裡的世界書', () => {
         expect(messages[2].content).toContain('Start sensing');
         expect(messages[3].content).toBe('深度零的文風');
         expect(sysOf(messages)).toContain('鐘樓的設定');
+    });
+});
+
+describe('見面：全局世界書、固定台詞、別處聊過的（2026-12-24）', () => {
+    const history = () => [
+        makeMsg({ role: 'assistant', content: '[normal] 他望向遠處的鐘樓' }),
+        makeMsg({ content: '「走吧」' }),
+        makeMsg({ role: 'assistant', content: '[happy] 好' }),
+        makeMsg({ content: '「晚安」' }),
+    ];
+    const input = (char: CharacterProfile, extra: Record<string, unknown> = {}) => ({
+        char, userProfile: user, allMsgs: history(), emojis: [], userText: '「晚安」', variant: 'send' as const, ...extra,
+    });
+
+    it('全局啟用的世界書：關鍵詞照前幾輪的見面原文掃（會話與感知開場）', async () => {
+        setGlobalWorldbooks([{ id: 'g1', title: '鐘樓', content: '共用的鐘樓設定', category: '共用', global: true, constant: false, key: ['鐘樓'], scanDepth: 4 } as any]);
+        try {
+            const session = await DatePrompts.buildSessionPayload(input(makeChar()));
+            expect(sysOf(session.messages)).toContain('共用的鐘樓設定');
+            const peek = DatePrompts.buildPeekPayload({ char: makeChar(), userProfile: user, allMsgs: history(), emojis: [] });
+            expect(sysOf(peek.messages)).toContain('共用的鐘樓設定');
+        } finally {
+            setGlobalWorldbooks([]);
+        }
+    });
+
+    it('固定台詞只送一份，而且只比對說出口的部分', async () => {
+        const char = makeChar({ fixedLines: [{ id: 'f1', trigger: '晚安', reply: '晚安，明天見。' }] } as Partial<CharacterProfile>);
+        const said = await DatePrompts.buildSessionPayload(input(char));
+        expect(said.messages.map(m => String(m.content)).join('\n').split('要原樣說出').length - 1).toBe(1);
+        // 旁白裡寫到「晚安」不算對方說了（以前角色塊那份連旁白一起比對，這種也會觸發）
+        const narrated = await DatePrompts.buildSessionPayload(input(char, { userText: '我想著要不要說晚安，最後只說了「明天見」' }));
+        expect(narrated.messages.map(m => String(m.content)).join('\n')).not.toContain('要原樣說出');
+    });
+
+    it('別處聊過的接在角色檔案後面；沒給一字不差（會話與感知開場）', async () => {
+        const others = '\n### 【你私下跟別人聊的 · 用戶不在場】\n小林：明天記得去機場送阿明\n';
+        const none = await DatePrompts.buildSessionPayload(input(makeChar()));
+        const empty = await DatePrompts.buildSessionPayload(input(makeChar(), { otherChats: '' }));
+        // 每輪的聚焦線索是隨機的，比系統那則就好
+        expect(sysOf(empty.messages)).toBe(sysOf(none.messages));
+        const withOthers = await DatePrompts.buildSessionPayload(input(makeChar(), { otherChats: others, inspect: true }));
+        const sys = sysOf(withOthers.messages);
+        expect(sys).toContain('明天記得去機場送阿明');
+        expect(sys.indexOf('明天記得去機場送阿明')).toBeLessThan(sys.indexOf(withOthers.inspection!.prose.trim().slice(0, 20)));
+        expect(withOthers.inspection!.others).toBe(others);
+        const peekNone = DatePrompts.buildPeekPayload({ char: makeChar(), userProfile: user, allMsgs: history(), emojis: [] });
+        const peek = DatePrompts.buildPeekPayload({ char: makeChar(), userProfile: user, allMsgs: history(), emojis: [], otherChats: others });
+        expect(sysOf(peek.messages)).toBe(sysOf(peekNone.messages) + others);
     });
 });
 
