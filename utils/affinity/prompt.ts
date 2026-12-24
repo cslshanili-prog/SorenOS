@@ -10,7 +10,7 @@ import type { AffinityDimKey, AffinityEvent, AffinityIndicators, AffinityLevel, 
 import type { AffinityAttachment, AffinityRetreatForm, AffinityRetreatState } from '../../types';
 import {
     AFFINITY_TAGS, DIM_KEYS, DIM_LABEL, DIM_QUESTION, LEVEL_LABEL, MISREAD_TAGS, STAGE_MARK, STAGE_NAMES, STAGE_RULES, cleanIndicators, openHurts,
-    openMisreads, sanitizeConduct, type EstimateEvidence,
+    openMisreads, sanitizeConduct, stageEvidenceText, type EstimateEvidence,
 } from './engine';
 
 // ─── 程度描述（給模型看的都是字，不是數字） ───
@@ -92,7 +92,7 @@ ${fieldIntro}
 - 禮貌、送禮、外貌、正常拒絕邀約、忙、意見不同，都不會自動加減；已經知道的優點再出現一次＝不算。
 - 心動、吸引、性慾、好奇只寫在 indicators，不會讓六個面向變高；過夜、親密本身不算加分，除非過程中有具體的行為改變了${me}的看法（例如聽見拒絕就停下 → 被理解）。
 - 新識的人還沒被驗證，信任通常是中性；要曾被背叛、主動防備才寫負的。出於戒備而一直留意某人，不算情感牽掛。
-- stageUp 只能升到下一階${next ? `（${STAGE_MARK[next]}${STAGE_NAMES[next]}：${STAGE_RULES[next]}）` : ''}，要有可以核對的事實；跨日、換場景、從見面轉私聊、聊得久、生日都不算升階。
+- stageUp 只能升到下一階${next ? `（${STAGE_MARK[next]}${STAGE_NAMES[next]}：${STAGE_RULES[next]}）` : ''}，要有可以核對的事實；跨日、換場景、從見面轉私聊、聊得久、生日都不算升階。${next && stageEvidenceText(next) ? `\n- 下一階${stageEvidenceText(next)}` : ''}
 - indicators 照這一刻寫，沒依據的那項省略；romance（戀愛意願）＝${me}此刻願不願意跟${other}嘗試戀愛、承擔關係責任，很喜歡對方也可以很低。
 - tag 從這些挑一個：${Object.entries(tags).map(([k, v]) => `${k}＝${v}`).join('、')}。`;
 }
@@ -342,7 +342,10 @@ export function estimateEvidenceLines(ev: EstimateEvidence, me: string, other: s
 
 export function buildAffinityEstimatePrompt(input: EstimateInput): string {
     const { charName: me, otherName: other } = input;
-    const stages = STAGE_NAMES.slice(1).map((n, i) => `${STAGE_MARK[i + 1]}${n}：${STAGE_RULES[i + 1]}`).join('\n');
+    const stages = STAGE_NAMES.slice(1).map((n, i) => {
+        const ev = i + 1 > 1 ? stageEvidenceText(i + 1) : '';
+        return `${STAGE_MARK[i + 1]}${n}：${STAGE_RULES[i + 1]}${ev ? `\n  ${ev}` : ''}`;
+    }).join('\n');
     return `${input.context}
 
 ## ${input.memoriesTitle || `${me}的記憶與過往`}
