@@ -4,7 +4,8 @@
  * 被換掉的劃掉顯示，看得到被哪條換掉。分類、篩選、那串的純邏輯在 utils/memoryPalace/memoWall.ts。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import type { CharacterProfile, UserProfile } from '../../types';
+import type { APIConfig, CharacterProfile, UserProfile } from '../../types';
+import type { EmbeddingConfig } from '../../utils/memoryPalace/types';
 import { personaNameForKey } from '../../utils/userPersona';
 import { charAliases } from '../../utils/charIdentity';
 import { trackEvent } from '../../utils/analytics';
@@ -19,6 +20,8 @@ import {
 } from '../../utils/memoryPalace/memoWall';
 import { SourceKindChip } from './MemorySourceBits';
 import { memoLineToday, memoLineUser, memoPeopleOf } from './memoWallRun';
+import { MemoBackfillPage } from './MemoBackfillPage';
+import { memoBackfillJob, onMemoBackfillJob } from './memoBackfillRun';
 
 const ACCENT = '#7c3aed';
 const PAGE = 60;
@@ -65,12 +68,20 @@ interface Props {
     onClose: () => void;
     onJump: (memo: MemoryMemo) => void;
     onOpenPerson: (memo: MemoryMemo, personId: string) => void;
+    /** 補的記事出自哪條記憶：打開那條（plans/memory-memos.md 第 3 批） */
+    onOpenMemory?: (memo: MemoryMemo, memoryId: string) => void;
+    /** 補齊過往要的 API（記憶副 API、向量化、主 API） */
+    backfill: {
+        lightLLM?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+        embedding?: EmbeddingConfig | null;
+        apiConfig: APIConfig;
+    };
     toast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 type FormState = { mode: 'add'; replaces?: MemoryMemo } | { mode: 'edit'; memo: MemoryMemo };
 
-export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBase, focusMemoId, onClose, onJump, onOpenPerson, toast }) => {
+export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBase, focusMemoId, onClose, onJump, onOpenPerson, onOpenMemory, backfill, toast }) => {
     const [memos, setMemos] = useState<MemoryMemo[] | null>(null);
     const [tab, setTab] = useState<MemoWallTab>('all');
     const [kind, setKind] = useState<MemoKind | 'all'>('all');
@@ -80,6 +91,9 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
     const [shown, setShown] = useState(PAGE);
     const [detailId, setDetailId] = useState<string | null>(focusMemoId || null);
     const [form, setForm] = useState<FormState | null>(null);
+    const [backfillOpen, setBackfillOpen] = useState(false);
+    const [backfillRunning, setBackfillRunning] = useState(() => !!memoBackfillJob(char.id));
+    useEffect(() => onMemoBackfillJob(() => setBackfillRunning(!!memoBackfillJob(char.id))), [char.id]);
 
     const reload = React.useCallback(() => {
         MemoDB.getByCharId(char.id).then(setMemos).catch(() => setMemos([]));
@@ -157,6 +171,21 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
         else if (seenIds.current.has(detailId)) setDetailId(null);
     }, [detailId, memos]);
 
+    if (backfillOpen) {
+        return (
+            <MemoBackfillPage
+                char={char}
+                characters={characters}
+                userProfileBase={userProfileBase}
+                lightLLM={backfill.lightLLM}
+                embedding={backfill.embedding}
+                apiConfig={backfill.apiConfig}
+                onClose={() => setBackfillOpen(false)}
+                toast={toast}
+            />
+        );
+    }
+
     if (form) {
         return (
             <MemoForm
@@ -192,6 +221,7 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                 onReplace={() => setForm({ mode: 'add', replaces: detail })}
                 onJump={() => { track('看原文'); onJump(detail); }}
                 onOpenPerson={id => onOpenPerson(detail, id)}
+                onOpenMemory={onOpenMemory && detail.source?.memoryId ? () => { track('看那条记忆'); onOpenMemory(detail, detail.source!.memoryId!); } : undefined}
                 onTogglePin={async () => {
                     await updateMemo(detail, { pinned: !detail.pinned });
                     track(detail.pinned ? '取消钉' : '钉');
@@ -224,6 +254,15 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                     記事牆現在關著：整理時不會寫新的，聊天時也不會想起來。要打開到「記憶宮殿 → 全局設置」。
                 </div>
             )}
+            <button onClick={() => { track('补齐过往'); setBackfillOpen(true); }} style={{
+                display: 'flex', alignItems: 'center', gap: 8, width: '100%', marginTop: 10, padding: '10px 12px', borderRadius: 14,
+                border: '1px solid #ede9fe', background: '#fff', cursor: 'pointer', textAlign: 'left',
+            }}>
+                <span style={{ flex: 1, fontSize: 13, color: '#334155', lineHeight: 1.6 }}>
+                    <b style={{ color: '#1f1147' }}>補齊過往</b>　以前聊過的、早就寫成記憶的事，把裡面的小事補上牆
+                </span>
+                <span style={{ fontSize: 12, color: ACCENT, whiteSpace: 'nowrap' }}>{backfillRunning ? '補齊中 ›' : '›'}</span>
+            </button>
             {overflow > 0 && (
                 <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.7, color: '#475569' }}>
                     釘起來的有 {overflow + MEMO_RECALL_PINNED_MAX} 條，聊天時只帶最新的 {MEMO_RECALL_PINNED_MAX} 條。
@@ -307,10 +346,11 @@ const MemoDetail: React.FC<{
     onReplace: () => void;
     onJump: () => void;
     onOpenPerson: (id: string) => void;
+    onOpenMemory?: () => void;
     onTogglePin: () => Promise<void>;
     onRestore: (memo: MemoryMemo) => Promise<void>;
     onDelete: (mode: 'restore' | 'all') => Promise<void>;
-}> = ({ memo, all, charName, multiLine, lineName, primaryKey, nameOf, onBack, onOpen, onEdit, onReplace, onJump, onOpenPerson, onTogglePin, onRestore, onDelete }) => {
+}> = ({ memo, all, charName, multiLine, lineName, primaryKey, nameOf, onBack, onOpen, onEdit, onReplace, onJump, onOpenPerson, onOpenMemory, onTogglePin, onRestore, onDelete }) => {
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [busy, setBusy] = useState(false);
     useEffect(() => { setConfirmDelete(false); }, [memo.id]);
@@ -370,6 +410,9 @@ const MemoDetail: React.FC<{
 
             {target && (
                 <button onClick={onJump} style={{ ...ghostBtn, width: '100%', flex: 'none', marginTop: 14 }}>{jumpLabel}</button>
+            )}
+            {onOpenMemory && (
+                <button onClick={onOpenMemory} style={{ ...ghostBtn, width: '100%', flex: 'none', marginTop: 8 }}>看那條記憶</button>
             )}
 
             {history.length > 0 && (

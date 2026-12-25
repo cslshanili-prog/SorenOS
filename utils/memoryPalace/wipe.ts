@@ -26,6 +26,7 @@ const MP_STORES = [
     'memory_pending_writes',
     'memory_memos',
     'memory_memo_vectors',
+    'memory_memo_runs',
 ];
 
 /** 清空 localStorage 中所有 mp_lastMsgId_<charId> 高水位標記 */

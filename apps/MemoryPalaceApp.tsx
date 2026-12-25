@@ -6,6 +6,7 @@ import { memoryJumpTarget, type MemoryJumpTarget } from '../utils/memoryPalace/s
 import type { MemoryMemo } from '../utils/memoryPalace/memos';
 import { memoJumpTarget } from '../utils/memoryPalace/memoWall';
 import { MemoWallPage } from '../components/memoryPalace/MemoWallPage';
+import { MemoBackfillPage } from '../components/memoryPalace/MemoBackfillPage';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import { MemoryTimeText } from '../components/MemoryTimeText';
@@ -876,7 +877,9 @@ export default function MemoryPalaceApp() {
     useEffect(() => onTidyChange(() => setTidyTick(t => t + 1)), []);
     // 照新寫法重整一段（plans/memory-palace-detail.md 5.1）：從區間總結選好一段打開
     const [redoRange, setRedoRange] = useState<{ from: number; to: number } | null>(null);
-    useEffect(() => { setTidyOpen(false); setRedoRange(null); }, [char?.id]);
+    // 只補寫選的那段的記事（plans/memory-memos.md 第 3 批）
+    const [memoBackfillRange, setMemoBackfillRange] = useState<{ from: number; to: number } | null>(null);
+    useEffect(() => { setTidyOpen(false); setRedoRange(null); setMemoBackfillRange(null); }, [char?.id]);
     // 記事牆（plans/memory-memos.md 第 2 批）：全螢幕頁；focus＝打開時直接開哪一條
     const [memoWall, setMemoWall] = useState<{ focus?: string; closeToCaller?: boolean } | null>(() => launchedMemoWall.current);
     const memoWallChar = React.useRef(char?.id);
@@ -4558,6 +4561,21 @@ create table if not exists memory_vectors (
                                     <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 4, lineHeight: 1.5, textAlign: 'center' }}>
                                         重寫這段、把原本那批舊記憶封存（先讓你勾），之後能撤回
                                     </div>
+                                    <button
+                                        onClick={() => { if (rangeStartId != null && rangeEndId != null) setMemoBackfillRange({ from: rangeStartId, to: rangeEndId }); }}
+                                        disabled={rangeRunning || rangeChecking || !bothSet}
+                                        style={{
+                                            width: '100%', marginTop: 8, padding: '10px 0', borderRadius: 12,
+                                            border: '1px solid #ddd6fe', fontWeight: 700, fontSize: 13,
+                                            color: (rangeRunning || rangeChecking || !bothSet) ? '#cbd5e1' : '#7c3aed', background: '#fff',
+                                            cursor: (rangeRunning || rangeChecking || !bothSet) ? 'not-allowed' : 'pointer',
+                                        }}
+                                    >
+                                        只補寫這段的記事…
+                                    </button>
+                                    <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 4, lineHeight: 1.5, textAlign: 'center' }}>
+                                        記憶不動，只把這段裡的小事寫上記事牆，之後能撤回
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -4880,6 +4898,19 @@ create table if not exists memory_vectors (
                         {tidyJob?.running ? `整理中（${tidyJob.done}/${tidyJob.total || '…'}）— 點開看` : '打開整理記憶'}
                     </button>
                 </div>
+                {memoBackfillRange && char && (
+                    <MemoBackfillPage
+                        char={char}
+                        characters={characters}
+                        userProfileBase={userProfileBase}
+                        lightLLM={memoryPalaceConfig.lightLLM}
+                        embedding={memoryPalaceConfig.embedding}
+                        apiConfig={apiConfig}
+                        initialRange={memoBackfillRange}
+                        onClose={() => setMemoBackfillRange(null)}
+                        toast={(msg, type) => addToast(msg, type)}
+                    />
+                )}
                 {redoRange && char && (
                     <MemoryRedoPage
                         char={char}
@@ -5424,6 +5455,15 @@ create table if not exists memory_vectors (
                             onClose={() => { if (memoWall.closeToCaller) { setMemoWall(null); closeApp(); } else setMemoWall(null); }}
                             onJump={(memo) => { void jumpToMemoSource(memo); }}
                             onOpenPerson={(memo, personId) => openPersonFromMemo(memo, personId)}
+                            onOpenMemory={(_memo, memoryId) => {
+                                void MemoryNodeDB.getById(memoryId).then(async node => {
+                                    if (!node || node.charId !== char.id) { addToast('那條記憶已經不在了', 'info'); return; }
+                                    setMemoWall(null);
+                                    await openRoom(node.room);
+                                    openMemory(node, 'room');
+                                }).catch(() => addToast('那條記憶打不開', 'error'));
+                            }}
+                            backfill={{ lightLLM: memoryPalaceConfig.lightLLM, embedding: memoryPalaceConfig.embedding, apiConfig }}
                             toast={(msg, type) => addToast(msg, type)}
                         />
                     )}

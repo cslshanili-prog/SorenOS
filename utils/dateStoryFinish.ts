@@ -121,6 +121,7 @@ export const sendDateFinalToPalace = async (input: {
         clock: meetingWriteClock(input.char, input.story),
         charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
         ...(input.force ? { force: true } : {}),
+        ...(input.story.personaKey ? { memoLine: { personaKey: input.story.personaKey } } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';

@@ -51,7 +51,8 @@ const DB_NAME = 'AetherOS_Data';
 // v89：messages 加 [charId, metadata.source] 複合索引 charId_source（見面記錄直取，不再掃整條私聊，見 plans/date-performance.md）。
 // v90：記憶宮殿的待存記憶 memory_pending_writes（寫好了卻沒存進去的記憶先放這裡、背景自動再存，見 plans/memory-palace-detail.md 5.6）。
 // v91：記憶宮殿的記事牆 memory_memos（一句話的小事）＋ memory_memo_vectors（記事的向量，不進備份，見 plans/memory-memos.md）。
-const DB_VERSION = 91;
+// v92：記事牆補齊過往的紀錄 memory_memo_runs（從原文、從記憶補寫記事，能接著補、能撤回，見 plans/memory-memos.md 第 3 批）。
+const DB_VERSION = 92;
 
 const STORE_CHARACTERS = 'characters';
 const STORE_CHAR_GROUPS = 'character_groups'; // 角色分組定義（角色通過 groupId 指向；與群聊 groups 無關）
@@ -78,6 +79,7 @@ const STORE_BOND_FEELING_LOG = 'bond_feeling_log'; // v86：親近與信任的�
 const STORE_MEMORY_TIDY_RUNS = 'memory_tidy_runs'; // v87：記憶宮殿的整理紀錄（plans/memory-palace-cleanup.md 3.2）
 const STORE_MEMORY_PENDING_WRITES = 'memory_pending_writes'; // v90：記憶宮殿的待存記憶（plans/memory-palace-detail.md 5.6）
 const STORE_MEMORY_MEMOS = 'memory_memos'; // v91：記事牆（plans/memory-memos.md）
+const STORE_MEMORY_MEMO_RUNS = 'memory_memo_runs'; // v92：記事牆補齊過往的紀錄（plans/memory-memos.md 第 3 批）
 const STORE_MEMORY_MEMO_VECTORS = 'memory_memo_vectors'; // v91：記事的向量（不進備份，還原後重算）
 const STORE_AFFINITY_RECORDS = 'affinity_records'; // v88：好感度系統的關係紀錄（plans/affinity.md）
 const STORE_AFFINITY_EVENTS = 'affinity_events'; // v88：好感度系統的事件帳
@@ -569,6 +571,11 @@ export const openDB = (): Promise<IDBDatabase> => {
       if (!db.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS)) {
           const memoVecStore = db.createObjectStore(STORE_MEMORY_MEMO_VECTORS, { keyPath: 'memoId' });
           memoVecStore.createIndex('charId', 'charId', { unique: false });
+      }
+      // ─── 記事牆補齊過往的紀錄（v92） ─────
+      if (!db.objectStoreNames.contains(STORE_MEMORY_MEMO_RUNS)) {
+          const memoRunStore = db.createObjectStore(STORE_MEMORY_MEMO_RUNS, { keyPath: 'id' });
+          memoRunStore.createIndex('charId', 'charId', { unique: false });
       }
 
       // ─── v48 一次性強制清空記憶宮殿（EventBox 體系，舊 boxId 數據不兼容） ───
@@ -4648,7 +4655,7 @@ export const DB = {
           STORE_VR_NOVELS, STORE_VR_ANNOTATIONS, STORE_CC_PARTS, STORE_VR_MUSIC, STORE_VR_GUESTBOOK, STORE_VR_SCRIPTS, STORE_VR_PLAYS, STORE_VR_PRESETS, STORE_VR_LETTERS, STORE_VR_SETTINGS,
           STORE_WORLDS, STORE_WORLD_EPISODES,
           'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-          'room_plates', 'digest_reports', 'memory_tidy_runs', STORE_MEMORY_PENDING_WRITES, STORE_MEMORY_MEMOS,
+          'room_plates', 'digest_reports', 'memory_tidy_runs', STORE_MEMORY_PENDING_WRITES, STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_RUNS,
           'memory_batches', 'pixel_home_assets', 'pixel_home_layouts'
       ].filter(name => db.objectStoreNames.contains(name));
 
@@ -4740,6 +4747,7 @@ export const DB = {
           data.memoryTidyRuns !== undefined,
           data.memoryPendingWrites !== undefined,
           data.memoryMemos !== undefined,
+          data.memoryMemoRuns !== undefined,
           data.memoryBatches !== undefined,
           data.dailySchedules !== undefined,
           data.handbooks !== undefined,
@@ -5294,6 +5302,10 @@ export const DB = {
           if (db.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS)) await clearStore(STORE_MEMORY_MEMO_VECTORS);
           data.memoryMemos = undefined as any;
       }, data.memoryMemos?.length || 0);
+      await runSection('記事牆補齊紀錄', data.memoryMemoRuns !== undefined, async () => {
+          await clearAndAdd(STORE_MEMORY_MEMO_RUNS, data.memoryMemoRuns, '記事牆補齊紀錄', false);
+          data.memoryMemoRuns = undefined as any;
+      }, data.memoryMemoRuns?.length || 0);
       await runSection('記憶批次', data.memoryBatches !== undefined, async () => {
           await clearAndAdd('memory_batches', data.memoryBatches, '記憶批次', false);
           data.memoryBatches = undefined as any;

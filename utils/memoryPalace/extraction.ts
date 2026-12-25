@@ -138,8 +138,8 @@ export function planExtractionWindows(messages: Message[], charName: string, use
     return packSceneWindows(planExtractionScenes(messages, charName, userLabel, options), options.windowChars);
 }
 
-/** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續 */
-function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean): string {
+/** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續（補齊過往的記事也用這一份，memoBackfill.ts） */
+export function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean, countHint = true): string {
     // [YYYY-MM-DD HH:MM]：沒有它模型看不到日期，跨日的記憶會被壓到同一天。
     // [M#]：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）。
     let index = 0;
@@ -152,7 +152,7 @@ function buildConversationText(scenes: MemoryScene[], charName: string, userLabe
             index += 1;
             return tagged;
         });
-        return `${sceneHeader(scene, false, timeOf)}\n${lines.join('\n')}`;
+        return `${sceneHeader(scene, false, timeOf, countHint)}\n${lines.join('\n')}`;
     }).join('\n\n');
 }
 

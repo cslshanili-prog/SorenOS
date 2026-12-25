@@ -49,6 +49,8 @@ export interface PendingSummaryInput {
     userName?: string;
     /** 先定好的 id：再送時宮殿裡已經有它就當存過了 */
     nodeId: string;
+    /** 順便寫的記事標哪條線（plans/memory-memos.md 第 3 批） */
+    memoLine?: { personaKey?: string; withPersonaKeys?: string[] };
 }
 
 /** 存好之後要做的事 */
