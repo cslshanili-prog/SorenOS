@@ -40,6 +40,11 @@ export const MemorySourceChip: React.FC<{ node: MemoryNode }> = ({ node }) => {
     return <span style={chipStyle(color)} title={source.inferred ? '照舊記憶的線索推的' : undefined}>{label}</span>;
 };
 
+/** 只照種類的小標（記事牆的記事用：來源是本機回填的，不用推斷） */
+export const SourceKindChip: React.FC<{ kind: MemorySourceKind }> = ({ kind }) => (
+    <span style={chipStyle(KIND_COLOR[kind] || KIND_COLOR.other)}>{SOURCE_KIND_CHIP[kind] || SOURCE_KIND_CHIP.other}</span>
+);
+
 /** 照來源篩選：只列這些記憶裡有的類別，帶條數 */
 export const MemorySourceFilter: React.FC<{
     nodes: MemoryNode[];

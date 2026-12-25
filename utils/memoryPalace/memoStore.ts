@@ -4,14 +4,16 @@
  * - `memory_memos`：記事本身，進備份。
  * - `memory_memo_vectors`：記事的向量，不進備份；還原後、換了向量模型、上次沒算成的，下一次整理時順便補。
  *
- * 寫進來只有一條路：`saveMemoBatch`（存記憶那一步成功之後，vectorStore.ts 的 storeBatches 叫它）。
+ * 新寫的一律走 `saveMemoBatch`（整理時存記憶那一步成功之後 vectorStore.ts 的 storeBatches 叫它；
+ * 牆上手寫、私聊長按「記到記事牆」走 `addManualMemo`，也是它）。牆上改、釘、刪、恢復在檔尾（第 2 批）。
  */
 import { openDB } from '../db';
 import { parseLocalDateKey } from '../localDate';
 import {
-    dropKnownDuplicates, memoKey, memoShortDate, memoWallOn, MEMO_VECTOR_DUP, pickKnownMemos, sameMemoLine,
-    type KnownMemoRef, type MemoryMemo, type MemoVector, type ParsedMemo,
+    cleanMemoText, dropKnownDuplicates, memoKey, memoShortDate, memoWallOn, MEMO_VECTOR_DUP, newMemoId, pickKnownMemos, sameMemoLine,
+    type KnownMemoRef, type MemoKind, type MemoryMemo, type MemoSource, type MemoSubject, type MemoVector, type ParsedMemo,
 } from './memos';
+import { memoHistory } from './memoWall';
 
 /** 記事給模型看的日期：寫的時候記了故事裡的那天就用那天，沒有照現實 */
 export const memoStoryDate = (memo: Pick<MemoryMemo, 'at' | 'storyDateKey'>): number =>
@@ -288,4 +290,134 @@ export async function prepareMemoWrite(
         try { backfill = await memosMissingVectors(charId, opts.model); } catch { backfill = []; }
     }
     return { charId, parsed, ...(backfill.length ? { backfill } : {}) };
+}
+
+// ─── 牆上的改、釘、刪、恢復、手寫（plans/memory-memos.md 第 2 批） ─────────
+
+export type MemoPatch = Partial<Pick<MemoryMemo, 'text' | 'kind' | 'subject' | 'pinned' | 'aboutIds' | 'aboutNames'>>;
+
+/** 改一條：內文改了，舊的向量對不上了就刪掉（下一次整理時重算） */
+export async function updateMemo(memo: MemoryMemo, patch: MemoPatch, now = Date.now()): Promise<MemoryMemo> {
+    const next: MemoryMemo = { ...memo, updatedAt: now };
+    let textChanged = false;
+    if (patch.text !== undefined) {
+        const text = cleanMemoText(patch.text);
+        if (text && memoKey(text) !== memoKey(memo.text)) textChanged = true;
+        if (text) next.text = text;
+    }
+    if (patch.kind) next.kind = patch.kind;
+    if (patch.subject) next.subject = patch.subject;
+    if (next.kind === 'thought') next.subject = 'self';
+    if (patch.pinned !== undefined) {
+        if (patch.pinned) next.pinned = true; else delete next.pinned;
+    }
+    if (patch.aboutIds !== undefined) {
+        if (patch.aboutIds.length) next.aboutIds = [...patch.aboutIds]; else delete next.aboutIds;
+    }
+    if (patch.aboutNames !== undefined) {
+        if (patch.aboutNames.length) next.aboutNames = [...patch.aboutNames]; else delete next.aboutNames;
+    }
+    await withStores([STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_VECTORS], 'readwrite', tx => {
+        tx.objectStore(STORE_MEMORY_MEMOS).put(next);
+        if (textChanged && tx.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS)) tx.objectStore(STORE_MEMORY_MEMO_VECTORS).delete(memo.id);
+    });
+    notifyChanged(memo.charId);
+    return next;
+}
+
+/**
+ * 刪一條。它換掉過別條時：
+ * - `restore`：最近被它換掉的那條回到牆上（其他更舊的改指向那條）
+ * - `all`：連以前那串一起刪
+ * 被換掉的那條自己被刪（從「以前」那串裡刪）就只刪它，換成它的那條不動。
+ */
+export async function deleteMemo(memo: MemoryMemo, mode: 'restore' | 'all' = 'restore', now = Date.now()): Promise<void> {
+    const all = await MemoDB.getByCharId(memo.charId);
+    const history = memo.status === 'active' ? memoHistory(memo, all) : [];
+    const toDelete = [memo.id, ...(mode === 'all' ? history.map(m => m.id) : [])];
+    const toPut: MemoryMemo[] = [];
+    if (mode === 'restore' && history.length) {
+        // 直接被它換掉的那幾條裡，最近換的那條回來
+        const direct = history.filter(m => m.changedTo === memo.id)
+            .sort((a, b) => (b.changedAt || b.updatedAt) - (a.changedAt || a.updatedAt));
+        const back = direct[0];
+        if (back) {
+            const restored: MemoryMemo = { ...back, status: 'active', updatedAt: now };
+            delete restored.changedTo;
+            delete restored.changedAt;
+            toPut.push(restored);
+            for (const other of direct.slice(1)) toPut.push({ ...other, changedTo: back.id, updatedAt: now });
+        }
+    }
+    await withStores([STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_VECTORS], 'readwrite', tx => {
+        const memoStore = tx.objectStore(STORE_MEMORY_MEMOS);
+        const vecStore = tx.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS) ? tx.objectStore(STORE_MEMORY_MEMO_VECTORS) : null;
+        for (const id of toDelete) { memoStore.delete(id); vecStore?.delete(id); }
+        for (const m of toPut) memoStore.put(m);
+    });
+    notifyChanged(memo.charId);
+}
+
+/** 被換掉的那條其實還是對的：放回牆上（換成的那條不動，兩條都在） */
+export async function restoreMemo(memo: MemoryMemo, now = Date.now()): Promise<MemoryMemo> {
+    const next: MemoryMemo = { ...memo, status: 'active', updatedAt: now };
+    delete next.changedTo;
+    delete next.changedAt;
+    await MemoDB.put(next);
+    return next;
+}
+
+export interface ManualMemoInput {
+    charId: string;
+    text: string;
+    kind: MemoKind;
+    subject: MemoSubject;
+    /** 哪條線（沒有＝主線） */
+    personaKey?: string;
+    /** 那件事的現實時刻 */
+    at: number;
+    /** 這條線有故事的時鐘時，故事裡是哪天 */
+    storyDateKey?: string;
+    aboutIds?: string[];
+    aboutNames?: string[];
+    source?: MemoSource;
+    groupId?: string;
+    pinned?: boolean;
+    /** 跟這條換掉的（牆上「這條變了」） */
+    replacesId?: string;
+    now?: number;
+}
+
+/**
+ * 手寫一條（牆上「＋」、私聊長按「記到記事牆」）。照樣過本機查重：一模一樣的回 stored 0。
+ * 不打向量化：下一次整理時順便補（memosMissingVectors），沒有向量的照樣想得起來，只是只比關鍵字。
+ */
+export async function addManualMemo(input: ManualMemoInput): Promise<MemoBatchResult & { memo?: MemoryMemo }> {
+    const now = input.now ?? Date.now();
+    const text = cleanMemoText(input.text);
+    const memo: MemoryMemo = {
+        id: newMemoId(),
+        charId: input.charId,
+        text,
+        kind: input.kind,
+        subject: input.kind === 'thought' ? 'self' : input.subject,
+        at: input.at,
+        status: 'active',
+        origin: 'manual',
+        createdAt: now,
+        updatedAt: now,
+    };
+    if (input.personaKey) memo.personaKey = input.personaKey;
+    if (input.storyDateKey) memo.storyDateKey = input.storyDateKey;
+    if (input.aboutIds?.length) memo.aboutIds = [...input.aboutIds];
+    if (input.aboutNames?.length) memo.aboutNames = [...input.aboutNames];
+    if (input.source) memo.source = { ...input.source };
+    if (input.groupId) memo.groupId = input.groupId;
+    if (input.pinned) memo.pinned = true;
+    const result = await saveMemoBatch({
+        charId: input.charId,
+        parsed: [input.replacesId ? { memo, replacesId: input.replacesId } : { memo }],
+        now,
+    });
+    return result.stored ? { ...result, memo } : result;
 }

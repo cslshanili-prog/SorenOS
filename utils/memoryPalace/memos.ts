@@ -240,6 +240,19 @@ export interface MemoRuleOptions {
     owners?: ReadonlyArray<string>;
 }
 
+/** 七種記事的說明（整理時的規則、長按「記到記事牆」幫寫一句共用同一份） */
+export function memoKindRuleLines(user: string, me = '我自己'): string[] {
+    return [
+        `- item 東西的往來：誰給了誰、借了、還了、弄丟了什麼（例：我把絕版相框交給${user}）`,
+        `- taste 喜好與禁忌：喜歡、討厭、不吃、過敏、怕什麼（例：${user}不喜歡吃海鮮）`,
+        `- habit 習慣：固定會做的事、小動作、口頭禪`,
+        `- promise 說過的話與答應的事：約定、承諾、值得記住的一句原話`,
+        `- people 身邊的人：家人、朋友、同事、寵物的名字、身分、近況`,
+        `- past 往事：故事開始以前的經歷`,
+        `- thought 我想到的：${me}心裡的打算、懷疑、決定、想問又沒問的事`,
+    ];
+}
+
 export function buildMemoRules(opts: MemoRuleOptions): string {
     const user = opts.userLabel || '用戶';
     const multi = !!opts.owners && opts.owners.length > 0;
@@ -248,13 +261,7 @@ export function buildMemoRules(opts: MemoRuleOptions): string {
         `## 記事（一句話的小事）`,
         ``,
         `除了記憶，也把這段對話裡值得記下的**小事**寫成記事，放在同一個 JSON 陣列裡。記憶寫一整件事的經過；記事只抓一個具體的點，之後聊到相關的事時用得上。種類（kind）：`,
-        `- item 東西的往來：誰給了誰、借了、還了、弄丟了什麼（例：我把絕版相框交給${user}）`,
-        `- taste 喜好與禁忌：喜歡、討厭、不吃、過敏、怕什麼（例：${user}不喜歡吃海鮮）`,
-        `- habit 習慣：固定會做的事、小動作、口頭禪`,
-        `- promise 說過的話與答應的事：約定、承諾、值得記住的一句原話`,
-        `- people 身邊的人：家人、朋友、同事、寵物的名字、身分、近況`,
-        `- past 往事：故事開始以前的經歷`,
-        `- thought 我想到的：${me}心裡的打算、懷疑、決定、想問又沒問的事`,
+        ...memoKindRuleLines(user, me),
         ``,
         `寫法：`,
         `- 一句話，${MEMO_MAX_CHARS} 字以內。不寫日期（系統會照那則訊息補上），也不寫「今天、昨天、最近」。`,

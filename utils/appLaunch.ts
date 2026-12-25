@@ -31,7 +31,9 @@ export const calendarLaunch = oneShot<{ tab: 'theirs'; charId?: string; dateKey?
 export const CALENDAR_LAUNCH_EVENT = 'soren-calendar-launch';
 /** section 'waterline'：直接開那個角色的記憶設置、捲到「整理節奏」那張卡（plans/memory-palace-detail.md 2.9） */
 /** memoryId：從某條記憶「看原文」跳出去、按返回回來時直接開那條（plans/memory-palace-detail.md 4.2） */
-export const memoryPalaceLaunch = oneShot<{ charId: string; section?: 'waterline'; memoryId?: string }>();
+/** section 'memos'：開記事牆（memoId 帶著就直接開那條；記事「看原文」回來、私聊長按記好後「去記事牆看」用，plans/memory-memos.md 第 2 批） */
+/** closeToCaller：記事牆按返回直接回原處（從私聊進來的；appReturn 另外設好） */
+export const memoryPalaceLaunch = oneShot<{ charId: string; section?: 'waterline' | 'memos'; memoryId?: string; memoId?: string; closeToCaller?: boolean }>();
 /** 私聊：打開時直接開聊天設定（從聊天設定跳去別的 App、按返回回來時用） */
 export const chatSettingsLaunch = oneShot<{ charId: string }>();
 /**
