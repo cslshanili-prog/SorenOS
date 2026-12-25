@@ -65,7 +65,7 @@ export interface EventBoxMetadataRecallTrace {
 export type RecallFailureReason = 'retrieval_exception' | 'injection_exception';
 
 export interface RecallTraceStage {
-    name: 'clear_previous_injection' | 'explicit_signal' | 'context_analyzer' | 'interaction_adaptation' | 'deep_engagement' | 'recall_gate' | 'recall_router' | 'load_messages' | 'room_plates' | 'entity_lookup' | 'event_box_lookup' | 'retrieve' | 'finalize';
+    name: 'clear_previous_injection' | 'explicit_signal' | 'context_analyzer' | 'interaction_adaptation' | 'deep_engagement' | 'recall_gate' | 'recall_router' | 'load_messages' | 'room_plates' | 'entity_lookup' | 'event_box_lookup' | 'retrieve' | 'memo_wall' | 'finalize';
     durationMs: number;
     outcome: 'ok' | 'empty' | 'skipped' | 'error';
 }

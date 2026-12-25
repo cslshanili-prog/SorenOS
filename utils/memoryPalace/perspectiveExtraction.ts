@@ -24,6 +24,10 @@ import {
     clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
     type MemoryScene, type SceneKind,
 } from './scenes';
+import {
+    buildKnownMemosBlock, buildMemoRules, isMemoItem, memoShortDate, parseMemoItems, pickKnownMemos,
+    KNOWN_MEMO_CAP_MULTI, type KnownMemoRef, type MemoryMemo, type ParsedMemo,
+} from './memos';
 
 /** 要替誰寫 */
 export interface PerspectiveOwner {
@@ -61,6 +65,16 @@ export interface PerspectiveInput {
      * 模型回的日期照它對回現實；沒給照現實、送出去的字一字不差
      */
     timeOf?: (m: Message) => number;
+    /**
+     * 記事牆（plans/memory-memos.md 2.2）：開著才給。每個人已經記得的小事（只放這條線、還是這樣的），
+     * 每一窗照原文挑一部分附上；沒給＝提示詞一字不差。
+     */
+    memos?: {
+        knownByOwner: Record<string, MemoryMemo[]>;
+        /** 給模型看的日期（照故事的時鐘換好）；沒給照現實 */
+        dateOf?: (memo: MemoryMemo) => number;
+        userAliases?: string[];
+    };
 }
 
 export interface PerspectiveResult {
@@ -75,6 +89,8 @@ export interface PerspectiveResult {
     failed?: boolean;
     /** 寫到了的訊息 id（水位線、整理過的範圍照它記） */
     coveredIds: number[];
+    /** 每個人寫的記事（記事牆開著才有；charId 已經填好，線、群由呼叫的人補） */
+    memosByOwner?: Record<string, ParsedMemo[]>;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -97,11 +113,40 @@ export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' 
     return packSceneWindows(scenes, input.windowChars);
 }
 
-export function buildPerspectiveConversation(scenes: MemoryScene[], lineOf: (m: Message) => string, timeOf?: (m: Message) => number): string {
+export function buildPerspectiveConversation(
+    scenes: MemoryScene[], lineOf: (m: Message) => string, timeOf?: (m: Message) => number, tagMessages?: boolean,
+): string {
+    // tagMessages：記事牆開著時每則帶 [M#]（記事的 from 照它找回是哪一則；沒開一字不差）
+    let index = 0;
     return scenes.map(scene => [
         sceneHeader(scene, true, timeOf),
-        ...scene.messages.map(m => stamped(m, clipMessageText(lineOf(m)), timeOf)),
+        ...scene.messages.map(m => {
+            const line = stamped(m, clipMessageText(lineOf(m)), timeOf);
+            if (!tagMessages) return line;
+            const tag = `[M${index++}]`;
+            return m.timestamp && m.timestamp > 0 ? line.replace(/^(\[[^\]]+\]) /, `$1 ${tag} `) : `${tag} ${line}`;
+        }),
     ].join('\n')).join('\n\n');
+}
+
+/** 這一窗要附的已有記事：每個人各挑一部分（同一條線的事都在 knownByOwner 裡挑好了） */
+export function perspectiveKnownMemos(
+    scenes: MemoryScene[], owners: PerspectiveOwner[], memos: NonNullable<PerspectiveInput['memos']>, userLabel?: string, now = Date.now(),
+): KnownMemoRef[] {
+    const windowText = scenes.flatMap(scene => scene.messages.map(m => m.content || '')).join('\n');
+    const out: KnownMemoRef[] = [];
+    for (const owner of owners) {
+        const list = memos.knownByOwner[owner.id] || [];
+        if (list.length === 0) continue;
+        // knownByOwner 已經只放這條線的；這裡不再分線
+        const picked = pickKnownMemos(list.map(m => ({ ...m, personaKey: undefined })), windowText, {
+            cap: KNOWN_MEMO_CAP_MULTI, names: [owner.name, ...(userLabel ? [userLabel] : [])],
+        });
+        for (const memo of picked) {
+            out.push({ id: memo.id, text: memo.text, date: memoShortDate(memos.dateOf ? memos.dateOf(memo) : memo.at, now), ownerId: owner.id });
+        }
+    }
+    return out;
 }
 
 export function buildPerspectiveRules(input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'setting' | 'topics'>): string {
@@ -157,14 +202,19 @@ ${example}
 11. **日期**（date，必填）：照那件事實際發生的那天填 "YYYY-MM-DD"（看訊息行首的時間戳）。content 裡不寫「今天、昨天、這週、最近、剛剛」這類相對時間；要提時間就寫日期，原話裡的「昨天」換算成說那句話那天的前一天。${topicRule}`;
 }
 
-function buildSystemPrompt(input: PerspectiveInput): string {
+function buildSystemPrompt(input: PerspectiveInput, known?: KnownMemoRef[]): string {
     const ownerLines = input.owners.map(o => `- ${o.name}${o.brief ? `：${o.brief}` : ''}`).join('\n');
     const topicFormat = input.topics ? `
   {"who": "${input.owners[0]?.name || '名字'}", "topic": "我第一人稱的一段印象…"},` : '';
+    // 記事牆：沒開時兩段都是空字串，一字不差
+    const knownBlock = input.memos && known?.length ? buildKnownMemosBlock(known, input.owners) : '';
+    const memoRules = input.memos
+        ? `\n\n${buildMemoRules({ userLabel: input.userLabel || '用戶', hasKnown: !!known?.length, owners: input.owners.map(o => o.name) })}`
+        : '';
     return `${input.intro}
 對話已經照場景分好。請替下面每一位，用他們各自的第一人稱，一場一場寫下他們自己記得的事：
 ${ownerLines}
-
+${knownBlock}
 ${buildPerspectiveRules(input)}
 
 ## 輸出格式
@@ -186,7 +236,7 @@ ${buildPerspectiveRules(input)}
   }
 ]
 
-who、scene、date 必填。如果整段都很瑣碎、沒有值得記的事，返回空數組 []${input.topics ? '（話題盒照樣寫）' : ''}。`;
+who、scene、date 必填。如果整段都很瑣碎、沒有值得記的事，返回空數組 []${input.topics ? '（話題盒照樣寫）' : ''}。${memoRules}`;
 }
 
 /** 照 who 認出是哪一位（名字、別名）；只有一位就是他 */
@@ -201,16 +251,25 @@ function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | unde
 
 /** 讀一次請求的回覆：照 who 分好每個人的記憶與話題盒（純邏輯） */
 export function parsePerspectiveReply(
-    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf'>,
-): { byOwner: Record<string, MemoryNode[]>; topics: Record<string, string> } {
+    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf'> & { memos?: PerspectiveInput['memos'] },
+    known?: KnownMemoRef[],
+): { byOwner: Record<string, MemoryNode[]>; topics: Record<string, string>; memosByOwner: Record<string, ParsedMemo[]> } {
     const byOwner: Record<string, MemoryNode[]> = {};
     const topics: Record<string, string> = {};
+    const memosByOwner: Record<string, ParsedMemo[]> = {};
     const callMessages = scenes.flatMap(scene => scene.messages);
     const grouped = new Map<string, any[]>();
+    const memoItems = new Map<string, any[]>();
     for (const item of keep) {
         if (!item || typeof item !== 'object') continue;
         const owner = ownerOf(item, input.owners);
         if (!owner) continue;
+        if (input.memos && isMemoItem(item) && !isMemoryItem(item)) {
+            const list = memoItems.get(owner.id) || [];
+            list.push(item);
+            memoItems.set(owner.id, list);
+            continue;
+        }
         if (typeof item.topic === 'string' && item.topic.trim() && !isMemoryItem(item)) {
             const text = item.topic.trim().replace(/^[「"']|[」"']$/g, '').trim();
             topics[owner.id] = topics[owner.id] ? `${topics[owner.id]}\n${text}` : text;
@@ -235,7 +294,27 @@ export function parsePerspectiveReply(
             ...(input.timeOf ? { timeOf: input.timeOf } : {}),
         });
     }
-    return { byOwner, topics };
+    for (const owner of input.owners) {
+        const items = memoItems.get(owner.id);
+        if (!items?.length) continue;
+        // replaces 只認他自己的那幾條（K 編號是大家一起排的）
+        const ownKnown = (known || []).map(k => (k.ownerId && k.ownerId !== owner.id ? { ...k, id: '' } : k));
+        const parsed = parseMemoItems(items, {
+            charId: owner.id,
+            charName: owner.name,
+            charAliases: owner.aliases || [],
+            userLabel: input.userLabel || '用戶',
+            ...(input.memos?.userAliases ? { userAliases: input.memos.userAliases } : {}),
+            messages: callMessages,
+            scenes,
+            people: input.people,
+            known: ownKnown,
+            ...(input.timeOf ? { timeOf: input.timeOf } : {}),
+        });
+        for (const p of parsed) if (p.replacesId === '') delete p.replacesId;
+        if (parsed.length) memosByOwner[owner.id] = parsed;
+    }
+    return { byOwner, topics, memosByOwner };
 }
 
 /**
@@ -246,10 +325,13 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
     const result: PerspectiveResult = { byOwner: {}, topics: {}, coveredIds: [] };
     if (input.messages.length === 0 || input.owners.length === 0) return result;
     const windows = planPerspectiveWindows(input);
-    const system = buildSystemPrompt(input);
+    const baseSystem = input.memos ? '' : buildSystemPrompt(input);
 
     const callOnce = async (callScenes: MemoryScene[]) => {
         const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
+        // 記事牆開著：每一窗照原文附各人已經記得的小事
+        const known = input.memos ? perspectiveKnownMemos(scenes, input.owners, input.memos, input.userLabel) : undefined;
+        const system = input.memos ? buildSystemPrompt(input, known) : baseSystem;
         const data = await safeFetchJson(
             `${input.llm.baseUrl.replace(/\/+$/, '')}/chat/completions`,
             {
@@ -259,7 +341,7 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
                     model: input.llm.model,
                     messages: [
                         { role: 'system', content: system },
-                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf, input.timeOf)}` },
+                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf, input.timeOf, !!input.memos)}` },
                     ],
                     temperature: 0.4,
                     max_tokens: 16000,
@@ -274,12 +356,13 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
         if (parsed.length === 0 && reply.trim().length > 0) {
             console.warn(`🏰 [Perspective] 回了內容但讀不出 JSON，前 200 字：${reply.slice(0, 200)}`);
         }
-        return { scenes, parsed, truncated };
+        return { scenes, parsed, truncated, known };
     };
 
-    const absorb = (keep: any[], scenes: MemoryScene[]) => {
-        const { byOwner, topics } = parsePerspectiveReply(keep, scenes, input);
+    const absorb = (keep: any[], scenes: MemoryScene[], known?: KnownMemoRef[]) => {
+        const { byOwner, topics, memosByOwner } = parsePerspectiveReply(keep, scenes, input, known);
         for (const [id, nodes] of Object.entries(byOwner)) (result.byOwner[id] ||= []).push(...nodes);
+        for (const [id, memos] of Object.entries(memosByOwner)) ((result.memosByOwner ||= {})[id] ||= []).push(...memos);
         for (const [id, text] of Object.entries(topics)) result.topics[id] = result.topics[id] ? `${result.topics[id]}\n${text}` : text;
     };
 
@@ -288,14 +371,14 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
         try {
             const first = await callOnce(win);
             const settled = settleTruncatedCall(first);
-            absorb(settled.keep, first.scenes);
+            absorb(settled.keep, first.scenes, first.known);
             rest = settled.rest;
             if (first.truncated) result.truncated = true;
             if (rest.length > 0) {
                 try {
                     const retry = await callOnce(rest);
                     const settledRetry = settleTruncatedCall(retry);
-                    absorb(settledRetry.keep, retry.scenes);
+                    absorb(settledRetry.keep, retry.scenes, retry.known);
                     rest = settledRetry.rest;
                 } catch (e: any) {
                     console.warn(`🏰 [Perspective] 補送失敗（沒寫到的場景留著下次）: ${e?.message || e}`);

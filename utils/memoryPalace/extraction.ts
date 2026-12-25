@@ -20,6 +20,10 @@ import {
     clipMessageText, packSceneWindows, sceneHeader, splitIntoScenes,
     type MemoryScene, type SceneKind,
 } from './scenes';
+import {
+    buildKnownMemosBlock, buildMemoRules, innerVoiceOf, isMemoItem, parseMemoItems,
+    type KnownMemoRef, type ParsedMemo,
+} from './memos';
 
 function generateId(): string {
     return `mn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -92,9 +96,12 @@ export type MessageTimeOf = (m: Message) => number;
  * 一則訊息送給模型的那一行（不含 [M#] 編號）；切場景、算字數都用它。
  * timeOf：故事的時鐘，行首寫故事裡的時刻（2026-12-21 Liora：見面設在 12/5，記憶卻寫成現實那天）
  */
-export function extractionLineText(m: Message, charName: string, userLabel: string, timeOf?: MessageTimeOf): string {
+export function extractionLineText(m: Message, charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean): string {
     const pad2 = (n: number) => String(n).padStart(2, '0');
-    const body = clipMessageText(formatMessageForPrompt(m, charName, userLabel));
+    const clipped = clipMessageText(formatMessageForPrompt(m, charName, userLabel));
+    // 記事牆開著時，角色回覆後面接當時的心聲（只拿來寫「我想到的」，plans/memory-memos.md 1.2）
+    const voice = innerVoice ? innerVoiceOf(m) : '';
+    const body = voice ? `${clipped}\n〔心聲〕${voice}` : clipped;
     const ts = m.timestamp;
     if (!ts || ts <= 0) return body;
     const d = new Date(timeOf ? timeOf(m) : ts);
@@ -110,12 +117,14 @@ export interface ScenePlanOptions {
     windowChars?: number;
     /** 故事的時鐘：行首、場景標頭寫故事裡的時刻，模型回的日期照它對回現實（沒給照現實、一字不差） */
     timeOf?: MessageTimeOf;
+    /** 角色回覆後面接〔心聲〕（記事牆開著、只有一個人的整理才帶，plans/memory-memos.md 1.2） */
+    innerVoice?: boolean;
 }
 
 /** 一批訊息切成場景（照 id 排好的） */
 export function planExtractionScenes(messages: Message[], charName: string, userLabel: string, options: ScenePlanOptions = {}): MemoryScene[] {
     return splitIntoScenes(messages, {
-        textOf: m => extractionLineText(m, charName, userLabel, options.timeOf),
+        textOf: m => extractionLineText(m, charName, userLabel, options.timeOf, options.innerVoice),
         override: options.sceneOverride,
         maxChars: options.windowChars,
         labelFor: options.sceneLabels
@@ -130,13 +139,13 @@ export function planExtractionWindows(messages: Message[], charName: string, use
 }
 
 /** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續 */
-function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf): string {
+function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean): string {
     // [YYYY-MM-DD HH:MM]：沒有它模型看不到日期，跨日的記憶會被壓到同一天。
     // [M#]：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）。
     let index = 0;
     return scenes.map(scene => {
         const lines = scene.messages.map(m => {
-            const line = extractionLineText(m, charName, userLabel, timeOf);
+            const line = extractionLineText(m, charName, userLabel, timeOf, innerVoice);
             const tagged = m.timestamp && m.timestamp > 0
                 ? line.replace(/^(\[[^\]]+\]) /, `$1 [M${index}] `)
                 : `[M${index}] ${line}`;
@@ -537,6 +546,17 @@ export interface BufferExtractionResult {
     truncated?: boolean;
     /** 請求本身失敗（整窗都沒寫到） */
     failed?: boolean;
+    /** 同一次寫的記事（記事牆開著才有，plans/memory-memos.md） */
+    memos?: ParsedMemo[];
+}
+
+/** 記事牆：同一次請求順便寫記事（plans/memory-memos.md 2.1） */
+export interface ExtractionMemoOptions {
+    /** 已經記得的小事（K 編號照這個排；空的就不附清單） */
+    known: KnownMemoRef[];
+    /** 角色自己和你的別名（認 about 是不是「我」「你」） */
+    charAliases?: string[];
+    userAliases?: string[];
 }
 
 export interface ExtractionOptions extends ScenePlanOptions {
@@ -544,6 +564,8 @@ export interface ExtractionOptions extends ScenePlanOptions {
     scenes?: MemoryScene[];
     /** 名單：模型寫的 people 照它認成角色 id */
     people?: ReadonlyArray<ExtractionPerson>;
+    /** 記事牆開著才給：同一次寫記事（沒給＝提示詞一字不差） */
+    memos?: ExtractionMemoOptions;
 }
 
 const TRUNCATED_FINISH = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
@@ -578,7 +600,9 @@ export function settleTruncatedCall<S>(
     call: { parsed: any[]; truncated: boolean; scenes: S[] },
 ): { keep: any[]; rest: S[] } {
     if (!call.truncated) return { keep: call.parsed, rest: [] };
-    const memoryItems = call.parsed.filter(isMemoryItem);
+    // 記事也是照場景寫的：跟記憶一起看寫到哪一場（plans/memory-memos.md 2.1）
+    const scenedItem = (item: any) => isMemoryItem(item) || isMemoItem(item);
+    const memoryItems = call.parsed.filter(scenedItem);
     const refs = memoryItems.map(sceneIndexOf).filter(n => n > 0 && n <= call.scenes.length);
     if (refs.length === 0) {
         return memoryItems.length > 0
@@ -588,7 +612,7 @@ export function settleTruncatedCall<S>(
     const last = Math.max(...refs);
     if (last === 1) return { keep: call.parsed, rest: call.scenes.slice(1) };
     return {
-        keep: call.parsed.filter(item => !isMemoryItem(item) || sceneIndexOf(item) < last),
+        keep: call.parsed.filter(item => !scenedItem(item) || sceneIndexOf(item) < last),
         rest: call.scenes.slice(last - 1),
     };
 }
@@ -644,15 +668,22 @@ export async function extractMemoriesFromBuffer(
         ? `\n${EXTRA_RULE_START + 3}. **便利貼摘除**（unpin，可選）：如果對話中明確提到某條便利貼描述的狀態已結束（如"感冒好了""提前回來了""考試考完了"），在輸出的 JSON 數組末尾加一條 {"unpin": "P0"} 來摘除它。只在對話明確提及時才摘除，不要猜測。`
         : '';
 
+    // 記事牆（plans/memory-memos.md 2.1）：沒開時這兩段都是空字串，提示詞一字不差
+    const memoOpts = options.memos;
+    const knownMemosBlock = memoOpts ? buildKnownMemosBlock(memoOpts.known) : '';
+    const memoRules = memoOpts
+        ? `\n\n${buildMemoRules({ userLabel, innerVoice: !!options.innerVoice, hasKnown: memoOpts.known.length > 0 })}`
+        : '';
+
     /** 一次請求：這幾場 → 模型回覆 */
     const callOnce = async (callScenes: MemoryScene[]) => {
         const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
         const callMessages = scenes.flatMap(scene => scene.messages);
-        const conversationText = buildConversationText(scenes, charName, userLabel, options.timeOf);
+        const conversationText = buildConversationText(scenes, charName, userLabel, options.timeOf, options.innerVoice);
         const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
         const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
 
-        const systemPrompt = `你是 ${charName}。下面的對話已經照場景分好，請以你的第一人稱視角（"我"）一場一場寫下值得記住的記憶：每條一件事，寫得具體、有細節。${contextBlock}${relatedBlock}${pinnedBlock}
+        const systemPrompt = `你是 ${charName}。下面的對話已經照場景分好，請以你的第一人稱視角（"我"）一場一場寫下值得記住的記憶：每條一件事，寫得具體、有細節。${contextBlock}${relatedBlock}${pinnedBlock}${knownMemosBlock}
 
 ${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinRule}${sarMemoryBoundary ? `\n\n${sarMemoryBoundary}` : ''}${storyBoundary ? `\n\n${storyBoundary}` : ''}
 
@@ -681,7 +712,7 @@ ${buildRulesBlock(charName, userLabel, includeEntities)}${relatedToRule}${unpinR
 
 scene、date 必填；date 按該記憶實際發生當天填（參考消息行首的時間戳）。
 pinDays 僅在需要置頂時才寫，大多數記憶不需要。
-如果對話過於瑣碎無值得記憶的內容，返回空數組 []。`;
+如果對話過於瑣碎無值得記憶的內容，返回空數組 []。${memoRules}`;
 
         const data = await safeFetchJson(
             `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`,
@@ -724,6 +755,18 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
             ...(options.timeOf ? { timeOf: options.timeOf } : {}),
         });
         result.memories.push(...memories);
+
+        // 記事（同一個陣列裡的 {"memo": …}）：時間、來源、提到的人照本機原文回填
+        if (memoOpts) {
+            const memos = parseMemoItems(keep, {
+                charId, charName, userLabel, messages: call.callMessages, scenes: call.scenes,
+                people: options.people, known: memoOpts.known,
+                ...(memoOpts.charAliases ? { charAliases: memoOpts.charAliases } : {}),
+                ...(memoOpts.userAliases ? { userAliases: memoOpts.userAliases } : {}),
+                ...(options.timeOf ? { timeOf: options.timeOf } : {}),
+            });
+            (result.memos ||= []).push(...memos);
+        }
 
         // 解析跨時間關聯（→ EventBox 綁定信號）+ eventName/eventTags 提示
         const { crossTimeLinks, eventBoxHints } = parseRelatedToAndHints(keep, memories, hasRelated ? relatedMemories! : []);
@@ -784,7 +827,7 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
         if (result.corrections.length > 0) {
             console.log(`✏️ [Extraction] LLM 標記 ${result.corrections.length} 條糾正：${result.corrections.map(c => c.targetId.slice(0, 12) + '…').join(', ')}`);
         }
-        console.log(`🏰 [Extraction] 提取完成：${messages.length} 條消息、${allScenes.length} 場 → ${result.memories.length} 條記憶`);
+        console.log(`🏰 [Extraction] 提取完成：${messages.length} 條消息、${allScenes.length} 場 → ${result.memories.length} 條記憶${result.memos?.length ? `、${result.memos.length} 條記事` : ''}`);
         return result;
     } catch (err: any) {
         console.error(`❌ [Extraction] 緩衝區提取失敗 (${messages.length} 條消息):`, err.message);

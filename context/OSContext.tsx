@@ -406,6 +406,8 @@ const defaultRealtimeConfig: RealtimeConfig = {
 // 記憶宮殿全局配置（所有角色共用 embedding、副 LLM 和 rerank）
 export interface MemoryPalaceGlobalConfig extends RetrievalFailoverConfig {
   relativeTimeAnnotations?: boolean;
+  /** 記事牆（plans/memory-memos.md）：沒設＝開，只有 false 算關；讀一律 utils/memoryPalace/memos.ts 的 memoWallOn */
+  memoWall?: boolean;
   embedding: {
     baseUrl: string;
     apiKey: string;
@@ -440,6 +442,8 @@ const defaultMemoryPalaceConfig: MemoryPalaceGlobalConfig = {
 
 const normalizeMemoryPalaceConfig = (value?: Partial<MemoryPalaceGlobalConfig> | null): MemoryPalaceGlobalConfig => ({
   relativeTimeAnnotations: value?.relativeTimeAnnotations === true,
+  // 記事牆：只有關掉才寫（沒設＝開），舊設定一字不差
+  ...(value?.memoWall === false ? { memoWall: false } : {}),
   embedding: { ...defaultMemoryPalaceConfig.embedding, ...(value?.embedding || {}) },
   lightLLM: { ...defaultMemoryPalaceConfig.lightLLM, ...(value?.lightLLM || {}) },
   rerank: { ...defaultMemoryPalaceConfig.rerank, ...(value?.rerank || {}) },
@@ -6223,7 +6227,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               'quizzes', 'guidebook', 'scheduled_messages', 'life_sim',
               'handbook', 'trackers', 'tracker_entries', 'hotnews_snapshots',
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes',
+              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'memory_memos',
               'daily_schedule', 'memory_batches',
               'pixel_home_assets', 'pixel_home_layouts',
               // 「彼方」虛擬世界各房間 store —— 早期導出清單漏了，導致備份不含房間數據
@@ -6555,7 +6559,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           // Stores that never contain base64 image data — skip recursive traversal
           const noImageStores = new Set([
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
-              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'affinity_records', 'affinity_events',
+              'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'memory_memos', 'affinity_records', 'affinity_events',
               'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
               'character_groups',
               'story_theaters', 'story_theater_presets',
@@ -6623,6 +6627,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               digest_reports: 'digestReports',
               memory_tidy_runs: 'memoryTidyRuns',
               memory_pending_writes: 'memoryPendingWrites',
+              memory_memos: 'memoryMemos',
               daily_schedule: 'dailySchedules',
               memory_batches: 'memoryBatches',
               pixel_home_assets: 'pixelHomeAssets',
@@ -6936,6 +6941,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   case 'digest_reports': backupData.digestReports = processedData; break;
                   case 'memory_tidy_runs': backupData.memoryTidyRuns = processedData; break;
                   case 'memory_pending_writes': backupData.memoryPendingWrites = processedData; break;
+                  case 'memory_memos': backupData.memoryMemos = processedData; break;
                   case 'daily_schedule': backupData.dailySchedules = processedData; break;
                   case 'memory_batches': backupData.memoryBatches = processedData; break;
                   case 'pixel_home_assets': backupData.pixelHomeAssets = processedData; break;

@@ -11,6 +11,7 @@ import type { CoreContextSections } from './context';
 import type { ChatPromptSegments, ChatSegmentKey } from './chatPrompts';
 import type { Message, MountedWorldbook } from '../types';
 import { expandWorldbookMacros, isWorldbookEntryActive, type WorldbookScanMessage } from './worldbook';
+import { MEMO_BLOCK_HEADING } from './memoryPalace/memos';
 
 export type InsightScene = 'chat' | 'schedule' | 'date' | 'call' | 'group';
 
@@ -36,7 +37,7 @@ export const INSIGHT_GROUP_NOTES: Partial<Record<InsightGroupKey, string>> = {
     character: '人設、身份與基本資料、時間感、內在認知、世界觀、對話示例、固定台詞。',
     worldbook: '常駐的條目每次都帶；靠關鍵詞的條目只在最近的聊天提到時才帶（下面逐條列）。',
     you: '你的身份卡、印象、羈絆、關係清單、羈絆的關係底線。',
-    memory: '門牌、記憶庫（月度總結和開著的日度記憶）、情緒底色；見面、電話、群聊另外列出 TA 親歷的近期群聊和角色私聊（私聊裡這兩段算在實時狀態）。記憶宮殿的召回是每一輪照你說的話現撈的，這裡沒算。',
+    memory: '門牌、記憶庫（月度總結和開著的日度記憶）、情緒底色；見面、電話、群聊另外列出 TA 親歷的近期群聊和角色私聊（私聊裡這兩段算在實時狀態）。記憶宮殿的召回是每一輪照你說的話現撈的，這裡沒算；記事牆只算釘起來的和最近三天記下的，跟這一輪有關的那些也是現撈的。',
     history: '讀到的那段聊天原文（照記憶水位線或你設的條數），格式化成送出去的樣子。',
     live: '時間、心情、日程、天氣這些每一輪都會變的。天氣、新聞、Notion 日記要連網，這裡沒算。',
     rules: 'Soren 自己的聊天規則、格式、表情、動作、語音、聊天語言等模式，以及文風收尾。這些跟你的資料無關，字數大致固定。',
@@ -203,8 +204,19 @@ const SEGMENT_LABELS: Partial<Record<ChatSegmentKey, [InsightGroupKey, string]>>
 
 export interface RawPart { group: InsightGroupKey; key: string; label: string; text: string; chars?: number }
 
+/** 記事牆那段接在記憶宮殿召回後面（utils/memoryPalace/memos.ts 的 joinMemoBlock），統計時分開列 */
+const MEMO_WALL_HEADING = MEMO_BLOCK_HEADING;
+
 const coreParts = (core: CoreContextSections): RawPart[] =>
-    (Object.keys(CORE_LABELS) as Array<keyof CoreContextSections>).map(key => ({ group: CORE_LABELS[key][0], key: `core.${key}`, label: CORE_LABELS[key][1], text: core[key] || '' }));
+    (Object.keys(CORE_LABELS) as Array<keyof CoreContextSections>).flatMap((key): RawPart[] => {
+        const part: RawPart = { group: CORE_LABELS[key][0], key: `core.${key}`, label: CORE_LABELS[key][1], text: core[key] || '' };
+        const at = key === 'memoryPalace' ? part.text.indexOf(MEMO_WALL_HEADING) : -1;
+        if (at < 0) return [part];
+        return [
+            { ...part, text: part.text.slice(0, at).replace(/\s+$/, '') },
+            { group: 'memory', key: 'core.memoWall', label: '記事牆（釘起來的、最近記下的）', text: part.text.slice(at) },
+        ];
+    });
 
 /** 各段歸到大類；空的段不列；剩下對不上的字數（自訂預設的條目、提醒）放「其他」 */
 export function groupParts(raw: RawPart[], total: number): InsightGroup[] {
