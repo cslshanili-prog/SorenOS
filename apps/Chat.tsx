@@ -185,6 +185,7 @@ import { withApiCallMeta } from '../utils/apiCallLog';
 import { resolveBondInvite } from '../utils/bond/inviteActions';
 import { resolveBondProposal } from '../utils/bond/pactActions';
 import { appReturn, bondLaunch, chatBondRefLaunch, chatJumpLaunch, chatSettingsLaunch, memoryPalaceLaunch } from '../utils/appLaunch';
+import { MemoFromMessagePage } from '../components/chat/MemoFromMessagePage';
 import { characterLaunch } from '../utils/characterLaunch';
 import { BOND_REF_KIND_LABEL, BOND_REF_OPEN_EVENT, type BondRefMeta } from '../utils/bond/bondRef';
 import { bondIdForChar } from '../utils/bond/model';
@@ -3677,6 +3678,23 @@ const Chat: React.FC = () => {
         }
     };
 
+    // 長按「記到記事牆」（plans/memory-memos.md 第 2 批）：全螢幕頁，模型幫寫一句、看過再存
+    const [memoFromMsg, setMemoFromMsg] = useState<Message | null>(null);
+    const handleMemoToWall = () => {
+        if (!selectedMessage) return;
+        setMemoFromMsg(selectedMessage);
+        setModalType('none');
+        setSelectedMessage(null);
+    };
+    const openMemoWallFromChat = (memoId: string) => {
+        if (!rawChar) return;
+        const backTo = rawChar.id;
+        setMemoFromMsg(null);
+        memoryPalaceLaunch.request({ charId: backTo, section: 'memos', memoId, closeToCaller: true });
+        appReturn.set(AppID.MemoryPalace, () => { setActiveCharacterId(backTo); openApp(AppID.Chat); });
+        openApp(AppID.MemoryPalace);
+    };
+
     // --- 收存到羈絆（plans/bond-batch2.md 3.1）：帶著選到的訊息去羈絆的收存頁，存好或返回都回到這裡 ---
     const handleCollectToBond = (messageIds: number[]) => {
         if (!char || !messageIds.length) return;
@@ -4613,7 +4631,7 @@ const Chat: React.FC = () => {
                 onOpenChatExport={() => setShowChatExport(true)}
                 onOpenChatImport={() => { const ln = lineOf(char); chatImportRef.current?.open({ kind: 'private', charId: char.id, ...(ln.personaKey ? { personaKey: ln.personaKey } : {}) }); }} onArchive={handleFullArchive}
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}
-                onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode} onReactMessage={handleReactSelected} onCollectToBond={selectedMessage ? () => handleCollectToBond([selectedMessage.id]) : undefined}
+                onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode} onReactMessage={handleReactSelected} onCollectToBond={selectedMessage ? () => handleCollectToBond([selectedMessage.id]) : undefined} onMemoToWall={selectedMessage ? handleMemoToWall : undefined}
                 onReplyMessage={handleReplyMessage} onEditMessageStart={() => { if (selectedMessage) { setEditContent(selectedMessage.content); setModalType('edit-message'); } }}
                 onConfirmEditMessage={confirmEditMessage} onDeleteMessage={handleDeleteMessage} onCopyMessage={handleCopyMessage}
                 messageFavorited={!!(selectedMessage && contentFavoriteIds.has(contentFavoriteIdForMessage(selectedMessage)))}
@@ -5460,6 +5478,20 @@ const Chat: React.FC = () => {
                 onStateChange={handleMcdMiniAppStateChange}
                 onConfirmOrder={handleMcdAppConfirm}
             />
+            {memoFromMsg && rawChar && (
+                <MemoFromMessagePage
+                    char={rawChar}
+                    message={memoFromMsg}
+                    around={messages}
+                    characters={characters}
+                    userProfileBase={userProfileBase}
+                    lightLLM={memoryPalaceConfig.lightLLM}
+                    apiConfig={apiConfig}
+                    onClose={() => setMemoFromMsg(null)}
+                    onOpenWall={openMemoWallFromChat}
+                    toast={(msg, type) => addToast(msg, type)}
+                />
+            )}
 
             {libraryPickerOpen && char && (
                 <LibraryPickerSheet charName={char.name} onPick={item => { void handleSendFromLibrary(item); }} onClose={() => setLibraryPickerOpen(false)} />

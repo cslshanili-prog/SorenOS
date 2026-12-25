@@ -2,7 +2,10 @@ import { appReturn, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChat
 import { resolveDateJump } from '../utils/meetingMirrorRun';
 import { characterLaunch } from '../utils/characterLaunch';
 import { MemorySourceChip, MemorySourceFilter, MemorySourcePanel, filterBySource, type MemorySourceFilterValue } from '../components/memoryPalace/MemorySourceBits';
-import { memoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
+import { memoryJumpTarget, type MemoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
+import type { MemoryMemo } from '../utils/memoryPalace/memos';
+import { memoJumpTarget } from '../utils/memoryPalace/memoWall';
+import { MemoWallPage } from '../components/memoryPalace/MemoWallPage';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import { MemoryTimeText } from '../components/MemoryTimeText';
@@ -738,11 +741,16 @@ export default function MemoryPalaceApp() {
     // 從角色名片「記憶宮殿」進來：直接進這個角色的宮殿（utils/appLaunch.ts），返回就回聊天
     // 從記憶「看原文」跳出去、按返回回來：直接開那條記憶（plans/memory-palace-detail.md 4.2），不算從名片進來
     const launchedMemoryId = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId ? memoryPalaceLaunch.peek()?.memoryId : undefined);
-    const launchedFor = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId && !launchedMemoryId.current);
+    // 記事牆（plans/memory-memos.md 第 2 批）：記事「看原文」回來、私聊長按記好後去看，直接開記事牆（有 memoId 就開那條）
+    const launchedMemoWall = React.useRef<{ focus?: string; closeToCaller?: boolean } | null>(
+        memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId && memoryPalaceLaunch.peek()?.section === 'memos'
+            ? { focus: memoryPalaceLaunch.peek()?.memoId, closeToCaller: memoryPalaceLaunch.peek()?.closeToCaller } : null,
+    );
+    const launchedFor = React.useRef(memoryPalaceLaunch.peek()?.charId === activeCharacterId && !!activeCharacterId && !launchedMemoryId.current && !launchedMemoWall.current);
     // 從聊天設定按「調整」進來：直接開記憶設置、捲到整理節奏那張卡，返回就回聊天設定（plans/memory-palace-detail.md 2.9）
     const launchedSettings = React.useRef(launchedFor.current && memoryPalaceLaunch.peek()?.section === 'waterline');
     const [view, setView] = useState<'picker' | 'palace' | 'room' | 'memory' | 'settings' | 'globalSettings' | 'all' | 'boxes'>(() => (
-        guideStep === 1 ? 'globalSettings' : launchedSettings.current ? 'settings' : (launchedFor.current || launchedMemoryId.current) ? 'palace' : 'picker'
+        guideStep === 1 ? 'globalSettings' : launchedSettings.current ? 'settings' : (launchedFor.current || launchedMemoryId.current || launchedMemoWall.current) ? 'palace' : 'picker'
     ));
     useEffect(() => { memoryPalaceLaunch.consume(); }, []);
     useEffect(() => {
@@ -869,6 +877,13 @@ export default function MemoryPalaceApp() {
     // 照新寫法重整一段（plans/memory-palace-detail.md 5.1）：從區間總結選好一段打開
     const [redoRange, setRedoRange] = useState<{ from: number; to: number } | null>(null);
     useEffect(() => { setTidyOpen(false); setRedoRange(null); }, [char?.id]);
+    // 記事牆（plans/memory-memos.md 第 2 批）：全螢幕頁；focus＝打開時直接開哪一條
+    const [memoWall, setMemoWall] = useState<{ focus?: string; closeToCaller?: boolean } | null>(() => launchedMemoWall.current);
+    const memoWallChar = React.useRef(char?.id);
+    useEffect(() => {
+        if (memoWallChar.current !== char?.id) setMemoWall(null);
+        memoWallChar.current = char?.id;
+    }, [char?.id]);
     const tidyJob = char ? tidyJobState(char.id) : undefined;
     void tidyTick;
     // 門牌歷史回填（老用戶把積壓立牌）
@@ -1528,10 +1543,25 @@ export default function MemoryPalaceApp() {
     const jumpToSource = async (node: MemoryNode) => {
         const target = memoryJumpTarget(node);
         if (!target) return;
-        const back = backToMemory(node);
+        await jumpToTarget(target, backToMemory(node), '记忆看原文');
+    };
+
+    /** 記事「看原文」（plans/memory-memos.md 第 2 批）：跟記憶同一套，按返回回到記事牆的這一條 */
+    const jumpToMemoSource = async (memo: MemoryMemo) => {
+        const target = memoJumpTarget(memo);
+        if (!target) return;
+        const back = () => {
+            setActiveCharacterId(memo.charId);
+            memoryPalaceLaunch.request({ charId: memo.charId, section: 'memos', memoId: memo.id });
+            openApp(AppID.MemoryPalace);
+        };
+        await jumpToTarget(target, back, '记事看原文');
+    };
+
+    const jumpToTarget = async (target: MemoryJumpTarget, back: () => void, eventName: '记忆看原文' | '记事看原文') => {
         if (target.kind === 'group') {
             if (!groups.some(g => g.id === target.groupId)) { addToast('這個群已經不在了', 'info'); return; }
-            trackEvent('记忆看原文', { 来源: '群聊' });
+            trackEvent(eventName, { 来源: '群聊' });
             appReturn.set(AppID.GroupChat, back);
             openGroupChat(target.groupId);
             return;
@@ -1543,7 +1573,7 @@ export default function MemoryPalaceApp() {
             } else {
                 pairChatLaunch.request(target.messageId ? { pairId: target.pairId, messageId: target.messageId } : { pairId: target.pairId });
             }
-            trackEvent('记忆看原文', { 来源: '角色私聊' });
+            trackEvent(eventName, { 来源: '角色私聊' });
             appReturn.set(AppID.ChatHub, back);
             openApp(AppID.ChatHub);
             return;
@@ -1561,13 +1591,13 @@ export default function MemoryPalaceApp() {
         }
         setActiveCharacterId(charId);
         if (target.kind === 'date') {
-            trackEvent('记忆看原文', { 来源: '见面' });
+            trackEvent(eventName, { 来源: '见面' });
             dateJumpLaunch.request({ charId, storyId: hop?.storyId || target.storyId, messageId: hop?.messageId ?? target.messageId });
             appReturn.set(AppID.Date, back);
             openApp(AppID.Date);
             return;
         }
-        trackEvent('记忆看原文', { 来源: '私聊' });
+        trackEvent(eventName, { 来源: '私聊' });
         chatJumpLaunch.request({ charId: target.charId, messageId: target.messageId });
         appReturn.set(AppID.Chat, back);
         openApp(AppID.Chat);
@@ -1578,6 +1608,18 @@ export default function MemoryPalaceApp() {
         if (!characters.some(c => c.id === personId)) { addToast('這個角色已經不在了', 'info'); return; }
         characterLaunch.request({ charId: personId, backToCaller: true });
         appReturn.set(AppID.Character, backToMemory(node));
+        openApp(AppID.Character);
+    };
+
+    /** 記事「提到的人」：開那個角色的角色頁，返回回到記事牆的這一條 */
+    const openPersonFromMemo = (memo: MemoryMemo, personId: string) => {
+        if (!characters.some(c => c.id === personId)) { addToast('這個角色已經不在了', 'info'); return; }
+        characterLaunch.request({ charId: personId, backToCaller: true });
+        appReturn.set(AppID.Character, () => {
+            setActiveCharacterId(memo.charId);
+            memoryPalaceLaunch.request({ charId: memo.charId, section: 'memos', memoId: memo.id });
+            openApp(AppID.MemoryPalace);
+        });
         openApp(AppID.Character);
     };
 
@@ -5359,7 +5401,32 @@ create table if not exists memory_vectors (
                             <Icon name="box" size={13} />
                             <span>查看事件盒</span>
                         </div>
+                        <div
+                            onClick={() => { setMemoWall({}); trackEvent('记事墙打开', { 入口: '宫殿' }); }}
+                            style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 5,
+                                fontSize: 11, fontWeight: 600, color: '#db2777',
+                                cursor: 'pointer', padding: '4px 12px',
+                                borderRadius: 8, border: '1px solid #fbcfe8',
+                                background: '#fdf2f8',
+                            }}
+                        >
+                            <Icon name="pin" size={13} />
+                            <span>記事牆</span>
+                        </div>
                     </div>
+                    {memoWall && char && (
+                        <MemoWallPage
+                            char={char}
+                            characters={characters}
+                            userProfileBase={userProfileBase}
+                            focusMemoId={memoWall.focus}
+                            onClose={() => { if (memoWall.closeToCaller) { setMemoWall(null); closeApp(); } else setMemoWall(null); }}
+                            onJump={(memo) => { void jumpToMemoSource(memo); }}
+                            onOpenPerson={(memo, personId) => openPersonFromMemo(memo, personId)}
+                            toast={(msg, type) => addToast(msg, type)}
+                        />
+                    )}
 
                     {/* 全局搜索 */}
                     <div style={{ marginTop: 12, textAlign: 'left', position: 'relative' }}>

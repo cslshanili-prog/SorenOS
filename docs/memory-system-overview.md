@@ -37,7 +37,8 @@
 - 記憶是一整段經過，裡面的小事（誰給了誰什麼、喜歡或不喜歡什麼、小習慣、說好的事、身邊的人、往事、角色自己想到的）容易淹在整段裡。記事是另外存的一句話：`memory_memos`（進備份）＋`memory_memo_vectors`（不進備份，下次整理時補），純邏輯 `memos.ts`、讀寫 `memoStore.ts`。
 - **寫**：不多打請求。每條整理路在寫記憶的同一份 JSON 裡多寫 `{"memo": …, "from": "M#"}` 項（私聊、區間總結、重整一段、交換日記、群聊、角色私聊、多人見面；整理好的總結第 3 批再接），請求附上已經有的記事（`K#`，變了用 `replaces`），本機再擋一模一樣的與向量 ≥ 0.95 的。私聊那條路開著時順便帶當時的心聲（`metadata.innerState`），讓角色記下「我想到的」。記事的向量併進記憶那次 `getEmbeddings`；只寫了記事、沒有新記憶的一段，水位線照樣推。
 - **想起來**：`injectMemoryPalace` 召回完記憶接著跑 `memoRecall.ts` 的 `recallMemos`（釘起來的、這一輪提到的人、跟這一輪有關的、這條線最近三天記下的，最多 16 條），查詢向量用記憶召回算好的（`onQueryVectors`），接在 `memoryPalaceInjection` 後面（`### 你記得的小事（記事牆）`），所以所有用 `injectMemoryPalace` 的地方都帶到；日期照故事的時鐘、別條線的照記憶那套標。只看不送只帶釘起來的和最近記下的，上下文統計另列「記事牆」。
-- **開關**：記憶宮殿設定「記事牆」（`os_memory_palace_config.memoWall`，沒設＝開，讀一律 `memoWallOn`／`memoWallEnabled`）；關著時整理與召回的提示詞一字不差，已記下的留著。牆的畫面在第 2 批。
+- **開關**：記憶宮殿設定「記事牆」（`os_memory_palace_config.memoWall`，沒設＝開，讀一律 `memoWallOn`／`memoWallEnabled`）；關著時整理與召回的提示詞一字不差，已記下的留著。
+- **牆的畫面**（第 2 批）：宮殿頂端「記事牆」開全螢幕頁（`components/memoryPalace/MemoWallPage.tsx`，純邏輯 `memoWall.ts`）：分頁、篩選、搜尋、釘起來的在最上面、其他照日子分組；被換掉的劃掉掛在換成它的那條底下。改、釘、刪、放回牆上、手寫一條走 `memoStore.ts`（`updateMemo`／`deleteMemo`／`restoreMemo`／`addManualMemo`）。私聊長按「記到記事牆」（`components/chat/MemoFromMessagePage.tsx`）請記憶副 API 把那則寫成一句（`memoDraft.ts`，一次請求最多三條），看過再存。
 
 ### 神經鏈接：新自動歸檔關聯宮殿，舊檔案保持原樣
 
@@ -443,6 +444,8 @@ active(新建) → anchor(7天+，心理錨點) → fulfilled / disappointed
 | `memos.ts` | 記事牆純邏輯：解析、已有記事清單、規則、召回挑選、提示詞段 |
 | `memoStore.ts` | 記事牆讀寫：存一批（查重、replaces、向量）、補向量、已有記事 |
 | `memoRecall.ts` | 記事牆召回：四條路、日期照故事時鐘、別條線標籤 |
+| `memoWall.ts` | 記事牆畫面的純邏輯：分頁、篩選搜尋、分組、被換掉的那串、跳轉目標、手寫記在哪天 |
+| `memoDraft.ts` | 私聊長按「記到記事牆」：請模型寫成一句的提示詞與解析 |
 | `migration.ts` | 舊格式遷移 |
 
 ## 本輪召回修補（記憶鏈接）

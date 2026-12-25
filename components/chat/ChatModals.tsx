@@ -4,7 +4,7 @@ import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { pickOptions } from '../image/ImageStylePicker';
-import { ArrowBendUpLeft, ArrowsClockwise, BookmarkSimple, CheckSquare, Copy, DownloadSimple, PencilSimple, SpeakerHigh, Star, Trash, X } from '@phosphor-icons/react';
+import { ArrowBendUpLeft, ArrowsClockwise, BookmarkSimple, CheckSquare, Copy, DownloadSimple, PencilSimple, PushPin, SpeakerHigh, Star, Trash, X } from '@phosphor-icons/react';
 import { isUserVoiceMessage } from '../../utils/userVoice';
 import MessageContextMenu, { type MessageMenuAction, type ReactionPickSource } from './MessageContextMenu';
 import { reactionsOf } from '../../utils/chatReactions';
@@ -120,6 +120,8 @@ interface ChatModalsProps {
     onEnterSelectionMode: () => void;
     /** 收存到羈絆（plans/bond-batch2.md 3.1）；沒傳就不顯示 */
     onCollectToBond?: () => void;
+    /** 長按「記到記事牆」（plans/memory-memos.md 第 2 批） */
+    onMemoToWall?: () => void;
     /** 長按選單上按表情（plans/chat-reactions.md）；不給就不出表情列 */
     onReactMessage?: (emoji: string, source: ReactionPickSource) => void;
     onReplyMessage: () => void;
@@ -232,7 +234,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
     onOpenChatImport,
     onOpenChatExport,
     onArchive, onCreatePrompt, onEditPrompt, onSavePrompt, onDeletePrompt,
-    onSetHistoryStart, onRestoreAdaptiveContext, onJumpToMessageInChat, onEnterSelectionMode, onCollectToBond, onReactMessage, onReplyMessage, onEditMessageStart, onConfirmEditMessage, onDeleteMessage, onCopyMessage, onToggleMessageFavorite, messageFavorited, onDownloadImage, onRegenerateImage, imageGenConfig, regeneratingImageId, onDeleteEmoji, onDeleteCategory, onRenameCategory, onDownloadCategory,
+    onSetHistoryStart, onRestoreAdaptiveContext, onJumpToMessageInChat, onEnterSelectionMode, onCollectToBond, onMemoToWall, onReactMessage, onReplyMessage, onEditMessageStart, onConfirmEditMessage, onDeleteMessage, onCopyMessage, onToggleMessageFavorite, messageFavorited, onDownloadImage, onRegenerateImage, imageGenConfig, regeneratingImageId, onDeleteEmoji, onDeleteCategory, onRenameCategory, onDownloadCategory,
     allCharacters = [], onSaveCategoryVisibility,
     xhsEnabled, onToggleXhs,
     htmlModeEnabled, onToggleHtmlMode, htmlModeCustomPrompt, setHtmlModeCustomPrompt,
@@ -929,6 +931,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                 if (m.type === 'text') actions.push({ key: 'copy', label: '複製文字', icon: <Copy size={18} />, onClick: onCopyMessage });
                 if (m.type === 'text') actions.push({ key: 'edit', label: '編輯內容', icon: <PencilSimple size={18} />, onClick: onEditMessageStart });
                 if (onCollectToBond) actions.push({ key: 'bond', label: '收存到羈絆', icon: <BookmarkSimple size={18} />, onClick: onCollectToBond, tone: 'bond' });
+                if (onMemoToWall && m.type === 'text' && String(m.content || '').trim()) actions.push({ key: 'memo', label: '記到記事牆', icon: <PushPin size={18} />, onClick: onMemoToWall, tone: 'violet' });
                 if (onToggleMessageFavorite) actions.push({
                     key: 'fav',
                     label: messageFavorited
