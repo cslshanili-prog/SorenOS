@@ -94,8 +94,9 @@ export function memoWallOn(config: { memoWall?: boolean } | null | undefined): b
 
 // ─── 小工具 ────────────────────────────────────────────
 
-export const MEMO_MAX_CHARS = 40;
-/** 模型寫太長時存多少（超過 40 不丟，只是截） */
+/** 一條記事最多幾字（2026-12-25 Liora：40 拉到 50）；提示詞、手寫、長按記下的字數都讀它 */
+export const MEMO_MAX_CHARS = 50;
+/** 模型寫太長時存多少（超過上限不丟，只是截） */
 const MEMO_KEEP_CHARS = 80;
 /** 一則回覆帶進整理請求的心聲最多幾字 */
 export const INNER_VOICE_CHARS = 300;
