@@ -15,6 +15,8 @@ import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } fr
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
 import { upsertVector as remoteUpsert } from './supabaseVector';
+import type { MemoryMemo, ParsedMemo } from './memos';
+import { saveMemoBatch, type MemoBatchResult } from './memoStore';
 
 const DEDUP_THRESHOLD = 0.9;
 
@@ -49,7 +51,22 @@ export interface VectorizeOptions {
      * （2026-12-21 Liora：里程碑那場的總結被 0.90 硬閘當成重複，宮殿裡卻找不到像的）。
      */
     skipIdentical?: boolean;
+    /**
+     * 這次一起寫的記事（plans/memory-memos.md 2.5）：向量跟記憶同一次向量化算，記憶存完（成不成都）照存；
+     * 向量化失敗就先不帶向量存，下一次整理時補。結果在 `memos`。
+     */
+    memos?: MemoWrite;
 }
+
+/** 一個人這次要存的記事 */
+export interface MemoWrite {
+    charId: string;
+    parsed: ParsedMemo[];
+    /** 還沒有這個模型向量的舊記事，順便補（memoStore.memosMissingVectors） */
+    backfill?: MemoryMemo[];
+}
+
+const memoWorkCount = (w?: MemoWrite) => (w ? w.parsed.length + (w.backfill?.length || 0) : 0);
 
 /** 比「一模一樣」用的內文：拿掉開頭的〔見面〈…〉的劇情摘要〕這類來源、所有空白 */
 export const identityText = (content: string): string => stripSourcePrefix(content || '').replace(/\s+/g, '');
@@ -73,8 +90,8 @@ export async function vectorizeAndStore(
     remoteVectorConfig?: RemoteVectorConfig,
     options: VectorizeOptions = {},
 ): Promise<VectorizeResult> {
-    if (nodes.length === 0) return emptyResult();
-    const [result] = await storeBatches([{ nodes, embeddingConfig, remoteVectorConfig }], options);
+    if (nodes.length === 0 && memoWorkCount(options.memos) === 0) return emptyResult();
+    const [result] = await storeBatches([{ nodes, embeddingConfig, remoteVectorConfig, ...(options.memos ? { memos: options.memos } : {}) }], options);
     if (result.error) throw result.error;
     return result;
 }
@@ -86,6 +103,8 @@ export interface OwnerStoreBatch {
     remoteVectorConfig?: RemoteVectorConfig;
     /** 存前檢查的提示詞裡標「這是誰的記憶」 */
     ownerName?: string;
+    /** 這個人這次寫的記事（plans/memory-memos.md） */
+    memos?: MemoWrite;
 }
 
 /**
@@ -96,7 +115,7 @@ export interface OwnerStoreBatch {
  */
 export async function vectorizeAndStoreMany(
     batches: OwnerStoreBatch[],
-    options: Omit<VectorizeOptions, 'skipDedup'> = {},
+    options: Omit<VectorizeOptions, 'skipDedup' | 'memos'> = {},
 ): Promise<(VectorizeResult & { error?: Error })[]> {
     return storeBatches(batches, options);
 }
@@ -121,16 +140,20 @@ async function storeBatches(
         }
     }
 
-    // 1. 批量向量化：同一組 Embedding 設定的人併成一次
+    // 1. 批量向量化：同一組 Embedding 設定的人併成一次（記事的向量也搭這一次，plans/memory-memos.md 2.5）
     const vectorsOf: (Float32Array[] | null)[] = batches.map(() => null);
+    const memoVectorsOf: (Float32Array[] | null)[] = batches.map(() => null);
+    const memoTextsOf = (batch: OwnerStoreBatch): string[] => batch.memos
+        ? [...batch.memos.parsed.map(p => p.memo.text), ...(batch.memos.backfill || []).map(m => m.text)]
+        : [];
     const groups = new Map<string, number[]>();
     batches.forEach((batch, i) => {
-        if (batch.nodes.length === 0) return;
+        if (batch.nodes.length === 0 && memoWorkCount(batch.memos) === 0) return;
         const key = embeddingKey(batch.embeddingConfig);
         groups.set(key, [...(groups.get(key) || []), i]);
     });
     for (const indexes of groups.values()) {
-        const texts = indexes.flatMap(i => batches[i].nodes.map(n => n.content));
+        const texts = indexes.flatMap(i => [...batches[i].nodes.map(n => n.content), ...memoTextsOf(batches[i])]);
         try {
             const vectors = await getEmbeddings(texts, batches[indexes[0]].embeddingConfig);
             if (vectors.length !== texts.length || vectors.some(vector => !vector.length || !Array.from(vector).every(Number.isFinite))) {
@@ -140,9 +163,13 @@ async function storeBatches(
             for (const i of indexes) {
                 vectorsOf[i] = vectors.slice(offset, offset + batches[i].nodes.length);
                 offset += batches[i].nodes.length;
+                const memoCount = memoTextsOf(batches[i]).length;
+                memoVectorsOf[i] = vectors.slice(offset, offset + memoCount);
+                offset += memoCount;
             }
         } catch (e: any) {
-            for (const i of indexes) results[i].error = e instanceof Error ? e : new Error(String(e));
+            // 只有記事、沒有記憶的那位不算失敗：記事先不帶向量存
+            for (const i of indexes) if (batches[i].nodes.length > 0) results[i].error = e instanceof Error ? e : new Error(String(e));
         }
     }
 
@@ -303,6 +330,31 @@ async function storeBatches(
         }
         console.log(`✅ [VectorStore] Stored ${results[b].stored}, skipped ${results[b].skipped} duplicates`);
     }
+
+    // 4. 記事：記憶存成不成都照存（向量化失敗就不帶向量；重新整理時已經記得的會在清單裡，不會再寫一次）
+    for (let b = 0; b < batches.length; b++) {
+        const write = batches[b].memos;
+        if (!write || memoWorkCount(write) === 0) continue;
+        const vectors = memoVectorsOf[b];
+        const parsedCount = write.parsed.length;
+        try {
+            results[b].memos = await saveMemoBatch({
+                charId: write.charId,
+                parsed: write.parsed,
+                ...(vectors ? { vectors: vectors.slice(0, parsedCount) } : {}),
+                ...(vectors && write.backfill?.length
+                    ? { backfill: write.backfill.map((memo, k) => ({ memo, vector: vectors[parsedCount + k] })).filter(x => x.vector?.length) }
+                    : {}),
+                model: batches[b].embeddingConfig.model,
+                dimensions: batches[b].embeddingConfig.dimensions,
+            });
+            if (results[b].memos!.stored || results[b].memos!.replaced) {
+                console.log(`📝 [VectorStore] 記事 ${results[b].memos!.stored} 條存進去、${results[b].memos!.replaced} 條換掉舊的、${results[b].memos!.skipped} 條已經記得`);
+            }
+        } catch (e: any) {
+            console.warn(`📝 [VectorStore] 記事寫入失敗（不影響記憶）: ${e?.message || e}`);
+        }
+    }
     return results;
 }
 
@@ -322,6 +374,8 @@ export interface VectorizeResult {
      * 總結送進宮殿時拿去給用戶看是哪一條、讓他決定要不要還是存進去。
      */
     dupOf?: { newId: string; memoryId: string; why: MemoryDupWhy }[];
+    /** 這次一起寫的記事存了幾條（plans/memory-memos.md） */
+    memos?: MemoBatchResult;
 }
 
 export type MemoryDupWhy = 'identical' | 'similar' | 'judged';

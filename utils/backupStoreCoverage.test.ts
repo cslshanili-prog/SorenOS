@@ -22,6 +22,7 @@ const INTENTIONALLY_EXCLUDED: Record<string, string> = {
     blob_assets: '圖片二進位另走 blobs/*（utils/blobRef.ts），不當一般表打包',
     api_call_log: '本機的 API 調用記錄，只是診斷用',
     assistant_sessions: 'Sore 的對話只在這台裝置（plans/ai-assistant.md）',
+    memory_memo_vectors: '記事的向量可以重算：還原後下一次整理時補（plans/memory-memos.md 2.5）',
 };
 
 const sliceBetween = (src: string, start: string, end: string): string => {

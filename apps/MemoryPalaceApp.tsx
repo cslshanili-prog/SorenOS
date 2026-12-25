@@ -2082,11 +2082,13 @@ export default function MemoryPalaceApp() {
             } else if (r.error === 'empty') {
                 setRangeResult('[err]選定區間沒有可處理的消息');
             } else if (r.error === 'no_memories') {
-                setRangeResult('[warn]這段對話沒有提取出新記憶（可能內容太碎，或都已存在於記憶裡）');
+                setRangeResult(r.memosStored
+                    ? `[ok]這段沒有新的長期記憶，記下 ${r.memosStored} 條小事到記事牆`
+                    : '[warn]這段對話沒有提取出新記憶（可能內容太碎，或都已存在於記憶裡）');
             } else if (r.error) {
                 setRangeResult(`[err]總結失敗：${r.error}`);
             } else {
-                setRangeResult(`[ok]完成！新增 ${r.stored} 條記憶${r.skipped > 0 ? `，${r.skipped} 條因重複跳過` : ''}（處理了 ${r.processedMessages} 條消息，未改動水位線）`);
+                setRangeResult(`[ok]完成！新增 ${r.stored} 條記憶${r.skipped > 0 ? `，${r.skipped} 條因重複跳過` : ''}${r.memosStored ? `，記下 ${r.memosStored} 條小事` : ''}（處理了 ${r.processedMessages} 條消息，未改動水位線）`);
                 // 彈出"記憶整理完成"結果彈窗（逐條列出新增內容，和水位線總結一致）
                 setRangeResultData(r);
                 // 復位選擇，避免誤點再跑同一段
@@ -3354,6 +3356,19 @@ export default function MemoryPalaceApp() {
                     <p style={{ fontSize: 12, lineHeight: 1.7, margin: '8px 0 0', color: '#6b7280' }}>
                         默認關閉。開啟後，活節點正文和角色召回會顯示“昨天〔具體日期〕”。紫色括號由系統生成，修改措辭會自動重算；直接寫具體日期就不再補註。
                         上週按參照日前七天左右標註。封盒摘要不補註；沒有可靠來源日期的舊記憶不補註，可自行在原文中寫明日期。關閉後隱藏全部補註，保留原文，不重新向量化。
+                    </p>
+                </div>}
+
+                {!guideSetup && <div style={{ padding: 16, marginBottom: 16, borderRadius: 12, background: '#f5f3ff' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600 }}>
+                        <input type="checkbox" checked={memoryPalaceConfig.memoWall !== false}
+                            onChange={e => updateMemoryPalaceConfig({ memoWall: e.target.checked })} />
+                        記事牆
+                    </label>
+                    <p style={{ fontSize: 12, lineHeight: 1.7, margin: '8px 0 0', color: '#6b7280' }}>
+                        默認開啟。整理記憶時順便記下一句話的小事（誰給了誰什麼、喜歡或不喜歡什麼、小習慣、說好的事、身邊的人、往事、角色自己想到的），
+                        跟記憶在同一次請求裡寫，不多花請求。聊天時角色會記得釘起來的、這次提到的人、跟這次話題有關的、最近三天記下的幾條。
+                        關閉後不再寫新的記事、也不帶進提示詞，已經記下的都留著。
                     </p>
                 </div>}
 

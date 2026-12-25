@@ -32,6 +32,13 @@
 - 區間總結選好一段 →「照新寫法重整這段…」開 `components/memoryPalace/MemoryRedoPage.tsx`：列出這段原本寫的舊記憶（`redo.ts`：這段寫的／同一天的預設勾，那天只選一部分的「對不準」預設不勾），照第 1 批寫法重寫（`redoRun.ts` 叫 `processMessageRange`，要封存的那些不當上下文、不查重），新的存進去了才封存勾的（`redoneIn`，從事件盒拿出來），一條都沒寫進去就不動；有一段沒寫到時那段的舊記憶留著。
 - 記一筆 `memory_tidy_runs`（item `kind: 'redo'`），在整理記憶頁的整理紀錄撤回。跟整理記憶共用工作位（`claimTidyJob`）。
 
+### 記事牆：一句話的小事（2026-12-25 第 1 批，[`plans/memory-memos.md`](../plans/memory-memos.md)）
+
+- 記憶是一整段經過，裡面的小事（誰給了誰什麼、喜歡或不喜歡什麼、小習慣、說好的事、身邊的人、往事、角色自己想到的）容易淹在整段裡。記事是另外存的一句話：`memory_memos`（進備份）＋`memory_memo_vectors`（不進備份，下次整理時補），純邏輯 `memos.ts`、讀寫 `memoStore.ts`。
+- **寫**：不多打請求。每條整理路在寫記憶的同一份 JSON 裡多寫 `{"memo": …, "from": "M#"}` 項（私聊、區間總結、重整一段、交換日記、群聊、角色私聊、多人見面；整理好的總結第 3 批再接），請求附上已經有的記事（`K#`，變了用 `replaces`），本機再擋一模一樣的與向量 ≥ 0.95 的。私聊那條路開著時順便帶當時的心聲（`metadata.innerState`），讓角色記下「我想到的」。記事的向量併進記憶那次 `getEmbeddings`；只寫了記事、沒有新記憶的一段，水位線照樣推。
+- **想起來**：`injectMemoryPalace` 召回完記憶接著跑 `memoRecall.ts` 的 `recallMemos`（釘起來的、這一輪提到的人、跟這一輪有關的、這條線最近三天記下的，最多 16 條），查詢向量用記憶召回算好的（`onQueryVectors`），接在 `memoryPalaceInjection` 後面（`### 你記得的小事（記事牆）`），所以所有用 `injectMemoryPalace` 的地方都帶到；日期照故事的時鐘、別條線的照記憶那套標。只看不送只帶釘起來的和最近記下的，上下文統計另列「記事牆」。
+- **開關**：記憶宮殿設定「記事牆」（`os_memory_palace_config.memoWall`，沒設＝開，讀一律 `memoWallOn`／`memoWallEnabled`）；關著時整理與召回的提示詞一字不差，已記下的留著。牆的畫面在第 2 批。
+
 ### 神經鏈接：新自動歸檔關聯宮殿，舊檔案保持原樣
 
 神經鏈接繼續使用同一個 MemoryArchivist，原有日度/月度組織、導入清洗和文本導出保持不變。不遷移舊數據，不另設宮殿列表或舊檔案界面。
@@ -433,6 +440,9 @@ active(新建) → anchor(7天+，心理錨點) → fulfilled / disappointed
 | `digestion.ts` | 認知消化 |
 | `anticipation.ts` | 期盼生命週期 |
 | `roomPlates.ts` | 房間門牌（情景→語義固化層，常駐注入） |
+| `memos.ts` | 記事牆純邏輯：解析、已有記事清單、規則、召回挑選、提示詞段 |
+| `memoStore.ts` | 記事牆讀寫：存一批（查重、replaces、向量）、補向量、已有記事 |
+| `memoRecall.ts` | 記事牆召回：四條路、日期照故事時鐘、別條線標籤 |
 | `migration.ts` | 舊格式遷移 |
 
 ## 本輪召回修補（記憶鏈接）

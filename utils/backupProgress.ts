@@ -16,7 +16,7 @@ const STORE_LABELS: Record<string, string> = {
     scheduled_messages: '排程訊息', life_sim: '模擬人生', handbook: '手帳', trackers: '追蹤', tracker_entries: '追蹤紀錄',
     hotnews_snapshots: '新聞', memory_nodes: '記憶', memory_vectors: '記憶向量', memory_links: '記憶連結',
     topic_boxes: '話題盒', anticipations: '期盼', event_boxes: '事件盒', room_plates: '記憶門牌',
-    digest_reports: '記憶整理報告', memory_tidy_runs: '記憶整理紀錄', memory_pending_writes: '待存記憶', daily_schedule: '日程', memory_batches: '記憶批次',
+    digest_reports: '記憶整理報告', memory_tidy_runs: '記憶整理紀錄', memory_pending_writes: '待存記憶', memory_memos: '記事牆', daily_schedule: '日程', memory_batches: '記憶批次',
     pixel_home_assets: '像素小屋', pixel_home_layouts: '像素小屋',
     vr_novels: '彼方書庫', vr_annotations: '彼方批註', cc_custom_parts: '捏人素材', vr_music: '彼方音樂',
     vr_guestbook: '彼方留言', vr_letters: '彼方信件', vr_settings: '彼方設定', vr_scripts: '彼方劇本',

@@ -20,6 +20,7 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import type { DatePalaceConfig } from './dateSummaryPalace';
 import type { DateStoryPalaceOutcome } from './dateStoryPalace';
 import type { MemoryNode } from './memoryPalace/types';
+import type { ParsedMemo } from './memoryPalace/memos';
 import { DB } from './db';
 import { dateStoryLabel, messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant, normalizeMessageContent } from './messageFormat';
@@ -236,6 +237,22 @@ export async function extractMeetingToPalace(input: {
     const { chunkOwners } = await import('./memoryPalace/groupPipeline');
     const chunks = chunkOwners(owners);
     const byOwner: Record<string, MemoryNode[]> = {};
+    const memosByOwner: Record<string, ParsedMemo[]> = {};
+    // 每個人記憶的身份卡照自己那條線（主角照正本、其他人照主看那份副本）；先算好，記事也照它挑「已經記得的」、照它存
+    const lines: Record<string, { personaKey?: string; withPersonaKeys?: string[] }> = {};
+    for (const { char } of owners) {
+        const line = await meetingOwnerLine(char.id, story, plan.messages);
+        // 主角：同場、它也認識的其他卡記 withPersonaKeys（正本就在這條線，副本只是次要的）
+        if (char.id === story.charId) {
+            const hostLine = line.personaKey || story.personaKey || char.primaryPersonaKey;
+            const others = [...new Set(plan.messages.flatMap(m => stampPersonaKeys(datePresentOf(m))))]
+                .filter(key => key !== hostLine && knowsPersona(char, key));
+            if (others.length) line.withPersonaKeys = others;
+        }
+        lines[char.id] = line;
+    }
+    const { loadKnownMemosForOwners, memoStoryDate } = await import('./memoryPalace/memoStore');
+    const knownByOwner = await loadKnownMemosForOwners(owners.map(({ char }) => ({ id: char.id, personaKey: lines[char.id]?.personaKey })));
     let uncoveredFromId: number | undefined;
     let anyOk = false;
     for (let i = 0; i < chunks.length; i++) {
@@ -253,12 +270,14 @@ export async function extractMeetingToPalace(input: {
             llm,
             meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: input.host.id, charName: input.host.name },
             ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
+            ...(knownByOwner ? { memos: { knownByOwner, dateOf: memoStoryDate } } : {}),
         });
         if (!result.failed) anyOk = true;
         if (result.uncoveredFromId !== undefined) {
             uncoveredFromId = uncoveredFromId === undefined ? result.uncoveredFromId : Math.min(uncoveredFromId, result.uncoveredFromId);
         }
         for (const [id, nodes] of Object.entries(result.byOwner)) (byOwner[id] ||= []).push(...nodes);
+        for (const [id, memos] of Object.entries(result.memosByOwner || {})) (memosByOwner[id] ||= []).push(...memos);
     }
     if (!anyOk) {
         await patchDateStory(story.id, { palaceTriedAt: Date.now() }).catch(() => null);
@@ -270,14 +289,7 @@ export async function extractMeetingToPalace(input: {
     for (const { char } of owners) {
         const nodes = byOwner[char.id];
         if (!nodes?.length) continue;
-        const line = await meetingOwnerLine(char.id, story, plan.messages);
-        // 主角：同場、它也認識的其他卡記 withPersonaKeys（正本就在這條線，副本只是次要的）
-        if (char.id === story.charId) {
-            const hostLine = line.personaKey || story.personaKey || char.primaryPersonaKey;
-            const others = [...new Set(plan.messages.flatMap(m => stampPersonaKeys(datePresentOf(m))))]
-                .filter(key => key !== hostLine && knowsPersona(char, key));
-            if (others.length) line.withPersonaKeys = others;
-        }
+        const line = lines[char.id] || {};
         for (const node of nodes) {
             if (line.personaKey) node.personaKey = line.personaKey;
             if (line.withPersonaKeys?.length) node.withPersonaKeys = line.withPersonaKeys;
@@ -287,11 +299,15 @@ export async function extractMeetingToPalace(input: {
 
     const { storeMemoriesForOwners } = await import('./memoryPalace/pipeline');
     const outcomes = await storeMemoriesForOwners(
-        owners.map(({ char, config }) => ({ charId: char.id, charName: char.name, memories: byOwner[char.id] || [], embeddingConfig: config.embedding })),
+        owners.map(({ char, config }) => ({
+            charId: char.id, charName: char.name, memories: byOwner[char.id] || [], embeddingConfig: config.embedding,
+            ...(memosByOwner[char.id]?.length ? { memos: memosByOwner[char.id], memoLine: lines[char.id] || {} } : {}),
+        })),
         llm,
         { bindEventBoxes: true, userName: input.userName, ...(writeClock ? { clock: writeClock } : {}) },
     );
     const stored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.stored || 0), 0);
+    const memosStored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.memosStored || 0), 0);
     // 有人的沒存成（向量化失敗之類）：不丟，放進待存記憶（日期照這場的時鐘先定好），背景自動再存（plans/memory-palace-detail.md 5.6）
     const queuedIds = new Set<string>();
     const failedOwners = owners.filter(({ char }) => outcomes[char.id]?.error && (byOwner[char.id] || []).length > 0);
@@ -333,7 +349,7 @@ export async function extractMeetingToPalace(input: {
         ...(through > current ? { palaceExtractedThroughId: through, palaceExtractedAt: Date.now() } : {}),
         ...(uncoveredFromId !== undefined ? { palaceTriedAt: Date.now() } : {}),
     }).catch(() => null);
-    console.log(`✅ [MeetingPalace] 「${title || story.id}」替 ${owners.length} 位寫好、存入 ${stored} 條，寫到 ${current} → ${through}`);
+    console.log(`✅ [MeetingPalace] 「${title || story.id}」替 ${owners.length} 位寫好、存入 ${stored} 條${memosStored ? `、記事 ${memosStored} 條` : ''}，寫到 ${current} → ${through}`);
     trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: stored > 0 ? '写入' : '没有' });
     if (uncoveredFromId !== undefined) return stored > 0 ? 'stored' : 'error';
     return stored > 0 ? 'stored' : 'nothing';

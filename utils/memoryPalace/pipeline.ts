@@ -76,6 +76,9 @@ import type { RelatedMemoryRef, PinnedMemoryRef } from './extraction';
 import { fetchRelatedMemoriesForExtraction, sampleSnippetsFromMessages, splitMessagesToSpikes } from './relatedMemories';
 import { getReceiptIdsInRange } from './recallReceipts';
 import { vectorizeAndStore, vectorizeAndStoreMany, checkModelConsistency, rebuildAllVectors } from './vectorStore';
+import { MemoDB, knownMemoRefs, memoWallEnabled, prepareMemoWrite, memoStoryDate } from './memoStore';
+import type { MemoryMemo, ParsedMemo } from './memos';
+import { joinMemoBlock } from './memos';
 import { buildLinks, pickLinkCandidates, saveDeepLinks, strengthenCoActivated } from './links';
 import { hybridSearch } from './hybridSearch';
 import { getEmbeddings } from './embedding';
@@ -132,7 +135,7 @@ import {
     setReliableMemoryPalaceHighWaterMark,
 } from './highWaterMark';
 import { coveredRuns, inRanges, loadManualRanges, rangeOverlap, recordManualRange, wasProcessed, type RangeOverlap } from './processedRanges';
-import { profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
+import { lineViewPersonaKey, profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
 
 // ─── 輕量 LLM 配置類型 ───────────────────────────────
 
@@ -400,6 +403,8 @@ export interface RecallRetrievalOptions {
     hintIsPerson?: boolean;
     /** 故事的時鐘：召回的日期照故事裡的時間說（utils/storyTimeMap.ts）。只有「現在是」也照故事時鐘的地方給 */
     storyTime?: StoryTimeMap;
+    /** 這次算好的查詢向量（記事牆的召回拿去用，不另外叫向量化；plans/memory-memos.md 3.1） */
+    onQueryVectors?: (vectors: ReadonlyArray<ArrayLike<number>>) => void;
 }
 
 export async function retrieveMemories(
@@ -681,6 +686,7 @@ export async function retrieveMemories(
             ]);
             explicitNodesSnapshot = allNodes;
             explicitEventBoxesSnapshot = allEventBoxes;
+            try { recallOptions?.onQueryVectors?.(queryVectors); } catch { /* 記事那邊出事不影響召回 */ }
 
             const pathPromises = searchPaths.map((path, i) =>
                 hybridSearch(path.text, charId, embeddingConfig, PER_QUERY_TOP_K, remoteVectorConfig, {
@@ -845,8 +851,10 @@ export async function retrieveMemories(
                 ? fallbackAll.map(m => m.content).join('\n').slice(0, 2000)
                 : '';
             const fallbackSearchPromise = fallbackEmbedText.trim()
-                ? getEmbeddings([fallbackEmbedText], embeddingConfig).then(([queryVector]) =>
-                    hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig, { queryVector }))
+                ? getEmbeddings([fallbackEmbedText], embeddingConfig).then(([queryVector]) => {
+                    try { recallOptions?.onQueryVectors?.([queryVector]); } catch { /* 同上 */ }
+                    return hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig, { queryVector });
+                })
                 : hybridSearch(fallbackQuery, charId, embeddingConfig, FINAL_TOP_K, remoteVectorConfig);
             if (doRerank) {
                 rerankApiPromise = (async (): Promise<RerankApiResult | null> => {
@@ -1475,6 +1483,9 @@ export async function injectMemoryPalace(
 
         const retrieveStartedAt = performance.now();
         let retrievalTelemetry: RecallRetrievalTelemetry | undefined;
+        // 記事牆（plans/memory-memos.md 第 3 節）：拿召回那次算好的查詢向量，不另外叫向量化
+        let memoQueryVectors: ReadonlyArray<ArrayLike<number>> | undefined;
+        const lineLabels = await buildMemoryLineLabels(char as { knownPersonaKeys?: string[]; primaryPersonaKey?: string });
         const context = await retrieveMemories(
             msgs, char.id, embeddingConfig,
             currentMood,
@@ -1491,11 +1502,37 @@ export async function injectMemoryPalace(
                 ...(traceContext?.hintIsPerson ? { hintIsPerson: true } : {}),
                 ...(traceContext?.storyTime ? { storyTime: traceContext.storyTime } : {}),
                 // 關係線：char 可能是某條線的視圖；角色認識好幾張卡時，別條線的記憶標清楚是跟誰的
-                lineLabels: await buildMemoryLineLabels(char as { knownPersonaKeys?: string[]; primaryPersonaKey?: string }),
+                lineLabels,
+                onQueryVectors: vectors => { memoQueryVectors = vectors; },
             },
         );
-        if (context || !legacyCompatibilityMode) {
-            char.memoryPalaceInjection = context || '';
+        const memoStartedAt = performance.now();
+        let memoBlock = '';
+        let memoOutcome: RecallTraceStage['outcome'] = 'skipped';
+        if (memoWallEnabled()) {
+            try {
+                const { recallMemos } = await import('./memoRecall');
+                memoBlock = (await recallMemos({
+                    char: char as Parameters<typeof recallMemos>[0]['char'],
+                    lineKey: lineViewPersonaKey(char),
+                    messages: msgs,
+                    queryHint,
+                    userName: resolvedUserName,
+                    queryVectors: memoQueryVectors,
+                    embedding: { model: embeddingConfig.model, dimensions: embeddingConfig.dimensions },
+                    ...(traceContext?.storyTime ? { storyTime: traceContext.storyTime } : {}),
+                    lineLabels,
+                })).block;
+                memoOutcome = memoBlock ? 'ok' : 'empty';
+            } catch (e: any) {
+                console.warn(`📝 [MemoWall] 召回失敗（記憶宮殿照常）: ${e?.message || e}`);
+                memoOutcome = 'error';
+            }
+        }
+        trace.stages.push({ name: 'memo_wall', durationMs: Math.round(performance.now() - memoStartedAt), outcome: memoOutcome });
+        const injected = joinMemoBlock(context || '', memoBlock);
+        if (injected || !legacyCompatibilityMode) {
+            char.memoryPalaceInjection = injected;
         }
         trace.retrievalReason = retrievalTelemetry?.reason;
         if (retrievalTelemetry?.explicitEntity) {
@@ -1645,6 +1682,9 @@ export async function ingestDiaryToPalace(
     if (char.worldview?.trim()) charContext += `世界觀: ${char.worldview}\n`;
     charContext += `\n[用戶檔案]\n名字: ${userName || '用戶'}\n\n[來源說明]\n這是來自【交換日記】app 的一次歸檔，不是普通聊天，是一篇雙方各寫一頁的正式日記。\n`;
 
+    // 記事牆（plans/memory-memos.md）：日記裡的小事同一次寫成記事
+    const memoOn = memoWallEnabled();
+    const diaryMemos: MemoryMemo[] = memoOn ? await MemoDB.getByCharId(char.id).catch(() => []) : [];
     const extracted = await extractMemoriesFromBuffer(
         fakeMessages,
         char.id,
@@ -1655,11 +1695,26 @@ export async function ingestDiaryToPalace(
         [], // 不喂相關記憶，避免一次歸檔把 LLM 拉去做跨時間糾正
         [], // 不喂便利貼
         // 整篇日記是一場：來源標「交換日記 日期」（plans/memory-palace-detail.md 2.6）
-        { sceneOverride: { kind: 'diary', label: dateStr } },
+        {
+            sceneOverride: { kind: 'diary', label: dateStr },
+            ...(memoOn ? {
+                memos: {
+                    known: knownMemoRefs(diaryMemos, `${userDiaryText}\n${charDiaryText}`, { names: [char.name, userName], dateOf: memoStoryDate }),
+                    charAliases: ((char as { aliases?: string[] }).aliases || []).filter(Boolean),
+                },
+            } : {}),
+        },
     );
+    const diaryMemoWrite = extracted.memos?.length
+        ? await prepareMemoWrite(char.id, extracted.memos, { model: embeddingConfig.model })
+        : undefined;
 
     if (extracted.memories.length === 0) {
-        console.log(`🏰 [DiaryIngest] LLM 未提取出記憶節點`);
+        if (diaryMemoWrite) {
+            await vectorizeAndStore([], embeddingConfig, getRemoteVectorConfig(), { memos: diaryMemoWrite })
+                .catch(e => console.warn(`📝 [DiaryIngest] 記事寫入失敗: ${e?.message || e}`));
+        }
+        console.log(`🏰 [DiaryIngest] LLM 未提取出記憶節點${diaryMemoWrite ? `（記事 ${diaryMemoWrite.parsed.length} 條）` : ''}`);
         return { status: 'extracted_none', stored: 0, skipped: 0 };
     }
 
@@ -1674,6 +1729,7 @@ export async function ingestDiaryToPalace(
     const diaryLinkCandidates = pickLinkCandidates(await MemoryNodeDB.getByCharId(char.id).catch(() => []));
     const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig, {
         normalizeTime: 'replace', nearDup: { llm: lightLLMConfig, charId: char.id, charName: char.name, linkCandidates: diaryLinkCandidates },
+        ...(diaryMemoWrite ? { memos: diaryMemoWrite } : {}),
     });
     await bindNearDupLinks(char.id, result.nearDupLinks);
     await saveDeepLinks(result.deepLinks || []).catch(() => []);
@@ -1784,6 +1840,8 @@ const processingLocks = new Set<string>();
  * 只在緩衝區滿時觸發，且只需 1 次 LLM 提取 + Embedding。
  */
 /** Pipeline 處理結果 */
+export { memoStoryDate };
+
 export interface PipelineResult {
     stored: number;
     skipped: number;
@@ -1806,6 +1864,8 @@ export interface PipelineResult {
      * caller 看到這個字段就應當提示"聊天還不夠，繼續聊"，而不是報"LLM 提取失敗"。
      */
     skipReason?: 'lock' | 'hot_zone' | 'threshold';
+    /** 同一次寫的記事存了幾條（plans/memory-memos.md） */
+    memosStored?: number;
 }
 
 /** 構造一個"軟跳過"結果，統一 caller 的分支處理 */
@@ -1832,7 +1892,10 @@ interface ExtractCoreResult {
     uncoveredFromId?: number;
     /** 真的整理到了的訊息 id（uncoveredFromId 之前的那些） */
     coveredIds: number[];
+    /** 同一次寫的記事存了幾條（含換掉舊的；plans/memory-memos.md）。只寫了記事也算整理過 */
+    memosStored?: number;
 }
+
 
 /**
  * 核心：把一批消息 → 構建上下文 → LLM 提取 → 向量化入庫。
@@ -1871,6 +1934,10 @@ async function extractAndStoreMemories(
         let people: ExtractionPerson[] = [];
         // 這條線的故事時鐘（私聊設了時間、或見面自己設了時間）：行首、日期、「今天」都照故事裡的時刻寫（utils/storyTimeMap.ts）
         let writeClock: MemoryWriteClock | undefined;
+        // 記事牆（plans/memory-memos.md）：開著時同一次請求順便寫記事、帶上當時的心聲
+        const memoOn = memoWallEnabled();
+        let charAliases: string[] = [];
+        let userAliases: string[] = [];
         try {
             const chars = await DB.getAllCharacters();
             people = chars.filter(c => c?.id && c.name).map(c => ({ id: c.id, name: c.name, aliases: c.aliases }));
@@ -1885,6 +1952,8 @@ async function extractAndStoreMemories(
                 ? (personaKey ? profileForPersonaKey(rawUserProfile, personaKey) : resolveUserProfileForChar(rawUserProfile, charProfile || charId))
                 : rawUserProfile;
             if (personaKey && userProfile?.name) lineUserName = userProfile.name;
+            charAliases = (charProfile?.aliases || []).filter(Boolean);
+            userAliases = ((userProfile as { aliases?: string[] } | null)?.aliases || []).filter(Boolean);
 
             // 5a. 精簡角色檔案（姓名、設定、世界觀）
             if (charProfile) {
@@ -1985,7 +2054,11 @@ async function extractAndStoreMemories(
         // 群聊那條已經替他寫好群記憶的話題盒卡片（plans/memory-palace-detail.md 3.1）不再拿來寫一次；水位線照樣走過它
         // 好幾個人的見面那幾段由見面那條一次替每個人寫（utils/meetingPalace.ts），這裡也不寫
         const extractable = toProcess.filter(m => !handledByGroupPalace(m) && !handledByMeetingPalace(m));
-        const windows = planExtractionWindows(extractable, charName, lineUserName, { sceneLabels, ...(writeClock ? { timeOf: writeClock.timeOf } : {}) });
+        const windows = planExtractionWindows(extractable, charName, lineUserName, {
+            sceneLabels, ...(writeClock ? { timeOf: writeClock.timeOf } : {}), ...(memoOn ? { innerVoice: true } : {}),
+        });
+        const existingMemos: MemoryMemo[] = memoOn ? await MemoDB.getByCharId(charId).catch(() => []) : [];
+        const allMemos: ParsedMemo[] = [];
         const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
         console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，${sceneCount} 場，分 ${windows.length} 次請求`);
@@ -2005,11 +2078,23 @@ async function extractAndStoreMemories(
             console.log(`🏰 [Pipeline] 調用 LLM 提取 ${ci + 1}/${windows.length}（${scenes.length} 場、${chunk.length} 條消息 → ${llmConfig.model}）`);
 
             try {
+                const memoOptions = memoOn
+                    ? {
+                        known: knownMemoRefs(existingMemos, chunk.map(m => m.content || '').join('\n'), {
+                            personaKey, names: [charName, lineUserName], dateOf: memoStoryDate,
+                        }),
+                        charAliases, userAliases,
+                    }
+                    : undefined;
                 const extractionResult = await extractMemoriesFromBuffer(
                     chunk, charId, charName, llmConfig, charContext, lineUserName, relatedMemoryRefs, pinnedRefs,
-                    { scenes, people, ...(writeClock ? { timeOf: writeClock.timeOf } : {}) },
+                    {
+                        scenes, people, ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
+                        ...(memoOptions ? { memos: memoOptions, innerVoice: true } : {}),
+                    },
                 );
                 allMemories.push(...extractionResult.memories);
+                allMemos.push(...(extractionResult.memos || []));
                 allCrossTimeLinks.push(...extractionResult.crossTimeLinks);
                 allEventBoxHints.push(...extractionResult.eventBoxHints);
                 allCorrections.push(...extractionResult.corrections);
@@ -2065,10 +2150,24 @@ async function extractAndStoreMemories(
         const memories = allMemories;
         if (personaKey) for (const memory of memories) memory.personaKey = personaKey;
         if (withPersonaKeys?.length) for (const memory of memories) memory.withPersonaKeys = withPersonaKeys;
+        // 記事：標上這條線，順便補還沒有這個模型向量的舊記事
+        const memoWrite = allMemos.length > 0
+            ? await prepareMemoWrite(charId, allMemos, { model: embeddingConfig.model, ...(personaKey ? { personaKey } : {}), ...(withPersonaKeys?.length ? { withPersonaKeys } : {}) })
+            : undefined;
 
         if (memories.length === 0) {
-            console.warn(`🏰 [Pipeline] 所有批次共提取 0 條記憶（${toProcess.length} 條消息），不更新高水位，下次重試`);
-            return { stored: 0, skipped: 0, memories: [], batches: batchResults, crossTimeLinks: allCrossTimeLinks, eventBoxHints: allEventBoxHints, corrections: allCorrections, uncoveredFromId, coveredIds };
+            // 只寫了記事：記事照存（向量順便算），這段算整理過
+            let memosStored = 0;
+            if (memoWrite) {
+                try {
+                    const memoOnly = await vectorizeAndStore([], embeddingConfig, getRemoteVectorConfig(), { memos: memoWrite });
+                    memosStored = (memoOnly.memos?.stored || 0) + (memoOnly.memos?.replaced || 0);
+                } catch (e: any) {
+                    console.warn(`📝 [Pipeline] 記事寫入失敗: ${e?.message || e}`);
+                }
+            }
+            console.warn(`🏰 [Pipeline] 所有批次共提取 0 條記憶（${toProcess.length} 條消息）${memosStored ? `，${memosStored} 條記事` : '，不更新高水位，下次重試'}`);
+            return { stored: 0, skipped: 0, memories: [], batches: batchResults, crossTimeLinks: allCrossTimeLinks, eventBoxHints: allEventBoxHints, corrections: allCorrections, uncoveredFromId, coveredIds, ...(memosStored ? { memosStored } : {}) };
         }
 
         console.log(`🏰 [Pipeline] 提取完成：${windows.length} 次請求共 ${memories.length} 條記憶`);
@@ -2093,6 +2192,7 @@ async function extractAndStoreMemories(
             skipDedup, normalizeTime: 'replace', ...(writeClock ? { clock: writeClock } : {}),
             nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(excludeIds?.size ? allCharNodes.filter(n => !excludeIds.has(n.id)) : allCharNodes) },
             ...(excludeIds?.size ? { excludeIds } : {}),
+            ...(memoWrite ? { memos: memoWrite } : {}),
         });
         // 模型判斷「同一件事、有新進展」的，跟 relatedTo 一起綁事件盒
         allCrossTimeLinks.push(...(vectorResult.nearDupLinks || []));
@@ -2113,6 +2213,9 @@ async function extractAndStoreMemories(
             corrections: allCorrections,
             uncoveredFromId,
             coveredIds,
+            ...(vectorResult.memos && (vectorResult.memos.stored || vectorResult.memos.replaced)
+                ? { memosStored: vectorResult.memos.stored + vectorResult.memos.replaced }
+                : {}),
         };
 }
 
@@ -2127,11 +2230,17 @@ export interface OwnerMemoryBatch {
     charName: string;
     memories: MemoryNode[];
     embeddingConfig: EmbeddingConfig;
+    /** 這個人這一段寫的記事（plans/memory-memos.md）：跟記憶同一次向量化，記憶沒存成也照存 */
+    memos?: ParsedMemo[];
+    /** 記事的線（同 MemoryNode.personaKey／withPersonaKeys） */
+    memoLine?: { personaKey?: string; withPersonaKeys?: string[]; groupId?: string };
 }
 
 export interface OwnerStoreOutcome {
     stored: number;
     skipped: number;
+    /** 存進記事牆的條數 */
+    memosStored?: number;
     /** 真的存進去的那幾條 */
     memories: MemoryNode[];
     error?: string;
@@ -2153,9 +2262,12 @@ export async function storeMemoriesForOwners(
     } = {},
 ): Promise<Record<string, OwnerStoreOutcome>> {
     const out: Record<string, OwnerStoreOutcome> = {};
-    const live = batches.filter(b => b.memories.length > 0);
+    const live = batches.filter(b => b.memories.length > 0 || (b.memos?.length ?? 0) > 0);
     for (const b of batches) out[b.charId] = { stored: 0, skipped: 0, memories: [] };
     if (live.length === 0) return out;
+    const memoWrites = await Promise.all(live.map(b => (b.memos?.length
+        ? prepareMemoWrite(b.charId, b.memos, { model: b.embeddingConfig.model, ...(b.memoLine || {}) })
+        : Promise.resolve(undefined))));
 
     // 換了 Embedding 模型的先重建舊向量（跟私聊那條一樣）
     for (const b of live) {
@@ -2170,20 +2282,24 @@ export async function storeMemoriesForOwners(
 
     const remote = getRemoteVectorConfig();
     const results = await vectorizeAndStoreMany(
-        live.map(b => ({ nodes: b.memories, embeddingConfig: b.embeddingConfig, remoteVectorConfig: remote, ownerName: b.charName })),
+        live.map((b, i) => ({
+            nodes: b.memories, embeddingConfig: b.embeddingConfig, remoteVectorConfig: remote, ownerName: b.charName,
+            ...(memoWrites[i] ? { memos: memoWrites[i] } : {}),
+        })),
         { normalizeTime: 'replace', nearDup: { llm: llmConfig }, ...(options.clock ? { clock: options.clock } : {}) },
     );
 
     for (let i = 0; i < live.length; i++) {
         const b = live[i];
         const r = results[i];
+        const memosStored = r.memos?.stored || 0;
         if (r.error) {
             console.warn(`🏰 [Pipeline] ${b.charName} 的記憶存入失敗: ${r.error.message}（其他人照存）`);
-            out[b.charId] = { stored: 0, skipped: 0, memories: [], error: r.error.message };
+            out[b.charId] = { stored: 0, skipped: 0, memories: [], error: r.error.message, ...(memosStored ? { memosStored } : {}) };
             continue;
         }
         const stored = b.memories.filter(m => m.embedded);
-        out[b.charId] = { stored: r.stored, skipped: r.skipped, memories: stored };
+        out[b.charId] = { stored: r.stored, skipped: r.skipped, memories: stored, ...(memosStored ? { memosStored } : {}) };
         if (stored.length === 0) continue;
         try {
             await saveDeepLinks(r.deepLinks || []);
@@ -2245,6 +2361,7 @@ function mergeExtractCores(cores: ExtractCoreResult[]): ExtractCoreResult {
             c.uncoveredFromId === undefined ? min : (min === undefined ? c.uncoveredFromId : Math.min(min, c.uncoveredFromId))
         ), undefined),
         coveredIds: cores.flatMap(c => c.coveredIds),
+        memosStored: cores.reduce((sum, c) => sum + (c.memosStored || 0), 0),
     };
 }
 
@@ -2526,6 +2643,13 @@ export async function processNewMessages(
 
         if (core.memories.length === 0) {
             const allBatchesSucceeded = core.batches.length > 0 && core.batches.every(batch => batch.ok);
+            if ((core.memosStored || 0) > 0 && core.uncoveredFromId === undefined && allBatchesSucceeded) {
+                // 沒有新的長期記憶、但寫了記事：模型確實讀完了，這段算整理過（plans/memory-memos.md 2.4）
+                const memoHighWaterMark = drainBuffer ? targetHighWaterMark : selected[selected.length - 1].id;
+                await setReliableMemoryPalaceHighWaterMark(charId, memoHighWaterMark);
+                onProgress?.(`記憶整理完成，記下 ${core.memosStored} 條小事`);
+                return { stored: 0, skipped: 0, processedMessages: toProcess.length, memories: [], batches: core.batches, autoArchive: null, memosStored: core.memosStored };
+            }
             if (drainBuffer && options.requireAllBatches && allBatchesSucceeded) {
                 // LLM 成功讀完但判斷沒有值得長期保存的記憶，仍可視為完成了本次記憶處理。
                 await setReliableMemoryPalaceHighWaterMark(charId, targetHighWaterMark);
@@ -2581,6 +2705,7 @@ export async function processNewMessages(
             memories: core.memories.map(m => ({ content: m.content, room: m.room, importance: m.importance, mood: m.mood, tags: m.tags })),
             batches: core.batches,
             autoArchive,
+            ...(core.memosStored ? { memosStored: core.memosStored } : {}),
         };
 
         // 10–11. 建鏈 / EventBox / 糾正 / 鞏固（共用 applyMemorySideEffects）；按線各跑一次，用那條線的名字
@@ -2621,6 +2746,8 @@ export interface RangeProcessResult {
     error?: 'lock' | 'empty' | 'no_memories' | string;
     /** 真的存進去的記憶 id（查重跳過的不算） */
     storedIds?: string[];
+    /** 同一次寫的記事存了幾條（plans/memory-memos.md） */
+    memosStored?: number;
     /** 有場景沒寫到：從這則訊息起（含）沒整理到（plans/memory-palace-detail.md 2.5） */
     uncoveredFromId?: number;
 }
@@ -3041,7 +3168,10 @@ export async function processMessageRange(
             }
         }
 
-        const coverage = { ...(core.uncoveredFromId !== undefined ? { uncoveredFromId: core.uncoveredFromId } : {}) };
+        const coverage = {
+            ...(core.uncoveredFromId !== undefined ? { uncoveredFromId: core.uncoveredFromId } : {}),
+            ...(core.memosStored ? { memosStored: core.memosStored } : {}),
+        };
         if (core.memories.length === 0) {
             return { stored: 0, skipped: 0, processedMessages: toProcess.length, memories: [], batches: core.batches, error: 'no_memories', storedIds: [], ...coverage };
         }
