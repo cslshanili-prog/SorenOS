@@ -224,12 +224,14 @@ export function sceneHeader(
     perPerson = false,
     /** 故事的時鐘（utils/storyTimeMap.ts 的 MemoryWriteClock.timeOf）：起訖寫故事裡的時刻；沒給照現實 */
     timeOf?: (m: Message) => number,
+    /** 「通常寫幾條」是寫記憶的條數；只寫記事的補齊過往不帶（plans/memory-memos.md 第 3 批） */
+    countHint = true,
 ): string {
     const parts = [`### 場景 S${scene.index}`, sceneTitle(scene)];
     const range = sceneTimeRange(timeOf ? storySpanOf(scene, timeOf) : scene);
     if (range) parts.push(range);
     parts.push(`約 ${scene.chars.toLocaleString('en-US')} 字`);
-    parts.push(`${perPerson ? '每個人' : ''}通常寫 ${sceneCountHint(scene.chars)}`);
+    if (countHint) parts.push(`${perPerson ? '每個人' : ''}通常寫 ${sceneCountHint(scene.chars)}`);
     return parts.join('｜');
 }
 

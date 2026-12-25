@@ -38,6 +38,8 @@ export interface MemoSource {
     refId?: string;
     /** 那件事出現在哪一則（跳回原文） */
     messageId?: number;
+    /** 從宮殿裡哪條記憶補寫的（補齊過往，plans/memory-memos.md 第 3 批）：牆上能打開那條記憶 */
+    memoryId?: string;
 }
 
 export interface MemoryMemo {
@@ -68,6 +70,8 @@ export interface MemoryMemo {
     /** 釘起來的每次都帶 */
     pinned?: boolean;
     origin: 'extraction' | 'manual' | 'backfill';
+    /** 補齊過往那一次的紀錄（memory_memo_runs）；撤回那一次照它找 */
+    runId?: string;
     createdAt: number;
     updatedAt: number;
 }
@@ -443,24 +447,38 @@ export function parseMemoItems(items: ReadonlyArray<any>, ctx: MemoParseContext)
 /** 跟已有的（同一個角色、同一條線、還是這樣的）一模一樣就不存 */
 export function dropKnownDuplicates(parsed: ReadonlyArray<ParsedMemo>, existing: ReadonlyArray<MemoryMemo>): ParsedMemo[] {
     const keysByLine = new Map<string, Set<string>>();
-    const lineKeys = (charId: string, personaKey?: string) => {
-        const k = `${charId}::${personaKey || ''}`;
+    // 補齊過往（origin 'backfill'）讀的是以前的事：跟已經被換掉的那幾條一樣也不再寫（不然舊的樣子又回到牆上）
+    const lineKeys = (charId: string, personaKey: string | undefined, withChanged: boolean) => {
+        const k = `${charId}::${personaKey || ''}::${withChanged ? 'all' : 'active'}`;
         let set = keysByLine.get(k);
         if (!set) {
-            set = new Set(existing.filter(m => m.charId === charId && m.status === 'active' && sameMemoLine(m, personaKey)).map(m => memoKey(m.text)));
+            set = new Set(existing
+                .filter(m => m.charId === charId && (withChanged || m.status === 'active') && sameMemoLine(m, personaKey))
+                .map(m => memoKey(m.text)));
             keysByLine.set(k, set);
         }
         return set;
     };
     const out: ParsedMemo[] = [];
     for (const p of parsed) {
-        const set = lineKeys(p.memo.charId, p.memo.personaKey);
+        const backfill = p.memo.origin === 'backfill';
         const key = memoKey(p.memo.text);
-        if (set.has(key)) continue;
-        set.add(key);
+        if (lineKeys(p.memo.charId, p.memo.personaKey, backfill).has(key)) continue;
+        // 這一批裡自己重複的：兩種清單都記上
+        lineKeys(p.memo.charId, p.memo.personaKey, false).add(key);
+        lineKeys(p.memo.charId, p.memo.personaKey, true).add(key);
         out.push(p);
     }
     return out;
+}
+
+/**
+ * 換掉一條舊的時，誰才是現在的樣子（補齊過往讀的是以前的事，plans/memory-memos.md 第 3 批）：
+ * 新寫的那件事比舊的那條早（`at` 比較小），舊的那條才是後來的樣子——新的這條掛在它底下當「以前」，舊的不動。
+ * 手寫的一律算現在的。
+ */
+export function replacedIsNewer(next: Pick<MemoryMemo, 'at' | 'origin'>, old: Pick<MemoryMemo, 'at'>): boolean {
+    return next.origin !== 'manual' && Number.isFinite(next.at) && Number.isFinite(old.at) && next.at < old.at;
 }
 
 /** 向量相似度到這裡、又是同一個人的同一種事，當成同一條 */

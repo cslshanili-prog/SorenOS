@@ -74,6 +74,8 @@ export const sendDateSummaryToPalace = async (input: {
         // 房間、標籤、心情照內容分（存前檢查那一次順便，classifyRules.ts）
         charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
         ...(input.force ? { force: true } : {}),
+        // 順便寫的記事標這場見面那條線（plans/memory-memos.md 第 3 批）
+        ...(input.story.personaKey ? { memoLine: { personaKey: input.story.personaKey } } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';

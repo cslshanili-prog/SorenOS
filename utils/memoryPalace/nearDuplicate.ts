@@ -38,6 +38,8 @@ import { memoryContentForRecall } from './relativeTime';
 import { MEMORY_MOODS, VA_RULE_LINES, parseMemoryMeta, roomRuleLines, type MemoryClassify, type MemoryMeta } from './classifyRules';
 import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
 import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
+import { isMemoItem, memoKindRuleLines, type KnownMemoRef } from './memos';
+import { memoOnlyWritingLines } from './memoBackfill';
 
 /** 相似度落在 [NEAR_DUP_LOW, 0.90] 才問模型 */
 export const NEAR_DUP_LOW = 0.8;
@@ -90,6 +92,24 @@ export interface NearDupJudge {
     classify?: MemoryClassify;
     /** 送進來的是整理好的總結（見面、角色之間）：照總結的標準判斷重複；好幾個人一起存時不帶 */
     summary?: NearDupSummary;
+    /**
+     * 同一次順便把總結裡的小事寫成記事（plans/memory-memos.md 第 3 批）。
+     * 記事牆關著不給＝提示詞一字不差；好幾個人一起存時不帶
+     */
+    memos?: NearDupMemos;
+}
+
+export interface NearDupMemos {
+    /** 用戶叫什麼（記事裡寫名字）；沒有用戶在場的總結（角色之間）留空 */
+    userLabel?: string;
+    /** 這條線已經記得的小事（K# 照這個排） */
+    known?: ReadonlyArray<KnownMemoRef>;
+}
+
+/** 回覆裡的一條記事和它出自哪條新記憶（N#） */
+export interface NearDupMemoItem {
+    nodeId: string;
+    item: Record<string, unknown>;
 }
 
 export interface NearDupSummary {
@@ -159,14 +179,15 @@ ${VA_RULE_LINES}
 export function buildNearDupPrompt(
     candidates: NearDupCandidate[], charName?: string, now: number = Date.now(), linkCandidates: MemoryNode[] = [],
     classify?: MemoryClassify,
-    /** summary：照總結的標準判斷；timeOf：日期照故事的時鐘。都沒給一字不差 */
-    opts: { summary?: NearDupSummary; timeOf?: NodeTimeOf } = {},
+    /** summary：照總結的標準判斷；timeOf：日期照故事的時鐘；memos：順便寫記事。都沒給一字不差 */
+    opts: { summary?: NearDupSummary; timeOf?: NodeTimeOf; memos?: NearDupMemos } = {},
 ): string {
     const owners = [...new Set(candidates.map(c => c.ownerName).filter((n): n is string => !!n))];
     const multi = owners.length > 0;
     const who = multi ? `${owners.join('、')}各自的` : charName ? `${charName}的` : '';
     const withLinks = linkCandidates.length > 0;
     const { summary, timeOf } = opts;
+    const memos = multi ? undefined : opts.memos;
     const line = (node: MemoryNode, limit?: number) => memoryLine(node, now, limit, timeOf?.(node));
     const blocks = candidates.map((c, i) => [
         `N${i}（新${c.ownerName ? `・${c.ownerName}的記憶` : ''}）${line(c.node, classify ? CLASSIFY_CONTENT_LIMIT : 400)}`,
@@ -184,11 +205,12 @@ export function buildNearDupPrompt(
 最近的記憶：
 ${linkCandidates.map((n, i) => `L${i} ${line(n)}`).join('\n')}` : '';
     const classified = `"room": "bedroom", "importance": 7, "mood": "tender", "valence": 0.6, "arousal": 0.2, "tags": ["舊書店", "詩集", "十年前的字"]`;
-    const example = classify
+    const baseExample = classify
         ? `[{"n": "N0", "verdict": "new", ${withLinks ? `"links": [{"to": "L2", "type": "person", "strength": 0.6}], ` : ''}${classified}}]`
         : withLinks
         ? `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new", "links": [{"to": "L2", "type": "person", "strength": 0.6}]}]`
         : `[{"n": "N0", "verdict": "dup", "target": "N0-O1"}, {"n": "N1", "verdict": "new"}]`;
+    const example = memos ? `${baseExample.slice(0, -1)}, ${memoExample(memos)}]` : baseExample;
     const rules = summary ? summaryVerdictRules(summary) : `- "dup"：舊記憶已經記過這件事，新的這條沒有新的事實、進展或細節，只是換句話說 → 不存。target 寫是哪一條舊記憶。
 - "same_event"：跟某條舊記憶是**同一件事**，但新的這條有新進展、結果或重要的新細節 → 要存，並跟那條舊記憶歸成同一件事。target 寫是哪一條。
 - "new"：只是主題、人物或心情像，其實是**不同的事**（不同天發生的另一次、另一個情境）→ 照常存。
@@ -201,10 +223,38 @@ ${linkCandidates.map((n, i) => `L${i} ${line(n)}`).join('\n')}` : '';
 
 ${rules}
 
-${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1) : ''}
+${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1) : ''}${memos ? memoBlock(memos, charName) : ''}
 
-只輸出嚴格 JSON 數組，每條新記憶一項，不要 markdown 包裹：
+${memos ? '只輸出嚴格 JSON 數組（每條新記憶一項，每條記事也各一項），不要 markdown 包裹：' : '只輸出嚴格 JSON 數組，每條新記憶一項，不要 markdown 包裹：'}
 ${example}`;
+}
+
+const memoExample = (memos: NearDupMemos) => {
+    const user = memos.userLabel || '用戶';
+    return `{"memo": "我把絕版相框交給${user}", "kind": "item", "about": "我", "people": ["${user}"], "of": "N0"}`;
+};
+
+/** 順便寫記事那一段（plans/memory-memos.md 第 3 批）：記事是記憶的主人自己的便條 */
+function memoBlock(memos: NearDupMemos, charName?: string): string {
+    const user = memos.userLabel || '用戶';
+    const me = charName || '記憶的主人';
+    const known = memos.known || [];
+    const knownLines = known.map((k, i) => `K${i}. ${k.date ? `[${k.date}] ` : ''}${k.text}`);
+    return `
+
+## 記事（一句話的小事）
+另外，把新記憶（N）裡值得記下的**小事**寫成「記事」，放在同一個陣列裡。記事是${me}自己的便條：用${me}的口吻寫，「我」就是${me}。新記憶已經寫了整件事的經過；記事只抓裡面一個具體的點，之後聊到相關的事時用得上。種類（kind）：
+${memoKindRuleLines(user).join('\n')}
+
+寫法：
+${memoOnlyWritingLines(user, 'summary', { hasKnown: known.length > 0 }).join('\n')}
+- 判成 "dup" 的那條不用寫記事。${known.length ? `
+
+### ${me}已經記得的小事（記事）
+${knownLines.join('\n')}` : ''}
+
+記事的格式（跟上面的判斷寫在同一個陣列裡；記事不寫 n、verdict）：
+${memoExample(memos)}`;
 }
 
 /** 讀模型的回覆；讀不懂的那一條就當沒判斷（＝new） */
@@ -234,7 +284,7 @@ export function parseNearDupReply(
 ): Map<string, NearDupDecision> {
     const out = new Map<string, NearDupDecision>();
     for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue;
+        if (!item || typeof item !== 'object' || isMemoItem(item)) continue;
         const row = item as Record<string, unknown>;
         const n = typeof row.n === 'string' ? /^N(\d+)$/.exec(row.n.trim()) : null;
         if (!n) continue;
@@ -266,6 +316,22 @@ export interface NearDupJudgeResult {
     decisions: Map<string, NearDupDecision>;
     /** 真的問到了的新記憶 id（請求成功的那幾批）；關聯只對它們算數 */
     judgedIds: Set<string>;
+    /** judge.memos 給了才有：順便寫的記事，照 of 對回是哪條新記憶（還沒解析，呼叫端照自己的線與時間讀） */
+    memoItems?: NearDupMemoItem[];
+}
+
+/** 讀回覆裡的記事：of（或寫成 n）指回這批的第幾條；一批只有一條時沒寫也算它的 */
+export function pickNearDupMemoItems(parsed: unknown[], batch: ReadonlyArray<NearDupCandidate>): NearDupMemoItem[] {
+    const out: NearDupMemoItem[] = [];
+    for (const item of parsed) {
+        if (!isMemoItem(item)) continue;
+        const row = item as Record<string, unknown>;
+        const ref = typeof row.of === 'string' ? row.of : typeof row.n === 'string' ? row.n : '';
+        const m = /N(\d+)/.exec(ref.trim());
+        const candidate = m ? batch[Number(m[1])] : batch.length === 1 ? batch[0] : undefined;
+        if (candidate) out.push({ nodeId: candidate.node.id, item: row });
+    }
+    return out;
 }
 
 /**
@@ -282,7 +348,8 @@ export async function judgeNearDupAndLinks(
     if (!judge.llm?.baseUrl || !judge.llm.apiKey || !judge.llm.model) return { decisions, judgedIds };
     const linkCandidates = judge.linkCandidates || [];
     const timeOf = await loadNodeTimes([...candidates.flatMap(c => [c.node, ...c.matches.map(m => m.node)]), ...linkCandidates]);
-    const opts = { ...(judge.summary ? { summary: judge.summary } : {}), ...(timeOf ? { timeOf } : {}) };
+    const opts = { ...(judge.summary ? { summary: judge.summary } : {}), ...(timeOf ? { timeOf } : {}), ...(judge.memos ? { memos: judge.memos } : {}) };
+    const memoItems: NearDupMemoItem[] = [];
     for (let start = 0; start < candidates.length; start += NEAR_DUP_BATCH) {
         const batch = candidates.slice(start, start + NEAR_DUP_BATCH);
         try {
@@ -301,19 +368,21 @@ export async function judgeNearDupAndLinks(
                 },
                 2, 90_000, {
                     appName: '記憶宮殿', charId: judge.charId, charName: judge.charName,
-                    purpose: judge.classify
+                    purpose: `${judge.classify
                         ? (linkCandidates.length > 0 ? '記憶分類、查重與關聯' : '記憶分類與查重')
-                        : linkCandidates.length > 0 ? '記憶查重與關聯' : '記憶查重',
+                        : linkCandidates.length > 0 ? '記憶查重與關聯' : '記憶查重'}${judge.memos ? '＋記事' : ''}`,
                 },
             );
             const reply = data.choices?.[0]?.message?.content || '';
-            for (const [id, decision] of parseNearDupReply(safeParseJsonArray(reply), batch, linkCandidates, judge.classify, judge.summary)) decisions.set(id, decision);
+            const rows = safeParseJsonArray(reply);
+            for (const [id, decision] of parseNearDupReply(rows, batch, linkCandidates, judge.classify, judge.summary)) decisions.set(id, decision);
+            if (judge.memos) memoItems.push(...pickNearDupMemoItems(rows, batch));
             for (const c of batch) judgedIds.add(c.node.id);
         } catch (e: any) {
             console.warn(`♻️ [NearDup] 判斷失敗，這批照常存入: ${e?.message || e}`);
         }
     }
-    return { decisions, judgedIds };
+    return { decisions, judgedIds, ...(judge.memos ? { memoItems } : {}) };
 }
 
 /**

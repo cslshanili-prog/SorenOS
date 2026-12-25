@@ -10,10 +10,11 @@
 import { openDB } from '../db';
 import { parseLocalDateKey } from '../localDate';
 import {
-    cleanMemoText, dropKnownDuplicates, memoKey, memoShortDate, memoWallOn, MEMO_VECTOR_DUP, newMemoId, pickKnownMemos, sameMemoLine,
+    cleanMemoText, dropKnownDuplicates, memoKey, memoShortDate, memoWallOn, MEMO_VECTOR_DUP, newMemoId, pickKnownMemos, replacedIsNewer, sameMemoLine,
     type KnownMemoRef, type MemoKind, type MemoryMemo, type MemoSource, type MemoSubject, type MemoVector, type ParsedMemo,
 } from './memos';
 import { memoHistory } from './memoWall';
+import { planMemoRunUndo, type MemoBackfillRun } from './memoBackfill';
 
 /** 記事給模型看的日期：寫的時候記了故事裡的那天就用那天，沒有照現實 */
 export const memoStoryDate = (memo: Pick<MemoryMemo, 'at' | 'storyDateKey'>): number =>
@@ -31,6 +32,8 @@ export function memoWallEnabled(): boolean {
 
 export const STORE_MEMORY_MEMOS = 'memory_memos';
 export const STORE_MEMORY_MEMO_VECTORS = 'memory_memo_vectors';
+/** 補齊過往的紀錄（plans/memory-memos.md 第 3 批，進備份） */
+export const STORE_MEMORY_MEMO_RUNS = 'memory_memo_runs';
 
 /** 一次整理最多順便補幾條舊記事的向量 */
 export const MEMO_BACKFILL_VECTORS = 100;
@@ -189,13 +192,16 @@ export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchRes
         ? vectorsForModel(await MemoVectorDB.getByCharId(input.charId), input.model, input.dimensions)
         : new Map<string, Float32Array>();
     const activeById = new Map(existing.filter(m => m.status === 'active').map(m => [m.id, m]));
+    // 補齊過往的也跟被換掉的那幾條比（舊的樣子不再回到牆上）
+    const anyById = new Map(existing.map(m => [m.id, m]));
     const toStore: { memo: MemoryMemo; vector?: Float32Array }[] = [];
     for (const p of kept) {
         const vec = vectorOf.get(p);
         if (vec && existingVectors.size > 0) {
             let dup = false;
+            const pool = p.memo.origin === 'backfill' ? anyById : activeById;
             for (const [id, old] of existingVectors) {
-                const oldMemo = activeById.get(id);
+                const oldMemo = pool.get(id);
                 if (!oldMemo || id === p.replacesId) continue;
                 if (!sameMemoLine(oldMemo, p.memo.personaKey) || oldMemo.subject !== p.memo.subject || oldMemo.kind !== p.memo.kind) continue;
                 if (cosine(vec, old) >= MEMO_VECTOR_DUP) { dup = true; break; }
@@ -205,6 +211,7 @@ export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchRes
         toStore.push({ memo: p.memo, ...(vec ? { vector: vec } : {}) });
         if (vec) existingVectors.set(p.memo.id, vec);
         activeById.set(p.memo.id, p.memo);
+        anyById.set(p.memo.id, p.memo);
     }
 
     // 換掉的舊記事
@@ -214,6 +221,13 @@ export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchRes
         const old = existing.find(m => m.id === p.replacesId);
         if (!old || old.status !== 'active' || memoKey(old.text) === memoKey(p.memo.text)) continue;
         if (changed.some(c => c.id === old.id)) continue;
+        if (replacedIsNewer(p.memo, old)) {
+            // 補齊過往寫到比較早的樣子：舊的那條是後來的，留在牆上；新寫的這條掛在它底下當「以前」
+            p.memo.status = 'changed';
+            p.memo.changedTo = old.id;
+            p.memo.changedAt = old.at;
+            continue;
+        }
         changed.push({ ...old, status: 'changed', changedTo: p.memo.id, changedAt: now, updatedAt: now });
     }
 
@@ -420,4 +434,57 @@ export async function addManualMemo(input: ManualMemoInput): Promise<MemoBatchRe
         now,
     });
     return result.stored ? { ...result, memo } : result;
+}
+
+// ─── 補齊過往的紀錄（plans/memory-memos.md 第 3 批） ─────────
+
+const RUNS_CHANGED_EVENT = 'soren:memory-memo-runs-changed';
+
+/** 補齊過往的紀錄變了（畫面重讀用）；回傳取消訂閱 */
+export function onMemoRunsChanged(fn: (charId?: string) => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = (e: Event) => fn((e as CustomEvent).detail?.charId);
+    window.addEventListener(RUNS_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(RUNS_CHANGED_EVENT, handler);
+}
+
+const notifyRunsChanged = (charId?: string) => {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent === 'undefined') return;
+    try { window.dispatchEvent(new CustomEvent(RUNS_CHANGED_EVENT, { detail: { charId } })); } catch { /* 畫面晚點自己會再讀 */ }
+};
+
+export const MemoRunDB = {
+    /** 這個角色的每一次（新的在前） */
+    getByCharId: async (charId: string): Promise<MemoBackfillRun[]> => {
+        const rows = await withStores<MemoBackfillRun[]>([STORE_MEMORY_MEMO_RUNS], 'readonly',
+            tx => tx.objectStore(STORE_MEMORY_MEMO_RUNS).index('charId').getAll(IDBKeyRange.only(charId)));
+        return (rows || []).sort((a, b) => b.createdAt - a.createdAt);
+    },
+    getById: (id: string) => withStores<MemoBackfillRun>([STORE_MEMORY_MEMO_RUNS], 'readonly', tx => tx.objectStore(STORE_MEMORY_MEMO_RUNS).get(id)),
+    put: async (run: MemoBackfillRun): Promise<void> => {
+        await withStores([STORE_MEMORY_MEMO_RUNS], 'readwrite', tx => { tx.objectStore(STORE_MEMORY_MEMO_RUNS).put(run); });
+        notifyRunsChanged(run.charId);
+    },
+    delete: async (run: MemoBackfillRun): Promise<void> => {
+        await withStores([STORE_MEMORY_MEMO_RUNS], 'readwrite', tx => { tx.objectStore(STORE_MEMORY_MEMO_RUNS).delete(run.id); });
+        notifyRunsChanged(run.charId);
+    },
+};
+
+/**
+ * 撤回一次補齊：那一次寫的記事（帶它的 runId）連向量刪掉，被換掉的照 memoBackfill.ts 的 planMemoRunUndo 回來；
+ * 紀錄留著標成撤回了（從記憶補的那幾條記憶算回沒看過）。回傳刪了幾條、回來幾條。
+ */
+export async function undoMemoRun(run: MemoBackfillRun, now = Date.now()): Promise<{ removed: number; restored: number }> {
+    const all = await MemoDB.getByCharId(run.charId);
+    const plan = planMemoRunUndo(run.id, all, now);
+    await withStores([STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_VECTORS], 'readwrite', tx => {
+        const memoStore = tx.objectStore(STORE_MEMORY_MEMOS);
+        const vecStore = tx.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS) ? tx.objectStore(STORE_MEMORY_MEMO_VECTORS) : null;
+        for (const id of plan.deleteIds) { memoStore.delete(id); vecStore?.delete(id); }
+        for (const memo of plan.put) memoStore.put(memo);
+    });
+    if (plan.deleteIds.length || plan.put.length) notifyChanged(run.charId);
+    await MemoRunDB.put({ ...run, status: 'undone', undoneAt: now, updatedAt: now });
+    return { removed: plan.deleteIds.length, restored: plan.put.filter(m => m.status === 'active').length };
 }

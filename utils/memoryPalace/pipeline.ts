@@ -26,7 +26,7 @@ import { loadCharacterContextMessages } from '../chatContextRange';
  *   幫主模型理解當下話語的承接方式，不額外調用 LLM，也不改變舊召回排序
  */
 
-import type { CharacterAccommodationPolicy, MemoryPalaceWaterlineConfig, Message } from '../../types';
+import type { CharacterAccommodationPolicy, CharacterProfile, MemoryPalaceWaterlineConfig, Message } from '../../types';
 import type { EmbeddingConfig, EventBox, MemoryNode, PersonalityStyle, RemoteVectorConfig, ScoredMemory } from './types';
 import {
     countOneShotPendingMessages,
@@ -76,9 +76,11 @@ import type { RelatedMemoryRef, PinnedMemoryRef } from './extraction';
 import { fetchRelatedMemoriesForExtraction, sampleSnippetsFromMessages, splitMessagesToSpikes } from './relatedMemories';
 import { getReceiptIdsInRange } from './recallReceipts';
 import { vectorizeAndStore, vectorizeAndStoreMany, checkModelConsistency, rebuildAllVectors } from './vectorStore';
-import { MemoDB, knownMemoRefs, memoWallEnabled, prepareMemoWrite, memoStoryDate } from './memoStore';
-import type { MemoryMemo, ParsedMemo } from './memos';
-import { joinMemoBlock } from './memos';
+import { MemoDB, knownMemoRefs, memoWallEnabled, prepareMemoWrite, memoStoryDate, saveMemoBatch } from './memoStore';
+import type { MemoPerson, MemoryMemo, ParsedMemo } from './memos';
+import { joinMemoBlock, parseMemoItems } from './memos';
+import { memoSourceOfNode } from './memoBackfill';
+import type { NearDupMemos } from './nearDuplicate';
 import { buildLinks, pickLinkCandidates, saveDeepLinks, strengthenCoActivated } from './links';
 import { hybridSearch } from './hybridSearch';
 import { getEmbeddings } from './embedding';
@@ -135,7 +137,7 @@ import {
     setReliableMemoryPalaceHighWaterMark,
 } from './highWaterMark';
 import { coveredRuns, inRanges, loadManualRanges, rangeOverlap, recordManualRange, wasProcessed, type RangeOverlap } from './processedRanges';
-import { lineViewPersonaKey, profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
+import { lineViewPersonaKey, personaAliasesForKey, profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
 
 // ─── 輕量 LLM 配置類型 ───────────────────────────────
 
@@ -2782,6 +2784,46 @@ export interface DateStorySummaryImportResult {
     alreadyStored?: true;
     /** 沒存的話，跟宮殿裡哪一條撞了（identical 一模一樣、judged 模型判斷已經記過）；給用戶看、讓他決定要不要還是存 */
     dupOf?: { memoryId: string; why: import('./vectorStore').MemoryDupWhy };
+    /** 存前檢查那次順便寫的記事存了幾條（含換掉舊的；plans/memory-memos.md 第 3 批） */
+    memosStored?: number;
+}
+
+/** 總結順便寫記事要的東西：已經記得的小事（K#）、認人的名單 */
+interface SummaryMemoContext {
+    judge: NearDupMemos;
+    people: MemoPerson[];
+    charAliases: string[];
+    userAliases: string[];
+}
+
+async function loadSummaryMemoContext(
+    input: { charId: string; charName?: string; userName?: string },
+    content: string,
+    line: { personaKey?: string },
+): Promise<SummaryMemoContext> {
+    const [memos, chars, profile] = await Promise.all([
+        MemoDB.getByCharId(input.charId).catch(() => [] as MemoryMemo[]),
+        DB.getAllCharacters().catch(() => [] as CharacterProfile[]),
+        DB.getUserProfile().catch(() => null),
+    ]);
+    const charProfile = chars.find(c => c.id === input.charId);
+    const charName = input.charName || charProfile?.name || '';
+    const names = [charName, input.userName].filter((n): n is string => !!n);
+    const known = knownMemoRefs(memos, content, { personaKey: line.personaKey, names, dateOf: memoStoryDate });
+    let userAliases: string[] = [];
+    if (profile && input.userName) {
+        try {
+            userAliases = line.personaKey
+                ? personaAliasesForKey(profile, line.personaKey)
+                : ((resolveUserProfileForChar(profile, charProfile || input.charId) as { aliases?: string[] }).aliases || []);
+        } catch { userAliases = []; }
+    }
+    return {
+        judge: { ...(input.userName ? { userLabel: input.userName } : {}), ...(known.length ? { known } : {}) },
+        people: chars.filter(c => c?.id && c.name).map(c => ({ id: c.id, name: c.name, aliases: c.aliases })),
+        charAliases: (charProfile?.aliases || []).filter(Boolean),
+        userAliases: userAliases.filter(Boolean),
+    };
 }
 
 /**
@@ -2825,6 +2867,8 @@ export async function importDateStorySummary(
          * 宮殿裡已經有這個 id 就當上次存進去了（回 alreadyStored），不再存一次；沒給照舊現場取
          */
         nodeId?: string;
+        /** 這段是哪條線的（見面照那場的 personaKey；角色之間沒有）：順便寫的記事標這條線（plans/memory-memos.md 第 3 批） */
+        memoLine?: { personaKey?: string; withPersonaKeys?: string[] };
     },
     embeddingConfig: EmbeddingConfig,
     llmConfig: LightLLMConfig,
@@ -2865,6 +2909,9 @@ export async function importDateStorySummary(
             ...(input.source ? { source: input.source } : {}),
             ...(input.aboutIds?.length ? { aboutIds: input.aboutIds } : {}),
         };
+        // 記事牆（plans/memory-memos.md 第 3 批）：存前檢查那一次順便把總結裡的小事寫成記事，不多打請求；關著時提示詞一字不差
+        const memoLine = input.memoLine || {};
+        const memoCtx = memoWallEnabled() ? await loadSummaryMemoContext(input, content, memoLine).catch(() => null) : null;
         // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問。
         // 總結不走 0.90 的硬閘（又長、又都是同兩個人，不同天的總結常常 > 0.90）：0.80 以上全交給模型照總結的標準判，
         // 一模一樣的（同一份再送一次）直接擋（2026-12-21 Liora：里程碑那場一直被當成重複，宮殿裡卻找不到像的）
@@ -2879,8 +2926,32 @@ export async function importDateStorySummary(
                     importance: input.final ? FINAL_SUMMARY_IMPORTANCE : SUMMARY_IMPORTANCE,
                     entities: readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter,
                 },
+                ...(memoCtx ? { memos: memoCtx.judge } : {}),
             },
         });
+        // 順便寫的記事：時間照這段總結（happenedAt、故事時鐘），來源指回這條記憶；向量下一次整理時補（不另打向量化）
+        let memosStored = 0;
+        if (memoCtx && result.stored > 0 && result.memoItems?.length) {
+            try {
+                const parsed = parseMemoItems(result.memoItems.filter(m => m.nodeId === node.id).map(m => m.item), {
+                    charId: input.charId, charName: input.charName || '', charAliases: memoCtx.charAliases,
+                    userLabel: input.userName || '用戶', userAliases: memoCtx.userAliases,
+                    messages: [], scenes: [], people: memoCtx.people, known: memoCtx.judge.known,
+                });
+                const storyAt = input.clock ? input.clock.atFor(node)(input.happenedAt) : undefined;
+                for (const p of parsed) {
+                    p.memo.at = input.happenedAt;
+                    if (storyAt !== undefined && Number.isFinite(storyAt)) p.memo.storyDateKey = getLocalDateKey(new Date(storyAt));
+                    p.memo.source = memoSourceOfNode(node);
+                }
+                const write = await prepareMemoWrite(input.charId, parsed, memoLine);
+                const saved = await saveMemoBatch({ charId: input.charId, parsed: write.parsed });
+                memosStored = saved.stored + saved.replaced;
+                if (memosStored) console.log(`📝 [DateSummary] 順便記下 ${saved.stored} 條記事、換掉 ${saved.replaced} 條舊的`);
+            } catch (error: any) {
+                console.warn(`📝 [DateSummary] 記事沒寫成（記憶已寫入）: ${error?.message || error}`);
+            }
+        }
         await bindNearDupLinks(input.charId, result.nearDupLinks);
         if (result.stored > 0 && !result.classifiedIds?.includes(node.id)) {
             console.warn('🏰 [DateSummary] 沒問到照內容分類，房間與標籤照預設存');
@@ -2904,6 +2975,7 @@ export async function importDateStorySummary(
             stored: result.stored, skipped: result.skipped,
             ...(result.stored > 0 ? { nodeId: node.id } : {}),
             ...(result.stored === 0 && dup ? { dupOf: { memoryId: dup.memoryId, why: dup.why } } : {}),
+            ...(memosStored ? { memosStored } : {}),
         };
     } catch (error: any) {
         return { stored: 0, skipped: 0, error: error?.message || String(error) };

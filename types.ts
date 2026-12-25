@@ -6057,6 +6057,7 @@ export interface FullBackupData {
     memoryTidyRuns?: any[];  // 記憶整理紀錄（每角色最近 30 次，plans/memory-palace-cleanup.md 3.2）
     memoryPendingWrites?: any[];  // 待存記憶（寫好了卻沒存進去的，背景自動再存，plans/memory-palace-detail.md 5.6）
     memoryMemos?: any[];  // 記事牆（一句話的小事，plans/memory-memos.md；向量不進備份，還原後重算）
+    memoryMemoRuns?: any[];  // 記事牆補齊過往的紀錄（plans/memory-memos.md 第 3 批；從記憶補看過哪幾條、能撤回）
     memoryPalaceHighWaterMarks?: Record<string, number>; // charId → lastProcessedMsgId
     memoryPalaceFlags?: Record<string, string>; // mp_personality_tried_* / mp_first_archive_notice_* 等 UI 標記
     cloudBackupConfig?: CloudBackupConfig;

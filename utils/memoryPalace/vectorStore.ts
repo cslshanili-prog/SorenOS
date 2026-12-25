@@ -8,7 +8,7 @@
 
 import { settleRelativeTime } from './relativeTime';
 import type { MemoryWriteClock } from '../storyTimeMap';
-import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge } from './nearDuplicate';
+import { NEAR_DUP_LOW, NEAR_DUP_MAX_MATCHES, judgeNearDupAndLinks, type DeepLink, type NearDupCandidate, type NearDupJudge, type NearDupMemoItem } from './nearDuplicate';
 import { applyMemoryMeta } from './classifyRules';
 import { stripSourcePrefix } from './sourceLabel';
 import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } from './types';
@@ -269,7 +269,7 @@ async function storeBatches(
         const judge: NearDupJudge = multi
             ? { llm: options.nearDup.llm, charId: options.nearDup.charId, charName: options.nearDup.charName }
             : options.nearDup;
-        const { decisions, judgedIds } = await judgeNearDupAndLinks(candidates, judge);
+        const { decisions, judgedIds, memoItems } = await judgeNearDupAndLinks(candidates, judge);
         const drop = new Set<string>();
         candidates.forEach((candidate, k) => {
             const b = ownerOfCandidate[k];
@@ -301,6 +301,12 @@ async function storeBatches(
             results[b].deepLinks = results[b].deepLinks.filter(link => !drop.has(link.sourceId));
             const linkAll = !multi && !!options.nearDup.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
             results[b].linksJudged = linkAll && entries.every(entry => judgedIds.has(entry.node.id));
+        }
+        // 順便寫的記事（總結送進宮殿那條路，plans/memory-memos.md 第 3 批）：判成重複沒存的那條不算
+        for (const m of memoItems || []) {
+            const k = candidates.findIndex(c => c.node.id === m.nodeId);
+            if (k < 0 || drop.has(m.nodeId)) continue;
+            (results[ownerOfCandidate[k]].memoItems ||= []).push(m);
         }
         if (decisions.size > 0) {
             const links = results.reduce((n, r) => n + r.nearDupLinks.length, 0);
@@ -376,6 +382,8 @@ export interface VectorizeResult {
     dupOf?: { newId: string; memoryId: string; why: MemoryDupWhy }[];
     /** 這次一起寫的記事存了幾條（plans/memory-memos.md） */
     memos?: MemoBatchResult;
+    /** nearDup.memos 給了才有：存前檢查那次順便寫的記事（還沒解析、還沒存；呼叫端照自己的線與時間讀了再存） */
+    memoItems?: NearDupMemoItem[];
 }
 
 export type MemoryDupWhy = 'identical' | 'similar' | 'judged';
