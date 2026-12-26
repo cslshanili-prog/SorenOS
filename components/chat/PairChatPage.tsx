@@ -17,6 +17,8 @@ import { deliverSideBatch, PAIR_UNREAD_EVENT, setViewingPair, type PairUnreadDet
 import { noteSideThinkScene, rollSideRoundNow, sideMotiveOf } from '../../utils/sideThink';
 import { sideRate, sideSwitchOn, sideSwitchValue, SIDE_RATE_LINE_DEFAULT } from '../../utils/sideRate';
 import SideRateSlider from './SideRateSlider';
+import PairMessageMenu from './PairMessageMenu';
+import { copyText } from '../../utils/assistant/richText';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
 import { ownerOf, pairClockFor, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
 import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
@@ -441,30 +443,33 @@ const PairChatPage: React.FC<{
             </div>
             )}
 
-            {/* 長按一則的選單（置中小卡） */}
+            {/* 長按一則的選單（置中小卡，圖示排；放開手指那一下不算點，見 PairMessageMenu） */}
             {menuFor && (
-                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-8 animate-fade-in" onClick={() => setMenuFor(null)}>
-                    <div role="menu" className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
-                        <div className="px-5 pb-2 pt-4 text-center text-[12px] text-slate-400 line-clamp-2">{String(menuFor.content || '')}</div>
-                        <div className="divide-y divide-slate-100 border-t border-slate-100 text-[14px]">
-                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { setEditing({ id: menuFor.id, text: String(menuFor.content || '') }); setMenuFor(null); }}>編輯</button>
-                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { const id = menuFor.id; setMenuFor(null); void applyPlan(planDeleteMessages(msgs, viewerId, [id]), '刪了這則', '删除'); }}>刪除這則</button>
-                            <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
-                                onClick={() => {
-                                    const id = menuFor.id; const n = afterCount(id); setMenuFor(null);
-                                    setConfirm({
-                                        title: `從這則開始刪掉 ${n} 則？`, message: '這則和它後面的全部刪掉，退回到這之前重來。兩人查手機裡的聊天也會跟著改，刪了不能復原。', label: '刪掉重來',
-                                        run: () => applyPlan(planRewindFrom(msgs, viewerId, id), `刪了 ${n} 則，可以重新讓他們聊`, '从这里重来'),
-                                    });
-                                }}>從這則開始刪掉後面全部</button>
-                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { setPicks(new Set([menuFor.id])); setSelecting(true); setCollecting(false); setMenuFor(null); }}>多選刪除</button>
-                            <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setMenuFor(null)}>取消</button>
-                        </div>
-                    </div>
-                </div>
+                <PairMessageMenu
+                    preview={String(menuFor.content || '')}
+                    onClose={() => setMenuFor(null)}
+                    onCopy={() => {
+                        const text = String(menuFor.content || '');
+                        setMenuFor(null);
+                        void copyText(text).then(ok => addToast(ok ? '複製好了' : '沒複製成功，長按文字自己選看看', ok ? 'success' : 'error'));
+                    }}
+                    onEdit={() => { setEditing({ id: menuFor.id, text: String(menuFor.content || '') }); setMenuFor(null); }}
+                    onSelect={() => { setPicks(new Set([menuFor.id])); setSelecting(true); setCollecting(false); setMenuFor(null); }}
+                    onDelete={() => {
+                        const id = menuFor.id; setMenuFor(null);
+                        setConfirm({
+                            title: '刪掉這則？', message: '兩人查手機裡的這段聊天也會一起改掉，刪了不能復原。', label: '刪除',
+                            run: () => applyPlan(planDeleteMessages(msgs, viewerId, [id]), '刪了這則', '删除'),
+                        });
+                    }}
+                    onRewind={() => {
+                        const id = menuFor.id; const n = afterCount(id); setMenuFor(null);
+                        setConfirm({
+                            title: `從這則開始刪掉 ${n} 則？`, message: '這則和它後面的全部刪掉，退回到這之前重來。兩人查手機裡的聊天也會跟著改，刪了不能復原。', label: '刪掉重來',
+                            run: () => applyPlan(planRewindFrom(msgs, viewerId, id), `刪了 ${n} 則，可以重新讓他們聊`, '从这里重来'),
+                        });
+                    }}
+                />
             )}
 
             {/* 右上「⋯」 */}
