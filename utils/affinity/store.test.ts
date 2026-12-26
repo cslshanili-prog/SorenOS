@@ -6,7 +6,7 @@ import { affinityCharFor, affinityEvalSectionFor, exchangeIdsOf } from './evalRu
 import { affinityPromptBlock } from './promptBlock';
 import type { Message } from '../../types';
 import {
-    adjustAffinity, applyAffinityBuild, applyWeightsToRecords, landAffinity, rebaseAffinityStart, refreshAffinityRegistry, rollbackAffinityForMessages,
+    adjustAffinity, applyAffinityBuild, applyWeightsToRecords, fixOverCapAffinity, landAffinity, purgeAffinityHistory, rebaseAffinityStart, refreshAffinityRegistry, rollbackAffinityForMessages,
     undoAffinityEvent,
 } from './store';
 
@@ -146,6 +146,81 @@ describe('好感度的讀寫', () => {
         setAffinityRegistry([]);
         await refreshAffinityRegistry();
         expect(affinityForChar(char)!.state!.stage).toBe(4);
+    });
+
+    it('手動調低階段：好感降到新上限、紀錄寫 change、撤回就回來（2026-12-26 網友回報）', async () => {
+        const char = mkChar({ affinity: { difficulty: 'hell' } });
+        const all80 = { admire: 80, ease: 80, values: 80, understood: 80, trust: 80, care: 80 };
+        const built = await applyAffinityBuild(char, { stage: 5, dims: all80 }, { how: 'estimate' });
+        expect(built.state!.actual).toBe(50);
+        const rec = (await adjustAffinity(built.id, { stage: 4, reason: '手動改成④ 穩定偏好' }))!;
+        expect(rec.state!.stage).toBe(4);
+        expect(rec.state!.actual).toBe(35);
+        const events = await DB.getAffinityEvents(built.id);
+        const manual = events.find(e => e.kind === 'manual')!;
+        expect(manual.change).toBe(-15);
+        const undone = (await undoAffinityEvent(built.id, manual.id))!;
+        expect(undone.state!.stage).toBe(5);
+        expect(undone.state!.actual).toBe(50);
+    });
+
+    it('以前調低階段沒降下來的紀錄：開機重放一次修好，再跑不重寫；換難度造成的高過上限不動', async () => {
+        const all80 = { admire: 80, ease: 80, values: 80, understood: 80, trust: 80, care: 80 };
+        // 舊版留下的樣子：④ 地獄難上限 35，好感還存著 50，那筆手動事件 change 0
+        const char = mkChar({ affinity: { difficulty: 'hell' } });
+        const built = await applyAffinityBuild(char, { stage: 5, dims: all80 }, { how: 'estimate' });
+        const at = built.start!.at + 1000;
+        const oldEvent = {
+            id: 'A-old-stage', recordId: built.id, at, kind: 'manual' as const, scene: 'manual' as const, change: 0, stageTo: 4,
+            set: { stage: 4, reason: '手動改成④ 穩定偏好' }, before: built.state!, after: { ...built.state!, stage: 4 },
+        };
+        await DB.saveAffinity({ ...built, state: { ...built.state!, stage: 4 } }, [oldEvent], []);
+        // 換難度造成的：⑤ 一般 60，換地獄難（上限 50）照規則留著
+        const char2 = mkChar();
+        const built2 = await applyAffinityBuild(char2, { stage: 5, dims: all80 }, { how: 'estimate' });
+        await adjustAffinity(built2.id, { difficulty: 'hell', reason: '換了這條線的難度' });
+        expect(affinityForChar(char2)!.state!.actual).toBe(60);
+
+        expect(await fixOverCapAffinity()).toBe(1);
+        expect(affinityForChar(char)!.state!.actual).toBe(35);
+        expect((await DB.getAffinityEvents(built.id)).find(e => e.id === 'A-old-stage')!.change).toBe(-15);
+        expect(affinityForChar(char2)!.state!.actual).toBe(60);
+        expect(await fixOverCapAffinity()).toBe(0);
+    });
+
+    it('重估以前的紀錄：撤回標記存得下來（以前按了撤回沒反應）；起點以前的、撤回的可以清掉，好感不變', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const char = mkChar();
+            vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+            await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate' });
+            vi.setSystemTime(new Date('2026-12-02T10:00:00Z'));
+            await landAffinity(char, { affinity: { events: [{ fact: '重估以前記的事', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat' });
+            const oldEv = (await DB.getAffinityEvents(affinityForChar(char)!.id)).find(e => e.fact === '重估以前記的事')!;
+            // 重估：起點換到現在，以前那筆不算了
+            vi.setSystemTime(new Date('2026-12-03T10:00:00Z'));
+            const rebuilt = await applyAffinityBuild(char, { stage: 2, dims: caseADims }, { how: 'estimate' });
+            expect(rebuilt.state!.actual).toBe(16.8);
+            vi.setSystemTime(new Date('2026-12-04T10:00:00Z'));
+            await landAffinity(char, { affinity: { events: [{ fact: '重估以後的事', tag: 'shared', dims: [{ key: 'ease', level: 'clear', dir: 1, amount: 5 }] }] } }, { scene: 'chat' });
+            const newEv = (await DB.getAffinityEvents(rebuilt.id)).find(e => e.fact === '重估以後的事')!;
+            expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+
+            await undoAffinityEvent(rebuilt.id, oldEv.id);
+            expect((await DB.getAffinityEvents(rebuilt.id)).find(e => e.id === oldEv.id)!.deletedAt).toBeTruthy();
+            expect(affinityForChar(char)!.state!.actual).toBe(17.8);
+
+            await undoAffinityEvent(rebuilt.id, newEv.id);
+            expect(affinityForChar(char)!.state!.actual).toBe(16.8);
+
+            expect(await purgeAffinityHistory(rebuilt.id, 'beforeStart')).toBe(1);
+            expect(await purgeAffinityHistory(rebuilt.id, 'undone')).toBe(1);
+            expect(await DB.getAffinityEvents(rebuilt.id)).toHaveLength(0);
+            expect(affinityForChar(char)!.state!.actual).toBe(16.8);
+            expect(await purgeAffinityHistory(rebuilt.id, 'undone')).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('角色把系統關掉：不結算', async () => {

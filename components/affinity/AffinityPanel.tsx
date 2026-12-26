@@ -8,7 +8,7 @@ import type { CharacterProfile } from '../../types';
 import { affinityOn } from '../../utils/affinity/registry';
 import { requestAffinityBuild } from '../../utils/affinity/store';
 import {
-    BUILD_HOW_LABEL, difficultyText, INDICATOR_KEYS, INDICATOR_LABEL, showWeighted, signed, stageChipText, visibleEvents, weightsLabel,
+    BUILD_HOW_LABEL, difficultyText, INDICATOR_KEYS, INDICATOR_LABEL, isBeforeStart, showWeighted, signed, stageChipText, visibleEvents, weightedNote, weightsLabel,
 } from '../../utils/affinity/view';
 import { AffinityRadar } from './AffinityRadar';
 import { AffinityEventRow } from './AffinityEventRow';
@@ -62,7 +62,8 @@ export const AffinityPanel: React.FC<{
     }
 
     const stageFact = [...(record!.stageLog || [])].reverse().find(m => m.stage === state.stage)?.fact;
-    const recent = visibleEvents(events).filter(e => e.kind !== 'state').slice(0, 3);
+    // 起點以前的（重估以前的）不算分、也撤回不了，最近三筆只列現在這段的
+    const recent = visibleEvents(events).filter(e => e.kind !== 'state' && !isBeforeStart(record, e)).slice(0, 3);
     return (
         <div className="sully-affinity-panel space-y-3" aria-label="好感度">
             {/* 1、2：實際好感、看法、階段 */}
@@ -72,10 +73,10 @@ export const AffinityPanel: React.FC<{
                         <div className="text-[10px] font-bold tracking-widest text-rose-400">對{otherName}的好感</div>
                         <div className="text-[34px] font-black leading-none tabular-nums text-rose-500">{signed(state.actual)}</div>
                     </div>
-                    {showWeighted(state) && (
+                    {(showWeighted(state) || weightedNote(state)) && (
                         <div className="pb-1 text-[11px] leading-tight text-slate-400">
-                            看法 <span className="font-bold tabular-nums text-slate-500">{signed(state.weighted)}</span>
-                            <div className="text-[10px]">經歷還不夠，先停在上限</div>
+                            {showWeighted(state) && <>看法 <span className="font-bold tabular-nums text-slate-500">{signed(state.weighted)}</span></>}
+                            {weightedNote(state) && <div className="text-[10px]">{weightedNote(state)}</div>}
                         </div>
                     )}
                 </div>

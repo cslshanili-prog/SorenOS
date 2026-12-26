@@ -12,7 +12,7 @@ import type {
 import { DB } from '../db';
 import { trackEvent } from '../analytics';
 import {
-    DIM_KEYS, GENERAL_WEIGHTS, RULES_VERSION, applyEvent, buildSnapshot, openHurts, openMisreads, replay, roundsOfScene, stageMarks, validWeights, type BuildInput,
+    DIM_KEYS, GENERAL_WEIGHTS, RULES_VERSION, applyEvent, buildSnapshot, openHurts, openMisreads, replay, roundsOfScene, stageCap, stageMarks, validWeights, type BuildInput,
 } from './engine';
 import { detectRetreat, resolveAttachment, retreatEndEvent, retreatOverdue, retreatStartEvent, rulesFor, type ResolvedAttachment } from './attachment';
 import { parseAffinityEval, type ParsedAffinity } from './prompt';
@@ -522,7 +522,7 @@ export function importLegacyFeeling(bondId: string, feeling: BondFeeling | undef
     });
 }
 
-/** 手動調整（改階段、維度、難度、權重）：都不加不扣，寫一筆可以撤回的紀錄 */
+/** 手動調整（改階段、維度、難度、權重）：不加分；調低階段時好感超過新上限的那截拿掉（engine 的 applyManual）。寫一筆可以撤回的紀錄 */
 export function adjustAffinity(recordId: string, set: NonNullable<AffinityEvent['set']>): Promise<AffinityRecord | null> {
     return queued(recordId, async () => {
         const record = affinityById(recordId);
@@ -532,20 +532,73 @@ export function adjustAffinity(recordId: string, set: NonNullable<AffinityEvent[
     });
 }
 
+/** 手動改過階段的那筆（調低的會把好感壓到新上限） */
+const setsStage = (e: AffinityEvent) => e.kind === 'manual' && !e.deletedAt && typeof e.set?.stage === 'number';
+
+/**
+ * 2026-12-26 以前手動調低階段，好感不會降到新上限，紀錄裡可能還存著高過上限的好感。
+ * 開機看一次：高過上限、又手動改過階段的紀錄照現在的規則重放（重放結果一樣就不寫）。
+ * 不靠旗子：還原舊備份也會再修一次；換難度、角色卡寫明分數造成的高過上限照規則留著，重放還是一樣、不動。
+ */
+export async function fixOverCapAffinity(): Promise<number> {
+    const records = await DB.getAffinityRecords().catch(() => [] as AffinityRecord[]);
+    let fixed = 0;
+    for (const r of records) {
+        const s = r.state;
+        if (!r.start || !s || s.actual <= stageCap(s.stage, s.difficulty) + 1e-9) continue;
+        await queued(r.id, async () => {
+            const cur = affinityById(r.id) || r;
+            const events = await DB.getAffinityEvents(r.id).catch(() => [] as AffinityEvent[]);
+            if (!events.some(setsStage)) return null;
+            const out = rebuildFrom(cur, events);
+            if (out.record.state?.actual === cur.state?.actual) return null;
+            fixed += 1;
+            return commit(out.record, out.events);
+        });
+    }
+    return fixed;
+}
+
 async function markDeleted(recordId: string, pick: (e: AffinityEvent) => boolean, why: NonNullable<AffinityEvent['deletedWhy']>): Promise<AffinityRecord | null> {
     const record = affinityById(recordId);
     if (!record) return null;
     const events = await DB.getAffinityEvents(recordId).catch(() => [] as AffinityEvent[]);
-    let touched = false;
     const now = Date.now();
+    const marked: AffinityEvent[] = [];
     const next = events.map(e => {
         if (e.deletedAt || !pick(e)) return e;
-        touched = true;
-        return { ...e, deletedAt: now, deletedWhy: why };
+        const m = { ...e, deletedAt: now, deletedWhy: why };
+        marked.push(m);
+        return m;
     });
-    if (!touched) return null;
+    if (!marked.length) return null;
     const out = rebuildFrom(record, next);
-    return commit(out.record, out.events);
+    // 起點以前的那幾筆（重估以前的）重放本來就不看，存的時候也不在 out.events 裡；
+    // 以前就這樣漏存了撤回標記，畫面上看起來「按了撤回沒反應」（2026-12-26 網友回報），標記要另外存
+    const startAt = record.start?.at;
+    const stale = typeof startAt === 'number' ? marked.filter(e => e.at <= startAt) : [];
+    return commit(out.record, [...out.events, ...stale]);
+}
+
+/**
+ * 清掉只留著看的紀錄（2026-12-26，網友問紀錄一長串、沒有刪除鍵）：
+ * - beforeStart：起點以前的（重估以前記的、從羈絆搬過來的舊紀錄），重放本來就不算它們；
+ * - undone：起點之後撤回了的（撤回的重放也不算）。
+ * 現在這段還算數的事件不能刪：撤回、刪訊息、重新生成都靠它們重算。好感不會變。
+ */
+export function purgeAffinityHistory(recordId: string, which: 'beforeStart' | 'undone'): Promise<number> {
+    return queued(recordId, async () => {
+        const record = affinityById(recordId);
+        const startAt = record?.start?.at;
+        if (!record || typeof startAt !== 'number') return 0;
+        const events = await DB.getAffinityEvents(recordId).catch(() => [] as AffinityEvent[]);
+        const ids = events
+            .filter(e => (which === 'beforeStart' ? e.at <= startAt : e.at > startAt && !!e.deletedAt))
+            .map(e => e.id);
+        if (!ids.length) return 0;
+        await commit({ ...record, updatedAt: Date.now() }, [], ids);
+        return ids.length;
+    });
 }
 
 /** 撤回一筆 */

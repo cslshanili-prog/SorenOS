@@ -133,7 +133,7 @@ import { loadMusicPlaybackSnapshot } from './MusicContext';
 import { setCharNameRegistry, setWorldRegistry } from '../utils/charNameRegistry';
 import { refreshTripRegistry } from '../utils/trips';
 import { deleteBondsOfChar, deleteBondsOfPersona, refreshBondRegistry, updateBond, BOND_CHANGE_EVENT, type BondChangeDetail } from '../utils/bond/store';
-import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
+import { AFFINITY_BUILD_REQUEST_EVENT, AFFINITY_CHANGE_EVENT, deleteAffinityOfChar, fixOverCapAffinity, refreshAffinityRegistry, type AffinityBuildRequestDetail, type AffinityChangeDetail } from '../utils/affinity/store';
 import { migrateLegacyFeeling } from '../components/affinity/legacyFeelingRun';
 import { retireStarterAffectionPatch, runAffinityBuild, runPairAffinityBuild } from '../components/affinity/buildRun';
 import { runAffinityOnlyEval } from '../utils/affinity/evalRun';
@@ -3195,7 +3195,11 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   useEffect(() => { void refreshBondRegistry(); void refreshBondEntryRegistry(); void refreshBondLedgerRegistry(); void refreshGiftOrderRegistry(); }, []);
   // 好感度的登記表（提示詞同步讀，plans/affinity.md 第 2 節）
   // 第 3 批：讀完順便把羈絆的「親近與信任」搬進來（搬過的線不再搬）
-  useEffect(() => { void refreshAffinityRegistry().then(() => migrateLegacyFeeling()).catch(e => console.warn('[好感度] 搬親近與信任失敗', e)); }, []);
+  useEffect(() => {
+      void refreshAffinityRegistry().then(() => migrateLegacyFeeling()).catch(e => console.warn('[好感度] 搬親近與信任失敗', e))
+          // 以前手動調低階段沒降到新上限的紀錄，照現在的規則重放一次（2026-12-26）
+          .then(() => fixOverCapAffinity()).catch(e => console.warn('[好感度] 修正高過上限的紀錄失敗', e));
+  }, []);
   // 羈絆的日記登記表（plans/bond-batch3.md 第 2 節）：角色讀進來後讀一次，順便替舊交換日記補上掛在哪段關係
   const diaryRegistryLoadedRef = useRef(false);
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AffinityEvent, AffinitySnapshot, AffinityWeights } from '../../types';
 import {
-    GENERAL_WEIGHTS, STAGE_CAPS, anomalyReason, applyManual, blankDims, buildSnapshot, farmPlan, levelAmount, replay,
+    GENERAL_WEIGHTS, STAGE_CAPS, anomalyReason, applyEvent, applyManual, blankDims, buildSnapshot, farmPlan, levelAmount, replay,
     settleFact, stageCap, weightedValue, type StageCapTable,
 } from './engine';
 import { affinityPromptLines, buildAffinityEvalSection, parseAffinityEval, parseAffinityEstimate } from './prompt';
@@ -150,6 +150,34 @@ describe('驗收：升階、換難度、重設權重都不加不扣', () => {
         expect(c.actual).toBe(16.8);
         expect(c.stage).toBe(5);
         expect(c.dims.care).toEqual({ value: 10, judged: true });
+    });
+    it('手動調低階段：好感超過新上限的那截拿掉，記在那筆的 change；撤回（重放不帶它）就回來（2026-12-26）', () => {
+        const all80 = { admire: 80, ease: 80, values: 80, understood: 80, trust: 80, care: 80 };
+        const s = buildSnapshot({ stage: 5, difficulty: 'hell', weights: GENERAL_WEIGHTS, dims: all80 });
+        expect(s.actual).toBe(50); // 看法 80，被⑤ 地獄難的上限 50 擋住
+        const down = applyManual(s, { stage: 4 });
+        expect(down.stage).toBe(4);
+        expect(down.actual).toBe(35);
+        expect(down.weighted).toBe(80);
+        const ev: AffinityEvent = { id: 'm1', recordId: 'r', at: 10, kind: 'manual', scene: 'manual', set: { stage: 4, reason: '覺得估高了' } };
+        const landed = applyEvent(s, ev, []);
+        expect(landed.change).toBe(-15);
+        expect(landed.stageTo).toBe(4);
+        expect(landed.after!.actual).toBe(35);
+        // 再調回⑤：不補分
+        expect(applyManual(down, { stage: 5 }).actual).toBe(35);
+        // 撤回那筆＝重放時它標了 deletedAt
+        expect(replay(s, [{ ...ev, deletedAt: 20 }]).state.actual).toBe(50);
+        expect(replay(s, [ev]).state.actual).toBe(35);
+        // 沒超過新上限：不動
+        const low = { ...s, actual: 20 };
+        expect(applyManual(low, { stage: 4 }).actual).toBe(20);
+        // 換成更難的難度照規劃書不扣，高過新上限先留著
+        const normal5 = buildSnapshot({ stage: 5, difficulty: 'normal', weights: GENERAL_WEIGHTS, dims: all80 });
+        expect(normal5.actual).toBe(60);
+        expect(applyManual(normal5, { difficulty: 'hell' }).actual).toBe(60);
+        // 改六維、換權重：不動
+        expect(applyManual(s, { dims: { care: 0 } }).actual).toBe(50);
     });
     it('多年好友第一次線下見面：保留既有交情，不自動進戀愛', () => {
         const s = buildSnapshot({ stage: 7, difficulty: 'normal', weights: GENERAL_WEIGHTS, dims: { admire: 70, ease: 80, values: 60, understood: 75, trust: 80, care: 70 }, indicators: { romance: 0 } });
