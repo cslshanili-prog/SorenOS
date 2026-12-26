@@ -8,6 +8,7 @@ import { parseReplyDrafts, resolveReplyDraftApi, REPLY_DRAFT_COUNT } from './rep
 import { MEETING_CONTINUE_DISPLAY_TEXT } from './meetingContinue';
 import { withApiCallMeta } from './apiCallLog';
 import { dateOnStageOf, dateWritersOf } from './meetingCastMeta';
+import { legacyAwareContent } from './legacyTheaterMeta';
 
 /**
  * 見面的「幫我回覆」：輸入欄左邊那顆燈泡，替你想三個「這一輪要做什麼、說什麼」，掛在輸入欄上方；
@@ -92,7 +93,7 @@ export function dateDraftHistory(messages: Message[], charName: string, userName
         }
         if (m.metadata?.dateMoment) return `（拍下了這一刻的照片）`;
         if (m.type !== 'text') return '';
-        const text = visibleDateText(String(m.content ?? ''));
+        const text = visibleDateText(legacyAwareContent(m));
         return text ? `${charName}：${clipTail(text, CHAR_LINE_MAX)}` : '';
     }).filter(Boolean);
 }
@@ -115,7 +116,7 @@ function meetingDraftHistory(messages: Message[], userName: string, meeting: Dra
             }
         } else if (m.metadata?.dateMoment) line = `（拍下了這一刻的照片）`;
         else if (m.type === 'text') {
-            const text = visibleDateText(String(m.content ?? ''));
+            const text = visibleDateText(legacyAwareContent(m));
             line = text ? `見面正文：${clipTail(text, CHAR_LINE_MAX)}` : '';
         }
         if (!line) continue;

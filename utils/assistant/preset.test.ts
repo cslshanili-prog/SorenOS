@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { AssistantPresetBinding, AssistantPresetProposal, StoryTheaterPreset } from '../../types';
+import type { AssistantPresetBinding, AssistantPresetProposal } from '../../types';
 import type { MeetingPresetDoc, MeetingPresetRecord } from '../meetingPreset/types';
-import { applyGeneralOps, applyStoryOps, buildNewPreset, describePreset, describePresetList, findPreset, parseBindings, type PresetData, presetUsage } from './presetOps';
+import { applyGeneralOps, buildNewPreset, describePreset, describePresetList, findPreset, parseBindings, type PresetData, presetUsage } from './presetOps';
 import { applyPresetProposal, presetChangedSinceApply, type PresetWriter, restorePresetProposal } from './applyProposal';
 import { findSoreTool, type SoreToolContext } from './tools';
-import { BUILTIN_NIGHT_SCREENING_PRESET } from '../storyTheater';
 
 const doc = (): MeetingPresetDoc => ({
     schema: 'soren.meeting-preset', version: 1, name: '夜貓', generation: { temperature: 1 },
@@ -20,27 +19,24 @@ const doc = (): MeetingPresetDoc => ({
 });
 
 const record = (): MeetingPresetRecord => ({ id: 'mp1', name: '夜貓', doc: doc(), createdAt: 1, updatedAt: 1 });
-const story = (): StoryTheaterPreset => ({ ...BUILTIN_NIGHT_SCREENING_PRESET, id: 'st1', name: '我的劇情', builtIn: false, document: { ...BUILTIN_NIGHT_SCREENING_PRESET.document, name: '我的劇情' } });
 
 const makeData = (): PresetData => ({
     general: [record()],
-    story: [story()],
     characters: [{ id: 'c1', name: '阿澈', chatPresetId: 'mp1' }, { id: 'c2', name: '小遙' }],
     groups: [{ id: 'g1', name: '週末群', presetId: 'mp1' }],
-    storyTheaters: [{ id: 't1', title: '雨夜', presetId: 'st1' }],
     sceneDefaults: { chat: 'mp1' },
 });
 
 describe('找預設、誰在用、概況', () => {
-    it('名字或 id；內建要先複製', () => {
+    it('名字或 id；內建要先複製；劇情專用預設退場了', () => {
         expect(findPreset('夜貓', makeData())).toMatchObject({ kind: 'general' });
-        expect(findPreset('st1', makeData())).toMatchObject({ kind: 'story', builtIn: false });
-        expect(findPreset(BUILTIN_NIGHT_SCREENING_PRESET.id, makeData())).toMatchObject({ builtIn: true });
         expect(findPreset('內建', makeData())).toHaveProperty('error');
+        expect((findPreset('story_preset_abc', makeData()) as { error: string }).error).toContain('劇情專用預設已經退場');
+        expect((findPreset('night-screening', makeData()) as { error: string }).error).toContain('找不到');
+        expect(describePresetList(makeData())).not.toContain('劇情內建');
     });
     it('誰在用', () => {
         expect(presetUsage('mp1', makeData())).toEqual(['私聊場景預設', '阿澈的私聊', '群「週末群」']);
-        expect(presetUsage('st1', makeData())).toEqual(['劇情「雨夜」']);
     });
     it('概況不含全文、標出資料佔位和功能', () => {
         const text = describePreset(findPreset('mp1', makeData()) as any, makeData());
@@ -84,28 +80,20 @@ describe('套用操作', () => {
         const r = applyGeneralOps(doc(), [{ op: 'add', name: '新', content: 'x' }]);
         expect(r.doc.prompts.map(p => p.name)).toEqual(['主提示', '文風', '表情包', '新', '聊天記錄']);
     });
-    it('劇情預設只能改內容和開關', () => {
-        const s = story().document;
-        const editable = s.prompts.find(p => !p.marker && !p.section)!;
-        const ok = applyStoryOps(s, [{ op: 'edit', entry: editable.id, content: '新內容' }, { op: 'params', temperature: 0.5 }]);
-        expect(ok.errors).toEqual([]);
-        expect(ok.doc.prompts.find(p => p.id === editable.id)?.content).toBe('新內容');
-        expect(applyStoryOps(s, [{ op: 'add', name: 'x', content: 'y' }]).errors[0]).toContain('劇情預設只能用');
-        expect(applyStoryOps(s, [{ op: 'edit', entry: editable.id, name: 'x' }]).errors[0]).toContain('只能改內容和開關');
-    });
     it('從內建複製', () => {
         const chat = buildNewPreset('私聊內建', '我的私聊', makeData());
         expect(chat).toMatchObject({ kind: 'general' });
         expect((chat as any).doc.name).toBe('我的私聊');
-        expect(buildNewPreset('劇情內建', '', makeData())).toMatchObject({ kind: 'story' });
+        expect((buildNewPreset('劇情內建', '', makeData()) as { error: string }).error).toContain('劇情專用預設已經退場');
+        expect(buildNewPreset('空白劇情', '', makeData())).toHaveProperty('error');
         expect(buildNewPreset('夜貓', '', makeData())).toMatchObject({ kind: 'general' });
         expect(buildNewPreset('不存在', '', makeData())).toHaveProperty('error');
     });
-    it('綁定：劇情只能設劇情場景；角色同名要 id', () => {
-        expect(parseBindings({ scenes: ['私聊'], chars: [{ name: '小遙', for: 'call' }], groups: ['週末群'] }, 'general', makeData()))
+    it('綁定：沒有劇情場景了；角色同名要 id', () => {
+        expect(parseBindings({ scenes: ['私聊'], chars: [{ name: '小遙', for: 'call' }], groups: ['週末群'] }, makeData()))
             .toMatchObject({ bindings: [{ kind: 'scene', scene: 'chat' }, { kind: 'char', charId: 'c2', field: 'call' }, { kind: 'group', groupId: 'g1' }] });
-        expect(parseBindings({ scenes: ['story'] }, 'general', makeData())).toHaveProperty('error');
-        expect(parseBindings({ chars: ['阿澈'] }, 'story', makeData())).toHaveProperty('error');
+        expect((parseBindings({ scenes: ['story'] }, makeData()) as { error: string }).error).toContain('沒有劇情的場景預設');
+        expect(parseBindings({ scenes: ['劇情'] }, makeData())).toHaveProperty('error');
     });
 });
 
@@ -114,8 +102,6 @@ describe('提案套用與還原', () => {
         const w: PresetWriter = {
             saveGeneral: r => { data.general = [...data.general.filter(x => x.id !== r.id), r]; },
             deleteGeneral: id => { data.general = data.general.filter(x => x.id !== id); },
-            saveStory: p => { data.story = [...data.story.filter(x => x.id !== p.id), p]; },
-            deleteStory: id => { data.story = data.story.filter(x => x.id !== id); },
             setBinding: (b: AssistantPresetBinding, v) => {
                 if (b.kind === 'scene') data.sceneDefaults = { ...data.sceneDefaults, [b.scene]: v };
                 else if (b.kind === 'group') data.groups = data.groups.map(g => (g.id === b.groupId ? { ...g, presetId: v } : g));
@@ -172,9 +158,11 @@ describe('提案套用與還原', () => {
         expect(data.sceneDefaults.chat).toBeUndefined();
         expect(data.characters[0].chatPresetId).toBe('builtin');
     });
-    it('內建劇情預設不能直接改；操作出錯不出卡片', async () => {
+    it('劇情專用預設改不了、以前的劇情卡片不能套用；操作出錯不出卡片', async () => {
         const data = makeData();
-        expect((await findSoreTool('改預設')!.run({ preset: BUILTIN_NIGHT_SCREENING_PRESET.id, ops: [] }, ctxOf(data))).content).toContain('內建劇情預設不能直接改');
+        expect((await findSoreTool('改預設')!.run({ preset: 'story_preset_x', ops: [] }, ctxOf(data))).content).toContain('劇情專用預設已經退場');
+        const oldCard = { kind: 'preset', presetKind: 'story', presetId: 'st1', presetName: '我的劇情', isNew: false, changes: [], usage: [], targetLabel: '劇情預設 · 我的劇情', id: 'old', status: 'pending', doc: {} } as unknown as AssistantPresetProposal;
+        await expect(applyPresetProposal(oldCard, data, fakeWriter(data))).rejects.toThrow('劇情專用預設已經退場');
         const bad = await findSoreTool('改預設')!.run({ preset: '夜貓', ops: [{ op: 'remove', entry: 'hist' }] }, ctxOf(data));
         expect(bad.ok).toBe(false);
         expect(bad.proposal).toBeUndefined();

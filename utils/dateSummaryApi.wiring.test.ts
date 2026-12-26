@@ -38,18 +38,13 @@ describe('見面總結走記憶副 API', () => {
         expect(settings).not.toMatch(/resolveCharacterChatApi/);
     });
 
-    it('演後筆記也走記憶副 API（見面演的那場、劇情，自動與手動）', () => {
+    it('演後筆記也走記憶副 API（見面演的那場，自動與手動；劇情在第 6 批退場）', () => {
         const auto = callSites(dateApp, 'writeMeetingPlayNotes', 300);
         expect(auto.length).toBeGreaterThan(0);
         for (const s of auto) expect(s).toMatch(/api:\s*resolveDateSummaryApi\(memoryPalaceConfig\?\.lightLLM/);
         const panel = read('../components/date/MeetingPlayNotesPanel.tsx');
         expect(panel).toMatch(/resolveDateSummaryApi\(memoryPalaceConfig\?\.lightLLM, host, apiConfig\)/);
         expect(panel).not.toMatch(/resolveCharacterChatApi/);
-        const story = read('../components/date/story/StoryTheaterSession.tsx');
-        const storySites = callSites(story, 'writePlayMemory', 300);
-        expect(storySites.length).toBeGreaterThan(0);
-        for (const s of storySites) expect(s).toMatch(/apiConfig:\s*memoryLightOr\(memoryPalaceConfig\?\.lightLLM, apiConfig\)/);
-        expect(story).toMatch(/<StoryPlayMemoryPage[\s\S]{0,300}apiConfig=\{memoryLightOr\(memoryPalaceConfig\?\.lightLLM, apiConfig\)\}/);
     });
 
     it('拍照寫畫面不是總結，照舊用角色的對話模型', () => {

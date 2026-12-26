@@ -2,6 +2,7 @@ import { isUserVoiceMessage, USER_VOICE_PREFIX } from './userVoice';
 import { actionLanguage, buildActionNote } from './chatAction';
 import { bondRefOf, formatBondRefContent } from './bond/bondRef';
 import { bridgeOf, formatBridgeContent } from './storyBridgeMeta';
+import { isLegacyTheaterRow, legacyAwareContent } from './legacyTheaterMeta';
 import { dateToStoryOf, formatToStoryContent } from './companionToStoryMeta';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { buildGroupOthersKnownNote, membersKnownPeople } from './groupChat/knownPeople';
@@ -1738,6 +1739,8 @@ ${voiceActingGuide()}`);
                 else if (isUserVoiceMessage(m)) content = `${timeStr} ${sourceTag} ${USER_VOICE_PREFIX} ${content}`;
                 // 從劇情帶去陪伴（plans/story-to-companion.md）：開場那則前面接上劇情的前情
                 else if (bridgeOf(m)) content = `${timeStr} ${sourceTag} ${formatBridgeContent(content, bridgeOf(m))}`;
+                // 從劇情搬進見面的舊段落（plans/meeting-merge.md 第 6 批）：舊的標籤面板不送，只取正文和場景頭
+                else if (isLegacyTheaterRow(m)) content = `${timeStr} ${sourceTag} ${legacyAwareContent({ ...m, content })}`;
                 else content = `${timeStr} ${sourceTag} ${content}`;
 
                 // 不帶時間戳時，上面各種 `${timeStr} …` 會留一個開頭的空格

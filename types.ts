@@ -3302,6 +3302,10 @@ export interface DateStory {
   carryMemory?: boolean;
   /** 演的那場：演員自動寫「一起演過的戲」的演後筆記（沒設＝開） */
   playMemoryAuto?: boolean;
+  /** 從劇情搬過來的（plans/meeting-merge.md 第 8 節）：原本那齣劇情的 id（StoryTheaterEntry.id）；搬家照它認、不重搬 */
+  fromTheaterId?: string;
+  /** 舊劇情有封存成向量的舊正文：這場召回時也從 `story-theater:<fromTheaterId>` 那個分區找 */
+  theaterVector?: true;
 }
 
 /** 你剛改的名單、還沒寫到的（DateStory.arrival／訊息的 metadata.dateArrival） */

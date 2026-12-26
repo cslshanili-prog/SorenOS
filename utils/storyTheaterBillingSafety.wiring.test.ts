@@ -5,8 +5,6 @@ import { describe, expect, it } from 'vitest';
 const read = (relative: string): string =>
     readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 
-const storySource = read('../components/date/story/StoryTheaterSession.tsx');
-const editorSource = read('../components/date/story/StoryTheaterEditor.tsx');
 const osContextSource = read('../context/OSContext.tsx');
 
 const sliceBetween = (source: string, startAnchor: string, endAnchor: string): string => {
@@ -16,20 +14,8 @@ const sliceBetween = (source: string, startAnchor: string, endAnchor: string): s
     return source.slice(start, end);
 };
 
-describe('story theater billing safety wiring', () => {
-    it('uses a synchronous mutex instead of React state as the send guard', () => {
-        const sendSource = sliceBetween(storySource, 'const send = useCallback', 'const archivedCount =');
-        const guard = sendSource.indexOf('if (sendLock.current || actors.length === 0) return;');
-        const acquire = sendSource.indexOf('sendLock.current = true;');
-        const release = sendSource.indexOf('sendLock.current = false;');
-
-        expect(storySource).toContain('const sendLock = useRef(false);');
-        expect(guard).toBeGreaterThanOrEqual(0);
-        expect(acquire).toBeGreaterThan(guard);
-        expect(release).toBeGreaterThan(acquire);
-        expect(sendSource).not.toContain('if (sending ||');
-    });
-
+// 劇情劇場在見面合併第 6 批退場（plans/meeting-merge.md 第 8 節）；統一請求出口不重發這條照舊鎖著
+describe('request interceptor billing safety wiring', () => {
     it('does not silently issue a second physical chat completion request', () => {
         const interceptorSource = sliceBetween(osContextSource, 'const patchedFetch = async', 'window.fetch = patchedFetch;');
 
@@ -38,17 +24,4 @@ describe('story theater billing safety wiring', () => {
         expect(interceptorSource).not.toContain('回退原請求重發');
     });
 
-    it('labels story requests and wires same-endpoint evidence into CORS diagnostics', () => {
-        const interceptorSource = sliceBetween(osContextSource, 'const patchedFetch = async', 'window.fetch = patchedFetch;');
-
-        expect(storySource).toContain("purpose: '劇情見面生成'");
-        expect(storySource).toContain('prepareStoryGenerationSettings(settings, entry.omitSamplingParams === true)');
-        expect(editorSource).toContain("value={draft.omitSamplingParams === true}");
-        expect(editorSource).toContain("update('omitSamplingParams', value)");
-        expect(editorSource).toContain('默認關閉');
-        expect(storySource).toContain('劇情請求被上游/網關斷開');
-        expect(interceptorSource).toContain('recentSuccessfulFetches.set(requestComparisonKey');
-        expect(interceptorSource).toContain('summarizeFetchRequestBody((sendArgs[1] as any)?.body)');
-        expect(interceptorSource).toContain('recentSuccessfulSameRequest: recentSuccess');
-    });
 });

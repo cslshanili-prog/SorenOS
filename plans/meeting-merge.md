@@ -300,6 +300,16 @@
 - 測試：`utils/meetingPresence.test.ts`、`meetingPresenceAfter.test.ts`、`meetingPresenceScreen.test.ts`、`meetingPlay.test.ts`、`meetingPlayPrompt.test.ts`、`meetingPlayScreen.test.ts`、`meetingPlayMemory.test.ts`。瀏覽器實跑：演一場戲（兩位演員、你演一個角色＋原創人物＋面具）→ 一輪不寫筆記 → 「現在寫一則」一次請求兩份、落兩位主線 → 再演一輪、離開時接著寫 → 見面記錄標「演的」、演員那邊列得出來 → 合併不給按 → 刪除後線程、筆記、故事都沒了。
 - 還沒做（第 6 批）：舊劇情搬進見面記錄、劇情分頁與劇情專用預設退場。
 
+**第 6 批做完（2026-12-26）**：只剩一個見面。
+
+- **6a 怎麼搬（純邏輯）**：`utils/theaterMigration.ts` 的 `planTheaterMigration`，一齣劇情＋它的中央線程與各線鏡像 → 一場見面（`DateStory`，id 固定是 `theaterStoryId(劇情 id)`＝`theater-<id>`）＋每則訊息搬家後的樣子。主角＝第一位還在的演員（你演的角色不算）；標題、前提（變成大綱）、時間（`jumps` 去掉 `theaterId`、補 `storyId`）、演員、在場的你（面具照搬成 `presence`）、名單設定（`offstageIds`、`castAuto`、`returnKnowledge`、`carryCharacterMemory`→`carryMemory`、`playMemoryAuto`）、用哪份預設與世界書都帶過去。真實時間陪伴：主角那條線上的鏡像直接變正本（id 不變，私聊順序、記憶宮殿、羈絆指著它的都不用改；時間戳換回中央那則的現實時間，原本的放 `before`），其他演員的鏡像變副本（`theaterMirrorIds` → `dateMirrorIds`），主角沒在場的段落把中央那則原地搬到主角線上當正本；只有一位演員、一張你、就是那條線的你＝一般的一對一見面。虛構劇場：中央線程那幾則原地搬進演戲線程，演後筆記的「寫到哪」跟著指過去。每則記 `dateLegacyTheater`（搬家前的樣子一起存，之後要還原照它；讀法零依賴 `utils/legacyTheaterMeta.ts`），這場記 `fromTheaterId`；事件盒變成這場的總結（前情提要），有向量封存的記 `theaterVector`。測試 `utils/theaterMigration.test.ts`。
+- **6b 什麼時候搬**：開機時 OSContext 跑 `components/date/theaterMigrationRun.ts` 的 `migrateOldTheaters`，每齣一個交易（`DB.applyTheaterMigration`：那場見面已經在就不寫）；搬了幾齣跳一次提示。劇情的四張表（`story_theaters` 等）留在備份清單裡、不再寫；還原搬家前的備份，劇情和訊息回到舊的樣子、那場見面也不在，就再搬一次。演員都不在的那齣不搬、留著。測試 `utils/theaterMigrationRun.test.ts`。
+- **6c 搬過來的段落怎麼看、怎麼送**：見面畫面認得 `dateLegacyTheater` 的那幾段，照劇情原本的面板畫（`components/date/LegacyTheaterOutput.tsx`，劇情的 `StoryOutput` 搬過來；解析在 `utils/storyDisplayParse.ts`），不套這場預設的正則。送給模型（見面歷史、私聊歷史、記憶整理、總結、幫我回覆）一律只取正文和場景頭（`legacyAwareContent`／`legacyTheaterBody`），心理天氣、世界線、回覆選項那些標籤面板不送；封存過的舊段落不進見面歷史（前情提要已經寫了）。有向量封存的那場，送出與重新生成前從舊分區（`story-theater:<劇情 id>`）召回一段、照劇情原本「本劇情共享檔案召回」那段字接上（`components/date/theaterArchiveRecall.ts`，沒標 `theaterVector` 一字不差、不多打請求）。測試 `utils/legacyTheaterView.test.ts`。
+- **6d 劇情退場**：見面頂端的「劇情」分頁、劇情的整個資料夾（`components/date/story/`：列表、編輯、劇情畫面、帶去陪伴頁、時間頁、向量封存面板、劇情專用預設製作器）、`utils/dateLaunch.ts`（從別處開劇情的字條）、劇情的好感結算 `storySettleRun.ts`、刪劇情 `storyTheaterDeletion.ts`、演員檔案 `storyActorContext.ts`、`storyTheaterReply.ts`、`storyTheaterVectorMemory.ts` 都拿掉了。DateApp 沒有 `peekBridge`／`bridgeRequest`／`handleBringToCompanion` 了，感知頁的開場不再帶前情；重擲以前帶過來的開場時照舊照它的 `dateBridge` 寫（`bridgeOf(lastMsg)`）。見面裡以前留下的「X加進來了 → 劇情《…》」分隔線改成打開那齣搬成的見面（見面記錄的閱讀頁，`openMigratedTheater`）。預設 App 拿掉劇情專用預設那一區、「夜場」內建、劇情的場景預設；匯入劇情專用預設的檔只跳提示不匯入。Sore 的預設工具只剩通用預設（`STORY_PRESET_RETIRED`：找劇情預設、從劇情內建／空白劇情新建、設劇情場景都回一句已退場），以前的劇情預設卡片不能再套用或還原。
+- **留著的**：劇情的四張表與備份（舊備份還原要再搬一次）；`utils/storyTheater.ts` 的型別、`normalizeStoryTheater`、引擎（搬家與見面演的那場還在用）；`storyPresence`／`storyActorView`／`storyCast`／`storyMirror`／`storyTheaterTime`／`storySceneRegistry`（見面多人那套照劇情的口徑做的，一直共用）；`storyBridge`／`storyBridgeMeta`、`companionToStory`／`companionToStoryMeta`、`storyPlayMemory`、`storyMirrorMeta` 的讀法（舊訊息上的 `dateBridge`／`dateToStory`／`theaterPlayRecap` 照舊看得懂）。
+- **知道的邊角**：搬過來那幾段的好感事件記在劇情中央那則的 id 上，重新生成搬過來的段落不會撤回當時的好感；14 天以前、沒被整理過的多人段落不會被見面的完結整理撿到；角色頁「上下文」的只看不送不算舊分區的召回。
+- 埋點多「旧剧情搬家」「从见面打开搬过来的剧情」；劇情那幾條（劇情角色進出、帶去陪伴、寫進角色記憶、從劇情接過來的陪伴開場、從見面打開轉過去的劇情…）停發，預設的「剧情」場景與來源不再出現。
+
 每一批都要：
 
 - **埋點**：事件名用簡體，屬性只用固定選項，寫進 `docs/analytics.md`。

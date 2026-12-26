@@ -18,36 +18,6 @@ describe('用戶反饋迴歸保護', () => {
         expect(inputLayer).toContain('className="shrink-0 px-4 sm:px-6');
     });
 
-    it('劇情重試會在再次生成前先嘗試歸檔，避免超長上下文把後置歸檔永久卡死', () => {
-        const source = read('../components/date/story/StoryTheaterSession.tsx');
-        const send = source.slice(source.indexOf('const send = useCallback'), source.indexOf('const archivedCount ='));
-        const preflight = send.indexOf('const promptEntry = await archiveIfNeeded() || entry;');
-        const completion = send.indexOf('const generated = await callCompletion');
-
-        expect(preflight).toBeGreaterThanOrEqual(0);
-        expect(completion).toBeGreaterThan(preflight);
-        expect(send).toContain('mirrorArchived(message, promptEntry)');
-        expect(send).toContain('promptEntry.archives.filter');
-    });
-
-    it('劇情預算裡的預設只統計啟用項，不把關閉的提示詞算進總量', () => {
-        const editor = read('../components/date/story/StoryTheaterEditor.tsx');
-
-        expect(editor).toContain('document.prompts.filter(prompt => prompt.enabled).map(prompt => prompt.content)');
-    });
-
-    it('默認版預設設置直接提供帶人話說明的續寫參數', () => {
-        const maker = read('../components/date/story/StoryPresetMaker.tsx');
-
-        expect(maker).toContain("['temperature', '溫度', 'Temperature'");
-        expect(maker).toContain("['topP', '候選範圍', 'Top P'");
-        expect(maker).toContain("['frequencyPenalty', '重複懲罰', 'Frequency penalty'");
-        expect(maker).toContain("['presencePenalty', '話題懲罰', 'Presence penalty'");
-        expect(maker).toContain("['maxTokens', '最大輸出', 'Max tokens'");
-        expect(maker).toContain('使用 Claude 時會自動按 1.0 發送');
-        expect(maker).toContain("<h2 className='text-sm font-bold'>續寫參數</h2>");
-    });
-
     it('劇情預設導出複用原生分享鏈路，不依賴 Android WebView 的 a.download', () => {
         const storyTheater = read('./storyTheater.ts');
 

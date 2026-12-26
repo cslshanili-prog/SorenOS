@@ -11,15 +11,15 @@
  * - 列出世界書／讀取世界書／讀取角色：讀；改世界書：出提案（第 4 批，utils/assistant/worldbookOps.ts）
  * - 列出小組件／讀取小組件：讀；寫小組件：出提案（第 4 批，utils/assistant/widgetOps.ts）
  */
-import type { APIConfig, AssistantProposal, CharacterProfile, GroupProfile, StoryTheaterPresetDocument } from '../../types';
+import type { APIConfig, AssistantProposal, CharacterProfile, GroupProfile } from '../../types';
 import { findGuide, SORE_GUIDES } from './knowledge';
 import {
     CSS_LOCATIONS, type CssData, describeCssStatus, describeLocation, findCssLocation, newChatThemeId,
     readLocationCss, resolveCssTarget, validateLocationCss,
 } from './cssLocations';
 import {
-    applyGeneralOps, applyStoryOps, buildNewPreset, describeEntry, describePreset, describePresetList, findPreset,
-    newGeneralPresetId, newStoryPresetId, NEW_PRESET_SOURCES, parseBindings, type PresetChange, type PresetData,
+    applyGeneralOps, buildNewPreset, describeEntry, describePreset, describePresetList, findPreset,
+    newGeneralPresetId, NEW_PRESET_SOURCES, parseBindings, type PresetChange, type PresetData,
     presetUsage, scenesNeededFor,
 } from './presetOps';
 import type { MeetingPresetDoc } from '../meetingPreset/types';
@@ -116,7 +116,7 @@ const PRESET_OPS_USAGE = `ops 是一串操作（照順序套）：
 {"op":"remove","entry":"…"}、{"op":"move","entry":"…","after":"…"}（或 before）
 {"op":"params","temperature":0.9,"topP":1,"maxTokens":2000}、{"op":"rename","name":"…"}、{"op":"prefill","text":"…"}、{"op":"scenes","scenes":["chat","group"]}
 正則（只在見面生效）：{"op":"addRegex","name":"名字","find":"/寫法/g","replace":"換成","placement":["ai"]}（placement：user、ai、worldinfo、reasoning；可加 "promptOnly":true 只改送出、"displayOnly":true 只改顯示、"trim":[…]、"minDepth"、"maxDepth"）；{"op":"editRegex","regex":"名字或 id",…要改的欄位}；{"op":"removeRegex","regex":"…"}
-劇情預設只能用 edit（content、enabled）、params、rename、prefill。`;
+劇情專用預設跟著劇情退場了（劇情搬進見面），沒有劇情預設可以改。`;
 
 const USE_USAGE = '"use": {"scenes": ["chat"], "chars": [{"name": "角色名", "for": "chat|call|date"}], "groups": ["群名"]}（可省略）';
 
@@ -252,7 +252,7 @@ function PRESET_TOOLS(): SoreToolDef[] {
     return [
         {
             name: '列出預設',
-            usage: '參數 {}。列出所有預設（通用、劇情）、誰在用、各場景的場景預設。改預設前先看這個。',
+            usage: '參數 {}。列出所有預設（通用預設）、誰在用、各場景的場景預設。改預設前先看這個。',
             run: async (_args, ctx) => (ctx.presetData ? { ok: true, content: describePresetList(await ctx.presetData()) } : noData),
         },
         {
@@ -284,12 +284,10 @@ function PRESET_TOOLS(): SoreToolDef[] {
                 const data = await ctx.presetData();
                 const found = findPreset(args.preset, data);
                 if ('error' in found) return { ok: false, content: found.error };
-                if (found.kind === 'story' && found.builtIn) return { ok: false, content: '內建劇情預設不能直接改：用「新建預設」from=劇情內建 複製一份再改。' };
                 const ops = Array.isArray(args.ops) ? args.ops : [];
                 return buildPresetProposal({
-                    kind: found.kind,
-                    presetId: found.kind === 'general' ? found.record.id : found.preset.id,
-                    baseDoc: found.kind === 'general' ? found.record.doc : found.preset.document,
+                    presetId: found.record.id,
+                    baseDoc: found.record.doc,
                     isNew: false, ops, use: args.use, summary: args.summary, data,
                 });
             },
@@ -303,8 +301,7 @@ function PRESET_TOOLS(): SoreToolDef[] {
                 const built = buildNewPreset(args.from, args.name, data);
                 if ('error' in built) return { ok: false, content: built.error };
                 return buildPresetProposal({
-                    kind: built.kind,
-                    presetId: built.kind === 'general' ? newGeneralPresetId() : newStoryPresetId(),
+                    presetId: newGeneralPresetId(),
                     baseDoc: built.doc,
                     isNew: true, ops: Array.isArray(args.ops) ? args.ops : [], use: args.use, summary: args.summary, data,
                     newFrom: String(args.from ?? ''),
@@ -320,8 +317,7 @@ function PRESET_TOOLS(): SoreToolDef[] {
                 const ref = typeof args.preset === 'string' ? args.preset.trim() : '';
                 const use = (args.use && typeof args.use === 'object' ? args.use : {}) as Record<string, unknown>;
                 if (ref === '內建' || ref === '跟著場景預設') {
-                    const wantsStory = Array.isArray(use.scenes) && use.scenes.some(x => ['story', '劇情'].includes(String(x)));
-                    const parsed = parseBindings(use, wantsStory ? 'story' : 'general', data);
+                    const parsed = parseBindings(use, data);
                     if ('error' in parsed) return { ok: false, content: parsed.error };
                     if (!parsed.bindings.length) return { ok: false, content: '沒說要設給誰（use）。' };
                     if (ref === '跟著場景預設' && parsed.bindings.some(b => b.kind === 'scene')) return { ok: false, content: '場景預設沒有「跟著場景預設」；要用內建就填「內建」。' };
@@ -329,7 +325,7 @@ function PRESET_TOOLS(): SoreToolDef[] {
                         ok: true,
                         content: PROPOSED_NOTE,
                         proposal: {
-                            kind: 'preset', presetKind: wantsStory ? 'story' : 'general', presetId: '', presetName: ref, isNew: false,
+                            kind: 'preset', presetKind: 'general', presetId: '', presetName: ref, isNew: false,
                             changes: parsed.bindings.map(b => ({ label: `${b.label} → ${ref}` })), usage: [], bindings: parsed.bindings,
                             bindTo: ref === '內建' ? BUILTIN_PRESET : '', targetLabel: `預設用途 · ${ref}`,
                             summary: typeof args.summary === 'string' ? args.summary.slice(0, 200) : undefined,
@@ -339,9 +335,8 @@ function PRESET_TOOLS(): SoreToolDef[] {
                 const found = findPreset(ref, data);
                 if ('error' in found) return { ok: false, content: found.error };
                 return buildPresetProposal({
-                    kind: found.kind,
-                    presetId: found.kind === 'general' ? found.record.id : found.preset.id,
-                    baseDoc: found.kind === 'general' ? found.record.doc : found.preset.document,
+                    presetId: found.record.id,
+                    baseDoc: found.record.doc,
                     isNew: false, ops: [], use, summary: args.summary, data, bindOnly: true,
                 });
             },
@@ -351,9 +346,8 @@ function PRESET_TOOLS(): SoreToolDef[] {
 
 /** 改預設／新建預設／設定預設用途共用：套操作、算綁定、補適用場景、組提案 */
 function buildPresetProposal(input: {
-    kind: 'general' | 'story';
     presetId: string;
-    baseDoc: MeetingPresetDoc | StoryTheaterPresetDocument;
+    baseDoc: MeetingPresetDoc;
     isNew: boolean;
     ops: unknown[];
     use: unknown;
@@ -362,17 +356,15 @@ function buildPresetProposal(input: {
     newFrom?: string;
     bindOnly?: boolean;
 }): SoreToolResult {
-    const { kind, data } = input;
-    const applied = kind === 'general'
-        ? applyGeneralOps(input.baseDoc as MeetingPresetDoc, input.ops)
-        : applyStoryOps(input.baseDoc as StoryTheaterPresetDocument, input.ops);
+    const { data } = input;
+    const applied = applyGeneralOps(input.baseDoc, input.ops);
     if (applied.errors.length) return { ok: false, content: `沒辦法照做，改好再送：\n${applied.errors.slice(0, 8).map(e => `- ${e}`).join('\n')}` };
-    const parsed = parseBindings(input.use, kind, data);
+    const parsed = parseBindings(input.use, data);
     if ('error' in parsed) return { ok: false, content: parsed.error };
     let doc = applied.doc;
     const changes = [...applied.changes];
     // 設給私聊／群聊…用，但這份的適用場景沒勾那個場景：選單裡會看不到，順便勾上
-    if (kind === 'general' && parsed.bindings.length) {
+    if (parsed.bindings.length) {
         const g = doc as MeetingPresetDoc;
         const current = g.scenes?.length ? g.scenes : ['date' as const];
         const missing = scenesNeededFor(parsed.bindings).filter(s => !current.includes(s));
@@ -389,13 +381,13 @@ function buildPresetProposal(input: {
     const usage = input.isNew ? [] : presetUsage(input.presetId, data);
     return {
         ok: true,
-        content: `${PROPOSED_NOTE}\n改動：\n${presetChangesNote(changes)}${kind === 'general' && changes.some(c => c.label.includes('正則')) ? '\n（提醒用戶：正則現在只在見面會跑。）' : ''}`,
+        content: `${PROPOSED_NOTE}\n改動：\n${presetChangesNote(changes)}${changes.some(c => c.label.includes('正則')) ? '\n（提醒用戶：正則現在只在見面會跑。）' : ''}`,
         proposal: {
-            kind: 'preset', presetKind: kind, presetId: input.presetId, presetName: name, isNew: input.isNew,
+            kind: 'preset', presetKind: 'general', presetId: input.presetId, presetName: name, isNew: input.isNew,
             ...(docChanged ? { doc } : {}),
             changes, usage,
             ...(parsed.bindings.length ? { bindings: parsed.bindings, bindTo: input.presetId } : {}),
-            targetLabel: `${kind === 'general' ? '通用預設' : '劇情預設'} · ${name}${input.isNew ? '（新的）' : ''}`,
+            targetLabel: `通用預設 · ${name}${input.isNew ? '（新的）' : ''}`,
             summary: typeof input.summary === 'string' ? input.summary.trim().slice(0, 200) || undefined : undefined,
         },
     };

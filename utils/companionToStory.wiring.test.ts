@@ -4,22 +4,19 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../types';
 import { normalizeMessageContent } from './messageFormat';
 
-// 陪伴轉成劇情（plans/companion-to-story.md）：見面、劇情兩頭的接線
+// 陪伴轉成劇情（plans/companion-to-story.md）：劇情在見面合併第 6 批退場，留下見面這頭的 AI 提議、舊分隔線與舊開場的讀法
 const read = (relative: string): string => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 const date = read('../apps/DateApp.tsx');
 const turnRun = read('../components/date/meetingTurnRun.ts');
 const session = read('../components/date/DateSession.tsx');
-const theater = read('../components/date/story/StoryTheaterSession.tsx');
-const bridgePage = read('../components/date/story/StoryBridgePage.tsx');
 const datePrompts = read('./datePrompts.ts');
 const presetSession = read('./meetingPresetSession.ts');
 const insight = read('./contextInsightRun.ts');
 const chat = read('./chatPrompts.ts');
-const deletion = read('./storyTheaterDeletion.ts');
 const meta = read('./companionToStoryMeta.ts');
 
 describe('陪伴轉成劇情接線（轉成劇情頁在見面合併第 3 批退場，留下的是 AI 提議與舊分隔線）', () => {
-    it('見面選單換成加人（plans/meeting-merge.md 第 3 批）、AI 提議的小卡直接讓 TA 加入這場；舊的分隔線點了照舊開那齣劇情', () => {
+    it('見面選單換成加人（plans/meeting-merge.md 第 3 批）、AI 提議的小卡直接讓 TA 加入這場；舊的分隔線點了開搬過去的那場見面', () => {
         expect(session).not.toContain('data-date-menu-to-story');
         expect(session).toContain('data-date-menu-add');
         expect(session).toContain('data-date-join-proposal');
@@ -28,7 +25,9 @@ describe('陪伴轉成劇情接線（轉成劇情頁在見面合併第 3 批退�
         expect(date).not.toContain('<CompanionToStoryPage');
         expect(date).toContain('<MeetingAddPage');
         expect(date).toContain('arriveMeeting(story, ids, proposal.how, Date.now(), true)');
-        expect(date).toContain('openEntryId={storyOpenId}');
+        expect(date).toContain('onOpenStoryTheater={id => void openMigratedTheater(id)}');
+        expect(date).toContain('DB.getDateStory(theaterStoryId(theaterId))');
+        expect(date).not.toMatch(/<StoryTheater[\s/]/);
     });
     it('教 [[加入|名字]]：送出、重新生成、上下文統計三處同一份規則，開關沒設＝開', () => {
         // 送出、重新生成各交一份給 meetingTurnRun，它再交給預設和內建兩條路
@@ -45,18 +44,9 @@ describe('陪伴轉成劇情接線（轉成劇情頁在見面合併第 3 批退�
         expect(date).toContain('stripJoinTags(stripTimeJumpTags(surface))');
         expect(date.match(/surfaceWithoutTags\(parsed\.assistantSurface\)/g)?.length).toBe(2);
     });
-    it('劇情第一幕自動接著寫、每輪帶從陪伴接過來那段', () => {
-        expect(theater).toContain('buildCompanionOpeningTask(');
-        expect(theater).toContain('companionScenarioNote(');
-    });
-    it('刪劇情時把見面那頭的分隔線拿掉', () => {
-        expect(deletion).toContain('fromCompanionOf(');
-        expect(deletion).toContain('dateToStory');
-    });
-    it('接回原本那場：帶 rejoinStoryId、不完結、存成 dateRejoin、重新生成照開場', () => {
-        expect(bridgePage).toContain('rejoinStoryId: from.dateStoryId');
-        expect(date).toContain('bridgeRequest.rejoinStoryId');
-        expect(date).toContain('...(rejoin ? { dateRejoin: true } : { isOpening: true })');
+    it('以前接回原本那場留下的開場（dateRejoin）：重新生成照開場；帶去陪伴這條路已經拿掉', () => {
+        expect(date).not.toContain('bridgeRequest');
+        expect(date).not.toContain('peekBridge');
         expect(date).toContain("lastMsg.metadata?.isOpening === true || lastMsg.metadata?.dateRejoin === true");
         expect(date).toContain("...(lastMsg.metadata?.dateRejoin === true ? { dateRejoin: true } : { isOpening: true })");
     });

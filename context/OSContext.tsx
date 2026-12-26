@@ -7,6 +7,7 @@ import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../util
 import { isBenched, isOnStage } from '../utils/castRole';
 import { pendingNpcs } from '../utils/npcMigration';
 import { runNpcMigration } from '../utils/npcMigrationRun';
+import { migrateOldTheaters } from '../components/date/theaterMigrationRun';
 import { parsePairLineId } from '../utils/pairLine';
 import { migratePhoneChatsToPairLines } from '../utils/pairLineMigration';
 import { isPrimaryLine, knowsPersona, lineArgOf, lineFor, lineKey, lineMsgFields, lineOf, linePatchForChar, lineScheduleId, lineView, parseLineScheduleId, primaryLine, withLineFields } from '../utils/chatLine';
@@ -3358,7 +3359,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   useEffect(() => {
     setMomentsGraphInputs(characters, { profileBase: userProfileBase, groups });
   }, [characters, userProfileBase, groups]);
-  // 劇情裡誰跟誰同場過（朋友圈「見過的身份」用）：開機載一次，之後劇情頁存檔、刪除時自己更新
+  // 劇情裡誰跟誰同場過（朋友圈「見過的身份」用）：開機載一次（劇情在見面合併第 6 批退場，資料只剩舊的、不再寫）
   useEffect(() => {
     let cancelled = false;
     DB.getStoryTheaters().then(entries => {
@@ -4980,6 +4981,21 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               npcMigratingRef.current = false;
           }
       })();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [personaLinesEnabled, isDataLoaded, npcs.length]);
+
+  // 舊劇情搬進見面（plans/meeting-merge.md 第 6 批）：資料載入完、NPC 搬完（劇情的 npcIds 換成了配角）之後跑一次。
+  // 每齣一個交易、搬過的不碰；還原了搬家前的備份會再搬一次（還原完會重開，這裡跟著重跑）。
+  const theaterMigratedRef = useRef(false);
+  useEffect(() => {
+      if (!isDataLoaded || (personaLinesEnabled && npcs.length) || theaterMigratedRef.current) return;
+      theaterMigratedRef.current = true;
+      void migrateOldTheaters({ characters: charactersRef.current, profileBase: userProfileBaseRef.current })
+          .then(r => {
+              if (r.failed.length) theaterMigratedRef.current = false;
+              if (r.migrated.length) addToast(`${r.migrated.length} 齣舊劇情搬進見面了，在見面記錄裡接著演`, 'success');
+          })
+          .catch(e => { theaterMigratedRef.current = false; console.warn('[劇情搬家] 失敗，下次再試', e); });
       // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [personaLinesEnabled, isDataLoaded, npcs.length]);
 
