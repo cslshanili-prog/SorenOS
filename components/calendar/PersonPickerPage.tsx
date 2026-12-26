@@ -19,6 +19,14 @@ export interface PersonPickerPageProps {
     recent: Participant[];
     onPick: (p: Participant) => void;
     onClose: () => void;
+    /** 頂端的字（沒給＝「看誰的」） */
+    title?: string;
+    /** 「沒開日程」那個小標（行事曆才要；沒給＝顯示） */
+    scheduleBadge?: boolean;
+    /** 蓋在整個畫面上（外面不是 relative 的容器時用，例如記事牆的全螢幕頁） */
+    fixed?: boolean;
+    /** 一打開先展開這個世界（沒選人的時候；例如記事牆照記事主人的世界） */
+    openWorldId?: string;
 }
 
 type Filter = 'all' | 'lead' | 'supporting';
@@ -26,7 +34,7 @@ const FILTERS: Array<{ id: Filter; label: string }> = [{ id: 'all', label: '全�
 
 const same = (a: Participant | undefined, b: Participant) => !!a && a.kind !== 'persona' && b.kind !== 'persona' && a.id === b.id;
 
-const PersonPickerPage: React.FC<PersonPickerPageProps> = ({ characters, worlds, selected, recent, onPick, onClose }) => {
+const PersonPickerPage: React.FC<PersonPickerPageProps> = ({ characters, worlds, selected, recent, onPick, onClose, title = '看誰的', scheduleBadge = true, fixed = false, openWorldId }) => {
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState<Filter>('all');
     const sortedWorlds = useMemo(() => sortCharacterGroups(worlds), [worlds]);
@@ -34,7 +42,8 @@ const PersonPickerPage: React.FC<PersonPickerPageProps> = ({ characters, worlds,
 
     const [open, setOpen] = useState<Set<string>>(() => {
         const cur = selected && selected.kind !== 'persona' ? characters.find(c => c.id === selected.id) : undefined;
-        const w = cur?.groupId && worlds.some(x => x.id === cur.groupId) ? cur.groupId : 'none';
+        const want = cur?.groupId || openWorldId;
+        const w = want && worlds.some(x => x.id === want) ? want : 'none';
         return new Set([`w:${w}`]);
     });
     const toggle = (key: string) => setOpen(prev => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
@@ -63,7 +72,7 @@ const PersonPickerPage: React.FC<PersonPickerPageProps> = ({ characters, worlds,
     );
     const charRow = (c: CharacterProfile) => row({ kind: 'char', id: c.id }, c.name, c.avatar, <>
         {c.castRole === 'supporting' && <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] text-slate-400">配角</span>}
-        {!isScheduleFeatureOn(c) && <span className="shrink-0 rounded-full bg-amber-50 px-1.5 text-[10px] text-amber-500">沒開日程</span>}
+        {scheduleBadge && !isScheduleFeatureOn(c) && <span className="shrink-0 rounded-full bg-amber-50 px-1.5 text-[10px] text-amber-500">沒開日程</span>}
     </>, charSubtitle(c));
 
     const worldBlock = (worldId: string | undefined, name: string, charSections: Array<{ sectionName?: string; chars: CharacterProfile[] }>, count: number) => {
@@ -101,11 +110,11 @@ const PersonPickerPage: React.FC<PersonPickerPageProps> = ({ characters, worlds,
     };
 
     return (
-        <div className="absolute inset-0 z-30 flex flex-col bg-gradient-to-b from-pink-50 via-rose-50 to-sky-50 text-slate-800 animate-fade-in" role="dialog" aria-label="選人">
+        <div className={`${fixed ? 'fixed z-[400]' : 'absolute z-30'} inset-0 flex flex-col bg-gradient-to-b from-pink-50 via-rose-50 to-sky-50 text-slate-800 animate-fade-in`} role="dialog" aria-label="選人">
             <div className="shrink-0 px-4 pb-3 space-y-2.5" style={{ paddingTop: 'calc(var(--safe-top, 0px) + 8px)' }}>
                 <div className="flex items-center justify-between">
                     <button onClick={onClose} aria-label="返回" className="h-9 w-9 rounded-full bg-white/80 grid place-items-center text-slate-600 shadow-sm"><CaretLeft size={18} /></button>
-                    <div className="text-[16px] font-black">看誰的</div>
+                    <div className="text-[16px] font-black">{title}</div>
                     <div className="h-9 w-9" />
                 </div>
                 <label className="flex items-center gap-2 rounded-2xl bg-white/85 border border-white px-3 py-2 shadow-sm">

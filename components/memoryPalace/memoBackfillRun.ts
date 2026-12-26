@@ -31,10 +31,10 @@ import { safeParseJsonArray } from '../../utils/memoryPalace/jsonUtils';
 import { groupMessagesByLine, handledByGroupPalace } from '../../utils/memoryPalace/pipeline';
 import { loadRangeMessageContents } from '../../utils/memoryPalace/rangeMessagePage';
 import type { EmbeddingConfig, MemoryNode } from '../../utils/memoryPalace/types';
-import type { MemoryMemo, ParsedMemo } from '../../utils/memoryPalace/memos';
+import type { MemoryMemo, MemoStateUpdate, ParsedMemo } from '../../utils/memoryPalace/memos';
 import {
     buildMemoryMemoPrompt, buildRangeMemoPrompt, memoRunErrorText, memoryBackfillPool, memoryEntrySource,
-    newMemoRunId, packMemoryBatches, parseMemoryMemos, parseRangeMemos, rangeLineKey, rangeResumeFrom,
+    newMemoRunId, packMemoryBatches, parseMemoryMemos, parseMemoryMemoUpdates, parseRangeMemos, parseRangeMemoUpdates, rangeLineKey, rangeResumeFrom,
     scannedMemoryIdsOf,
     type MemoBackfillKind, type MemoBackfillRun, type MemoryMemoEntry,
 } from '../../utils/memoryPalace/memoBackfill';
@@ -147,11 +147,11 @@ async function callModel(
 }
 
 /** 存一窗寫出來的記事：向量一次算（順便補舊記事沒有的），算不出來先不帶向量存 */
-async function storeParsed(charId: string, parsed: ParsedMemo[], embedding: EmbeddingConfig | null | undefined) {
-    if (parsed.length === 0) return { stored: 0, skipped: 0, replaced: 0 };
+async function storeParsed(charId: string, parsed: ParsedMemo[], embedding: EmbeddingConfig | null | undefined, updates: MemoStateUpdate[] = []) {
+    if (parsed.length === 0 && updates.length === 0) return { stored: 0, skipped: 0, replaced: 0, updated: 0 };
     let vectors: Float32Array[] | undefined;
     let backfill: { memo: MemoryMemo; vector: Float32Array }[] = [];
-    if (usableEmbedding(embedding)) {
+    if (usableEmbedding(embedding) && parsed.length > 0) {
         const missing = await memosMissingVectors(charId, embedding.model).catch(() => []);
         try {
             const all = await getEmbeddings([...parsed.map(p => p.memo.text), ...missing.map(m => m.text)], embedding);
@@ -163,11 +163,12 @@ async function storeParsed(charId: string, parsed: ParsedMemo[], embedding: Embe
     }
     const res = await saveMemoBatch({
         charId, parsed,
+        ...(updates.length ? { updates } : {}),
         ...(vectors ? { vectors } : {}),
         ...(backfill.length ? { backfill } : {}),
         ...(usableEmbedding(embedding) ? { model: embedding.model, dimensions: embedding.dimensions } : {}),
     });
-    return { stored: res.stored, skipped: res.skipped, replaced: res.replaced };
+    return { stored: res.stored, skipped: res.skipped, replaced: res.replaced, updated: res.updated };
 }
 
 const sourceTag = (run: MemoBackfillRun): string => (run.kind === 'memories' ? '现有记忆' : run.range ? '一段原文' : '全部原文');
@@ -308,10 +309,15 @@ async function runRange(
                     if (group.personaKey) p.memo.personaKey = group.personaKey;
                     if (group.withPersonaKeys?.length) p.memo.withPersonaKeys = group.withPersonaKeys;
                 }
-                const res = await storeParsed(char.id, parsed, deps.embedding);
+                const updates = parseRangeMemoUpdates(items, {
+                    charId: char.id, charName: lineChar.name, userLabel: user.name,
+                    messages: flat, scenes, known, ...(timeOf ? { timeOf } : {}),
+                }, run.id);
+                const res = await storeParsed(char.id, parsed, deps.embedding, updates);
                 run.stored += res.stored;
                 run.skipped += res.skipped;
                 run.replaced += res.replaced;
+                if (res.updated) run.updated = (run.updated || 0) + res.updated;
                 run.doneThru = { ...(run.doneThru || {}), [lineKey]: flat[flat.length - 1].id };
                 await save();
             }
@@ -376,10 +382,12 @@ async function runMemories(
             entries, storyDateOf, runId: run.id,
         });
         for (const p of parsed) p.memo.charId = char.id;
-        const res = await storeParsed(char.id, parsed, deps.embedding);
+        const updates = parseMemoryMemoUpdates(items, { entries, storyDateOf, runId: run.id, known });
+        const res = await storeParsed(char.id, parsed, deps.embedding, updates);
         run.stored += res.stored;
         run.skipped += res.skipped;
         run.replaced += res.replaced;
+        if (res.updated) run.updated = (run.updated || 0) + res.updated;
         run.scannedMemoryIds = [...(run.scannedMemoryIds || []), ...batch.map(n => n.id)];
         run.seen = (run.seen || 0) + batch.length;
         await save();

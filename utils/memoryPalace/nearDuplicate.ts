@@ -38,7 +38,7 @@ import { memoryContentForRecall } from './relativeTime';
 import { MEMORY_MOODS, VA_RULE_LINES, parseMemoryMeta, roomRuleLines, type MemoryClassify, type MemoryMeta } from './classifyRules';
 import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
 import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
-import { isMemoItem, memoKindRuleLines, type KnownMemoRef } from './memos';
+import { isMemoItem, isMemoStateItem, knownMemoLine, memoKindRuleLines, type KnownMemoRef } from './memos';
 import { memoOnlyWritingLines } from './memoBackfill';
 
 /** 相似度落在 [NEAR_DUP_LOW, 0.90] 才問模型 */
@@ -239,7 +239,7 @@ function memoBlock(memos: NearDupMemos, charName?: string): string {
     const user = memos.userLabel || '用戶';
     const me = charName || '記憶的主人';
     const known = memos.known || [];
-    const knownLines = known.map((k, i) => `K${i}. ${k.date ? `[${k.date}] ` : ''}${k.text}`);
+    const knownLines = known.map(knownMemoLine);
     return `
 
 ## 記事（一句話的小事）
@@ -247,7 +247,7 @@ function memoBlock(memos: NearDupMemos, charName?: string): string {
 ${memoKindRuleLines(user).join('\n')}
 
 寫法：
-${memoOnlyWritingLines(user, 'summary', { hasKnown: known.length > 0 }).join('\n')}
+${memoOnlyWritingLines(user, 'summary', { hasKnown: known.length > 0, known }).join('\n')}
 - 判成 "dup" 的那條不用寫記事。${known.length ? `
 
 ### ${me}已經記得的小事（記事）
@@ -284,7 +284,8 @@ export function parseNearDupReply(
 ): Map<string, NearDupDecision> {
     const out = new Map<string, NearDupDecision>();
     for (const item of parsed) {
-        if (!item || typeof item !== 'object' || isMemoItem(item)) continue;
+        // 記事、約定的狀態（{"done": "K3", "of": "N0"}）不是判斷，就算模型寫了 n
+        if (!item || typeof item !== 'object' || isMemoItem(item) || isMemoStateItem(item)) continue;
         const row = item as Record<string, unknown>;
         const n = typeof row.n === 'string' ? /^N(\d+)$/.exec(row.n.trim()) : null;
         if (!n) continue;
@@ -324,7 +325,8 @@ export interface NearDupJudgeResult {
 export function pickNearDupMemoItems(parsed: unknown[], batch: ReadonlyArray<NearDupCandidate>): NearDupMemoItem[] {
     const out: NearDupMemoItem[] = [];
     for (const item of parsed) {
-        if (!isMemoItem(item)) continue;
+        // 記事、已經記得的約定做到了（{"done": "K3", "of": "N0"}）
+        if (!isMemoItem(item) && !isMemoStateItem(item)) continue;
         const row = item as Record<string, unknown>;
         const ref = typeof row.of === 'string' ? row.of : typeof row.n === 'string' ? row.n : '';
         const m = /N(\d+)/.exec(ref.trim());

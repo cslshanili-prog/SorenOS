@@ -2,22 +2,30 @@
  * 記事牆（plans/memory-memos.md 第 2 批）：宮殿裡的全螢幕頁。
  * 分「你／我／我想到的／身邊的人／往事」，篩選、搜尋、跳回原文、改、釘、刪、手寫一條；
  * 被換掉的劃掉顯示，看得到被哪條換掉。分類、篩選、那串的純邏輯在 utils/memoryPalace/memoWall.ts。
+ * 約定的狀態（第 4 批）：還沒做到／做到了／沒做成的小標與篩選、詳情裡標狀態、加到行事曆；手寫可以選狀態和提到誰。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import type { APIConfig, CharacterProfile, UserProfile } from '../../types';
+import type { APIConfig, CharacterGroup, CharacterProfile, UserProfile } from '../../types';
 import type { EmbeddingConfig } from '../../utils/memoryPalace/types';
 import { personaNameForKey } from '../../utils/userPersona';
 import { charAliases } from '../../utils/charIdentity';
 import { trackEvent } from '../../utils/analytics';
-import { MEMO_KIND_LABEL, MEMO_KINDS, MEMO_MAX_CHARS, MEMO_RECALL_PINNED_MAX, type MemoKind, type MemoryMemo, type MemoSubject } from '../../utils/memoryPalace/memos';
 import {
-    addManualMemo, deleteMemo, MemoDB, memoWallEnabled, onMemosChanged, restoreMemo, updateMemo,
+    MEMO_KIND_LABEL, MEMO_KINDS, MEMO_MAX_CHARS, MEMO_PROMISE_LABEL, MEMO_PROMISE_STATES, MEMO_RECALL_PINNED_MAX,
+    type MemoKind, type MemoPromiseState, type MemoryMemo, type MemoSubject,
+} from '../../utils/memoryPalace/memos';
+import {
+    addManualMemo, deleteMemo, linkMemoCalendarEvent, MemoDB, memoWallEnabled, onMemosChanged, restoreMemo, setMemoPromise, updateMemo,
 } from '../../utils/memoryPalace/memoStore';
 import {
-    filterMemoWall, guessMemoSubject, manualMemoTime, memoAboutIds, memoCurrentVersion, memoDayLabel, memoHistory,
-    memoJumpTarget, memoLineOf, memoTextUsable, memoWallCounts, memoWallDayKey, memoWallSections, MEMO_WALL_TABS,
-    pinnedOverflow, type MemoWallTab,
+    filterMemoWall, guessMemoPromiseTodo, guessMemoSubject, manualMemoTime, manualPromiseOf, memoAboutIds, memoCurrentVersion, memoDayLabel,
+    memoHistory, memoJumpTarget, memoLineOf, memoPromiseBadge, memoPromiseCounts, memoTextUsable, memoWallCounts, memoWallDayKey,
+    memoWallSections, MEMO_WALL_TABS, pinnedOverflow, settledDayOf, type MemoPromiseFilter, type MemoWallTab,
 } from '../../utils/memoryPalace/memoWall';
+import { getLocalDateKey } from '../../utils/localDate';
+import { DB } from '../../utils/db';
+import { charParticipant, newEvent, personaParticipant } from '../../utils/calendarEvents';
+import { MemoPeopleField, MemoPromiseEditor, PROMISE_TONE, type PromiseDraft } from './MemoFormFields';
 import { SourceKindChip } from './MemorySourceBits';
 import { memoLineToday, memoLineUser, memoPeopleOf } from './memoWallRun';
 import { MemoBackfillPage } from './MemoBackfillPage';
@@ -59,9 +67,27 @@ const Shell: React.FC<{ title: string; onBack: () => void; right?: React.ReactNo
     </div>
 );
 
+/** 一條線故事裡的今天（約定過了沒、做到哪天的預設） */
+type LineToday = { dayKey: string; hasClock: boolean };
+const realToday = (): LineToday => ({ dayKey: getLocalDateKey(new Date()), hasClock: false });
+
+/** 約定的小標（牆上每條、詳情頂端） */
+const PromiseBadge: React.FC<{ memo: MemoryMemo; todayKey: string; big?: boolean }> = ({ memo, todayKey, big }) => {
+    const badge = memoPromiseBadge(memo, Date.now(), todayKey);
+    if (!badge) return null;
+    const tone = PROMISE_TONE[badge.tone];
+    return (
+        <span style={{ fontSize: big ? 12 : 10, fontWeight: 700, color: tone.color, background: tone.bg, borderRadius: 999, padding: big ? '3px 10px' : '1px 7px', whiteSpace: 'nowrap' }}>
+            {badge.text}
+        </span>
+    );
+};
+
 interface Props {
     char: CharacterProfile;
     characters: CharacterProfile[];
+    /** 世界（「提到誰」選角色時照世界分組） */
+    worlds?: CharacterGroup[];
     userProfileBase: UserProfile;
     /** 從「看原文」回來：直接開這條 */
     focusMemoId?: string;
@@ -81,12 +107,13 @@ interface Props {
 
 type FormState = { mode: 'add'; replaces?: MemoryMemo } | { mode: 'edit'; memo: MemoryMemo };
 
-export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBase, focusMemoId, onClose, onJump, onOpenPerson, onOpenMemory, backfill, toast }) => {
+export const MemoWallPage: React.FC<Props> = ({ char, characters, worlds = [], userProfileBase, focusMemoId, onClose, onJump, onOpenPerson, onOpenMemory, backfill, toast }) => {
     const [memos, setMemos] = useState<MemoryMemo[] | null>(null);
     const [tab, setTab] = useState<MemoWallTab>('all');
     const [kind, setKind] = useState<MemoKind | 'all'>('all');
     const [line, setLine] = useState<string>('all');
     const [pinnedOnly, setPinnedOnly] = useState(false);
+    const [promise, setPromise] = useState<MemoPromiseFilter>('all');
     const [query, setQuery] = useState('');
     const [shown, setShown] = useState(PAGE);
     const [detailId, setDetailId] = useState<string | null>(focusMemoId || null);
@@ -99,7 +126,7 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
         MemoDB.getByCharId(char.id).then(setMemos).catch(() => setMemos([]));
     }, [char.id]);
     useEffect(() => { reload(); return onMemosChanged(charId => { if (!charId || charId === char.id) reload(); }); }, [char.id, reload]);
-    useEffect(() => { setShown(PAGE); }, [tab, kind, line, pinnedOnly, query]);
+    useEffect(() => { setShown(PAGE); }, [tab, kind, line, pinnedOnly, promise, query]);
 
     const lineKeys = useMemo(() => {
         const keys = [...(char.knownPersonaKeys || [])];
@@ -108,20 +135,37 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
     }, [char.knownPersonaKeys, char.primaryPersonaKey]);
     const primaryKey = char.primaryPersonaKey || lineKeys[0];
     const multiLine = lineKeys.length > 1;
+    // 每條線故事裡的今天：約定過了說好的時間沒、做到了預設哪天
+    const [lineToday, setLineToday] = useState<Record<string, LineToday>>({});
+    useEffect(() => {
+        let alive = true;
+        const keys = lineKeys.length ? lineKeys : [''];
+        void Promise.all(keys.map(async k => [k, await memoLineToday(char, k && k !== char.primaryPersonaKey ? k : undefined)] as const))
+            .then(rows => { if (alive) setLineToday(Object.fromEntries(rows)); })
+            .catch(() => {});
+        return () => { alive = false; };
+    }, [char, lineKeys]);
+    const todayFor = (m: Pick<MemoryMemo, 'personaKey'>): LineToday => lineToday[memoLineOf(m, primaryKey)] || realToday();
     const lineName = (key: string) => personaNameForKey(userProfileBase, key);
     const nameOf = (id: string) => characters.find(c => c.id === id)?.name;
     const ctx = { primaryKey, nameOf };
     const all = memos || [];
     const wallOn = memoWallEnabled();
 
-    const filter = { kind, line: multiLine ? line : 'all', pinnedOnly, query };
+    const filter = { kind, line: multiLine ? line : 'all', pinnedOnly, promise, query };
     const list = useMemo(() => filterMemoWall(all, { tab, ...filter }, ctx),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [all, tab, kind, line, pinnedOnly, query, primaryKey]);
+        [all, tab, kind, line, pinnedOnly, promise, query, primaryKey]);
     const counts = useMemo(() => memoWallCounts(all, filter, ctx),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [all, kind, line, pinnedOnly, query, primaryKey]);
-    const sections = useMemo(() => memoWallSections(list), [list]);
+        [all, kind, line, pinnedOnly, promise, query, primaryKey]);
+    const promiseCounts = useMemo(() => memoPromiseCounts(all, { tab, ...filter }, ctx),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [all, tab, kind, line, pinnedOnly, query, primaryKey]);
+    const hasPromises = promise !== 'all' || MEMO_PROMISE_STATES.some(k => promiseCounts[k] > 0);
+    const sections = useMemo(() => memoWallSections(list, { todayOf: m => todayFor(m).dayKey }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [list, lineToday, primaryKey]);
     const overflow = pinnedOverflow(all);
 
     const track = (动作: string) => trackEvent('记事墙操作', { 动作 });
@@ -131,6 +175,7 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 5 }}>
             {withDate && <span style={smallTag}>{memoDayLabel(memoWallDayKey(m))}</span>}
             <span style={{ ...smallTag, color: '#7c3aed' }}>{MEMO_KIND_LABEL[m.kind]}</span>
+            {m.status === 'active' && <PromiseBadge memo={m} todayKey={todayFor(m).dayKey} />}
             {m.source && <SourceKindChip kind={m.source.kind} />}
             {multiLine && <span style={smallTag}>跟「{lineName(memoLineOf(m, primaryKey))}」</span>}
             {m.origin !== 'extraction' && <span style={smallTag}>{ORIGIN_LABEL[m.origin]}</span>}
@@ -193,6 +238,7 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                 state={form}
                 char={char}
                 characters={characters}
+                worlds={worlds}
                 userProfileBase={userProfileBase}
                 lineKeys={lineKeys}
                 multiLine={multiLine}
@@ -222,6 +268,45 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                 onJump={() => { track('看原文'); onJump(detail); }}
                 onOpenPerson={id => onOpenPerson(detail, id)}
                 onOpenMemory={onOpenMemory && detail.source?.memoryId ? () => { track('看那条记忆'); onOpenMemory(detail, detail.source!.memoryId!); } : undefined}
+                today={todayFor(detail)}
+                onJumpSettled={detail.promise?.settledSource && memoJumpTarget({ ...detail, source: detail.promise.settledSource })
+                    ? () => { track('看做到的那则'); onJump({ ...detail, source: detail.promise!.settledSource }); }
+                    : undefined}
+                onSetPromise={async (state, o) => {
+                    const today = todayFor(detail);
+                    const now = Date.now();
+                    const prev = detail.promise?.state;
+                    const time = state === 'pending' ? undefined : manualMemoTime(o.day || today.dayKey, { hasClock: today.hasClock, now });
+                    await setMemoPromise(detail, state, {
+                        now,
+                        ...(time ? { at: time.at, ...(time.storyDateKey ? { dateKey: time.storyDateKey } : {}) } : {}),
+                        ...(o.due !== undefined ? { due: o.due } : {}),
+                        ...(o.dueDateKey !== undefined ? { dueDateKey: o.dueDateKey } : {}),
+                    });
+                    if (state === 'done') { track('做到了'); toast('記下了：做到了', 'success'); }
+                    else if (state === 'dropped') { track('没做成'); toast('記下了：沒做成', 'success'); }
+                    else if (prev === 'pending') { track('改约定时间'); toast('改好了', 'success'); }
+                    else { track(prev ? '改回还没做到' : '标成还没做到'); toast('記下了：還沒做到', 'success'); }
+                }}
+                onAddCalendar={async () => {
+                    const p = detail.promise;
+                    if (!p?.dueDateKey) return;
+                    if (p.calendarEventId) {
+                        const exists = (await DB.getAllCalendarEvents().catch(() => [])).some(e => e.id === p.calendarEventId);
+                        if (exists) { toast('已經在行事曆上了', 'info'); return; }
+                    }
+                    const lineKey = memoLineOf(detail, primaryKey);
+                    const ev = newEvent({
+                        owner: personaParticipant(lineKey || undefined),
+                        kind: 'event', allDay: true, title: detail.text, start: p.dueDateKey,
+                        participants: [charParticipant(char.id)],
+                        note: '從記事牆加的約定', source: 'user',
+                    });
+                    await DB.saveCalendarEvent(ev);
+                    await linkMemoCalendarEvent(detail, ev.id);
+                    track('加到行事历');
+                    toast(`加到行事曆了（${p.dueDateKey.slice(5).replace('-', '/')}）`, 'success');
+                }}
                 onTogglePin={async () => {
                     await updateMemo(detail, { pinned: !detail.pinned });
                     track(detail.pinned ? '取消钉' : '钉');
@@ -299,6 +384,18 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                     ))}
                 </>}
             </div>
+            {hasPromises && (
+                <div style={{ display: 'flex', gap: 6, overflowX: 'auto', marginTop: 8, paddingBottom: 2 }}>
+                    {MEMO_PROMISE_STATES.map(k => {
+                        const color = k === 'pending' ? PROMISE_TONE.pending.color : k === 'done' ? PROMISE_TONE.done.color : PROMISE_TONE.dropped.color;
+                        return (
+                            <button key={k} onClick={() => setPromise(promise === k ? 'all' : k)} style={chip(promise === k, color)}>
+                                約定 · {MEMO_PROMISE_LABEL[k]}<span style={{ marginLeft: 4, fontSize: 11, opacity: 0.7 }}>{promiseCounts[k]}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
 
             {memos === null && <div style={{ marginTop: 24, textAlign: 'center', fontSize: 13, color: '#94a3b8' }}>讀取中…</div>}
             {memos !== null && list.length === 0 && (
@@ -314,8 +411,8 @@ export const MemoWallPage: React.FC<Props> = ({ char, characters, userProfileBas
                     budget -= items.length;
                     return (
                         <div key={sec.key} style={{ marginTop: 16 }}>
-                            <div style={{ fontSize: 12, fontWeight: 800, color: sec.key === 'pinned' ? '#db2777' : '#1f1147', marginBottom: 6 }}>{sec.title}</div>
-                            {items.map(m => renderRow(m, sec.key === 'pinned'))}
+                            <div style={{ fontSize: 12, fontWeight: 800, color: sec.key === 'pinned' ? '#db2777' : sec.key === 'promises' ? PROMISE_TONE.pending.color : '#1f1147', marginBottom: 6 }}>{sec.title}</div>
+                            {items.map(m => renderRow(m, sec.key === 'pinned' || sec.key === 'promises'))}
                         </div>
                     );
                 });
@@ -350,10 +447,24 @@ const MemoDetail: React.FC<{
     onTogglePin: () => Promise<void>;
     onRestore: (memo: MemoryMemo) => Promise<void>;
     onDelete: (mode: 'restore' | 'all') => Promise<void>;
-}> = ({ memo, all, charName, multiLine, lineName, primaryKey, nameOf, onBack, onOpen, onEdit, onReplace, onJump, onOpenPerson, onOpenMemory, onTogglePin, onRestore, onDelete }) => {
+    /** 這條線故事裡的今天 */
+    today: LineToday;
+    /** 跳去做到、沒做成的那則 */
+    onJumpSettled?: () => void;
+    /** 你標約定的狀態（day：做到、沒做成是哪天；due、dueDateKey：改說好的時間） */
+    onSetPromise: (state: MemoPromiseState, opts: { day?: string; due?: string; dueDateKey?: string }) => Promise<void>;
+    onAddCalendar: () => Promise<void>;
+}> = ({ memo, all, charName, multiLine, lineName, primaryKey, nameOf, onBack, onOpen, onEdit, onReplace, onJump, onOpenPerson, onOpenMemory, onTogglePin, onRestore, onDelete, today, onJumpSettled, onSetPromise, onAddCalendar }) => {
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [busy, setBusy] = useState(false);
-    useEffect(() => { setConfirmDelete(false); }, [memo.id]);
+    // 約定那張卡正在填的：做到了／沒做成哪天、改說好的時間
+    const [promiseEdit, setPromiseEdit] = useState<null | 'done' | 'dropped' | 'due'>(null);
+    const [settleDay, setSettleDay] = useState('');
+    const [dueText, setDueText] = useState('');
+    const [dueDay, setDueDay] = useState('');
+    // 「說過的話」那類沒標狀態的：先收成一行，按了才問是不是要去做的事（引號裡的一句話不用標）
+    const [askPromise, setAskPromise] = useState(false);
+    useEffect(() => { setConfirmDelete(false); setPromiseEdit(null); setAskPromise(false); }, [memo.id]);
     const changed = memo.status === 'changed';
     const history = changed ? [] : memoHistory(memo, all);
     const current = changed ? memoCurrentVersion(memo, all) : undefined;
@@ -408,6 +519,78 @@ const MemoDetail: React.FC<{
                 ))}
             </div>
 
+            {!changed && memo.kind === 'promise' && !memo.promise && !askPromise && (
+                <button onClick={() => setAskPromise(true)} style={{ marginTop: 12, border: 'none', background: 'transparent', color: ACCENT, fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: 0 }}>
+                    這是答應要去做的事？標成約定 ›
+                </button>
+            )}
+            {!changed && (memo.promise || (memo.kind === 'promise' && askPromise)) && (() => {
+                const p = memo.promise;
+                const small: React.CSSProperties = { ...ghostBtn, flex: 'none', padding: '7px 12px', fontSize: 12 };
+                const dateInput: React.CSSProperties = { padding: '7px 10px', borderRadius: 10, border: '1px solid #e5e7eb', fontSize: 13 };
+                const openSettle = (mode: 'done' | 'dropped') => { setSettleDay(today.dayKey); setPromiseEdit(mode); };
+                const openDue = () => { setDueText(p?.due || ''); setDueDay(p?.dueDateKey || ''); setPromiseEdit('due'); };
+                return (
+                    <div style={{ marginTop: 14, ...card, background: '#fffdf7', border: '1px solid #fde68a' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 13, fontWeight: 800, color: '#1f1147' }}>約定</span>
+                            {p ? <PromiseBadge memo={memo} todayKey={today.dayKey} big /> : <span style={{ fontSize: 12, color: '#94a3b8' }}>做到了嗎？</span>}
+                        </div>
+                        {p && p.state !== 'pending' && (
+                            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                                {p.settledBy === 'ai' ? '整理記憶時看出來的' : '你標的'}{p.settledDateKey ? '（故事裡的日子）' : ''}
+                            </div>
+                        )}
+                        {p?.state === 'pending' && p.dueDateKey && p.dueDateKey < today.dayKey && (
+                            <div style={{ fontSize: 11, color: PROMISE_TONE.late.color, marginTop: 6, lineHeight: 1.6 }}>已經過了說好的那天。真的做不成了再按「不做了」，不會自己改。</div>
+                        )}
+                        {promiseEdit === 'done' || promiseEdit === 'dropped' ? (
+                            <div style={{ marginTop: 10 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: 12, color: '#475569' }}>{promiseEdit === 'done' ? '哪天做到的' : '哪天確定做不成'}</span>
+                                    <input type="date" value={settleDay} onChange={e => setSettleDay(e.target.value)} style={dateInput} />
+                                </div>
+                                {today.hasClock && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>這條線設了故事的時間，這裡是故事裡的日子。</div>}
+                                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                                    <button onClick={() => setPromiseEdit(null)} style={small}>取消</button>
+                                    <button disabled={busy || !settleDay} onClick={run(async () => { await onSetPromise(promiseEdit, { day: settleDay }); setPromiseEdit(null); })}
+                                        style={{ ...small, background: ACCENT, color: '#fff', border: 'none', opacity: busy || !settleDay ? 0.5 : 1 }}>
+                                        {promiseEdit === 'done' ? '記下做到了' : '記下沒做成'}
+                                    </button>
+                                </div>
+                            </div>
+                        ) : promiseEdit === 'due' ? (
+                            <div style={{ marginTop: 10 }}>
+                                <input value={dueText} onChange={e => setDueText(e.target.value)} maxLength={24} placeholder="說好什麼時候（例：年底前、下雪時）"
+                                    style={{ ...dateInput, width: '100%', boxSizing: 'border-box' }} />
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: 12, color: '#475569' }}>講得出是哪天</span>
+                                    <input type="date" value={dueDay} onChange={e => setDueDay(e.target.value)} style={dateInput} />
+                                    {dueDay && <button onClick={() => setDueDay('')} style={{ border: 'none', background: 'transparent', color: ACCENT, fontSize: 12, cursor: 'pointer' }}>清掉</button>}
+                                </div>
+                                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                                    <button onClick={() => setPromiseEdit(null)} style={small}>取消</button>
+                                    <button disabled={busy} onClick={run(async () => { await onSetPromise('pending', { due: dueText, dueDateKey: dueDay }); setPromiseEdit(null); })}
+                                        style={{ ...small, background: ACCENT, color: '#fff', border: 'none', opacity: busy ? 0.5 : 1 }}>存</button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                                {(!p || p.state === 'pending') && <button onClick={() => openSettle('done')} disabled={busy} style={{ ...small, color: PROMISE_TONE.done.color, borderColor: '#bbf7d0', background: PROMISE_TONE.done.bg }}>做到了</button>}
+                                {(!p || p.state === 'pending') && <button onClick={() => openSettle('dropped')} disabled={busy} style={small}>不做了（沒做成）</button>}
+                                {!p && <button onClick={run(() => onSetPromise('pending', {}))} disabled={busy} style={small}>還沒做到</button>}
+                                {p?.state === 'pending' && <button onClick={openDue} disabled={busy} style={small}>改說好的時間</button>}
+                                {p && p.state !== 'pending' && <button onClick={run(() => onSetPromise('pending', {}))} disabled={busy} style={small}>改回還沒做到</button>}
+                                {p && p.state !== 'pending' && onJumpSettled && <button onClick={onJumpSettled} style={small}>{p.state === 'done' ? '看做到的那則' : '看沒做成的那則'}</button>}
+                                {p?.state === 'pending' && p.dueDateKey && (
+                                    <button onClick={run(onAddCalendar)} disabled={busy} style={small}>{p.calendarEventId ? '已加到行事曆 ✓' : '加到行事曆'}</button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                );
+            })()}
+
             {target && (
                 <button onClick={onJump} style={{ ...ghostBtn, width: '100%', flex: 'none', marginTop: 14 }}>{jumpLabel}</button>
             )}
@@ -461,6 +644,7 @@ export const MemoForm: React.FC<{
     state: FormState;
     char: CharacterProfile;
     characters: CharacterProfile[];
+    worlds?: CharacterGroup[];
     userProfileBase: UserProfile;
     lineKeys: string[];
     multiLine: boolean;
@@ -469,7 +653,7 @@ export const MemoForm: React.FC<{
     onClose: () => void;
     onSaved: (id: string | undefined, verb: string) => void;
     toast: (msg: string, type?: 'success' | 'error' | 'info') => void;
-}> = ({ state, char, characters, userProfileBase, lineKeys, multiLine, lineName, defaultLine, onClose, onSaved, toast }) => {
+}> = ({ state, char, characters, worlds = [], userProfileBase, lineKeys, multiLine, lineName, defaultLine, onClose, onSaved, toast }) => {
     const editing = state.mode === 'edit' ? state.memo : undefined;
     const replaces = state.mode === 'add' ? state.replaces : undefined;
     const base = editing || replaces;
@@ -481,17 +665,49 @@ export const MemoForm: React.FC<{
     const [day, setDay] = useState('');
     const [hasClock, setHasClock] = useState(false);
     const [pinned, setPinned] = useState(!!replaces?.pinned);
-    const [aboutIds, setAboutIds] = useState<string[]>(editing?.aboutIds || replaces?.aboutIds || []);
+    const [aboutIds, setAboutIds] = useState<string[]>(base?.aboutIds || []);
+    const [aboutNames, setAboutNames] = useState<string[]>(base?.aboutNames || []);
+    // 約定的狀態（只有種類是約定才問）：改這條照原本的，這件事變了接著原本說好的時間
+    const [promiseDraft, setPromiseDraft] = useState<PromiseDraft>(() => {
+        const bp = base?.promise;
+        if (!bp) return { choice: 'none', due: '', dueDateKey: '', settledDay: '' };
+        if (replaces) return { choice: 'pending', due: bp.due || '', dueDateKey: bp.dueDateKey || '', settledDay: '' };
+        return { choice: bp.state, due: bp.due || '', dueDateKey: bp.dueDateKey || '', settledDay: settledDayOf(bp) || '' };
+    });
+    const [promiseTouched, setPromiseTouched] = useState(!!base);
+    const [lineToday, setLineToday] = useState('');
     const [saving, setSaving] = useState(false);
     const people = useMemo(() => memoPeopleOf(characters), [characters]);
     const lineUser = memoLineUser(userProfileBase, char, personaKey);
 
     useEffect(() => {
-        if (editing) return;
         let alive = true;
-        void memoLineToday(char, personaKey).then(r => { if (alive) { setDay(r.dayKey); setHasClock(r.hasClock); } });
+        void memoLineToday(char, personaKey).then(r => {
+            if (!alive) return;
+            setHasClock(r.hasClock);
+            setLineToday(r.dayKey);
+            if (!editing) setDay(r.dayKey);
+        });
         return () => { alive = false; };
     }, [char, personaKey, editing]);
+    const pickKind = (k: MemoKind) => {
+        setKind(k);
+        // 第一次選成約定：看起來是要去做的（答應、約好…）就先選「還沒做到」，引號裡的一句話不選
+        if (k === 'promise' && !promiseTouched) setPromiseDraft(d => ({ ...d, choice: guessMemoPromiseTodo(text) ? 'pending' : 'none' }));
+    };
+    const changePromise = (next: PromiseDraft) => {
+        setPromiseTouched(true);
+        setPromiseDraft(next.choice !== promiseDraft.choice && (next.choice === 'done' || next.choice === 'dropped') && !next.settledDay
+            ? { ...next, settledDay: (!editing && day) || lineToday }
+            : next);
+    };
+    const promiseValue = () => {
+        if (kind !== 'promise' || promiseDraft.choice === 'none') return undefined;
+        return manualPromiseOf(promiseDraft.choice, {
+            due: promiseDraft.due, dueDateKey: promiseDraft.dueDateKey, settledDay: promiseDraft.settledDay || undefined,
+            hasClock, now: Date.now(), keep: editing?.promise,
+        });
+    };
     useEffect(() => {
         if (subjectTouched || !text) return;
         setSubject(guessMemoSubject(text, { userNames: [lineUser.name, ...lineUser.aliases], charNames: [char.name, ...charAliases(char)] }));
@@ -512,6 +728,8 @@ export const MemoForm: React.FC<{
                 const next = await updateMemo(editing, {
                     text, kind, subject: effectiveSubject,
                     aboutIds: memoAboutIds(text, people, char.id, aboutIds),
+                    aboutNames,
+                    promise: promiseValue() || null,
                 });
                 toast('改好了', 'success');
                 onSaved(next.id, '改');
@@ -519,11 +737,14 @@ export const MemoForm: React.FC<{
             }
             const now = Date.now();
             const time = manualMemoTime(day, { hasClock, now });
+            const promiseNow = promiseValue();
             const result = await addManualMemo({
                 charId: char.id, text, kind, subject: effectiveSubject,
                 ...(personaKey ? { personaKey } : {}),
                 ...time,
                 aboutIds: memoAboutIds(text, people, char.id, aboutIds),
+                ...(aboutNames.length ? { aboutNames } : {}),
+                ...(promiseNow ? { promise: promiseNow } : {}),
                 ...(pinned ? { pinned: true } : {}),
                 ...(replaces ? { replacesId: replaces.id } : {}),
                 now,
@@ -559,8 +780,9 @@ export const MemoForm: React.FC<{
 
             <div style={{ fontSize: 12, fontWeight: 700, color: '#1f1147', margin: '14px 0 6px' }}>種類</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {MEMO_KINDS.map(k => <button key={k} onClick={() => setKind(k)} style={chip(kind === k)}>{MEMO_KIND_LABEL[k]}</button>)}
+                {MEMO_KINDS.map(k => <button key={k} onClick={() => pickKind(k)} style={chip(kind === k)}>{MEMO_KIND_LABEL[k]}</button>)}
             </div>
+            {kind === 'promise' && <MemoPromiseEditor value={promiseDraft} onChange={changePromise} hasClock={hasClock} />}
 
             <div style={{ fontSize: 12, fontWeight: 700, color: '#1f1147', margin: '14px 0 6px' }}>關於誰</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -595,19 +817,14 @@ export const MemoForm: React.FC<{
                 </>
             )}
 
-            {aboutIds.length > 0 && (
-                <>
-                    <div style={{ fontSize: 12, fontWeight: 700, color: '#1f1147', margin: '14px 0 6px' }}>提到的人</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {aboutIds.map(id => (
-                            <button key={id} onClick={() => setAboutIds(aboutIds.filter(x => x !== id))} style={{ ...chip(true, '#475569'), padding: '3px 10px' }}>
-                                {characters.find(c => c.id === id)?.name || '（角色已不在）'} ×
-                            </button>
-                        ))}
-                    </div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>內文裡寫到的角色存的時候會自己補上。</div>
-                </>
-            )}
+            <MemoPeopleField
+                aboutIds={aboutIds}
+                aboutNames={aboutNames}
+                onChange={(ids, names) => { setAboutIds(ids); setAboutNames(names); }}
+                characters={characters}
+                worlds={worlds}
+                ownerId={char.id}
+            />
 
             <div style={{ display: 'flex', gap: 8, marginTop: 22 }}>
                 <button onClick={onClose} style={ghostBtn}>取消</button>

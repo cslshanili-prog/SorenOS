@@ -77,8 +77,8 @@ import { fetchRelatedMemoriesForExtraction, sampleSnippetsFromMessages, splitMes
 import { getReceiptIdsInRange } from './recallReceipts';
 import { vectorizeAndStore, vectorizeAndStoreMany, checkModelConsistency, rebuildAllVectors } from './vectorStore';
 import { MemoDB, knownMemoRefs, memoWallEnabled, prepareMemoWrite, memoStoryDate, saveMemoBatch } from './memoStore';
-import type { MemoPerson, MemoryMemo, ParsedMemo } from './memos';
-import { joinMemoBlock, parseMemoItems } from './memos';
+import type { MemoPerson, MemoryMemo, MemoStateUpdate, ParsedMemo } from './memos';
+import { joinMemoBlock, parseMemoItems, parseMemoStateUpdates } from './memos';
 import { memoSourceOfNode } from './memoBackfill';
 import type { NearDupMemos } from './nearDuplicate';
 import { buildLinks, pickLinkCandidates, saveDeepLinks, strengthenCoActivated } from './links';
@@ -1707,8 +1707,8 @@ export async function ingestDiaryToPalace(
             } : {}),
         },
     );
-    const diaryMemoWrite = extracted.memos?.length
-        ? await prepareMemoWrite(char.id, extracted.memos, { model: embeddingConfig.model })
+    const diaryMemoWrite = extracted.memos?.length || extracted.memoUpdates?.length
+        ? await prepareMemoWrite(char.id, extracted.memos || [], { model: embeddingConfig.model }, extracted.memoUpdates)
         : undefined;
 
     if (extracted.memories.length === 0) {
@@ -2061,6 +2061,7 @@ async function extractAndStoreMemories(
         });
         const existingMemos: MemoryMemo[] = memoOn ? await MemoDB.getByCharId(charId).catch(() => []) : [];
         const allMemos: ParsedMemo[] = [];
+        const allMemoUpdates: MemoStateUpdate[] = [];
         const sceneCount = windows.reduce((sum, w) => sum + w.length, 0);
 
         console.log(`🏰 [Pipeline] 開始提取記憶：${toProcess.length} 條消息，${sceneCount} 場，分 ${windows.length} 次請求`);
@@ -2097,6 +2098,7 @@ async function extractAndStoreMemories(
                 );
                 allMemories.push(...extractionResult.memories);
                 allMemos.push(...(extractionResult.memos || []));
+                allMemoUpdates.push(...(extractionResult.memoUpdates || []));
                 allCrossTimeLinks.push(...extractionResult.crossTimeLinks);
                 allEventBoxHints.push(...extractionResult.eventBoxHints);
                 allCorrections.push(...extractionResult.corrections);
@@ -2153,8 +2155,8 @@ async function extractAndStoreMemories(
         if (personaKey) for (const memory of memories) memory.personaKey = personaKey;
         if (withPersonaKeys?.length) for (const memory of memories) memory.withPersonaKeys = withPersonaKeys;
         // 記事：標上這條線，順便補還沒有這個模型向量的舊記事
-        const memoWrite = allMemos.length > 0
-            ? await prepareMemoWrite(charId, allMemos, { model: embeddingConfig.model, ...(personaKey ? { personaKey } : {}), ...(withPersonaKeys?.length ? { withPersonaKeys } : {}) })
+        const memoWrite = allMemos.length > 0 || allMemoUpdates.length > 0
+            ? await prepareMemoWrite(charId, allMemos, { model: embeddingConfig.model, ...(personaKey ? { personaKey } : {}), ...(withPersonaKeys?.length ? { withPersonaKeys } : {}) }, allMemoUpdates)
             : undefined;
 
         if (memories.length === 0) {
@@ -2163,7 +2165,7 @@ async function extractAndStoreMemories(
             if (memoWrite) {
                 try {
                     const memoOnly = await vectorizeAndStore([], embeddingConfig, getRemoteVectorConfig(), { memos: memoWrite });
-                    memosStored = (memoOnly.memos?.stored || 0) + (memoOnly.memos?.replaced || 0);
+                    memosStored = (memoOnly.memos?.stored || 0) + (memoOnly.memos?.replaced || 0) + (memoOnly.memos?.updated || 0);
                 } catch (e: any) {
                     console.warn(`📝 [Pipeline] 記事寫入失敗: ${e?.message || e}`);
                 }
@@ -2215,8 +2217,8 @@ async function extractAndStoreMemories(
             corrections: allCorrections,
             uncoveredFromId,
             coveredIds,
-            ...(vectorResult.memos && (vectorResult.memos.stored || vectorResult.memos.replaced)
-                ? { memosStored: vectorResult.memos.stored + vectorResult.memos.replaced }
+            ...(vectorResult.memos && (vectorResult.memos.stored || vectorResult.memos.replaced || vectorResult.memos.updated)
+                ? { memosStored: vectorResult.memos.stored + vectorResult.memos.replaced + vectorResult.memos.updated }
                 : {}),
         };
 }
@@ -2234,6 +2236,8 @@ export interface OwnerMemoryBatch {
     embeddingConfig: EmbeddingConfig;
     /** 這個人這一段寫的記事（plans/memory-memos.md）：跟記憶同一次向量化，記憶沒存成也照存 */
     memos?: ParsedMemo[];
+    /** 這個人已經記得的約定做到了、沒做成、改時間（第 4 批） */
+    memoUpdates?: MemoStateUpdate[];
     /** 記事的線（同 MemoryNode.personaKey／withPersonaKeys） */
     memoLine?: { personaKey?: string; withPersonaKeys?: string[]; groupId?: string };
 }
@@ -2264,11 +2268,11 @@ export async function storeMemoriesForOwners(
     } = {},
 ): Promise<Record<string, OwnerStoreOutcome>> {
     const out: Record<string, OwnerStoreOutcome> = {};
-    const live = batches.filter(b => b.memories.length > 0 || (b.memos?.length ?? 0) > 0);
+    const live = batches.filter(b => b.memories.length > 0 || (b.memos?.length ?? 0) > 0 || (b.memoUpdates?.length ?? 0) > 0);
     for (const b of batches) out[b.charId] = { stored: 0, skipped: 0, memories: [] };
     if (live.length === 0) return out;
-    const memoWrites = await Promise.all(live.map(b => (b.memos?.length
-        ? prepareMemoWrite(b.charId, b.memos, { model: b.embeddingConfig.model, ...(b.memoLine || {}) })
+    const memoWrites = await Promise.all(live.map(b => (b.memos?.length || b.memoUpdates?.length
+        ? prepareMemoWrite(b.charId, b.memos || [], { model: b.embeddingConfig.model, ...(b.memoLine || {}) }, b.memoUpdates)
         : Promise.resolve(undefined))));
 
     // 換了 Embedding 模型的先重建舊向量（跟私聊那條一樣）
@@ -2294,7 +2298,7 @@ export async function storeMemoriesForOwners(
     for (let i = 0; i < live.length; i++) {
         const b = live[i];
         const r = results[i];
-        const memosStored = r.memos?.stored || 0;
+        const memosStored = (r.memos?.stored || 0) + (r.memos?.updated || 0);
         if (r.error) {
             console.warn(`🏰 [Pipeline] ${b.charName} 的記憶存入失敗: ${r.error.message}（其他人照存）`);
             out[b.charId] = { stored: 0, skipped: 0, memories: [], error: r.error.message, ...(memosStored ? { memosStored } : {}) };
@@ -2933,21 +2937,37 @@ export async function importDateStorySummary(
         let memosStored = 0;
         if (memoCtx && result.stored > 0 && result.memoItems?.length) {
             try {
-                const parsed = parseMemoItems(result.memoItems.filter(m => m.nodeId === node.id).map(m => m.item), {
+                const items = result.memoItems.filter(m => m.nodeId === node.id).map(m => m.item);
+                const parsed = parseMemoItems(items, {
                     charId: input.charId, charName: input.charName || '', charAliases: memoCtx.charAliases,
                     userLabel: input.userName || '用戶', userAliases: memoCtx.userAliases,
                     messages: [], scenes: [], people: memoCtx.people, known: memoCtx.judge.known,
                 });
                 const storyAt = input.clock ? input.clock.atFor(node)(input.happenedAt) : undefined;
+                const storyDay = storyAt !== undefined && Number.isFinite(storyAt) ? getLocalDateKey(new Date(storyAt)) : undefined;
+                const source = memoSourceOfNode(node);
                 for (const p of parsed) {
                     p.memo.at = input.happenedAt;
-                    if (storyAt !== undefined && Number.isFinite(storyAt)) p.memo.storyDateKey = getLocalDateKey(new Date(storyAt));
-                    p.memo.source = memoSourceOfNode(node);
+                    if (storyDay) p.memo.storyDateKey = storyDay;
+                    p.memo.source = source;
+                    // 約定在這段總結裡就做到了：做到的時候也是這段總結
+                    const promise = p.memo.promise;
+                    if (promise && promise.state !== 'pending') {
+                        promise.settledAt = input.happenedAt;
+                        if (storyDay) promise.settledDateKey = storyDay; else delete promise.settledDateKey;
+                        promise.settledSource = { ...source };
+                    }
+                    if (promise?.dueDateKey && promise.dueDateKey < (storyDay || getLocalDateKey(new Date(input.happenedAt)))) delete promise.dueDateKey;
                 }
+                // 已經記得的約定在這段總結裡做到了、沒做成（{"done": "K3"}）
+                const updates = parseMemoStateUpdates(items, { messages: [], scenes: [], known: memoCtx.judge.known }).map(u => ({
+                    ...u, at: input.happenedAt,
+                    ...(u.state !== 'pending' ? { source, ...(storyDay ? { dateKey: storyDay } : {}) } : {}),
+                }));
                 const write = await prepareMemoWrite(input.charId, parsed, memoLine);
-                const saved = await saveMemoBatch({ charId: input.charId, parsed: write.parsed });
-                memosStored = saved.stored + saved.replaced;
-                if (memosStored) console.log(`📝 [DateSummary] 順便記下 ${saved.stored} 條記事、換掉 ${saved.replaced} 條舊的`);
+                const saved = await saveMemoBatch({ charId: input.charId, parsed: write.parsed, ...(updates.length ? { updates } : {}) });
+                memosStored = saved.stored + saved.replaced + saved.updated;
+                if (memosStored) console.log(`📝 [DateSummary] 順便記下 ${saved.stored} 條記事、換掉 ${saved.replaced} 條舊的${saved.updated ? `、${saved.updated} 條約定改了狀態` : ''}`);
             } catch (error: any) {
                 console.warn(`📝 [DateSummary] 記事沒寫成（記憶已寫入）: ${error?.message || error}`);
             }

@@ -17,7 +17,8 @@ import type { MemoryNode } from './types';
 import { buildConversationText, type MessageTimeOf } from './extraction';
 import type { MemoryScene } from './scenes';
 import {
-    buildKnownMemosBlock, isMemoItem, memoKey, memoKindRuleLines, MEMO_MAX_CHARS, parseMemoItems,
+    buildKnownMemosBlock, isMemoItem, memoKey, memoKindRuleLines, memoPromiseRuleLines, MEMO_MAX_CHARS, parseMemoItems,
+    parseMemoStateUpdates, undoMemoPromiseRun, type MemoStateUpdate,
     type KnownMemoRef, type MemoParseContext, type MemoryMemo, type MemoSource, type ParsedMemo,
 } from './memos';
 import { resolveMemorySource, sourceText, stripSourcePrefix } from './sourceLabel';
@@ -41,7 +42,7 @@ const MEMORY_BACKFILL_MIN_CHARS = 8;
 export function memoOnlyWritingLines(
     user: string,
     from: 'message' | 'memory' | 'summary',
-    opts: { hasKnown?: boolean; innerVoice?: boolean } = {},
+    opts: { hasKnown?: boolean; innerVoice?: boolean; known?: ReadonlyArray<KnownMemoRef> } = {},
 ): string[] {
     const fromWhat = from === 'message' ? '那則訊息' : from === 'memory' ? '那條記憶' : '這段總結';
     const lines = [
@@ -54,13 +55,18 @@ export function memoOnlyWritingLines(
     if (from === 'message') lines.push(`- from 寫這件事出現在哪一則（訊息前面的編號，例如 "M12"），scene 寫哪一場（例如 "S2"）。`);
     if (from === 'memory') lines.push(`- from 寫這件事出自哪一條記憶（前面的編號，例如 "R3"）。一條記憶裡可以抽好幾條記事，也可以一條都沒有。`);
     if (from === 'summary') lines.push(`- of 寫這條記事出自哪一段總結（前面的編號，例如 "N0"）。`);
+    // 約定：要去做的事帶 todo；已經記得的約定做到了、沒做成另外寫一項（plans/memory-memos.md 第 4 批）
+    lines.push(...memoPromiseRuleLines({
+        ...(opts.known ? { known: opts.known } : {}),
+        from: from === 'message' ? { key: 'from', example: 'M12' } : from === 'memory' ? { key: 'from', example: 'R3' } : { key: 'of', example: 'N0' },
+    }));
     if (opts.innerVoice) {
         lines.push(`- 有些回覆後面接著〔心聲〕：那是我當時沒說出口的念頭，只拿來寫 thought（我想到的）。`);
     }
     if (opts.hasKnown) {
         lines.push(from === 'summary'
-            ? `- 「已經記得的小事」裡已經有、而且沒有變的，不要再寫。變了（不再是這樣、做到了、改主意了）就寫新的一條，加 "replaces": "K3" 指出換掉哪一條。`
-            : `- 「已經記得的小事」裡已經有、而且沒有變的，不要再寫。這裡寫的跟某條不一樣（後來變了，或那時候是另一個樣子）就照這裡寫一條，加 "replaces": "K3" 指出是哪一條。`);
+            ? `- 「已經記得的小事」裡已經有、而且沒有變的，不要再寫。變了（不再是這樣、改主意了）就寫新的一條，加 "replaces": "K3" 指出換掉哪一條；約定做到了、沒做成照上面標，不用換掉。`
+            : `- 「已經記得的小事」裡已經有、而且沒有變的，不要再寫。這裡寫的跟某條不一樣（後來變了，或那時候是另一個樣子）就照這裡寫一條，加 "replaces": "K3" 指出是哪一條；約定做到了、沒做成照上面標，不用換掉。`);
     }
     return lines;
 }
@@ -93,7 +99,7 @@ export function buildRangeMemoPrompt(input: RangeMemoPromptInput): { system: str
         ...memoKindRuleLines(user),
         ``,
         `## 寫法`,
-        ...memoOnlyWritingLines(user, 'message', { hasKnown: known.length > 0, innerVoice: input.innerVoice }),
+        ...memoOnlyWritingLines(user, 'message', { hasKnown: known.length > 0, innerVoice: input.innerVoice, known }),
         ``,
         `## 輸出`,
         `只輸出嚴格 JSON 陣列，不要 markdown 包裹；沒有值得記的就輸出 []。每條：`,
@@ -111,6 +117,11 @@ export function buildRangeMemoPrompt(input: RangeMemoPromptInput): { system: str
 /** 讀從原文補的回覆：跟整理時同一份解析，標成補的、記上這一次 */
 export function parseRangeMemos(items: ReadonlyArray<any>, ctx: MemoParseContext, runId?: string): ParsedMemo[] {
     return parseMemoItems(items, ctx).map(p => markBackfill(p, runId));
+}
+
+/** 從原文補時看出已經記得的約定做到了、沒做成（記上這一次，撤回時改回去） */
+export function parseRangeMemoUpdates(items: ReadonlyArray<any>, ctx: MemoParseContext, runId?: string): MemoStateUpdate[] {
+    return parseMemoStateUpdates(items, ctx).map(u => (runId ? { ...u, runId } : u));
 }
 
 const markBackfill = (p: ParsedMemo, runId?: string): ParsedMemo => {
@@ -214,7 +225,7 @@ export function buildMemoryMemoPrompt(input: MemoryMemoPromptInput): { system: s
         ...memoKindRuleLines(user),
         ``,
         `## 寫法`,
-        ...memoOnlyWritingLines(user, 'memory', { hasKnown: known.length > 0 }),
+        ...memoOnlyWritingLines(user, 'memory', { hasKnown: known.length > 0, known }),
         `- 只寫記憶裡真的寫了的事，不要猜、不要補。`,
         ``,
         `## 輸出`,
@@ -277,6 +288,34 @@ export function parseMemoryMemos(items: ReadonlyArray<any>, ctx: MemoryMemoParse
     return out;
 }
 
+/** 從記憶補時看出已經記得的約定做到了、沒做成：時間、故事日、來源照那條記憶 */
+export function parseMemoryMemoUpdates(
+    items: ReadonlyArray<any>,
+    ctx: Pick<MemoryMemoParseContext, 'entries' | 'storyDateOf' | 'runId' | 'known'>,
+): MemoStateUpdate[] {
+    const out: MemoStateUpdate[] = [];
+    for (const item of items) {
+        const [u] = parseMemoStateUpdates([{ ...item, from: undefined, scene: undefined }], { messages: [], scenes: [], known: ctx.known });
+        if (!u) continue;
+        const raw = typeof item?.from === 'string' ? item.from.trim() : typeof item?.from === 'number' ? `R${item.from}` : '';
+        const m = /^R?(\d+)$/i.exec(raw);
+        const entry = m ? ctx.entries[parseInt(m[1], 10)] : ctx.entries.length === 1 ? ctx.entries[0] : undefined;
+        if (!entry) continue;
+        const node = entry.node;
+        u.at = node.createdAt;
+        if (u.state !== 'pending') {
+            const day = ctx.storyDateOf?.(node);
+            if (day) u.dateKey = day;
+            u.source = memoSourceOfNode(node);
+        }
+        if (ctx.runId) u.runId = ctx.runId;
+        const i = out.findIndex(x => x.memoId === u.memoId);
+        if (i >= 0) out.splice(i, 1);
+        out.push(u);
+    }
+    return out;
+}
+
 // ─── 一次補齊的紀錄（memory_memo_runs） ──────────────────
 
 export type MemoBackfillStatus = 'running' | 'done' | 'stopped' | 'error' | 'undone';
@@ -311,6 +350,8 @@ export interface MemoBackfillRun {
     stored: number;
     skipped: number;
     replaced: number;
+    /** 標了做到了、沒做成、說好的時間的約定（plans/memory-memos.md 第 4 批；撤回時改回去） */
+    updated?: number;
     /** 最後一次出的錯（不含 Key） */
     error?: string;
     undoneAt?: number;
@@ -367,7 +408,6 @@ export function planMemoRunUndo(runId: string, memos: ReadonlyArray<MemoryMemo>,
     const removed = new Map(memos.filter(m => m.runId === runId).map(m => [m.id, m]));
     const deleteIds = [...removed.keys()];
     const put: MemoryMemo[] = [];
-    if (removed.size === 0) return { deleteIds, put };
     /** 換成的那條被刪了：往後找還在的那條；一路都刪了回 undefined */
     const survivorOf = (id: string): string | undefined => {
         let target: string | undefined = id;
@@ -393,6 +433,14 @@ export function planMemoRunUndo(runId: string, memos: ReadonlyArray<MemoryMemo>,
         delete back.changedAt;
         put.push(back);
         for (const other of sorted.slice(1)) put.push({ ...other, changedTo: back.id, updatedAt: now });
+    }
+    // 這一次改了狀態的約定改回去（plans/memory-memos.md 第 4 批）
+    for (const memo of memos) {
+        if (removed.has(memo.id)) continue;
+        const queued = put.find(m => m.id === memo.id);
+        const reverted = undoMemoPromiseRun(queued || memo, runId, now);
+        if (!reverted) continue;
+        if (queued) put[put.indexOf(queued)] = reverted; else put.push(reverted);
     }
     return { deleteIds, put };
 }

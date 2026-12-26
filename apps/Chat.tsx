@@ -5484,6 +5484,7 @@ const Chat: React.FC = () => {
                     message={memoFromMsg}
                     around={messages}
                     characters={characters}
+                    worlds={characterGroups}
                     userProfileBase={userProfileBase}
                     lightLLM={memoryPalaceConfig.lightLLM}
                     apiConfig={apiConfig}

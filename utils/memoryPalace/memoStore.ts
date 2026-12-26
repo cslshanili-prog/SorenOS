@@ -10,8 +10,10 @@
 import { openDB } from '../db';
 import { parseLocalDateKey } from '../localDate';
 import {
-    cleanMemoText, dropKnownDuplicates, memoKey, memoShortDate, memoWallOn, MEMO_VECTOR_DUP, newMemoId, pickKnownMemos, replacedIsNewer, sameMemoLine,
-    type KnownMemoRef, type MemoKind, type MemoryMemo, type MemoSource, type MemoSubject, type MemoVector, type ParsedMemo,
+    applyMemoStateUpdate, cleanMemoText, dropKnownDuplicates, implicitStateUpdates, knownPromiseTag, memoKey, memoShortDate, memoWallOn,
+    MEMO_VECTOR_DUP, newMemoId, pickKnownMemos, replacedIsNewer, sameMemoLine, setMemoPromiseState,
+    type KnownMemoRef, type MemoKind, type MemoPromise, type MemoPromiseState, type MemoryMemo, type MemoSource, type MemoStateUpdate,
+    type MemoSubject, type MemoVector, type ParsedMemo,
 } from './memos';
 import { memoHistory } from './memoWall';
 import { planMemoRunUndo, type MemoBackfillRun } from './memoBackfill';
@@ -159,6 +161,8 @@ export interface MemoBatchInput {
     vectors?: ReadonlyArray<Float32Array>;
     /** 順便補向量的舊記事與它們的向量 */
     backfill?: ReadonlyArray<{ memo: MemoryMemo; vector: Float32Array }>;
+    /** 已經記得的約定做到了、沒做成、改了時間（plans/memory-memos.md 第 4 批；同一個事務裡套上） */
+    updates?: ReadonlyArray<MemoStateUpdate>;
     model?: string;
     dimensions?: number;
     now?: number;
@@ -168,6 +172,8 @@ export interface MemoBatchResult {
     stored: number;
     replaced: number;
     skipped: number;
+    /** 約定的狀態改了幾條 */
+    updated: number;
     /** 存進去的記事 id */
     ids: string[];
 }
@@ -177,13 +183,15 @@ export interface MemoBatchResult {
  * replaces 對到的那條改成 changed。全部在同一個事務裡寫完。
  */
 export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchResult> {
-    const result: MemoBatchResult = { stored: 0, replaced: 0, skipped: 0, ids: [] };
+    const result: MemoBatchResult = { stored: 0, replaced: 0, skipped: 0, updated: 0, ids: [] };
     const now = input.now ?? Date.now();
-    if (input.parsed.length === 0 && !input.backfill?.length) return result;
+    if (input.parsed.length === 0 && !input.backfill?.length && !input.updates?.length) return result;
     const existing = await MemoDB.getByCharId(input.charId);
     const vectorOf = new Map<ParsedMemo, Float32Array>();
     input.parsed.forEach((p, i) => { const v = input.vectors?.[i]; if (v && v.length) vectorOf.set(p, v); });
 
+    // 模型把「做到了」又寫成一條一模一樣的新記事（沒用 {"done": "K3"}）：當成那條做到了
+    const updates = [...(input.updates || []), ...implicitStateUpdates(input.parsed, existing)];
     const kept = dropKnownDuplicates(input.parsed, existing);
     result.skipped += input.parsed.length - kept.length;
 
@@ -231,6 +239,18 @@ export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchRes
         changed.push({ ...old, status: 'changed', changedTo: p.memo.id, changedAt: now, updatedAt: now });
     }
 
+    // 約定的狀態（這一批換掉的那幾條不套）
+    const settled: MemoryMemo[] = [];
+    for (const u of updates) {
+        if (changed.some(c => c.id === u.memoId)) continue;
+        const cur = settled.find(m => m.id === u.memoId) || existing.find(m => m.id === u.memoId);
+        if (!cur) continue;
+        const next = applyMemoStateUpdate(cur, u, now);
+        if (!next) continue;
+        const i = settled.findIndex(m => m.id === next.id);
+        if (i >= 0) settled[i] = next; else settled.push(next);
+    }
+
     const model = input.model || '';
     const dims = input.dimensions || 0;
     const vectorRow = (memo: MemoryMemo, vector: Float32Array): MemoVector => ({
@@ -244,12 +264,14 @@ export async function saveMemoBatch(input: MemoBatchInput): Promise<MemoBatchRes
             if (vector && vecStore && model) vecStore.put(vectorRow(memo, vector));
         }
         for (const memo of changed) memoStore.put(memo);
+        for (const memo of settled) memoStore.put(memo);
         if (vecStore && model) for (const { memo, vector } of input.backfill || []) vecStore.put(vectorRow(memo, vector));
     });
     result.stored = toStore.length;
     result.replaced = changed.length;
+    result.updated = settled.length;
     result.ids = toStore.map(s => s.memo.id);
-    if (toStore.length || changed.length) notifyChanged(input.charId);
+    if (toStore.length || changed.length || settled.length) notifyChanged(input.charId);
     return result;
 }
 
@@ -263,12 +285,16 @@ export function knownMemoRefs(
     opts: { personaKey?: string; cap?: number; names?: ReadonlyArray<string>; dateOf?: (memo: MemoryMemo) => number; now?: number; ownerId?: string } = {},
 ): KnownMemoRef[] {
     const now = opts.now ?? Date.now();
-    return pickKnownMemos(memos, windowText, opts).map(memo => ({
-        id: memo.id,
-        text: memo.text,
-        date: memoShortDate(opts.dateOf ? opts.dateOf(memo) : memo.at, now),
-        ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
-    }));
+    return pickKnownMemos(memos, windowText, opts).map(memo => {
+        const promise = knownPromiseTag(memo, now);
+        return {
+            id: memo.id,
+            text: memo.text,
+            date: memoShortDate(opts.dateOf ? opts.dateOf(memo) : memo.at, now),
+            ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
+            ...(promise ? { promise } : {}),
+        };
+    });
 }
 
 /**
@@ -292,7 +318,8 @@ export async function prepareMemoWrite(
     charId: string,
     parsed: ParsedMemo[],
     opts: { model?: string; personaKey?: string; withPersonaKeys?: string[]; groupId?: string } = {},
-): Promise<{ charId: string; parsed: ParsedMemo[]; backfill?: MemoryMemo[] }> {
+    updates?: MemoStateUpdate[],
+): Promise<{ charId: string; parsed: ParsedMemo[]; backfill?: MemoryMemo[]; updates?: MemoStateUpdate[] }> {
     for (const p of parsed) {
         p.memo.charId = charId;
         if (opts.personaKey) p.memo.personaKey = opts.personaKey;
@@ -303,12 +330,15 @@ export async function prepareMemoWrite(
     if (opts.model) {
         try { backfill = await memosMissingVectors(charId, opts.model); } catch { backfill = []; }
     }
-    return { charId, parsed, ...(backfill.length ? { backfill } : {}) };
+    return { charId, parsed, ...(backfill.length ? { backfill } : {}), ...(updates?.length ? { updates } : {}) };
 }
 
 // ─── 牆上的改、釘、刪、恢復、手寫（plans/memory-memos.md 第 2 批） ─────────
 
-export type MemoPatch = Partial<Pick<MemoryMemo, 'text' | 'kind' | 'subject' | 'pinned' | 'aboutIds' | 'aboutNames'>>;
+export type MemoPatch = Partial<Pick<MemoryMemo, 'text' | 'kind' | 'subject' | 'pinned' | 'aboutIds' | 'aboutNames'>> & {
+    /** 約定的狀態（null＝拿掉；不是約定的種類一律拿掉） */
+    promise?: MemoPromise | null;
+};
 
 /** 改一條：內文改了，舊的向量對不上了就刪掉（下一次整理時重算） */
 export async function updateMemo(memo: MemoryMemo, patch: MemoPatch, now = Date.now()): Promise<MemoryMemo> {
@@ -331,11 +361,40 @@ export async function updateMemo(memo: MemoryMemo, patch: MemoPatch, now = Date.
     if (patch.aboutNames !== undefined) {
         if (patch.aboutNames.length) next.aboutNames = [...patch.aboutNames]; else delete next.aboutNames;
     }
+    if (patch.promise !== undefined) {
+        if (patch.promise) next.promise = { ...patch.promise }; else delete next.promise;
+    }
+    if (next.kind !== 'promise') delete next.promise;
     await withStores([STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_VECTORS], 'readwrite', tx => {
         tx.objectStore(STORE_MEMORY_MEMOS).put(next);
         if (textChanged && tx.objectStoreNames.contains(STORE_MEMORY_MEMO_VECTORS)) tx.objectStore(STORE_MEMORY_MEMO_VECTORS).delete(memo.id);
     });
     notifyChanged(memo.charId);
+    return next;
+}
+
+/**
+ * 你自己改一條約定的狀態（牆上「做到了」「沒做成」「改回還沒做到」、手寫時選的；plans/memory-memos.md 第 4 批）。
+ * state null＝不是要去做的事（拿掉狀態）。做到、沒做成記在 at 那一刻（沒給＝現在），dateKey 是那一刻在故事裡的哪天。
+ */
+export async function setMemoPromise(
+    memo: MemoryMemo,
+    state: MemoPromiseState | null,
+    opts: { at?: number; dateKey?: string; source?: MemoSource; due?: string; dueDateKey?: string; now?: number } = {},
+): Promise<MemoryMemo> {
+    const now = opts.now ?? Date.now();
+    const next = setMemoPromiseState(memo, state, { ...opts, now });
+    await MemoDB.put(next);
+    return next;
+}
+
+/** 約定「加到行事曆」之後記下那一筆（不重複加）；eventId null＝那筆已經不在了，拿掉 */
+export async function linkMemoCalendarEvent(memo: MemoryMemo, eventId: string | null, now = Date.now()): Promise<MemoryMemo> {
+    if (!memo.promise) return memo;
+    const promise = { ...memo.promise };
+    if (eventId) promise.calendarEventId = eventId; else delete promise.calendarEventId;
+    const next: MemoryMemo = { ...memo, promise, updatedAt: now };
+    await MemoDB.put(next);
     return next;
 }
 
@@ -399,6 +458,8 @@ export interface ManualMemoInput {
     pinned?: boolean;
     /** 跟這條換掉的（牆上「這條變了」） */
     replacesId?: string;
+    /** 要去做的約定（只有 kind 'promise' 收） */
+    promise?: MemoPromise;
     now?: number;
 }
 
@@ -428,6 +489,7 @@ export async function addManualMemo(input: ManualMemoInput): Promise<MemoBatchRe
     if (input.source) memo.source = { ...input.source };
     if (input.groupId) memo.groupId = input.groupId;
     if (input.pinned) memo.pinned = true;
+    if (input.promise && input.kind === 'promise') memo.promise = { ...input.promise };
     const result = await saveMemoBatch({
         charId: input.charId,
         parsed: [input.replacesId ? { memo, replacesId: input.replacesId } : { memo }],

@@ -21,7 +21,7 @@ import { charNameLine, charAliases, charOneLiner } from '../charIdentity';
 import type { ExtractionPerson } from './extraction';
 import { extractPerspectives, type PerspectiveOwner } from './perspectiveExtraction';
 import type { MemoryWriteClock } from '../storyTimeMap';
-import type { ParsedMemo } from './memos';
+import type { MemoStateUpdate, ParsedMemo } from './memos';
 import { loadKnownMemosForOwners, memoStoryDate } from './memoStore';
 
 /** 一次請求最多替幾位成員寫（再多就拆） */
@@ -184,6 +184,7 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
         input.onProgress?.(`正在替 ${owners.length} 位成員整理【${group.name}】的群記憶...`);
         const byOwner: Record<string, MemoryNode[]> = {};
         const memosByOwner: Record<string, ParsedMemo[]> = {};
+        const memoUpdatesByOwner: Record<string, MemoStateUpdate[]> = {};
         // 記事牆（plans/memory-memos.md）：群記憶跟主線同一套（不標身份卡），已經記得的小事也照主線挑
         const knownByOwner = await loadKnownMemosForOwners(owners.map(({ member }) => ({ id: member.id })));
         let uncoveredFromId: number | undefined;
@@ -213,6 +214,7 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
             }
             for (const [id, nodes] of Object.entries(result.byOwner)) (byOwner[id] ||= []).push(...nodes);
             for (const [id, memos] of Object.entries(result.memosByOwner || {})) (memosByOwner[id] ||= []).push(...memos);
+            for (const [id, ups] of Object.entries(result.memoUpdatesByOwner || {})) (memoUpdatesByOwner[id] ||= []).push(...ups);
         }
         if (!anyOk) return empty('failed', from);
 
@@ -226,7 +228,9 @@ export async function processGroupPalace(input: GroupPalaceInput): Promise<Group
         const outcomes = await storeMemoriesForOwners(
             owners.map(({ member, embedding }) => ({
                 charId: member.id, charName: member.name, memories: byOwner[member.id] || [], embeddingConfig: embedding,
-                ...(memosByOwner[member.id]?.length ? { memos: memosByOwner[member.id], memoLine: { groupId: group.id } } : {}),
+                ...(memosByOwner[member.id]?.length ? { memos: memosByOwner[member.id] } : {}),
+                ...(memoUpdatesByOwner[member.id]?.length ? { memoUpdates: memoUpdatesByOwner[member.id] } : {}),
+                ...(memosByOwner[member.id]?.length || memoUpdatesByOwner[member.id]?.length ? { memoLine: { groupId: group.id } } : {}),
             })),
             lightLLM,
             { bindEventBoxes: false, userName: input.userLabel, ...(input.clock ? { clock: input.clock } : {}) },
