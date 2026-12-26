@@ -12,8 +12,8 @@ import { chatMemoryTimeFor, lineMemoryWriteClock } from '../../utils/lineStoryTi
 import { safeFetchJson } from '../../utils/safeApi';
 import { stripThinkTags } from '../../utils/thinkTags';
 import { personaAliasesForKey, profileForPersonaKey, resolveUserProfileForChar } from '../../utils/userPersona';
-import { buildMemoDraftPrompt, MEMO_DRAFT_CONTEXT, parseMemoDraft } from '../../utils/memoryPalace/memoDraft';
-import { KNOWN_MEMO_CAP_MULTI, type KnownMemoRef, type ParsedMemo } from '../../utils/memoryPalace/memos';
+import { buildMemoDraftPrompt, MEMO_DRAFT_CONTEXT, parseMemoDraft, parseMemoDraftUpdates } from '../../utils/memoryPalace/memoDraft';
+import { KNOWN_MEMO_CAP_MULTI, type KnownMemoRef, type MemoStateUpdate, type ParsedMemo } from '../../utils/memoryPalace/memos';
 import type { RecallPerson } from '../../utils/memoryPalace/personRecall';
 import { knownMemoRefs, MemoDB, memoStoryDate } from '../../utils/memoryPalace/memoStore';
 
@@ -54,6 +54,8 @@ export interface MemoDraftRequest {
 export interface MemoDraftResult {
     drafts: ParsedMemo[];
     known: KnownMemoRef[];
+    /** 這則說的是已經記得的約定做到了、沒做成（plans/memory-memos.md 第 4 批） */
+    updates?: MemoStateUpdate[];
     /** 那則在故事裡是哪天（沒有時鐘＝undefined） */
     storyDateKey?: string;
 }
@@ -108,8 +110,9 @@ export async function draftMemoFromMessage(req: MemoDraftRequest): Promise<MemoD
         messages, targetIndex, people: memoPeopleOf(req.characters), known,
         ...(timeOf ? { timeOf } : {}),
     });
+    const updates = parseMemoDraftUpdates(raw, { messages, targetIndex, known, ...(timeOf ? { timeOf } : {}) });
     const storyDateKey = timeOf ? getLocalDateKey(new Date(timeOf(message))) : undefined;
-    return { drafts, known, ...(storyDateKey ? { storyDateKey } : {}) };
+    return { drafts, known, ...(updates.length ? { updates } : {}), ...(storyDateKey ? { storyDateKey } : {}) };
 }
 
 /** 那則在故事裡是哪天（不叫模型、自己寫的時候用） */

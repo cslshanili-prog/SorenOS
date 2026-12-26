@@ -5450,6 +5450,7 @@ create table if not exists memory_vectors (
                         <MemoWallPage
                             char={char}
                             characters={characters}
+                            worlds={characterGroups}
                             userProfileBase={userProfileBase}
                             focusMemoId={memoWall.focus}
                             onClose={() => { if (memoWall.closeToCaller) { setMemoWall(null); closeApp(); } else setMemoWall(null); }}

@@ -5,7 +5,7 @@
  */
 import type { CharacterProfile, ConvTopic, Message, PhoneContact, UserProfile } from '../types';
 import type { MemoryNode, MemorySource } from './memoryPalace/types';
-import type { ParsedMemo } from './memoryPalace/memos';
+import type { MemoStateUpdate, ParsedMemo } from './memoryPalace/memos';
 import { DB } from './db';
 import {
     applyRealConversationToPhoneState, flipTranscript, normName, parseTranscript, runRealConversation,
@@ -228,6 +228,8 @@ interface PairExtracted {
     memories: Record<string, MemoryNode[]>;
     /** 兩邊各自寫的記事（記事牆開著才有，plans/memory-memos.md） */
     memos: Record<string, ParsedMemo[]>;
+    /** 兩邊已經記得的約定做到了、沒做成、改時間（第 4 批） */
+    memoUpdates: Record<string, MemoStateUpdate[]>;
 }
 
 /**
@@ -257,6 +259,7 @@ async function extractPairRange(args: {
     const bTopics: ConvTopic[] = [];
     const memories: Record<string, MemoryNode[]> = { [a.id]: [], [b.id]: [] };
     const memos: Record<string, ParsedMemo[]> = { [a.id]: [], [b.id]: [] };
+    const memoUpdates: Record<string, MemoStateUpdate[]> = { [a.id]: [], [b.id]: [] };
     while (args.fullChunksOnly ? to - mark >= PAIR_ARCHIVE_EVERY : mark < to) {
         const chunk = asMessages.slice(mark, Math.min(to, mark + PAIR_ARCHIVE_EVERY));
         // 一次請求寫兩邊：各自的記憶（照場景）＋（滿 100 整理才要的）各自的話題盒
@@ -303,13 +306,20 @@ async function extractPairRange(args: {
                 // 停下來時已經寫過那幾行的記事，不再寫一次
                 if (args.palaceThru > 0 && typeof line === 'number' && line <= args.palaceThru) continue;
                 parsed.memo.source = pairMemoSource(parsed.memo.source, partner.name, pairId, asMessages);
+                if (parsed.memo.promise?.settledSource) parsed.memo.promise.settledSource = { ...parsed.memo.source };
                 memos[self.id].push(parsed);
+            }
+            for (const u of self.memoryPalaceEnabled ? result.memoUpdatesByOwner?.[self.id] || [] : []) {
+                const line = u.source?.messageId;
+                if (args.palaceThru > 0 && typeof line === 'number' && line <= args.palaceThru) continue;
+                if (u.source) u.source = pairMemoSource(u.source, partner.name, pairId, asMessages);
+                memoUpdates[self.id].push(u);
             }
         }
         mark += covered;
         if (result.uncoveredFromId !== undefined) break;
     }
-    return { mark, aTopics, bTopics, memories, memos };
+    return { mark, aTopics, bTopics, memories, memos, memoUpdates };
 }
 
 /** 記事的來源：哪一行換成角色私聊裡真正的訊息 id（對不上就不留） */
@@ -326,14 +336,16 @@ export function pairMemoSource(
  * 兩邊寫好的記事先存進記事牆（在推進整理到哪之前、不等向量）：頁面關掉也不會丟；
  * 向量之後那個角色下一次整理時順便補（memoStore.memosMissingVectors）。存不成只寫 console，記憶照存。
  */
-async function savePairMemos(memos: Record<string, ParsedMemo[]>): Promise<void> {
-    const entries = Object.entries(memos).filter(([, list]) => list.length > 0);
-    if (entries.length === 0) return;
+async function savePairMemos(memos: Record<string, ParsedMemo[]>, memoUpdates: Record<string, MemoStateUpdate[]> = {}): Promise<void> {
+    const ids = [...new Set([...Object.keys(memos), ...Object.keys(memoUpdates)])]
+        .filter(id => (memos[id]?.length || 0) + (memoUpdates[id]?.length || 0) > 0);
+    if (ids.length === 0) return;
     try {
         const { saveMemoBatch } = await import('./memoryPalace/memoStore');
-        for (const [charId, parsed] of entries) {
+        for (const charId of ids) {
+            const parsed = memos[charId] || [];
             for (const p of parsed) p.memo.charId = charId;
-            await saveMemoBatch({ charId, parsed });
+            await saveMemoBatch({ charId, parsed, ...(memoUpdates[charId]?.length ? { updates: memoUpdates[charId] } : {}) });
         }
     } catch (e) {
         console.warn('[角色私聊] 記事沒存進記事牆', e);
@@ -401,12 +413,12 @@ export async function archivePairIfNeeded(args: {
         const llm = args.apiA || args.apiB || api;
         // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
         const writeClock = writeClockOf(pairClockFor(a, b)?.map);
-        const { mark, aTopics, bTopics, memories, memos } = await extractPairRange({
+        const { mark, aTopics, bTopics, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from: startMark, to: lines.length, topics: true, fullChunksOnly: true,
             palaceThru: marks.palaceThru, llm, writeClock,
         });
         if (mark === startMark) return 0;
-        await savePairMemos(memos);
+        await savePairMemos(memos, memoUpdates);
         // 先把兩邊寫好的記憶放進待存記憶，再推進「整理到哪」：存到一半頁面關掉、或沒存成，背景會補，不會丟（plans/memory-palace-detail.md 5.6）
         const held = await holdPairMemories(a, b, memories, llm, writeClock);
         pushPairMarks(a, b, updateCharacter, { archivedThru: mark, aTopics, bTopics });
@@ -464,12 +476,12 @@ export async function flushPairTail(args: {
     try {
         const asMessages = pairLinesAsMessages(lines, msgs, a, b);
         const writeClock = writeClockOf(pairClockFor(a, b, now)?.map);
-        const { mark, memories, memos } = await extractPairRange({
+        const { mark, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from, to: lines.length, topics: false, fullChunksOnly: false,
             palaceThru: marks.palaceThru, llm, writeClock,
         });
         if (mark === from) return 0;
-        await savePairMemos(memos);
+        await savePairMemos(memos, memoUpdates);
         const held = await holdPairMemories(a, b, memories, llm, writeClock);
         pushPairMarks(a, b, updateCharacter, { palaceThru: mark });
         notePairMarks(pairId, { palaceThru: mark }, now);

@@ -21,8 +21,8 @@ import {
     type MemoryScene, type SceneKind,
 } from './scenes';
 import {
-    buildKnownMemosBlock, buildMemoRules, innerVoiceOf, isMemoItem, parseMemoItems,
-    type KnownMemoRef, type ParsedMemo,
+    buildKnownMemosBlock, buildMemoRules, innerVoiceOf, isMemoItem, parseMemoItems, parseMemoStateUpdates,
+    type KnownMemoRef, type MemoStateUpdate, type ParsedMemo,
 } from './memos';
 
 function generateId(): string {
@@ -548,6 +548,8 @@ export interface BufferExtractionResult {
     failed?: boolean;
     /** 同一次寫的記事（記事牆開著才有，plans/memory-memos.md） */
     memos?: ParsedMemo[];
+    /** 已經記得的約定做到了、沒做成、改時間（plans/memory-memos.md 第 4 批） */
+    memoUpdates?: MemoStateUpdate[];
 }
 
 /** 記事牆：同一次請求順便寫記事（plans/memory-memos.md 2.1） */
@@ -672,7 +674,7 @@ export async function extractMemoriesFromBuffer(
     const memoOpts = options.memos;
     const knownMemosBlock = memoOpts ? buildKnownMemosBlock(memoOpts.known) : '';
     const memoRules = memoOpts
-        ? `\n\n${buildMemoRules({ userLabel, innerVoice: !!options.innerVoice, hasKnown: memoOpts.known.length > 0 })}`
+        ? `\n\n${buildMemoRules({ userLabel, innerVoice: !!options.innerVoice, hasKnown: memoOpts.known.length > 0, known: memoOpts.known })}`
         : '';
 
     /** 一次請求：這幾場 → 模型回覆 */
@@ -766,6 +768,11 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
                 ...(options.timeOf ? { timeOf: options.timeOf } : {}),
             });
             (result.memos ||= []).push(...memos);
+            const updates = parseMemoStateUpdates(keep, {
+                messages: call.callMessages, scenes: call.scenes, known: memoOpts.known,
+                ...(options.timeOf ? { timeOf: options.timeOf } : {}),
+            });
+            if (updates.length) (result.memoUpdates ||= []).push(...updates);
         }
 
         // 解析跨時間關聯（→ EventBox 綁定信號）+ eventName/eventTags 提示

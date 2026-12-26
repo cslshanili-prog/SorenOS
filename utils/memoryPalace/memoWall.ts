@@ -4,7 +4,10 @@
  */
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { personKey } from '../personMatch';
-import { cleanMemoText, memoKey, MEMO_KIND_LABEL, MEMO_RECALL_PINNED_MAX, type MemoKind, type MemoryMemo, type MemoSubject } from './memos';
+import {
+    cleanMemoDue, cleanMemoText, memoDueText, memoKey, memoPromiseOverdue, memoPromisePending, memoSettledAt, memoShortDate, MEMO_KIND_LABEL,
+    MEMO_RECALL_PINNED_MAX, pendingPromiseOrder, type MemoKind, type MemoPromise, type MemoPromiseState, type MemoryMemo, type MemoSubject,
+} from './memos';
 import { memoryJumpTarget, type MemoryJumpTarget } from './sourceLabel';
 import { mentionedPeople, type RecallPerson } from './personRecall';
 
@@ -100,9 +103,14 @@ export function memoCurrentVersion(memo: MemoryMemo, all: ReadonlyArray<MemoryMe
 
 // ─── 篩選、搜尋 ────────────────────────────────────────
 
+/** 約定照狀態篩（plans/memory-memos.md 第 4 批） */
+export type MemoPromiseFilter = 'all' | MemoPromiseState;
+
 export interface MemoWallFilter {
     tab: MemoWallTab;
     kind?: MemoKind | 'all';
+    /** 只看還沒做到／做到了／沒做成的約定 */
+    promise?: MemoPromiseFilter;
     /** 哪條線（身份鍵；主線用 primaryKey 那張） */
     line?: string | 'all';
     pinnedOnly?: boolean;
@@ -145,9 +153,40 @@ export function filterMemoWall(all: ReadonlyArray<MemoryMemo>, filter: MemoWallF
         if (filter.kind && filter.kind !== 'all' && m.kind !== filter.kind) return false;
         if (filter.line && filter.line !== 'all' && memoLineOf(m, ctx.primaryKey) !== filter.line) return false;
         if (filter.pinnedOnly && !m.pinned) return false;
+        if (filter.promise && filter.promise !== 'all' && m.promise?.state !== filter.promise) return false;
         if (filter.query && !memoMatchesQuery(m, filter.query, ctx)) return false;
         return true;
     });
+}
+
+/** 約定那排篩選每一格幾條（照其他篩選，不看約定那格本身）；都是 0 就不用顯示那排 */
+export function memoPromiseCounts(all: ReadonlyArray<MemoryMemo>, filter: MemoWallFilter, ctx: MemoWallContext = {}): Record<MemoPromiseState, number> {
+    const counts: Record<MemoPromiseState, number> = { pending: 0, done: 0, dropped: 0 };
+    for (const m of filterMemoWall(all, { ...filter, promise: 'all' }, ctx)) {
+        if (m.status === 'active' && m.promise) counts[m.promise.state]++;
+    }
+    return counts;
+}
+
+/** 牆上那條的約定小標：還沒做到（說好年底前）／過了說好的時間／做到了 12/28／沒做成；不是約定回 null */
+export function memoPromiseBadge(memo: MemoryMemo, nowMs: number, todayKey: string): { text: string; tone: 'pending' | 'late' | 'done' | 'dropped' } | null {
+    const p = memo.promise;
+    if (!p) return null;
+    if (p.state === 'pending') {
+        const due = memoDueText(p, nowMs);
+        if (memoPromiseOverdue(memo, todayKey)) return { text: `過了說好的時間${due ? ` · 說好${due}` : ''}`, tone: 'late' };
+        return { text: `還沒做到${due ? ` · 說好${due}` : ''}`, tone: 'pending' };
+    }
+    if (p.state === 'done') {
+        const at = memoSettledAt(p);
+        return { text: `做到了${at ? ` ${memoShortDate(at, nowMs)}` : ''}`, tone: 'done' };
+    }
+    return { text: '沒做成', tone: 'dropped' };
+}
+
+/** 寫一條的時候猜是不是要去做的事（答應、約好、說好…）：猜得到才預設「還沒做到」 */
+export function guessMemoPromiseTodo(text: string): boolean {
+    return /答應|約好|说好|說好|約定|约定|承諾|承诺|保證|保证|一言為定|下次一起|要一起|會陪|要陪|會帶|要帶/.test(text || '');
 }
 
 /** 每一格幾條（還是這樣的那些，不看分頁本身） */
@@ -171,15 +210,22 @@ export interface MemoWallSection {
     memos: MemoryMemo[];
 }
 
-/** 釘起來的在最上面，其他照那件事的日子分組、新的在上 */
-export function memoWallSections(list: ReadonlyArray<MemoryMemo>): MemoWallSection[] {
+/**
+ * 釘起來的在最上面，再來是還沒做到的約定（過了說好時間的、快到的在前；todayOf 是那條線故事裡的今天，
+ * 沒給就不另外分這段），其他照那件事的日子分組、新的在上。
+ */
+export function memoWallSections(list: ReadonlyArray<MemoryMemo>, opts: { todayOf?: (memo: MemoryMemo) => string } = {}): MemoWallSection[] {
     const sorted = [...list].sort(newestFirst);
     const pinned = sorted.filter(m => m.pinned && m.status === 'active');
     const sections: MemoWallSection[] = [];
     if (pinned.length) sections.push({ key: 'pinned', title: '釘起來的', memos: pinned });
+    const promises = opts.todayOf ? sorted.filter(m => !m.pinned && memoPromisePending(m)).sort(pendingPromiseOrder(opts.todayOf)) : [];
+    if (promises.length) sections.push({ key: 'promises', title: '還沒做到的約定', memos: promises });
+    const inPromises = new Set(promises.map(m => m.id));
     const byDay = new Map<string, MemoryMemo[]>();
     for (const m of sorted) {
         if (m.pinned && m.status === 'active') continue;
+        if (inPromises.has(m.id)) continue;
         const day = memoWallDayKey(m);
         const bucket = byDay.get(day) || [];
         bucket.push(m);
@@ -241,6 +287,40 @@ export function manualMemoTime(dayKey: string, opts: { hasClock: boolean; now: n
     if (dayKey === getLocalDateKey(new Date(opts.now))) return { at: opts.now };
     const d = parseLocalDateKey(dayKey);
     return { at: d ? d.getTime() + 12 * 60 * 60 * 1000 : opts.now };
+}
+
+/**
+ * 手寫、改一條時選的約定狀態 → 存的樣子（plans/memory-memos.md 第 4 批）：
+ * 還沒做到帶說好什麼時候；做到了、沒做成記哪天（照 manualMemoTime：有故事的時鐘記故事裡的那天），記成你按的。
+ */
+export function manualPromiseOf(
+    state: MemoPromiseState,
+    opts: { due?: string; dueDateKey?: string; settledDay?: string; hasClock: boolean; now: number; keep?: MemoPromise },
+): MemoPromise {
+    const out: MemoPromise = { state };
+    if (opts.keep?.calendarEventId) out.calendarEventId = opts.keep.calendarEventId;
+    const due = cleanMemoDue(opts.due);
+    if (due) out.due = due;
+    if (opts.dueDateKey && parseLocalDateKey(opts.dueDateKey)) out.dueDateKey = opts.dueDateKey;
+    if (state === 'pending') return out;
+    const keep = opts.keep;
+    // 狀態沒變、也沒改日子：原本記的做到時間、來源都留著
+    if (keep && keep.state === state && (!opts.settledDay || opts.settledDay === settledDayOf(keep))) {
+        for (const k of ['settledAt', 'settledDateKey', 'settledSource', 'settledBy'] as const) if (keep[k] !== undefined) (out as any)[k] = keep[k];
+        return out;
+    }
+    const time = manualMemoTime(opts.settledDay || getLocalDateKey(new Date(opts.now)), { hasClock: opts.hasClock, now: opts.now });
+    out.settledAt = time.at;
+    if (time.storyDateKey) out.settledDateKey = time.storyDateKey;
+    out.settledBy = 'manual';
+    return out;
+}
+
+/** 做到、沒做成的是哪天（表單預設帶這天） */
+export function settledDayOf(p: Pick<MemoPromise, 'settledAt' | 'settledDateKey'> | undefined): string | undefined {
+    if (!p) return undefined;
+    if (p.settledDateKey) return p.settledDateKey;
+    return p.settledAt ? getLocalDateKey(new Date(p.settledAt)) : undefined;
 }
 
 /** 提到的人：原本記著的留著（代名詞也算），內文裡新出現的角色補上；自己不算 */

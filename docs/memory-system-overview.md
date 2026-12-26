@@ -32,7 +32,7 @@
 - 區間總結選好一段 →「照新寫法重整這段…」開 `components/memoryPalace/MemoryRedoPage.tsx`：列出這段原本寫的舊記憶（`redo.ts`：這段寫的／同一天的預設勾，那天只選一部分的「對不準」預設不勾），照第 1 批寫法重寫（`redoRun.ts` 叫 `processMessageRange`，要封存的那些不當上下文、不查重），新的存進去了才封存勾的（`redoneIn`，從事件盒拿出來），一條都沒寫進去就不動；有一段沒寫到時那段的舊記憶留著。
 - 記一筆 `memory_tidy_runs`（item `kind: 'redo'`），在整理記憶頁的整理紀錄撤回。跟整理記憶共用工作位（`claimTidyJob`）。
 
-### 記事牆：一句話的小事（2026-12-25 三批都做完，[`plans/memory-memos.md`](../plans/memory-memos.md)）
+### 記事牆：一句話的小事（2026-12-25 三批都做完、2026-12-26 第 4 批約定的狀態，[`plans/memory-memos.md`](../plans/memory-memos.md)）
 
 - 記憶是一整段經過，裡面的小事（誰給了誰什麼、喜歡或不喜歡什麼、小習慣、說好的事、身邊的人、往事、角色自己想到的）容易淹在整段裡。記事是另外存的一句話：`memory_memos`（進備份）＋`memory_memo_vectors`（不進備份，下次整理時補），純邏輯 `memos.ts`、讀寫 `memoStore.ts`。
 - **寫**：不多打請求。每條整理路在寫記憶的同一份 JSON 裡多寫 `{"memo": …, "from": "M#"}` 項（私聊、區間總結、重整一段、交換日記、群聊、角色私聊、多人見面；整理好的總結第 3 批再接），請求附上已經有的記事（`K#`，變了用 `replaces`），本機再擋一模一樣的與向量 ≥ 0.95 的。私聊那條路開著時順便帶當時的心聲（`metadata.innerState`），讓角色記下「我想到的」。記事的向量併進記憶那次 `getEmbeddings`；只寫了記事、沒有新記憶的一段，水位線照樣推。
@@ -40,6 +40,7 @@
 - **開關**：記憶宮殿設定「記事牆」（`os_memory_palace_config.memoWall`，沒設＝開，讀一律 `memoWallOn`／`memoWallEnabled`）；關著時整理與召回的提示詞一字不差，已記下的留著。
 - **牆的畫面**（第 2 批）：宮殿頂端「記事牆」開全螢幕頁（`components/memoryPalace/MemoWallPage.tsx`，純邏輯 `memoWall.ts`）：分頁、篩選、搜尋、釘起來的在最上面、其他照日子分組；被換掉的劃掉掛在換成它的那條底下。改、釘、刪、放回牆上、手寫一條走 `memoStore.ts`（`updateMemo`／`deleteMemo`／`restoreMemo`／`addManualMemo`）。私聊長按「記到記事牆」（`components/chat/MemoFromMessagePage.tsx`）請記憶副 API 把那則寫成一句（`memoDraft.ts`，一次請求最多三條），看過再存。
 - **補齊過往與總結**（第 3 批）：記事牆「補齊過往 ›」與區間總結「只補寫這段的記事…」開全螢幕的 `components/memoryPalace/MemoBackfillPage.tsx`，從現有的記憶（一次最多 60 條，記事來源多 `memoryId`）或一段原文（照記憶整理切場景、一窗一次）只寫記事，純邏輯 `memoBackfill.ts`、跑法 `components/memoryPalace/memoBackfillRun.ts`（模組層級、可停、每次請求存進度），每一次記在 `memory_memo_runs`（接著補、撤回 `undoMemoRun`）；補進來的比牆上那條舊時不蓋它（`replacedIsNewer`）。整理好的總結（`importDateStorySummary`）在存前檢查那一次順便寫記事（`NearDupJudge.memos`），總結存進去才存、線照 `memoLine`、不另打向量化。雲端收件走 `runPushTailPipeline` → 同一套整理。
+- **約定的狀態**（第 4 批）：要去做的約定記事帶 `promise`（還沒做到＋說好的時間／做到了＋哪天哪一則／沒做成），整理時在同一次請求順便標（已有清單 K# 上寫 `done`／`dropped`／`pending`，`saveMemoBatch` 的 `updates` 同交易套；你標的、已了結的模型不改，過了時間不自動改成沒做成）；召回時這條線還沒做到的排在釘起來的後面（最多 6 條，「過了沒」照那條線故事裡的今天），提示詞另起一段列在最後；沒有約定狀態時一字不差。牆上的小標、那一段、篩選、詳情按鈕、手寫的狀態與「提到誰」見規劃書第 4 批。
 
 ### 神經鏈接：新自動歸檔關聯宮殿，舊檔案保持原樣
 
@@ -442,10 +443,10 @@ active(新建) → anchor(7天+，心理錨點) → fulfilled / disappointed
 | `digestion.ts` | 認知消化 |
 | `anticipation.ts` | 期盼生命週期 |
 | `roomPlates.ts` | 房間門牌（情景→語義固化層，常駐注入） |
-| `memos.ts` | 記事牆純邏輯：解析、已有記事清單、規則、召回挑選、提示詞段 |
+| `memos.ts` | 記事牆純邏輯：解析、已有記事清單、規則、召回挑選、提示詞段、約定的狀態（解析、守門、撤回、排序） |
 | `memoStore.ts` | 記事牆讀寫：存一批（查重、replaces、向量）、補向量、已有記事 |
 | `memoRecall.ts` | 記事牆召回：四條路、日期照故事時鐘、別條線標籤 |
-| `memoWall.ts` | 記事牆畫面的純邏輯：分頁、篩選搜尋、分組、被換掉的那串、跳轉目標、手寫記在哪天 |
+| `memoWall.ts` | 記事牆畫面的純邏輯：分頁、篩選搜尋、分組、被換掉的那串、跳轉目標、手寫記在哪天、約定的小標與篩選、手寫的狀態 |
 | `memoDraft.ts` | 私聊長按「記到記事牆」：請模型寫成一句的提示詞與解析 |
 | `memoBackfill.ts` | 記事牆補齊過往：原文一段、現有記憶的提示詞與解析，挑記憶、分批、接著補、撤回的規劃 |
 | `migration.ts` | 舊格式遷移 |

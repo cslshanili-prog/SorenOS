@@ -20,7 +20,7 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import type { DatePalaceConfig } from './dateSummaryPalace';
 import type { DateStoryPalaceOutcome } from './dateStoryPalace';
 import type { MemoryNode } from './memoryPalace/types';
-import type { ParsedMemo } from './memoryPalace/memos';
+import type { MemoStateUpdate, ParsedMemo } from './memoryPalace/memos';
 import { DB } from './db';
 import { dateStoryLabel, messageBelongsToStory, patchDateStory } from './dateStory';
 import { isMessageSemanticallyRelevant, normalizeMessageContent } from './messageFormat';
@@ -238,6 +238,7 @@ export async function extractMeetingToPalace(input: {
     const chunks = chunkOwners(owners);
     const byOwner: Record<string, MemoryNode[]> = {};
     const memosByOwner: Record<string, ParsedMemo[]> = {};
+    const memoUpdatesByOwner: Record<string, MemoStateUpdate[]> = {};
     // 每個人記憶的身份卡照自己那條線（主角照正本、其他人照主看那份副本）；先算好，記事也照它挑「已經記得的」、照它存
     const lines: Record<string, { personaKey?: string; withPersonaKeys?: string[] }> = {};
     for (const { char } of owners) {
@@ -278,6 +279,7 @@ export async function extractMeetingToPalace(input: {
         }
         for (const [id, nodes] of Object.entries(result.byOwner)) (byOwner[id] ||= []).push(...nodes);
         for (const [id, memos] of Object.entries(result.memosByOwner || {})) (memosByOwner[id] ||= []).push(...memos);
+        for (const [id, ups] of Object.entries(result.memoUpdatesByOwner || {})) (memoUpdatesByOwner[id] ||= []).push(...ups);
     }
     if (!anyOk) {
         await patchDateStory(story.id, { palaceTriedAt: Date.now() }).catch(() => null);
@@ -301,7 +303,9 @@ export async function extractMeetingToPalace(input: {
     const outcomes = await storeMemoriesForOwners(
         owners.map(({ char, config }) => ({
             charId: char.id, charName: char.name, memories: byOwner[char.id] || [], embeddingConfig: config.embedding,
-            ...(memosByOwner[char.id]?.length ? { memos: memosByOwner[char.id], memoLine: lines[char.id] || {} } : {}),
+            ...(memosByOwner[char.id]?.length ? { memos: memosByOwner[char.id] } : {}),
+            ...(memoUpdatesByOwner[char.id]?.length ? { memoUpdates: memoUpdatesByOwner[char.id] } : {}),
+            ...(memosByOwner[char.id]?.length || memoUpdatesByOwner[char.id]?.length ? { memoLine: lines[char.id] || {} } : {}),
         })),
         llm,
         { bindEventBoxes: true, userName: input.userName, ...(writeClock ? { clock: writeClock } : {}) },

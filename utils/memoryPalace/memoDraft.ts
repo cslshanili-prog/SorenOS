@@ -7,8 +7,8 @@ import type { Message } from '../../types';
 import { extractionLineText, type MessageTimeOf } from './extraction';
 import { safeParseJsonArray } from './jsonUtils';
 import {
-    buildKnownMemosBlock, memoKindRuleLines, MEMO_MAX_CHARS, parseMemoItems,
-    type KnownMemoRef, type MemoPerson, type ParsedMemo,
+    buildKnownMemosBlock, memoKindRuleLines, memoPromiseRuleLines, MEMO_MAX_CHARS, parseMemoItems, parseMemoStateUpdates,
+    type KnownMemoRef, type MemoPerson, type MemoStateUpdate, type ParsedMemo,
 } from './memos';
 
 /** 要記的那則前面帶幾則（幫模型看懂，記的只有那一則） */
@@ -43,9 +43,11 @@ export function buildMemoDraftPrompt(input: MemoDraftInput): { system: string; u
         `- 這則裡有好幾個值得記的點就各寫一條，最多 ${MEMO_DRAFT_MAX} 條，最值得記的放第一條；只有一個點就寫一條。`,
         `- 一條只寫一個具體的點，寫得出「是什麼」。不要寫籠統的心情。`,
         `- about 寫這條主要是關於誰（"我"、"${user}"或別人的名字）；people 寫句子裡另外提到的人。`,
+        // 約定（plans/memory-memos.md 第 4 批）：這則說的是已經記得的約定做到了，回 {"done": "K3"}（不用 from，就是這則）
+        ...memoPromiseRuleLines({ known }),
     ];
     if (known.length) {
-        rules.push(`- 下面「已經記得的小事」裡已經有、而且沒有變的，換個說法再寫一條沒有用；這則說的跟那條不一樣了（不再是這樣、做到了、改主意了），寫新的一條並加 "replaces": "K3" 指出換掉哪一條。`);
+        rules.push(`- 下面「已經記得的小事」裡已經有、而且沒有變的，換個說法再寫一條沒有用；這則說的跟那條不一樣了（不再是這樣、改主意了），寫新的一條並加 "replaces": "K3" 指出換掉哪一條；約定做到了、沒做成照上面標，不用換掉。`);
     }
     rules.push(
         ``,
@@ -98,4 +100,16 @@ export function parseMemoDraft(raw: string, ctx: MemoDraftParseContext): ParsedM
         ...(ctx.timeOf ? { timeOf: ctx.timeOf } : {}),
         ...(ctx.now !== undefined ? { now: ctx.now } : {}),
     }).slice(0, MEMO_DRAFT_MAX).map(p => ({ ...p, memo: { ...p.memo, origin: 'manual' as const } }));
+}
+
+/** 讀模型的回覆裡「已經記得的約定做到了、沒做成」：都算那一則 */
+export function parseMemoDraftUpdates(raw: string, ctx: Pick<MemoDraftParseContext, 'messages' | 'targetIndex' | 'known' | 'timeOf'>): MemoStateUpdate[] {
+    const items = safeParseJsonArray(raw);
+    if (!Array.isArray(items)) return [];
+    const pinned = items
+        .filter(item => item && typeof item === 'object')
+        .map(item => ({ ...item, from: `M${ctx.targetIndex}`, scene: undefined }));
+    return parseMemoStateUpdates(pinned, {
+        messages: ctx.messages, scenes: [], known: ctx.known, ...(ctx.timeOf ? { timeOf: ctx.timeOf } : {}),
+    });
 }

@@ -15,7 +15,7 @@ import type { EmbeddingConfig, MemoryNode, MemoryVector, RemoteVectorConfig } fr
 import { MemoryNodeDB, MemoryVectorDB, ensureFloat32 } from './db';
 import { getEmbeddings, cosineSimilarity } from './embedding';
 import { upsertVector as remoteUpsert } from './supabaseVector';
-import type { MemoryMemo, ParsedMemo } from './memos';
+import type { MemoryMemo, MemoStateUpdate, ParsedMemo } from './memos';
 import { saveMemoBatch, type MemoBatchResult } from './memoStore';
 
 const DEDUP_THRESHOLD = 0.9;
@@ -64,9 +64,11 @@ export interface MemoWrite {
     parsed: ParsedMemo[];
     /** 還沒有這個模型向量的舊記事，順便補（memoStore.memosMissingVectors） */
     backfill?: MemoryMemo[];
+    /** 已經記得的約定做到了、沒做成、改時間（不用向量） */
+    updates?: MemoStateUpdate[];
 }
 
-const memoWorkCount = (w?: MemoWrite) => (w ? w.parsed.length + (w.backfill?.length || 0) : 0);
+const memoWorkCount = (w?: MemoWrite) => (w ? w.parsed.length + (w.backfill?.length || 0) + (w.updates?.length || 0) : 0);
 
 /** 比「一模一樣」用的內文：拿掉開頭的〔見面〈…〉的劇情摘要〕這類來源、所有空白 */
 export const identityText = (content: string): string => stripSourcePrefix(content || '').replace(/\s+/g, '');
@@ -148,7 +150,8 @@ async function storeBatches(
         : [];
     const groups = new Map<string, number[]>();
     batches.forEach((batch, i) => {
-        if (batch.nodes.length === 0 && memoWorkCount(batch.memos) === 0) return;
+        // 只有約定狀態要改的不用向量化（不然會送一個空的向量化請求）
+        if (batch.nodes.length === 0 && memoTextsOf(batch).length === 0) return;
         const key = embeddingKey(batch.embeddingConfig);
         groups.set(key, [...(groups.get(key) || []), i]);
     });
@@ -347,6 +350,7 @@ async function storeBatches(
             results[b].memos = await saveMemoBatch({
                 charId: write.charId,
                 parsed: write.parsed,
+                ...(write.updates?.length ? { updates: write.updates } : {}),
                 ...(vectors ? { vectors: vectors.slice(0, parsedCount) } : {}),
                 ...(vectors && write.backfill?.length
                     ? { backfill: write.backfill.map((memo, k) => ({ memo, vector: vectors[parsedCount + k] })).filter(x => x.vector?.length) }
@@ -354,8 +358,8 @@ async function storeBatches(
                 model: batches[b].embeddingConfig.model,
                 dimensions: batches[b].embeddingConfig.dimensions,
             });
-            if (results[b].memos!.stored || results[b].memos!.replaced) {
-                console.log(`📝 [VectorStore] 記事 ${results[b].memos!.stored} 條存進去、${results[b].memos!.replaced} 條換掉舊的、${results[b].memos!.skipped} 條已經記得`);
+            if (results[b].memos!.stored || results[b].memos!.replaced || results[b].memos!.updated) {
+                console.log(`📝 [VectorStore] 記事 ${results[b].memos!.stored} 條存進去、${results[b].memos!.replaced} 條換掉舊的、${results[b].memos!.skipped} 條已經記得${results[b].memos!.updated ? `、${results[b].memos!.updated} 條約定改了狀態` : ''}`);
             }
         } catch (e: any) {
             console.warn(`📝 [VectorStore] 記事寫入失敗（不影響記憶）: ${e?.message || e}`);

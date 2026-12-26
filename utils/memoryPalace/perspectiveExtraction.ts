@@ -25,8 +25,8 @@ import {
     type MemoryScene, type SceneKind,
 } from './scenes';
 import {
-    buildKnownMemosBlock, buildMemoRules, isMemoItem, memoShortDate, parseMemoItems, pickKnownMemos,
-    KNOWN_MEMO_CAP_MULTI, type KnownMemoRef, type MemoryMemo, type ParsedMemo,
+    buildKnownMemosBlock, buildMemoRules, isMemoItem, isMemoStateItem, knownPromiseTag, memoShortDate, parseMemoItems,
+    parseMemoStateUpdates, pickKnownMemos, KNOWN_MEMO_CAP_MULTI, type KnownMemoRef, type MemoryMemo, type MemoStateUpdate, type ParsedMemo,
 } from './memos';
 
 /** 要替誰寫 */
@@ -91,6 +91,8 @@ export interface PerspectiveResult {
     coveredIds: number[];
     /** 每個人寫的記事（記事牆開著才有；charId 已經填好，線、群由呼叫的人補） */
     memosByOwner?: Record<string, ParsedMemo[]>;
+    /** 每個人已經記得的約定做到了、沒做成、改時間（plans/memory-memos.md 第 4 批） */
+    memoUpdatesByOwner?: Record<string, MemoStateUpdate[]>;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -143,7 +145,11 @@ export function perspectiveKnownMemos(
             cap: KNOWN_MEMO_CAP_MULTI, names: [owner.name, ...(userLabel ? [userLabel] : [])],
         });
         for (const memo of picked) {
-            out.push({ id: memo.id, text: memo.text, date: memoShortDate(memos.dateOf ? memos.dateOf(memo) : memo.at, now), ownerId: owner.id });
+            const promise = knownPromiseTag(memo, now);
+            out.push({
+                id: memo.id, text: memo.text, date: memoShortDate(memos.dateOf ? memos.dateOf(memo) : memo.at, now), ownerId: owner.id,
+                ...(promise ? { promise } : {}),
+            });
         }
     }
     return out;
@@ -209,7 +215,7 @@ function buildSystemPrompt(input: PerspectiveInput, known?: KnownMemoRef[]): str
     // 記事牆：沒開時兩段都是空字串，一字不差
     const knownBlock = input.memos && known?.length ? buildKnownMemosBlock(known, input.owners) : '';
     const memoRules = input.memos
-        ? `\n\n${buildMemoRules({ userLabel: input.userLabel || '用戶', hasKnown: !!known?.length, owners: input.owners.map(o => o.name) })}`
+        ? `\n\n${buildMemoRules({ userLabel: input.userLabel || '用戶', hasKnown: !!known?.length, ...(known?.length ? { known } : {}), owners: input.owners.map(o => o.name) })}`
         : '';
     return `${input.intro}
 對話已經照場景分好。請替下面每一位，用他們各自的第一人稱，一場一場寫下他們自己記得的事：
@@ -253,15 +259,25 @@ function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | unde
 export function parsePerspectiveReply(
     keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf'> & { memos?: PerspectiveInput['memos'] },
     known?: KnownMemoRef[],
-): { byOwner: Record<string, MemoryNode[]>; topics: Record<string, string>; memosByOwner: Record<string, ParsedMemo[]> } {
+): {
+    byOwner: Record<string, MemoryNode[]>; topics: Record<string, string>; memosByOwner: Record<string, ParsedMemo[]>;
+    memoUpdatesByOwner: Record<string, MemoStateUpdate[]>;
+} {
     const byOwner: Record<string, MemoryNode[]> = {};
     const topics: Record<string, string> = {};
     const memosByOwner: Record<string, ParsedMemo[]> = {};
+    const memoUpdatesByOwner: Record<string, MemoStateUpdate[]> = {};
     const callMessages = scenes.flatMap(scene => scene.messages);
     const grouped = new Map<string, any[]>();
     const memoItems = new Map<string, any[]>();
+    const stateItems: any[] = [];
     for (const item of keep) {
         if (!item || typeof item !== 'object') continue;
+        // 約定的狀態（{"done": "K3"}）：K 編號是大家一起排的，照那條是誰的分
+        if (input.memos && isMemoStateItem(item) && !isMemoryItem(item)) {
+            stateItems.push(item);
+            continue;
+        }
         const owner = ownerOf(item, input.owners);
         if (!owner) continue;
         if (input.memos && isMemoItem(item) && !isMemoryItem(item)) {
@@ -314,7 +330,14 @@ export function parsePerspectiveReply(
         for (const p of parsed) if (p.replacesId === '') delete p.replacesId;
         if (parsed.length) memosByOwner[owner.id] = parsed;
     }
-    return { byOwner, topics, memosByOwner };
+    if (stateItems.length && known?.length) {
+        const ownerOfRef = new Map(known.map(k => [k.id, k.ownerId]));
+        for (const u of parseMemoStateUpdates(stateItems, { messages: callMessages, scenes, known, ...(input.timeOf ? { timeOf: input.timeOf } : {}) })) {
+            const ownerId = ownerOfRef.get(u.memoId);
+            if (ownerId && input.owners.some(o => o.id === ownerId)) (memoUpdatesByOwner[ownerId] ||= []).push(u);
+        }
+    }
+    return { byOwner, topics, memosByOwner, memoUpdatesByOwner };
 }
 
 /**
@@ -360,9 +383,10 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
     };
 
     const absorb = (keep: any[], scenes: MemoryScene[], known?: KnownMemoRef[]) => {
-        const { byOwner, topics, memosByOwner } = parsePerspectiveReply(keep, scenes, input, known);
+        const { byOwner, topics, memosByOwner, memoUpdatesByOwner } = parsePerspectiveReply(keep, scenes, input, known);
         for (const [id, nodes] of Object.entries(byOwner)) (result.byOwner[id] ||= []).push(...nodes);
         for (const [id, memos] of Object.entries(memosByOwner)) ((result.memosByOwner ||= {})[id] ||= []).push(...memos);
+        for (const [id, ups] of Object.entries(memoUpdatesByOwner)) ((result.memoUpdatesByOwner ||= {})[id] ||= []).push(...ups);
         for (const [id, text] of Object.entries(topics)) result.topics[id] = result.topics[id] ? `${result.topics[id]}\n${text}` : text;
     };
 

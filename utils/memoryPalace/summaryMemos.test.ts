@@ -137,6 +137,36 @@ describe('importDateStorySummary 順便寫記事（走真庫）', () => {
         expect(await MemoVectorDB.getByCharId('summemo1')).toHaveLength(0);
     });
 
+    it('約定（第 4 批）：已經記得的約定在這段總結裡做到了，標上做到了、時間與來源照這段總結', async () => {
+        const { importDateStorySummary } = await import('./pipeline');
+        const { MemoDB } = await import('./memoStore');
+        await MemoDB.put({
+            id: 'sm-art', charId: 'summemo9', text: '我答應小雨要一起去看畫展', kind: 'promise', subject: 'self', at: at(1),
+            status: 'active', origin: 'extraction', createdAt: at(1), updatedAt: at(1), promise: { state: 'pending' },
+        });
+        const prompts: string[] = [];
+        const requests: string[] = [];
+        mockReply([
+            { n: 'N0', verdict: 'new' },
+            { done: 'K0', of: 'N0', n: 'N0' },
+            { memo: '我答應小雨下雪時一起堆雪人', kind: 'promise', todo: '還沒做到', due: '下雪時', of: 'N0' },
+        ], prompts, requests);
+        const result = await importDateStorySummary({
+            charId: 'summemo9', content: '〔見面〈美術館〉的劇情摘要〕凱恩終於陪小雨看了畫展，還約好下雪時一起堆雪人。',
+            happenedAt: at(5), charName: '凱恩', userName: '小雨',
+            source: { kind: 'date', label: '美術館', refId: 'story3' },
+        }, emb, llm);
+        expect(result.stored).toBe(1);
+        expect(prompts[0]).toMatch(/K0\. (\[[^\]]+\] )?我答應小雨要一起去看畫展〔還沒做到〕/);
+        expect(prompts[0]).toContain('{"done": "K3", "of": "N0"}');
+        expect(result.memosStored).toBe(2);
+        const art = await MemoDB.getById('sm-art');
+        expect(art?.promise).toMatchObject({ state: 'done', settledAt: at(5), settledBy: 'ai' });
+        expect(art?.promise?.settledSource).toMatchObject({ kind: 'date', label: '美術館', refId: 'story3', memoryId: result.nodeId });
+        const snow = (await MemoDB.getByCharId('summemo9')).find(m => m.text.includes('雪人'));
+        expect(snow?.promise).toEqual({ state: 'pending', due: '下雪時' });
+    });
+
     it('判成重複沒存：記事也不存', async () => {
         const { importDateStorySummary } = await import('./pipeline');
         const { MemoDB } = await import('./memoStore');
