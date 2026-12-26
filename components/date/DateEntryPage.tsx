@@ -5,6 +5,7 @@ import type { StoryPresent } from '../../utils/storyPresence';
 import { useOS } from '../../context/OSContext';
 import { useBlobRefUrl } from '../../utils/blobRef';
 import { entryChoiceNote, entryChoicesFor, type DateEntryChoice } from '../../utils/dateEntry';
+import { entryNameStyle } from '../../utils/nameFit';
 import type { JoinCandidate } from '../../utils/companionToStory';
 import TokenImg from '../os/TokenImg';
 import { MeetingGuestPickerPage } from './MeetingPeoplePicker';
@@ -132,7 +133,7 @@ const DateEntryPage: React.FC<Props> = ({ char, choice, onChoice: setChoice, has
                         <button type="button" aria-label="打開見面設定" disabled={entering} onClick={onSettings}><GearSix size={25} weight="thin" /></button>
                     </header>
                     <div className="date-entry__identity">
-                        <div className="date-entry__name"><h2 title={char.name}>{char.name}</h2></div>
+                        <div className="date-entry__name"><h2 title={char.name} style={entryNameStyle(char.name)} data-testid="date-entry-name">{char.name}</h2></div>
                         <div className="date-entry__people">
                         {/* 一起見面的人：點了開全螢幕選人頁（沒選人時是一顆小小的「＋ 一起見面」，取代花飾） */}
                         <button type="button" className="date-entry__guests" disabled={entering} onClick={() => setPickingGuests(true)}

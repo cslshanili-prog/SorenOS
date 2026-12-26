@@ -10,6 +10,9 @@ import { DateLiveReply, DateReplyParts, Elapsed } from './DateReplyTrace';
 import { cardKeyPrefix } from '../../utils/decorationCardState';
 import { useDateLiveDisplay, useDateLiveState } from './useDateLive';
 import { useStickToBottom } from './useStickToBottom';
+import { ChatCircle, House } from '@phosphor-icons/react';
+
+const LEAVE_BUTTON = 'h-10 px-5 rounded-full border border-neutral-600 flex items-center gap-1.5 text-[12px] text-neutral-200 tracking-widest hover:text-white hover:border-neutral-400 active:scale-95 transition';
 
 /**
  * 感知頁的開場（plans/date-performance.md 第 6 節）：
@@ -31,10 +34,14 @@ export interface DatePeekOpeningProps {
     waitingLabel: string;
     /** 好幾個人的見面：名單上每位的角色卡（觀測卡照「對象」寫是誰）；一對一不給 */
     castChars?: CharacterProfile[];
+    /** 「不等了，悄悄離開」：真的中止這次請求（跟左上角返回一樣） */
     onCancel: () => void;
+    /** 還在寫時「回桌面」「去私聊」：走開不中止，開場照樣寫完、頂端那條會說（docs/date-quick-leave.md）；沒給就不顯示 */
+    onGoHome?: () => void;
+    onGoChat?: () => void;
 }
 
-const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex, hasPreset, loading, status, seed, waitingLabel, castChars, onCancel }) => {
+const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex, hasPreset, loading, status, seed, waitingLabel, castChars, onCancel, onGoHome, onGoChat }) => {
     // 沒有生成中那份時（剛按下去、或這組 API 沒串流）照這一刻起算等了多久
     const [mountedAt] = useState(() => Date.now());
     const observeActive = isObserveActive(char, hasPreset);
@@ -77,6 +84,25 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [loading, status, seed, regex, env, observeActive, observeCustomKey]);
 
+    // 還在寫時底下那塊：先去做別的（回桌面、去私聊，開場照樣寫完）＋不等了（中止）。
+    // 以前只有一行「可以先去做別的」卻沒有按鈕，只剩左上角返回，用戶按了以為會在背景寫完，其實是中止（2026-12-26）
+    const leaveControls = (
+        <div className="pointer-events-auto flex flex-col items-center gap-3" data-testid="date-peek-leave">
+            {onGoHome || onGoChat ? (
+                <>
+                    <p className="text-[11px] text-neutral-500 tracking-wider text-center">先去做別的也行，開場照樣寫完，好了頂端那條會告訴你</p>
+                    <div className="flex gap-2">
+                        {onGoHome && <button type="button" onClick={onGoHome} data-testid="date-peek-home" className={LEAVE_BUTTON}><House size={15} weight="light" aria-hidden="true" />回桌面</button>}
+                        {onGoChat && <button type="button" onClick={onGoChat} data-testid="date-peek-chat" className={LEAVE_BUTTON}><ChatCircle size={15} weight="light" aria-hidden="true" />去私聊</button>}
+                    </div>
+                </>
+            ) : (
+                <p className="text-[11px] text-neutral-600 tracking-wider text-center">可以先去做別的，寫好了頂端那條會告訴你</p>
+            )}
+            <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="mt-1 px-3 py-1.5 text-[11px] text-neutral-600 tracking-widest hover:text-neutral-300 active:scale-95 transition">不等了，悄悄離開</button>
+        </div>
+    );
+
     if (loading) {
         const shown = liveDisplay.live;
         if (shown && (shown.text || shown.reasoning)) {
@@ -93,10 +119,7 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
                             回到最新 ↓
                         </button>
                     )}
-                    <div className="shrink-0 flex flex-col items-center gap-2">
-                        <p className="text-[11px] text-neutral-600 tracking-wider text-center">可以先去做別的，寫好了頂端那條會告訴你</p>
-                        <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button>
-                    </div>
+                    <div className="shrink-0">{leaveControls}</div>
                 </div>
             );
         }
@@ -110,8 +133,7 @@ const DatePeekOpening: React.FC<DatePeekOpeningProps> = ({ char, userName, regex
                     已等 <Elapsed since={shown?.startedAt ?? mountedAt} />
                     {shown && !shown.streaming ? ' · 這組 API 沒開串流，寫完才看得到' : ''}
                 </p>
-                <p className="mt-2 text-[11px] text-neutral-600 tracking-wider">可以先去做別的，寫好了頂端那條會告訴你</p>
-                <button type="button" onClick={onCancel} data-testid="date-peek-cancel" className="pointer-events-auto mt-10 h-10 px-6 rounded-full border border-neutral-700 text-[12px] text-neutral-400 tracking-widest hover:text-white hover:border-neutral-500 active:scale-95 transition">不等了，悄悄離開</button>
+                <div className="mt-10">{leaveControls}</div>
             </div>
         );
     }
