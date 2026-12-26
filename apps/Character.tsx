@@ -76,6 +76,7 @@ import { isPrimaryLine, lineArgOf, linePatchForChar, lineView } from '../utils/c
 import LinePersonaPicker from '../components/user/LinePersonaPicker';
 import ContextInsightPanel from '../components/character/ContextInsightPanel';
 import { CharacterTile, NewCharacterTile } from '../components/character/CharacterTile';
+import { loadTileLayout, loadWorldFilters, resolveWorldFilter, saveTileLayout, saveWorldFilters, tilePageSize, withWorldFilter, worldFilterChips, worldFilterSlot, worldHasFilter, worldListBlocks, type TileLayout, type WorldListFilter } from '../utils/characterListView';
 import CardFaceField from '../components/character/CardFaceField';
 
 // ── 神經鏈接 · 列表頁視覺件（淡紫留白風）────────────────────
@@ -129,7 +130,18 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       ? sortByCast(characters.filter(c => !c.altOf && (topTab === 'supporting') === isSupporting(c)))
       : characters.filter(c => !c.altOf);
   const [view, setView] = useState<'list' | 'detail'>(() => embedded || launchIntent?.charId ? 'detail' : 'list');
-  const [charPage, setCharPage] = useState(0); // 角色列表分頁（每頁 6 個，僅未建分組時）
+  const [charPage, setCharPage] = useState(0); // 角色列表分頁（大卡每頁 6 個、小卡 12 個，僅未建分組時）
+  // 卡的大小（一排兩張大卡／三張小卡）、世界裡怎麼看（依分組／全部／某一組），都記在這台裝置（utils/characterListView.ts）
+  const [tileLayout, setTileLayoutState] = useState<TileLayout>(loadTileLayout);
+  const setTileLayout = (layout: TileLayout) => { setTileLayoutState(layout); saveTileLayout(layout); };
+  const compactTiles = tileLayout === 'small';
+  const tileGrid = compactTiles ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-3';
+  const [worldFilters, setWorldFilters] = useState<Record<string, WorldListFilter>>(loadWorldFilters);
+  const setWorldFilter = (slot: string, value: WorldListFilter) => setWorldFilters(prev => {
+      const next = withWorldFilter(prev, slot, value);
+      saveWorldFilters(next);
+      return next;
+  });
   // 分組展開狀態：存"已展開"的分組 id（未記錄 = 收起）。跨會話記住，key 見下
   const [expandedGroups, setExpandedGroups] = useState<string[]>(() => {
       try {
@@ -1309,6 +1321,27 @@ ${isInitialGeneration ? `
                    >
                        補別名與身份
                    </button>
+                   {/* 卡的大小：一排兩張大卡／一排三張小卡 */}
+                   <div className="shrink-0 flex items-center rounded-full bg-white/60 border border-violet-200 p-0.5" role="group" aria-label="卡片大小">
+                       {(['large', 'small'] as const).map(layout => (
+                           <button
+                               key={layout}
+                               type="button"
+                               data-tile-layout={layout}
+                               aria-pressed={tileLayout === layout}
+                               aria-label={layout === 'large' ? '大卡，一排兩張' : '小卡，一排三張'}
+                               title={layout === 'large' ? '大卡，一排兩張' : '小卡，一排三張'}
+                               onClick={() => setTileLayout(layout)}
+                               className={`w-7 h-6 rounded-full flex items-center justify-center transition-colors ${tileLayout === layout ? 'bg-violet-600 text-white shadow-sm' : 'text-violet-400'}`}
+                           >
+                               <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor" aria-hidden>
+                                   {layout === 'large'
+                                       ? <><rect x="2" y="2" width="5.2" height="12" rx="1.3" /><rect x="8.8" y="2" width="5.2" height="12" rx="1.3" /></>
+                                       : <><rect x="1" y="3.5" width="3.8" height="9" rx="1" /><rect x="6.1" y="3.5" width="3.8" height="9" rx="1" /><rect x="11.2" y="3.5" width="3.8" height="9" rx="1" /></>}
+                               </svg>
+                           </button>
+                       ))}
+                   </div>
                </div>
                {showIdentityBatch && (
                    <IdentityBatchFillPage
@@ -1371,33 +1404,63 @@ ${isInitialGeneration ? `
                                                    <span className="min-w-[26px] px-2 py-0.5 rounded-full bg-violet-100/70 text-[12px] text-violet-500 text-center font-medium tabular-nums">{section.chars.length}</span>
                                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className={`w-4 h-4 ml-auto text-slate-300 transition-transform ${expanded ? 'rotate-90' : ''}`}><path strokeLinecap="round" strokeLinejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
                                                </button>
-                                               {expanded && (
-                                                   <div className="flex flex-col gap-3 mt-3">
-                                                       {/* 世界底下有分組（plans/chat-switcher.md）就照分組列，每組一條小標題 */}
-                                                       {groupForSwitcher(section.chars, section.world ? [section.world] : []).flatMap(w => w.sections).map(part => (
-                                                           <React.Fragment key={part.section?.id || 'rest'}>
-                                                               {section.world?.sections?.length ? (
-                                                                   <div className="px-2 pt-1 text-[11px] font-bold text-violet-400" data-world-section-heading>{part.section?.name || '其他'}<span className="ml-1.5 font-normal text-slate-300">{part.chars.length}</span></div>
-                                                               ) : null}
-                                                               <div className="grid grid-cols-2 gap-3">
-                                                                   {part.chars.map(char => (
-                                                                       <CharacterTile
-                                                                           key={char.id}
-                                                                           char={char}
-                                                                           active={char.id === activeCharacterId}
-                                                                           onOpen={() => { setEditingId(char.id); setView('detail'); }}
-                                                                           onChat={() => openChatWith(char.id)}
-                                                                           onDelete={() => setDeleteConfirmTarget(char.id)}
-                                                                       />
-                                                                   ))}
+                                               {expanded && (() => {
+                                                   // 世界底下有分組（plans/chat-switcher.md）就照分組列，每組一條小標題；
+                                                   // 分在兩塊以上時上面一排篩選：依分組／全部（攤平、不分組）／只看某一組，照分頁 × 世界記住
+                                                   const parts = groupForSwitcher(section.chars, section.world ? [section.world] : []).flatMap(w => w.sections);
+                                                   const hasSections = !!section.world?.sections?.length;
+                                                   const filterable = !!section.world && worldHasFilter(hasSections, parts);
+                                                   const slot = worldFilterSlot(topTab, section.id);
+                                                   const filter = filterable ? resolveWorldFilter(worldFilters[slot], parts) : 'grouped';
+                                                   return (
+                                                       <div className="flex flex-col gap-3 mt-3">
+                                                           {filterable && (
+                                                               <div className="-mx-1 px-1 flex gap-1.5 overflow-x-auto no-scrollbar" role="tablist" aria-label={`${section.name}怎麼看`} data-world-filter-row>
+                                                                   {worldFilterChips(parts).map(chip => {
+                                                                       const on = chip.value === filter;
+                                                                       return (
+                                                                           <button
+                                                                               key={chip.value}
+                                                                               type="button"
+                                                                               role="tab"
+                                                                               aria-selected={on}
+                                                                               data-world-filter={chip.value}
+                                                                               onClick={() => setWorldFilter(slot, chip.value)}
+                                                                               className={`shrink-0 px-3 py-1 rounded-full text-[11.5px] font-bold transition-colors ${on ? 'bg-violet-500 text-white shadow-sm' : 'bg-white/70 text-violet-500 border border-violet-100'}`}
+                                                                           >
+                                                                               {chip.label}
+                                                                               {chip.count !== undefined && <span className={`ml-1 font-normal tabular-nums ${on ? 'text-white/80' : 'text-slate-300'}`}>{chip.count}</span>}
+                                                                           </button>
+                                                                       );
+                                                                   })}
                                                                </div>
-                                                           </React.Fragment>
-                                                       ))}
-                                                       {section.chars.length === 0 && (
-                                                           <div className="text-xs text-violet-300 px-3 pb-1">還沒有人——在角色「設定」頁裡選世界</div>
-                                                       )}
-                                                   </div>
-                                               )}
+                                                           )}
+                                                           {worldListBlocks(parts, filter, hasSections).map(block => (
+                                                               <React.Fragment key={block.key}>
+                                                                   {block.heading && (
+                                                                       <div className="px-2 pt-1 text-[11px] font-bold text-violet-400" data-world-section-heading>{block.heading.name}<span className="ml-1.5 font-normal text-slate-300">{block.heading.count}</span></div>
+                                                                   )}
+                                                                   <div className={tileGrid}>
+                                                                       {block.chars.map(char => (
+                                                                           <CharacterTile
+                                                                               key={char.id}
+                                                                               char={char}
+                                                                               compact={compactTiles}
+                                                                               active={char.id === activeCharacterId}
+                                                                               onOpen={() => { setEditingId(char.id); setView('detail'); }}
+                                                                               onChat={() => openChatWith(char.id)}
+                                                                               onDelete={() => setDeleteConfirmTarget(char.id)}
+                                                                           />
+                                                                       ))}
+                                                                   </div>
+                                                               </React.Fragment>
+                                                           ))}
+                                                           {section.chars.length === 0 && (
+                                                               <div className="text-xs text-violet-300 px-3 pb-1">還沒有人——在角色「設定」頁裡選世界</div>
+                                                           )}
+                                                       </div>
+                                                   );
+                                               })()}
                                            </div>
                                        );
                                    })}
@@ -1408,25 +1471,26 @@ ${isInitialGeneration ? `
                                </>
                            );
                        }
-                       const PAGE_SIZE = 6;
+                       const PAGE_SIZE = tilePageSize(tileLayout);
                        const totalPages = Math.max(1, Math.ceil(listChars.length / PAGE_SIZE));
                        const page = Math.min(charPage, totalPages - 1);
                        const pageChars = listChars.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
                        return (
                            <>
-                               {/* 卡面兩欄（plans/character-tiles.md）：圖片鋪滿、名字壓在圖上；新建是最後一張虛線空卡 */}
-                               <div className="grid grid-cols-2 gap-3 shrink-0">
+                               {/* 卡面兩欄或三欄（plans/character-tiles.md）：圖片鋪滿、名字壓在圖上；新建是最後一張虛線空卡 */}
+                               <div className={`${tileGrid} shrink-0`}>
                                    {pageChars.map(char => (
                                        <CharacterTile
                                            key={char.id}
                                            char={char}
+                                           compact={compactTiles}
                                            active={char.id === activeCharacterId}
                                            onOpen={() => { setEditingId(char.id); setView('detail'); }}
                                            onChat={() => openChatWith(char.id)}
                                            onDelete={() => setDeleteConfirmTarget(char.id)}
                                        />
                                    ))}
-                                   <NewCharacterTile label={personaLinesEnabled && topTab === 'supporting' ? '新建配角' : '新建鏈接'} onClick={handleAddCharacter} />
+                                   <NewCharacterTile compact={compactTiles} label={personaLinesEnabled && topTab === 'supporting' ? '新建配角' : '新建鏈接'} onClick={handleAddCharacter} />
                                </div>
                                {stCardImport}
                                {totalPages > 1 && (
