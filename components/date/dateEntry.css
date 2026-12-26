@@ -25,9 +25,11 @@
 .date-entry__masthead > span, .date-entry__name > span { position: relative; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, #b7a38c); }
 .date-entry__masthead > span:last-child, .date-entry__name > span:last-child { transform: rotate(180deg); }
 .date-entry__masthead > span::after, .date-entry__name > span::after { content: ''; position: absolute; right: -5px; top: -2px; width: 4px; height: 4px; background: #f2d6b5; transform: rotate(45deg); box-shadow: 0 0 5px #e5b38355; }
-.date-entry__identity { position: absolute; top: max(14.4%, calc(var(--chrome-top, var(--safe-top, 0px)) + 74px)); left: 18%; width: 64%; text-align: center; }
+.date-entry__identity { position: absolute; top: max(14.4%, calc(var(--chrome-top, var(--safe-top, 0px)) + 74px)); left: 10%; width: 80%; text-align: center; }
 .date-entry__name { display: flex; align-items: center; justify-content: center; }
-.date-entry__name h2 { max-width: 65%; margin: 0; font-size: clamp(19px,5.5cqw,29px); font-weight: 400; letter-spacing: .22em; line-height: 1.5; overflow-wrap: anywhere; text-shadow: 0 2px 8px #0007; }
+/* Soren（2026-12-26）：名字一律排一行。以前限 65% 寬（上游兩邊各有一條飾線），英文名會折成兩行、壓到底下「＋ 一起見面／你」那排；
+   現在整塊 80% 寬，長了照 utils/nameFit.ts 的 entryNameStyle 縮小（inline style 蓋掉這裡的字級、字距），還放不下才省略（title 帶全名） */
+.date-entry__name h2 { max-width: 100%; min-width: 0; margin: 0; font-size: clamp(19px,5.5cqw,29px); font-weight: 400; letter-spacing: .22em; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 2px 8px #0007; }
 .date-entry__flourish { display: block; width: 48%; height: 22px; margin: 1px auto 0; color: #d9c3a4; }
 .date-entry__question { position: absolute; top: max(23.4%, calc(var(--chrome-top, var(--safe-top, 0px)) + 140px)); left: 5%; width: 90%; text-align: center; }
 .date-entry__question p { margin: 0; font-size: clamp(22px,6.1cqw,34px); letter-spacing: .16em; line-height: 1.5; font-style: italic; text-shadow: 0 2px 12px #000b; }

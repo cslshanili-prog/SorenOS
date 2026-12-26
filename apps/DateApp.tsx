@@ -14,6 +14,8 @@ import { CharacterProfile, Message, DateState, AppID } from '../types';
 import { appReturn, bondLaunch, dateJumpLaunch } from '../utils/appLaunch';
 import { type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
 import DatePeekOpening from '../components/date/DatePeekOpening';
+import DateQuickChatSheet from '../components/date/DateQuickChatSheet';
+import { peekNameStyle } from '../utils/nameFit';
 import { dateEmotionState, isDateEmotionIndependent, patchDateEmotion, patchMeetingGuestEmotion, runDateEmotionEval, withMeetingEmotion, withStoryEmotion } from '../utils/dateEmotion';
 import { dateEmotionTime } from '../utils/emotionDecay';
 import { rollbackAffinityForMessages } from '../utils/affinity/store';
@@ -1035,6 +1037,21 @@ const DateApp: React.FC = () => {
             // 演到一半補的那次不打擾；離開、完結的那次說一聲
             if (out.done.length && trigger !== '累积') addToast(`${out.done.join('、')}寫好了這場戲的演後筆記`, 'success');
         }).catch(() => undefined);
+    };
+
+    /** 感知頁還在寫開場時「回桌面」「去私聊」：不中止，卸載時照舊掛成 phase 'peek'（上面那個卸載的 effect），開場照樣寫完 */
+    const [peekQuickChat, setPeekQuickChat] = useState(false);
+    const handlePeekLeave = (target: DateQuickLeaveTarget) => {
+        setPeekQuickChat(false);
+        trackEvent('见面开场先去做别的', { 去向: target.kind === 'home' ? '桌面' : target.kind === 'chat' ? '私聊' : '所有消息' });
+        if (target.kind === 'home') { closeApp(); return; }
+        if (target.kind === 'chat') {
+            setActiveCharacterId(target.charId);
+            chatReturnTarget.set(AppID.ChatHub);
+            openApp(AppID.Chat);
+            return;
+        }
+        openApp(AppID.ChatHub);
     };
 
     /** 見面選單「回桌面」「去私聊」：先掛起，再走 */
@@ -2892,7 +2909,10 @@ const DateApp: React.FC = () => {
                 </button>
                 <div className="pt-24 flex flex-col items-center z-10 shrink-0">
                      <div className="text-xs font-mono text-neutral-500 mb-2 tracking-[0.2em] font-medium">{virtualTime.day.toUpperCase()} {formatTime()}</div>
-                     <h2 className="text-4xl font-light text-white tracking-[0.3em] uppercase">{char.name}</h2>
+                     {/* 名字一律排一行，長了縮小（utils/nameFit.ts）；以前英文名折兩行、貼著螢幕左邊 */}
+                     <div className="w-full" style={{ containerType: 'inline-size' }}>
+                         <h2 title={char.name} data-testid="date-peek-name" className="mx-auto font-light text-white uppercase text-center whitespace-nowrap overflow-hidden text-ellipsis leading-[1.3]" style={{ maxWidth: '88cqw', ...peekNameStyle(char.name) }}>{char.name}</h2>
+                     </div>
                      {peekGuestNames.length > 0 && <div className="mt-3 text-[11px] tracking-[0.25em] text-neutral-400" data-testid="date-peek-guests">和 {peekGuestNames.join('、')}</div>}
                      {peekPresent && <div className="mt-2 text-[11px] tracking-[0.2em] text-neutral-500" data-testid="date-peek-you">{peekSpectate ? '旁觀 · 你不在場' : meetingYouLabel(peekPresent)}</div>}
                      {peekPlay && <div className="mt-2 text-[11px] tracking-[0.2em] text-amber-200/70" data-testid="date-peek-play">演一場戲{peekPlay.carryMemory ? ' · 演員帶著自己的記憶' : ''}</div>}
@@ -2944,6 +2964,8 @@ const DateApp: React.FC = () => {
                             waitingLabel={openingMode === 'invite' ? `${[char.name, ...peekGuestNames].join('、')} 正在過來...` : '正在感知...'}
                             castChars={peekGuestNames.length ? [char, ...entryGuests.flatMap(id => rawCharacters.filter(x => x.id === id))] : undefined}
                             onCancel={handleBack}
+                            onGoHome={() => handlePeekLeave({ kind: 'home' })}
+                            onGoChat={() => setPeekQuickChat(true)}
                         />
                         {!peekLoading && peekStatus && (
                             <>
@@ -2968,6 +2990,13 @@ const DateApp: React.FC = () => {
                         <button onClick={handleBack} className="text-[10px] text-neutral-600 font-medium tracking-wider hover:text-neutral-400 transition-colors">悄悄離開</button>
                     </div>
                 )}
+                {/* 還在寫開場時「去私聊」：跟見面選單同一張小表（最多 5 人＋所有訊息） */}
+                <DateQuickChatSheet
+                    isOpen={peekQuickChat}
+                    onClose={() => setPeekQuickChat(false)}
+                    onPickChat={charId => handlePeekLeave({ kind: 'chat', charId })}
+                    onAllMessages={() => handlePeekLeave({ kind: 'messages' })}
+                />
             </div>
         );
     }
