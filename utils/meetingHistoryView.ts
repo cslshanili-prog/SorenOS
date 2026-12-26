@@ -23,6 +23,7 @@ import type { MacroEnv } from './meetingPreset/macros';
 import { applyRegexScripts, REGEX_PLACEMENT } from './meetingPreset/regex';
 import { isMessageSemanticallyRelevant } from './messageFormat';
 import { isMeetingRow, meetingStoryIdOf, witnessedBy } from './meetingCastMeta';
+import { isLegacyArchivedRow, isLegacyTheaterRow, legacyTheaterBody } from './legacyTheaterMeta';
 
 /** 收起來的那場留幾則原話（約三輪） */
 export const MEETING_KEEP_TAIL = 6;
@@ -78,7 +79,8 @@ export function viewMeetingHistory(messages: Message[], input: MeetingViewInput)
     const keepTail = Math.max(1, Math.floor(input.keepTail ?? MEETING_KEEP_TAIL));
 
     // 0. 多人見面裡這條線的角色沒在場的段落：當沒發生（正在進行的那場不擋，見面自己照名單組）
-    const unseen = (m: Message) => !witnessedBy(m) && meetingStoryIdOf(m) !== input.skipStoryId;
+    //    從劇情搬過來、虛構劇場已經收進事件盒的舊正文也不送（前情提要裡有；plans/meeting-merge.md 第 6 批）
+    const unseen = (m: Message) => (!witnessedBy(m) && meetingStoryIdOf(m) !== input.skipStoryId) || isLegacyArchivedRow(m);
     const seen = messages.some(unseen) ? messages.filter(m => !unseen(m)) : messages;
 
     // 1. 收起完結、整理過的那幾場
@@ -104,15 +106,18 @@ export function viewMeetingHistory(messages: Message[], input: MeetingViewInput)
     let list = drop.size ? seen.filter(m => !drop.has(m.id)) : seen;
 
     // 2. 套「只改送出」的正則；深度照整串算（同見面裡：最新一則是 0）
+    //    從劇情搬過來的舊段落（plans/meeting-merge.md 第 6 批）不套見面的正則：角色寫的只取正文和場景頭
     const scriptsFor = input.scriptsFor;
-    if (!scriptsFor && recapAt.size === 0) return list;
+    const hasLegacy = list.some(isLegacyTheaterRow);
+    if (!scriptsFor && recapAt.size === 0 && !hasLegacy) return list;
     const total = list.length;
     let changed = list !== messages;
     const out: Message[] = [];
     list.forEach((m, index) => {
         if (!isMeetingRow(m) || typeof m.content !== 'string') { out.push(m); return; }
-        let content = m.content;
-        const scripts = scriptsFor?.(m);
+        const legacy = hasLegacy && isLegacyTheaterRow(m);
+        let content = legacy && m.role === 'assistant' ? legacyTheaterBody(m.content) : m.content;
+        const scripts = legacy ? undefined : scriptsFor?.(m);
         if (scripts?.length && m.type === 'text') {
             content = applyRegexScripts(content, scripts, {
                 placement: m.role === 'user' ? REGEX_PLACEMENT.userInput : REGEX_PLACEMENT.aiOutput,

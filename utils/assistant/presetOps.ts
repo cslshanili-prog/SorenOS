@@ -4,14 +4,11 @@
  *
  * - 通用預設（meeting_presets，ST 格式）：資料佔位條目只能開關、排順序；其他條目能改、加、刪、排；正則照 ST 欄位。
  *   正則現在只在見面生效（Liora 定的），Sore 寫正則時要講清楚。
- * - 劇情專用預設（story_theater_presets）：引擎靠條目 id 跑，只能改既有條目的內容和開關、生成參數、預填。
- * - 「內建」不是存著的一份：要改得用「新建預設」從內建複製。內建劇情預設同理。
+ * - 劇情專用預設在見面合併第 6 批退場（plans/meeting-merge.md 第 8 節）：Sore 不再列、不再改、不再新建。
+ * - 「內建」不是存著的一份：要改得用「新建預設」從內建複製。
  */
 import { findPersonByRef } from '../personMatch';
-import type {
-    AssistantPresetBinding, AssistantPresetProposal, CharacterProfile, GroupProfile,
-    StoryTheaterEntry, StoryTheaterPreset, StoryTheaterPresetDocument,
-} from '../../types';
+import type { AssistantPresetBinding, AssistantPresetProposal, CharacterProfile, GroupProfile } from '../../types';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingRegexScript } from '../meetingPreset/types';
 import { BUILTIN_PRESET, PRESET_SCENE_LABEL, scenesOfPreset, type PresetScene } from '../presetBinding';
 import { isPresetFeatureSlot, PRESET_FEATURE_OFF_WARNING, PRESET_SLOT_LABELS } from '../meetingPreset/slotLabels';
@@ -20,47 +17,44 @@ import { buildBuiltinMeetingPresetDoc } from '../meetingPreset/builtin';
 import { buildBuiltinChatPresetDoc } from '../chatPresetSession';
 import { buildBuiltinCallPresetDoc } from '../callPresetSession';
 import { buildBuiltinGroupPresetDoc } from '../groupPresetSession';
-import { BUILTIN_NIGHT_SCREENING_PRESET, createBlankStoryPreset } from '../storyTheater';
 
 export interface PresetData {
     general: MeetingPresetRecord[];
-    /** 用戶自己的劇情預設（不含內建） */
-    story: StoryTheaterPreset[];
     characters: Pick<CharacterProfile, 'id' | 'name' | 'altOf' | 'chatPresetId' | 'callPresetId' | 'dateMeetingPresetId'>[];
     groups: Pick<GroupProfile, 'id' | 'name' | 'presetId'>[];
-    storyTheaters: Pick<StoryTheaterEntry, 'id' | 'title' | 'presetId'>[];
     sceneDefaults: Partial<Record<PresetScene, string>>;
 }
 
-export type FoundPreset =
-    | { kind: 'general'; record: MeetingPresetRecord }
-    | { kind: 'story'; preset: StoryTheaterPreset; builtIn: boolean };
+export type FoundPreset = { kind: 'general'; record: MeetingPresetRecord };
 
-const presetIdOf = (found: FoundPreset) => (found.kind === 'general' ? found.record.id : found.preset.id);
-const presetNameOf = (found: FoundPreset) => (found.kind === 'general' ? found.record.name : found.preset.name);
+const presetIdOf = (found: FoundPreset) => found.record.id;
+const presetNameOf = (found: FoundPreset) => found.record.name;
+/** 劇情專用預設退場了：Sore 問到時講清楚 */
+export const STORY_PRESET_RETIRED = '劇情專用預設已經退場了：劇情搬進見面，見面用通用預設（ST 格式）。要改見面的寫法就改見面用的那份通用預設。';
+/** 這個場景場合不再有（劇情） */
+const isStoryScene = (raw: unknown) => ['story', '劇情'].includes(String(raw ?? '').trim());
+/** 通用預設現在能用的場景 */
+const LIVE_SCENES: PresetScene[] = ['chat', 'group', 'call', 'date'];
 
 /** id 或名字；名字重複就要用 id */
 export const findPreset = (ref: unknown, data: PresetData): FoundPreset | { error: string } => {
     const raw = typeof ref === 'string' ? ref.trim() : '';
     if (!raw) return { error: '要指定是哪份預設（preset 填名字或 id）。' };
-    const all: FoundPreset[] = [
-        ...data.general.map(record => ({ kind: 'general' as const, record })),
-        { kind: 'story', preset: BUILTIN_NIGHT_SCREENING_PRESET, builtIn: true },
-        ...data.story.map(preset => ({ kind: 'story' as const, preset, builtIn: false })),
-    ];
+    const all: FoundPreset[] = data.general.map(record => ({ kind: 'general' as const, record }));
     const byId = all.find(p => presetIdOf(p) === raw);
     if (byId) return byId;
     const byName = all.filter(p => presetNameOf(p).trim() === raw);
     if (byName.length === 1) return byName[0];
     if (byName.length > 1) return { error: `有 ${byName.length} 份叫「${raw}」，用 id 指定：${byName.map(presetIdOf).join('、')}` };
+    if (/^story_preset_|劇情|夜場/.test(raw)) return { error: STORY_PRESET_RETIRED };
     if (/^內建|builtin/i.test(raw)) return { error: '內建不是存著的一份，不能直接改；要改用「新建預設」從內建複製一份。' };
     return { error: `找不到「${raw}」這份預設。用「列出預設」看有哪些。` };
 };
 
-/** 誰在用這份（場景預設、角色、群、劇情） */
+/** 誰在用這份（場景預設、角色、群） */
 export const presetUsage = (id: string, data: PresetData): string[] => {
     const out: string[] = [];
-    (Object.keys(PRESET_SCENE_LABEL) as PresetScene[]).forEach(scene => {
+    LIVE_SCENES.forEach(scene => {
         if (data.sceneDefaults[scene] === id) out.push(`${PRESET_SCENE_LABEL[scene]}場景預設`);
     });
     data.characters.filter(c => !c.altOf).forEach(c => {
@@ -69,7 +63,6 @@ export const presetUsage = (id: string, data: PresetData): string[] => {
         if (c.dateMeetingPresetId === id) out.push(`${c.name}的見面`);
     });
     data.groups.forEach(g => { if (g.presetId === id) out.push(`群「${g.name}」`); });
-    data.storyTheaters.forEach(t => { if (t.presetId === id) out.push(`劇情「${t.title}」`); });
     return out;
 };
 
@@ -84,16 +77,11 @@ export const describePresetList = (data: PresetData): string => {
         const usage = presetUsage(r.id, data);
         lines.push(`- 「${r.name}」id=${r.id}｜適用：${scenesOfPreset(r).map(s => PRESET_SCENE_LABEL[s]).join('、')}｜條目 ${r.doc.prompts.length}、正則 ${r.doc.regexScripts.length}｜${usage.length ? `在用：${usage.join('、')}` : '沒人在用'}`);
     });
-    lines.push('', '劇情專用預設（劇情劇場用，只能改既有條目的內容和開關）：');
-    lines.push(`- 「${BUILTIN_NIGHT_SCREENING_PRESET.name}」id=${BUILTIN_NIGHT_SCREENING_PRESET.id}（內建，不能直接改，要用「新建預設」from=劇情內建 複製）`);
-    data.story.forEach(p => {
-        const usage = presetUsage(p.id, data);
-        lines.push(`- 「${p.name}」id=${p.id}｜條目 ${p.document.prompts.length}｜${usage.length ? `在用：${usage.join('、')}` : '沒人在用'}`);
-    });
-    lines.push('', '內建（不是存著的一份，要改得先複製）：私聊內建、群聊內建、電話內建、見面內建、劇情內建。');
-    const defaults = (Object.keys(PRESET_SCENE_LABEL) as PresetScene[]).map(scene => {
+    lines.push('', '內建（不是存著的一份，要改得先複製）：私聊內建、群聊內建、電話內建、見面內建。');
+    lines.push('（以前的劇情專用預設跟著劇情退場了：劇情搬進見面，見面用通用預設。）');
+    const defaults = LIVE_SCENES.map(scene => {
         const id = data.sceneDefaults[scene];
-        const name = !id || id === BUILTIN_PRESET ? '內建' : data.general.find(r => r.id === id)?.name || data.story.find(p => p.id === id)?.name || (id === BUILTIN_NIGHT_SCREENING_PRESET.id ? '內建' : '（找不到）');
+        const name = !id || id === BUILTIN_PRESET ? '內建' : data.general.find(r => r.id === id)?.name || '（找不到）';
         return `${PRESET_SCENE_LABEL[scene]}：${name}`;
     });
     lines.push(`場景預設：${defaults.join('；')}`);
@@ -112,54 +100,34 @@ const describeGeneralPrompt = (p: MeetingPresetPrompt, i: number) => {
     return `${head} ${p.role} · ${len(p.content)} 字${p.inChat ? ` · 插在聊天記錄倒數第 ${p.inChat.depth} 則` : ''}`;
 };
 
-const describeStoryPrompt = (p: StoryTheaterPresetDocument['prompts'][number], i: number) => {
-    const head = `${i + 1}. id=${p.id}「${p.name}」${p.enabled ? '' : '[關]'}`;
-    if (p.section) return `${head} 區塊${p.section.edge === 'start' ? '開頭' : '結尾'}：${p.section.name}`;
-    if (p.marker) return `${head} 資料佔位 · ${p.marker}（只能開關）`;
-    return `${head} ${p.role} · ${len(p.content)} 字`;
-};
-
 export const describePreset = (found: FoundPreset, data: PresetData): string => {
-    if (found.kind === 'general') {
-        const { record } = found;
-        const doc = record.doc;
-        const g = doc.generation;
-        const usage = presetUsage(record.id, data);
-        return [
-            `# 「${record.name}」（通用預設，id=${record.id}）`,
-            `適用場景：${scenesOfPreset(record).map(s => PRESET_SCENE_LABEL[s]).join('、')}；${usage.length ? `在用：${usage.join('、')}` : '沒人在用'}`,
-            `生成參數：temperature ${g.temperature ?? '（沒設）'}、top_p ${g.topP ?? '（沒設）'}、top_k ${g.topK ?? '（沒設）'}、frequency ${g.frequencyPenalty ?? '（沒設）'}、presence ${g.presencePenalty ?? '（沒設）'}、max_tokens ${g.maxTokens ?? '（沒設）'}；預填：${doc.assistantPrefill?.trim() ? `${len(doc.assistantPrefill)} 字` : '沒有'}`,
-            '條目（照送出順序，[關] 是關著的；要看全文用「讀取條目」）：',
-            ...doc.prompts.map(describeGeneralPrompt),
-            `正則（只在見面生效；照順序一條接一條跑）：${doc.regexScripts.length ? '' : '沒有'}`,
-            ...doc.regexScripts.map(describeRegex),
-        ].join('\n');
-    }
-    const { preset, builtIn } = found;
-    const g = preset.document.generation;
-    const usage = presetUsage(preset.id, data);
+    const { record } = found;
+    const doc = record.doc;
+    const g = doc.generation;
+    const usage = presetUsage(record.id, data);
     return [
-        `# 「${preset.name}」（劇情專用預設，id=${preset.id}${builtIn ? '，內建：不能直接改，要先複製' : ''}）`,
-        usage.length ? `在用：${usage.join('、')}` : '沒人在用',
-        `生成參數：temperature ${g.temperature}、top_p ${g.topP}、frequency ${g.frequencyPenalty}、presence ${g.presencePenalty}、max_tokens ${g.maxTokens}；預填：${preset.document.assistantPrefill?.trim() ? `${len(preset.document.assistantPrefill)} 字` : '沒有'}`,
-        '條目（只能改內容和開關，不能加刪、不能改 id）：',
-        ...preset.document.prompts.map(describeStoryPrompt),
+        `# 「${record.name}」（通用預設，id=${record.id}）`,
+        `適用場景：${scenesOfPreset(record).map(s => PRESET_SCENE_LABEL[s]).join('、')}；${usage.length ? `在用：${usage.join('、')}` : '沒人在用'}`,
+        `生成參數：temperature ${g.temperature ?? '（沒設）'}、top_p ${g.topP ?? '（沒設）'}、top_k ${g.topK ?? '（沒設）'}、frequency ${g.frequencyPenalty ?? '（沒設）'}、presence ${g.presencePenalty ?? '（沒設）'}、max_tokens ${g.maxTokens ?? '（沒設）'}；預填：${doc.assistantPrefill?.trim() ? `${len(doc.assistantPrefill)} 字` : '沒有'}`,
+        '條目（照送出順序，[關] 是關著的；要看全文用「讀取條目」）：',
+        ...doc.prompts.map(describeGeneralPrompt),
+        `正則（只在見面生效；照順序一條接一條跑）：${doc.regexScripts.length ? '' : '沒有'}`,
+        ...doc.regexScripts.map(describeRegex),
     ].join('\n');
 };
 
 /** 一條的全文；regex=true 時 ref 是正則 */
 export const describeEntry = (found: FoundPreset, ref: unknown, regex = false): { ok: boolean; content: string } => {
     if (regex) {
-        if (found.kind !== 'general') return { ok: false, content: '劇情預設沒有正則。' };
         const script = findRegex(found.record.doc, ref);
         if ('error' in script) return { ok: false, content: script.error };
         return { ok: true, content: JSON.stringify(script.item, null, 2) };
     }
-    const prompts = found.kind === 'general' ? found.record.doc.prompts : found.preset.document.prompts;
+    const prompts = found.record.doc.prompts;
     const hit = findIn(prompts, ref, '條目');
     if ('error' in hit) return { ok: false, content: hit.error };
     const p = hit.item as MeetingPresetPrompt;
-    if (found.kind === 'general' && p.slot) return { ok: true, content: `「${p.name}」是${isPresetFeatureSlot(p.slot) ? ' Soren 功能' : '資料佔位'}（${PRESET_SLOT_LABELS[p.slot]}），內容由 Soren 填，沒有文字可以看。` };
+    if (p.slot) return { ok: true, content: `「${p.name}」是${isPresetFeatureSlot(p.slot) ? ' Soren 功能' : '資料佔位'}（${PRESET_SLOT_LABELS[p.slot]}），內容由 Soren 填，沒有文字可以看。` };
     return { ok: true, content: `「${p.name}」（id=${p.id}，${p.role}，${p.enabled ? '開' : '關'}）\n${p.content || '（空白）'}` };
 };
 
@@ -400,58 +368,13 @@ const placePrompt = (doc: MeetingPresetDoc, prompt: MeetingPresetPrompt, after: 
     return { doc: { ...doc, prompts, groups } };
 };
 
-/** 劇情預設：只能改既有條目的內容和開關、生成參數、預填、名字 */
-export const applyStoryOps = (input: StoryTheaterPresetDocument, ops: unknown[]): OpsResult<StoryTheaterPresetDocument> => {
-    let doc: StoryTheaterPresetDocument = JSON.parse(JSON.stringify(input));
-    const changes: PresetChange[] = [];
-    const errors: string[] = [];
-    ops.forEach((raw, i) => {
-        const op = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-        const fail = (msg: string) => errors.push(`第 ${i + 1} 個操作（${String(op.op ?? '?')}）：${msg}`);
-        switch (op.op) {
-            case 'edit': {
-                const hit = findIn(doc.prompts, op.entry, '條目');
-                if ('error' in hit) return fail(hit.error);
-                const p = { ...hit.item };
-                if (op.name !== undefined || op.role !== undefined) return fail('劇情預設只能改內容和開關');
-                const content = str(op.content);
-                if (content !== undefined) {
-                    if (p.marker || p.section) return fail(`「${p.name}」是資料佔位或區塊邊界，只能開關`);
-                    if (content !== p.content) { changes.push({ label: `改了「${p.name}」的內容（${len(p.content)} → ${len(content)} 字）`, before: p.content, after: content }); p.content = content; }
-                }
-                const enabled = bool(op.enabled);
-                if (enabled !== undefined && enabled !== p.enabled) { changes.push({ label: `${enabled ? '打開' : '關掉'}「${p.name}」` }); p.enabled = enabled; }
-                doc = { ...doc, prompts: doc.prompts.map(x => (x.id === p.id ? p : x)) };
-                return;
-            }
-            case 'params':
-                doc = { ...doc, generation: applyGenerationOp(doc.generation as unknown as Record<string, number | undefined>, op, ['temperature', 'topP', 'frequencyPenalty', 'presencePenalty', 'maxTokens'], changes, errors) as unknown as StoryTheaterPresetDocument['generation'] };
-                return;
-            case 'rename': {
-                const name = str(op.name)?.trim();
-                if (!name) return fail('要有 name');
-                if (name !== doc.name) { changes.push({ label: `預設改名：「${doc.name}」→「${name}」` }); doc = { ...doc, name }; }
-                return;
-            }
-            case 'prefill': {
-                const text = str(op.text) ?? '';
-                if (text !== (doc.assistantPrefill || '')) { changes.push({ label: text ? '改了預填' : '拿掉預填', before: doc.assistantPrefill, after: text }); doc = { ...doc, assistantPrefill: text || undefined }; }
-                return;
-            }
-            default:
-                return fail('劇情預設只能用 edit（內容、開關）、params、rename、prefill；條目不能加刪、不能排順序，也沒有正則');
-        }
-    });
-    return { doc, changes, errors };
-};
-
 // ─── 新建：從哪裡複製 ───
 
-export const NEW_PRESET_SOURCES = ['私聊內建', '群聊內建', '電話內建', '見面內建', '劇情內建', '空白劇情'] as const;
+export const NEW_PRESET_SOURCES = ['私聊內建', '群聊內建', '電話內建', '見面內建'] as const;
 
 /** from 是內建名字或一份既有預設（照它複製）；回傳新的一份（還沒存） */
 export const buildNewPreset = (from: unknown, name: unknown, data: PresetData):
-    { kind: 'general'; doc: MeetingPresetDoc } | { kind: 'story'; doc: StoryTheaterPresetDocument } | { error: string } => {
+    { kind: 'general'; doc: MeetingPresetDoc } | { error: string } => {
     const source = typeof from === 'string' ? from.trim() : '';
     const wanted = typeof name === 'string' ? name.trim() : '';
     const rename = <D extends { name: string }>(doc: D, fallback: string): D => ({ ...doc, name: wanted || fallback });
@@ -461,43 +384,39 @@ export const buildNewPreset = (from: unknown, name: unknown, data: PresetData):
         case '群聊內建': return general(buildBuiltinGroupPresetDoc(), '群聊 · 我的版本');
         case '電話內建': return general(buildBuiltinCallPresetDoc(), '電話 · 我的版本');
         case '見面內建': return general({ ...buildBuiltinMeetingPresetDoc(), scenes: ['date'] }, '見面 · 我的版本');
-        case '劇情內建': return { kind: 'story', doc: rename(JSON.parse(JSON.stringify(BUILTIN_NIGHT_SCREENING_PRESET.document)) as StoryTheaterPresetDocument, `${BUILTIN_NIGHT_SCREENING_PRESET.name} · 我的版本`) };
-        case '空白劇情': return { kind: 'story', doc: rename(createBlankStoryPreset(wanted || '新劇情預設').document, '新劇情預設') };
+        case '劇情內建': case '空白劇情': return { error: STORY_PRESET_RETIRED };
         default: {
             const found = findPreset(source, data);
             if ('error' in found) return { error: `from 要是 ${NEW_PRESET_SOURCES.join('、')}，或一份既有預設的名字／id。${found.error}` };
-            if (found.kind === 'general') return general(found.record.doc, `${found.record.name}（副本）`);
-            return { kind: 'story', doc: rename(JSON.parse(JSON.stringify(found.preset.document)) as StoryTheaterPresetDocument, `${found.preset.name} · 副本`) };
+            return general(found.record.doc, `${found.record.name}（副本）`);
         }
     }
 };
 
 export const newGeneralPresetId = () => `mp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-export const newStoryPresetId = () => `story_preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 // ─── 誰用這份（綁定） ───
 
-const SCENE_BY_NAME: Record<string, PresetScene> = { chat: 'chat', 私聊: 'chat', group: 'group', 群聊: 'group', call: 'call', 電話: 'call', date: 'date', 見面: 'date', story: 'story', 劇情: 'story' };
+const SCENE_BY_NAME: Record<string, PresetScene> = { chat: 'chat', 私聊: 'chat', group: 'group', 群聊: 'group', call: 'call', 電話: 'call', date: 'date', 見面: 'date' };
 const FIELD_BY_NAME: Record<string, 'chat' | 'call' | 'date'> = { chat: 'chat', 私聊: 'chat', call: 'call', 電話: 'call', date: 'date', 見面: 'date' };
 
 /**
  * use：{"scenes": ["chat"], "chars": [{"name": "阿澈", "for": "chat"}], "groups": ["週末群"]}
- * kind 是預設種類：劇情預設只能設成劇情場景預設；通用預設不能設劇情場景。
+ * 劇情場景跟著劇情退場了（plans/meeting-merge.md 第 8 節）：設成劇情的場景預設會講清楚。
  */
-export const parseBindings = (use: unknown, kind: 'general' | 'story', data: PresetData): { bindings: AssistantPresetBinding[] } | { error: string } => {
+export const parseBindings = (use: unknown, data: PresetData): { bindings: AssistantPresetBinding[] } | { error: string } => {
     if (use === undefined || use === null) return { bindings: [] };
     if (typeof use !== 'object') return { error: 'use 的格式：{"scenes": [...], "chars": [{"name": "...", "for": "chat|call|date"}], "groups": [...]}' };
     const u = use as Record<string, unknown>;
     const out: AssistantPresetBinding[] = [];
     for (const raw of Array.isArray(u.scenes) ? u.scenes : []) {
+        if (isStoryScene(raw)) return { error: `沒有劇情的場景預設了。${STORY_PRESET_RETIRED}` };
         const scene = SCENE_BY_NAME[String(raw).trim()];
-        if (!scene) return { error: `場景「${String(raw)}」不認得（chat、group、call、date、story）` };
-        if ((scene === 'story') !== (kind === 'story')) return { error: kind === 'story' ? '劇情預設只能設成劇情的場景預設' : '通用預設不能設成劇情的場景預設' };
+        if (!scene) return { error: `場景「${String(raw)}」不認得（chat、group、call、date）` };
         out.push({ kind: 'scene', scene, label: `${PRESET_SCENE_LABEL[scene]}場景預設` });
     }
     const chars = Array.isArray(u.chars) ? u.chars : [];
     const groups = Array.isArray(u.groups) ? u.groups : [];
-    if (kind === 'story' && (chars.length || groups.length)) return { error: '劇情預設不能設給角色或群（劇情在劇情劇場裡自己選）' };
     for (const raw of chars) {
         const c = (raw && typeof raw === 'object' ? raw : { name: raw }) as Record<string, unknown>;
         const field = FIELD_BY_NAME[String(c.for ?? 'chat').trim()];

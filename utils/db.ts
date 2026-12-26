@@ -3281,6 +3281,35 @@ export const DB = {
       });
   },
 
+  /**
+   * 舊劇情搬成一場見面（utils/theaterMigration.ts）：搬好的訊息（id 不變、整列換掉）和那場見面同一個交易寫。
+   * 這場已經有了（搬過了、或剛好另一個分頁先搬）就什麼都不寫、回 false。
+   */
+  applyTheaterMigration: async (rows: Message[], story: DateStory): Promise<boolean> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_DATE_STORIES)) return false;
+      return new Promise((resolve, reject) => {
+          const tx = db.transaction([STORE_MESSAGES, STORE_DATE_STORIES], 'readwrite');
+          const stories = tx.objectStore(STORE_DATE_STORIES);
+          let wrote = false;
+          const exists = stories.get(story.id);
+          exists.onsuccess = () => {
+              if (exists.result) return;
+              const messages = tx.objectStore(STORE_MESSAGES);
+              for (const row of rows) {
+                  const record: Record<string, unknown> = { ...row };
+                  if (!record.personaKey || record.groupId) delete record.personaKey;
+                  messages.put(record);
+              }
+              stories.put(story);
+              wrote = true;
+          };
+          tx.oncomplete = () => resolve(wrote);
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('applyTheaterMigration aborted'));
+      });
+  },
+
   deleteDateStory: async (id: string): Promise<void> => {
       const db = await openDB();
       if (!db.objectStoreNames.contains(STORE_DATE_STORIES)) return;

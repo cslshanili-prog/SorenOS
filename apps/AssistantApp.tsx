@@ -146,17 +146,11 @@ const AssistantApp: React.FC = () => {
 
     /** 預設的現況：每次都從 DB 讀（預設 App 可能剛改過），角色、群、場景預設用最新的 */
     const loadPresetData = useCallback(async (): Promise<PresetData> => {
-        const [general, story, theaters] = await Promise.all([
-            DB.getMeetingPresets().catch(() => []),
-            DB.getStoryTheaterPresets().catch(() => []),
-            DB.getStoryTheaters().catch(() => []),
-        ]);
+        const general = await DB.getMeetingPresets().catch(() => []);
         return {
             general,
-            story: story.filter(p => !p.builtIn),
             characters: cssDataRef.current.characters,
             groups: cssDataRef.current.groups,
-            storyTheaters: theaters.map(t => ({ id: t.id, title: t.title, presetId: t.presetId })),
             sceneDefaults: { ...(sceneDefaultsRef.current || {}) },
         };
     }, []);
@@ -347,8 +341,6 @@ const AssistantApp: React.FC = () => {
     const presetWriter: PresetWriter = {
         saveGeneral: async record => { await DB.saveMeetingPreset(record); notifyPresets(); },
         deleteGeneral: async id => { await DB.deleteMeetingPreset(id); notifyPresets(); },
-        saveStory: preset => DB.saveStoryTheaterPreset(preset),
-        deleteStory: id => DB.deleteStoryTheaterPreset(id),
         setBinding: async (binding: AssistantPresetBinding, value: string | undefined) => {
             if (binding.kind === 'scene') updateUserProfile(prev => ({ presetSceneDefaults: { ...(prev.presetSceneDefaults || {}), [binding.scene]: value } }));
             else if (binding.kind === 'group') await updateGroup(binding.groupId, { presetId: value });

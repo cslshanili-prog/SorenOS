@@ -9,7 +9,6 @@ const session = read('../components/date/DateSession.tsx');
 const settings = read('../components/date/DateSettings.tsx');
 const chatTime = read('../components/chat/ChatTimeSettings.tsx');
 const chatSettings = read('../components/chat/ChatSettingsPage.tsx');
-const theater = read('../components/date/story/StoryTheaterSession.tsx');
 
 describe('時間跳轉接線', () => {
     it('見面：選單有「時間」、見面設定裡的時間換成一列連過去', () => {
@@ -27,9 +26,6 @@ describe('時間跳轉接線', () => {
     it('私聊：時間設定有跳轉，存設定時一樣的時鐘不重新起算', () => {
         expect(chatTime).toContain('data-chat-time-jump');
         expect(chatSettings).toContain('JSON.stringify(chatTime ?? null) === JSON.stringify(char.chatTime ?? null)');
-    });
-    it('劇情：頂端有時鐘鈕', () => {
-        expect(theater).toContain("data-testid='story-time-open'");
     });
     // 2026-12-23 Liora：見面自己有時間時私聊也跟著走，結束時接上
     it('見面結束（完結、存檔離開、快速離開）私聊接上；卸載存檔不蓋掉剛寫的私聊時間', () => {

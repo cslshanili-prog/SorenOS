@@ -28,6 +28,7 @@ import { formatStatCount } from './videoParser';
 import { formatSARModuleEventsForContext } from './vrWorld/sarModuleRuntime';
 import { mirrorSceneNote, mirrorWriterLabel } from './storyMirrorMeta';
 import { dateMirrorTitle, dateSceneNote, dateWriterLabel, isDateHearsay, isMultiMeetingRow } from './meetingCastMeta';
+import { isLegacyTheaterRow, legacyAwareContent } from './legacyTheaterMeta';
 
 import { formatBondInviteRecord } from './bond/invite';
 import { formatBondProposalRecord, proposalStatus } from './bond/pactTags';
@@ -454,6 +455,8 @@ export function normalizeMessageContent(
     // 從劇情帶去陪伴（plans/story-to-companion.md）：陪伴開場那則前面接上劇情的前情
     const bridge = bridgeOf(msg);
     if (bridge) return formatBridgeContent(msg.content || '', bridge);
+    // 從劇情搬進見面的舊段落（plans/meeting-merge.md 第 6 批）：舊的標籤面板不送，只取正文和場景頭
+    if (isLegacyTheaterRow(msg)) return legacyAwareContent(msg);
 
     // 默認：text / 未知類型 → 用 content
     return msg.content || '';

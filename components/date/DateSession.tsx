@@ -50,6 +50,8 @@ import { buildDateAppearanceCss, resolveDateBackdrop, scopeDateCss } from '../..
 import { applyRegexScripts, REGEX_PLACEMENT } from '../../utils/meetingPreset/regex';
 import { cleanDisplayText } from '../../utils/meetingPreset/display';
 import { aiDisplayParts, displaySeedOf } from '../../utils/dateDisplayParts';
+import { isLegacyTheaterRow } from '../../utils/legacyTheaterMeta';
+import LegacyTheaterOutput from './LegacyTheaterOutput';
 import { cardKeyPrefix, cardOrdinalOf, cardStateKey } from '../../utils/decorationCardState';
 import { useDateLiveSeed } from './useDateLive';
 import DateLiveSlot from './DateLiveSlot';
@@ -1122,6 +1124,17 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 </figcaption>
                             )}
                         </figure>
+                        ) : isLegacyTheaterRow(msg) ? (
+                        // 從劇情搬過來的舊段落（plans/meeting-merge.md 第 6 批）：照劇情原本的面板畫，不過見面的正則
+                        <div className="flex min-w-0 items-start gap-3">
+                            {char.dateReadingShowAvatars && (
+                                <ReadingAvatar src={char.avatar} name={char.name} light={light} />
+                            )}
+                            <div className="min-w-0 flex-1">
+                                <DateReplyTags msg={msg} index={(messageOrdinal.get(msg.id) ?? 0) + 1} light={light} />
+                                <LegacyTheaterOutput message={msg} onChoose={isReader ? undefined : setInput} />
+                            </div>
+                        </div>
                         ) : (() => {
                         const sarSurface = getSARSurface(msg);
                         const sarRevealed = sarTruthMessageIds.has(msg.id);
@@ -1264,7 +1277,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                     </button>
                 ))}
                 {(() => {
-                    // 這之後轉成了劇情：分隔線，點了打開那齣（閱讀頁只看）
+                    // 以前這之後轉成了劇情：分隔線，點了打開那齣搬成的見面（見面合併第 6 批；閱讀頁只看）
                     const toStory = dateToStoryOf(msg);
                     if (!toStory) return null;
                     return (

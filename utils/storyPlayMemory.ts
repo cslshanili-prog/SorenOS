@@ -8,7 +8,7 @@
  * - 記成「我們一起演了一齣戲」：戲裡的情節、身份、關係都是演的，不能當成真的發生過。
  * - 寫到哪一段記在那則筆記上（`theaterRecapThrough`＝劇情中央訊息 id），不另存進度；
  *   下一則接著寫「上次之後又演了什麼」。
- * App 那半（叫 AI、落庫）在 components/date/story/playMemoryRun.ts。
+ * 劇情那頭的跑法跟著劇情退場了（plans/meeting-merge.md 第 8 節）；見面演的那場用 components/date/meetingPlayNotesRun.ts。
  */
 import type { Message, StoryTheaterArchive, StoryTheaterEntry } from '../types';
 import { messageOnStage } from './storyCast';

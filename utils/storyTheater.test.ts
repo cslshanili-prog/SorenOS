@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { CharacterProfile, Message, StoryTheaterPreset, UserProfile } from '../types';
-import { STORY_PRESET_SIMPLE_CHOICES } from '../components/date/story/StoryPresetMaker';
 import {
     appendStoryAffinityInput,
     appendStoryAffinityInputs,
@@ -189,18 +188,6 @@ describe('糯米機原生劇情預設邊界', () => {
     it('拒絕其它應用的 prompt/completion JSON', () => {
         expect(() => parseStoryTheaterPreset(JSON.stringify({ prompts: [], prompt_order: [] }), 'foreign.json')).toThrow('只接受糯米機劇情預設');
         expect(() => parseStoryTheaterPreset(JSON.stringify({ model: 'x', messages: [] }), 'completion.json')).toThrow('只接受糯米機劇情預設');
-    });
-
-    it('內置小劇場對外只使用“你”和“角色”的稱呼', () => {
-        const miniTheaterLabels = STORY_PRESET_SIMPLE_CHOICES.find(choice => choice.label === '小劇場')?.options.map(option => option.label).join(' ') || '';
-        expect(miniTheaterLabels).toContain('角色與你');
-        expect(miniTheaterLabels).toContain('你和角色們');
-        expect(miniTheaterLabels).not.toMatch(/\bAI\b|用[户戶]|演[员員]/);
-        for (const id of ['nmj-v3-theater-ai', 'nmj-v3-theater-user-sim', 'nmj-v3-theater-group']) {
-            const prompt = BUILTIN_NIGHT_SCREENING_PRESET.document.prompts.find(item => item.id === id);
-            expect(prompt?.name).not.toMatch(/\bAI\b|用[户戶]|演[员員]/);
-            expect(prompt?.content).not.toMatch(/\bAI\b|用[户戶]|演[员員]/);
-        }
     });
 
     it('只導入 sullyos.story-preset 並歸一化參數', () => {
@@ -569,13 +556,6 @@ describe('劇場輸出展示解析', () => {
 });
 
 describe('手機端預設分層', () => {
-    it('默認版包含可關閉的小劇場區間', () => {
-        const theater = STORY_PRESET_SIMPLE_CHOICES.find(choice => choice.label === '小劇場');
-        expect(theater?.options[0]).toEqual({ label: '關閉' });
-        expect(theater?.ids).toContain('nmj-v3-theater-ai');
-        expect(theater?.ids).toContain('nmj-v6-side-channel-wrong-reel');
-    });
-
     it('把 V6.27 合併為九個大區並鎖定角色與世界', () => {
         const groups = getStoryPresetPromptGroups(BUILTIN_NIGHT_SCREENING_PRESET.document);
         expect(groups.map(group => group.key)).toEqual(['startup', 'input', 'sources', 'story', 'tone', 'camera', 'output', 'extras', 'exit']);
@@ -593,31 +573,6 @@ describe('手機端預設分層', () => {
         expect(next.prompts.find(prompt => prompt.id === 'nmj-v3-house-rules')?.enabled).toBe(true);
     });
 
-    it('應用小劇場後會生成臨近本輪輸入的強制執行提示', () => {
-        const choice = STORY_PRESET_SIMPLE_CHOICES.find(item => item.label === '小劇場')!;
-        const document = applyStoryPresetChoice(BUILTIN_NIGHT_SCREENING_PRESET.document, choice.ids, 'nmj-v3-theater-ai');
-        expect(getActiveStoryMiniTheaterPrompt(document)?.id).toBe('nmj-v3-theater-ai');
-        const reminder = buildStoryMiniTheaterReminder(document, '條條', ['林星']);
-        expect(reminder).toContain('本輪結尾模塊');
-        expect(reminder).toContain('不得因其它輸出規則而省略');
-        expect(reminder).toContain('不得把“… / ...');
-        expect(reminder).toContain('<mt_ai><name>左側顯示名</name><text>完整消息</text></mt_ai>');
-        expect(reminder).toContain('</mini_theater>');
-        expect(reminder).not.toContain('{{user}}');
-    });
-
-    it('默認版暴露的每一種小劇場都能落到同一個可渲染協議', () => {
-        const choice = STORY_PRESET_SIMPLE_CHOICES.find(item => item.label === '小劇場')!;
-        for (const id of choice.ids) {
-            const document = applyStoryPresetChoice(BUILTIN_NIGHT_SCREENING_PRESET.document, choice.ids, id);
-            expect(getActiveStoryMiniTheaterPrompt(document)?.id).toBe(id);
-            const reminder = buildStoryMiniTheaterReminder(document, '條條', ['林星', 'Noir']);
-            expect(reminder).toContain('<mini_theater>');
-            expect(reminder).toContain('<mt_title>');
-            expect(reminder).toContain('<name>左側顯示名</name><text>完整消息</text>');
-            expect(reminder).toContain('</mini_theater>');
-        }
-    });
 });
 
 describe('本輪關係備註', () => {

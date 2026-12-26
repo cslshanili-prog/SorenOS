@@ -15,6 +15,7 @@ import type { CharacterProfile, DateStory, DateStorySummary, DateSummaryConfig, 
 import type { ApiMessage } from './datePrompts';
 import { parseDateBody } from './dateVoiceTags';
 import { cleanDisplayText } from './meetingPreset/display';
+import { legacyAwareContent } from './legacyTheaterMeta';
 import { messageBelongsToStory, patchDateStory, storySpanText } from './dateStory';
 import { safeResponseJson, extractContent } from './safeApi';
 import { isGroupMeeting, isMultiMeeting, meetingCast } from './meetingCast';
@@ -149,7 +150,8 @@ export const shouldAutoSummarize = (
 
 /** 給總結看的純文字：拿掉語氣標籤、HTML、自訂標籤 */
 export const summaryMessageText = (message: Message): string =>
-    parseDateBody(cleanDisplayText(message.content || '')).map(line => line.text).join('\n').trim();
+    // 從劇情搬過來的舊段落：舊的標籤面板不算，只取正文和場景頭（utils/legacyTheaterMeta.ts）
+    parseDateBody(cleanDisplayText(legacyAwareContent(message))).map(line => line.text).join('\n').trim();
 
 export const formatDateTranscript = (messages: Message[], charName: string, userName: string): string =>
     messages

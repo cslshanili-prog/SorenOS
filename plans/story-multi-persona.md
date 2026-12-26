@@ -1,5 +1,7 @@
 # 劇情 · 好幾個「你」同場
 
+> **劇情已退場（2026-12-26，見面合併第 6 批，[`meeting-merge.md`](./meeting-merge.md) 第 8 節）**：舊劇情開機時搬成一場見面，劇情的畫面與 `components/date/story/` 都拿掉了。下面是當時的設計，留著查舊資料怎麼來的；文中提到的劇情畫面檔案多半已經不在，還在用的模組看 AGENTS.md 那一列。
+
 > 狀態：**已定案**（Liora 2026-11-19：第 8 節三點照建議），分四批做。**四批都做完**（2026-11-19，實況見第 10 節）。照 `CLAUDE.md` 第一句規劃：故事能呈現最完整的狀態，不替用戶省 token；工大就分批，目標是完整版。
 > 上層：[`persona-bond-redesign.md`](./persona-bond-redesign.md)（關係線）、[`persona-line-batch5.md`](./persona-line-batch5.md)（群聊裡好幾個身份同場）。
 

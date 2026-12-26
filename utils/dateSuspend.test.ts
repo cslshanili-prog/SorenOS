@@ -76,7 +76,7 @@ describe('dateInflight', () => {
 });
 
 describe('感知頁那一步掛著（開場離開不中止）', () => {
-    const ctx = { openingMode: 'approach' as const, meetup: null, bridge: null, rejoin: false, fromEntry: true };
+    const ctx = { openingMode: 'approach' as const, meetup: null, fromEntry: true };
 
     it('開場寫好之前掛起：寫好了頂端那條換字，結果留著給回來時接上', async () => {
         let resolve!: (o: DatePeekOutcome) => void;
