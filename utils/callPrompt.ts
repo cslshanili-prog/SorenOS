@@ -10,6 +10,9 @@ import { getElevenLabsVoiceActingGuide } from './elevenLabsTts';
 import { voiceLanguagePromptLabel } from './voiceLanguage';
 import type { CallLanguagePlan } from './chatLanguage';
 import { RealtimeContextManager } from './realtimeContext';
+import { formatCalendarText } from './worldCalendar';
+import { timeOfDayWord, type TimeAwarenessLevel } from './timeAwareness';
+import type { WorldTimeline } from '../types';
 
 export type CallMode = 'voice' | 'video';
 
@@ -108,6 +111,39 @@ export const splitCallPrompt = (callPrompt: string, timeContext: string, voiceLa
   };
 };
 
+/**
+ * 電話的「現在」（plans/time-system.md：電話跟著私聊的時鐘）。不給就跟以前一樣：現實、精確、公元。
+ */
+export interface CallTimeOptions {
+  /** 私聊的時鐘說的「現在」（絕對時間戳，照角色時區寫）；沒有＝現實 */
+  nowMs?: number;
+  /** 時間感知三檔：不知道就不寫【當前時間】；粗略只寫日期和早中晚 */
+  level?: TimeAwarenessLevel;
+  /** 架空曆法：日期照世界的寫，不報現實的節日 */
+  timeline?: WorldTimeline;
+  /** 不報【今日特殊】（私聊有時鐘：故事裡的日子不是現實的節日） */
+  noSpecialDates?: boolean;
+}
+
+/** 【當前時間】【今日特殊】那兩行（電話內建、自訂預設的時間那格） */
+export const buildCallTimeContext = (tz?: string, opts: CallTimeOptions = {}): string => {
+  const level = opts.level ?? 'precise';
+  if (level === 'none') return '';
+  // 電話裡角色說的「現在幾點 / 今天什麼日子」是 ta 那邊的時間，跟角色自定義時區走
+  const time = RealtimeContextManager.getTimeContext(tz, opts.nowMs);
+  // 架空曆法：跟核心那段「現在是」同一種寫法（utils/timeBlockCore.ts）
+  const line = opts.timeline
+    ? formatCalendarText(opts.nowMs ?? Date.now(), tz, opts.timeline, { timeOfDay: timeOfDayWord(time.hour), time: level !== 'coarse' })
+    : level === 'coarse'
+      ? `${time.dateStr} ${time.dayOfWeek} ${time.timeOfDay}`
+      : `${time.dateStr} ${time.dayOfWeek} ${time.timeOfDay} ${time.timeStr}`;
+  const specialDates = opts.timeline || opts.noSpecialDates ? [] : RealtimeContextManager.checkSpecialDates(tz, opts.nowMs);
+  return [
+    `【當前時間】${line}`,
+    specialDates.length ? `【今日特殊】${specialDates.join('、')}` : '',
+  ].filter(Boolean).join('\n');
+};
+
 // 語音/視頻通話共用同一個 prompt 構建器：注入的上下文（核心設定、記憶、時間、
 // 歷史）完全一致，mode 只切換開頭的場景描寫——視頻裡對方能看見你。
 export const buildCallPromptParts = (
@@ -119,15 +155,11 @@ export const buildCallPromptParts = (
   tz?: string,
   /** 跟著聊天語言（plans/chat-language.md 第 4 批）；通話另外指定了語種（voiceLang）時不用 */
   languagePlan?: CallLanguagePlan,
+  /** 私聊的時鐘、時間感知三檔、架空曆法（utils/callRequest.ts 照這條線的私聊算好）；不給照現實 */
+  timeOptions?: CallTimeOptions,
 ) => {
   const resolvedCharName = charName || '你的角色';
-  // 電話裡角色說的「現在幾點 / 今天什麼日子」是 ta 那邊的時間，跟角色自定義時區走
-  const time = RealtimeContextManager.getTimeContext(tz);
-  const specialDates = RealtimeContextManager.checkSpecialDates(tz);
-  const timeContext = [
-    `【當前時間】${time.dateStr} ${time.dayOfWeek} ${time.timeOfDay} ${time.timeStr}`,
-    specialDates.length ? `【今日特殊】${specialDates.join('、')}` : '',
-  ].filter(Boolean).join('\n');
+  const timeContext = buildCallTimeContext(tz, timeOptions);
   const sceneOpening = mode === 'video'
     ? `你是${resolvedCharName}，視頻通話的另一頭是${userName}。
 這不是文字，這是一通真正的視頻通話。你能聽到對方的呼吸、語氣、停頓，也能被對方看見——你的表情和小動作都在屏幕上。

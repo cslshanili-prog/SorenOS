@@ -25,6 +25,9 @@ import { bondForChar } from './bond/registry';
 import { bondFinalLock } from './bond/prompt';
 import { attachSnapshotToLatestUserMessage, USER_CAMERA_SNAPSHOT_SYSTEM_NOTE } from './userCameraSnapshot';
 import type { callLanguagePlan } from './chatLanguage';
+import { chatMemoryTime, describeClockNote } from './dateStoryTime';
+import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
+import { callInputStamp, callNow, callPromptTimeOptions, callTimeOf, type CallTime } from './callTime';
 
 type CallMessage = { role: string; content: any };
 
@@ -74,61 +77,92 @@ export interface CallRequest {
     inspection?: CallRequestInspection;
 }
 
-/** 歷史：跟聊天、見面同一條管線；現場這句帶 [通話] 標與時間空檔提示 */
+/**
+ * 歷史：跟聊天、見面同一條管線；現場這句帶 [通話] 標與時間空檔提示。
+ * 時間照這條線的私聊時鐘（utils/callTime.ts）：記錄的時間戳照私聊換（見面裡說的照那場見面），
+ * 現場這句的時間戳、「隔了多久」也照同一把尺；時間感知「不知道」的角色不標、不說隔多久。
+ */
 export async function buildCallHistoryMessages(
     char: CharacterProfile | null,
     userProfile: UserProfile,
     input: string,
     skipDbId?: number,
     touchContext = '',
+    time?: CallTime,
 ): Promise<CallMessage[]> {
     if (!char?.id) return [{ role: 'user', content: input }];
-    const [allMsgs, emojis] = await Promise.all([
+    const t = time ?? callTimeOf(char);
+    const [allMsgs, emojis, historyTimeOpts] = await Promise.all([
         loadCharacterContextMessages(char),
         DB.getEmojis().catch(() => []),
+        chatHistoryTimeOptionsFor(char, t.realNow).catch(() => ({})),
     ]);
     const filtered = await prepareMeetingHistory(allMsgs.filter(m => !(skipDbId && m.id === skipDbId)), char, userProfile?.name);
     const { apiMessages } = ChatPrompts.buildMessageHistory(
-        filtered, Math.max(1, filtered.length), char, userProfile || ({} as any), emojis,
+        filtered, Math.max(1, filtered.length), char, userProfile || ({} as any), emojis, undefined, historyTimeOpts,
     );
     const lastMsg = filtered[filtered.length - 1];
-    const timeGapHint = ChatPrompts.getTimeGapHint(lastMsg, Date.now());
+    const timeGapHint = callTimeGapHint(t, lastMsg, historyTimeOpts);
     // 現場這句也帶上與歷史一致的 [通話] 標——裸著的輸入容易被模型接到
     // 最近的 [聊天] 線程上，通話裡剛說的反而被忘掉。
     const inputWithTouch = touchContext
         ? `${touchContext}\n\n[用戶本輪說的話]\n${input}`
         : input;
-    const taggedInput = `[${new Date().toLocaleString('zh-CN')}] [通話] ${inputWithTouch}`;
+    const taggedInput = `${callInputStamp(t)}[通話] ${inputWithTouch}`;
     const finalInput = timeGapHint ? `${taggedInput}\n\n${timeGapHint}` : taggedInput;
     return [...apiMessages, { role: 'user', content: finalInput }];
+}
+
+type HistoryTimeOpts = Awaited<ReturnType<typeof chatHistoryTimeOptionsFor>>;
+
+/** 「距離上一條消息多久」：上一則照這條線的時間線換過、現在照私聊的時鐘；時間停著或角色不知道時間就不說 */
+function callTimeGapHint(t: CallTime, lastMsg: Parameters<typeof ChatPrompts.getTimeGapHint>[0], opts: HistoryTimeOpts): string {
+    if (!lastMsg || t.level === 'none' || opts.skipTimeGapHint) return '';
+    const at = typeof lastMsg.timestamp !== 'number' ? lastMsg.timestamp
+        : opts.mapMessageTime ? opts.mapMessageTime(lastMsg)
+        : opts.mapTimestamp ? opts.mapTimestamp(lastMsg.timestamp)
+        : lastMsg.timestamp;
+    return ChatPrompts.getTimeGapHint({ ...lastMsg, timestamp: at }, callNow(t), t.tz, t.level === 'coarse');
 }
 
 export async function buildCallRequest(req: CallRequestInput): Promise<CallRequest> {
     const { char, userProfile, input, callMode } = req;
     const userName = userProfile?.name?.trim() || '用戶';
+    // 這條線的私聊時鐘：這一輪所有的「現在」都照它（同一刻算一次，歷史、系統段、記憶才對得上）
+    const time = char ? callTimeOf(char) : null;
+    const clock = time?.clock ?? null;
     if (char) {
         if (req.inspect) await prepareInspectRecall(char, userProfile?.name);
-        else await injectMemoryPalace(char, await loadCharacterContextMessages(char));
+        else {
+            // 召回的日期、「約幾天前的事」照私聊的時鐘說、見面來的照那場見面（跟私聊同一份，utils/storyTimeMap.ts）
+            const storyTime = await chatMemoryTimeFor(char, time!.realNow).catch(() => undefined);
+            await injectMemoryPalace(char, await loadCharacterContextMessages(char), undefined, undefined, storyTime ? { storyTime } : undefined);
+        }
     }
     // 歷史先建好：世界書關鍵詞要掃它，「聊天記錄指定深度」的條目也要插進它
     // 在別處聊過的（近期群聊、角色私聊）一起讀：跟私聊同一份，電話裡才不會忘了角色私聊剛交代的事
     const [messages, others] = await Promise.all([
-        buildCallHistoryMessages(char, userProfile, input, req.skipDbId, req.touchContext || ''),
+        buildCallHistoryMessages(char, userProfile, input, req.skipDbId, req.touchContext || '', time ?? undefined),
         char ? loadOtherChats(char, userProfile, { scene: 'call' }).catch(() => EMPTY_OTHER_CHATS) : Promise.resolve(EMPTY_OTHER_CHATS),
     ]);
     const otherChats = otherChatsText(others);
     // conversational：通話是實時對話，時間塊補那句語境框定（見 buildTimeAwarenessBlock）。
     // 角色塊連各段一起拿：選了自訂預設（plans/preset-library.md 第 3a 批）時要分別放進 ST 佔位
+    // 時間跟私聊同一套：現在照私聊的時鐘、對方所在地的時區那句、記憶的日期照時鐘換、自定義的時間不報節假日
     const core = char
         ? ContextBuilder.buildCoreContextWithSections(char, userProfile, true, undefined, undefined, {
             conversational: true,
             worldbookMessages: messages,
             // 固定台詞下面自己放（fixedLineNote），角色塊不再放一份
             ownFixedLines: true,
+            ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}),
+            ...(userProfile?.timezone ? { userTz: userProfile.timezone } : {}),
+            ...(clock?.custom ? { skipUserHoliday: true } : {}),
+            memoryTime: chatMemoryTime(char, time!.realNow),
         })
         : null;
     const callParts = char
-        ? buildCallPromptParts(userName, char.name, core!.text + otherChats, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan)
+        ? buildCallPromptParts(userName, char.name, core!.text + otherChats, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan, callPromptTimeOptions(time!))
         : buildCallPromptParts(userName, undefined, undefined, req.voiceLang || undefined, callMode);
     const callPreset = char ? await loadCallPresetDoc(char, userProfile) : null;
     const thinkingPrompt = char?.showThinkingChain

@@ -388,8 +388,9 @@ export const RealtimeContextManager = {
     /**
      * 獲取時間上下文
      */
-    getTimeContext: (tz?: string) => {
-        const now = nowInTimeZone(tz);
+    // nowMs：要說的那一刻（電話跟著私聊的時鐘時是故事裡的時刻）；不給就是現在
+    getTimeContext: (tz?: string, nowMs?: number) => {
+        const now = nowInTimeZone(tz, nowMs == null ? undefined : new Date(nowMs));
         const hour = now.getHours();
         const dayNames = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
         const dayOfWeek = dayNames[now.getDay()];
@@ -437,7 +438,7 @@ export const RealtimeContextManager = {
      * tz 非空時按角色所在時區判「今天幾號」——否則角色會跟著用戶的日曆過節：
      * 用戶這邊 2/14 早上，角色在紐約還是 13 號晚上，卻被告知今天是情人節。
      */
-    checkSpecialDates: (tz?: string): string[] => checkSpecialDatesCore(tz),
+    checkSpecialDates: (tz?: string, nowMs?: number): string[] => checkSpecialDatesCore(tz, nowMs),
 
     /**
      * 生成天氣建議
