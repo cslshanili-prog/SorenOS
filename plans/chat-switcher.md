@@ -22,7 +22,7 @@
 - 換世界或分組被刪，就當沒分組（`sectionOf` 只認自己世界裡還在的分組），不用回頭改角色卡；刪分組時 `setCharacterGroupSections` 順手把裡面的角色清成沒分組。
 - 管理：神經鏈接「世界」按鈕 → 全螢幕「世界與分組」頁（原本是置中小彈窗），每個世界一張卡：改名、畫風、分組（加、改名、刪，`components/character/WorldSectionsEditor.tsx`）；刪世界要按兩下確認。
 - 角色設定頁：「世界」下面多「分組」下拉，可以當場新建。
-- 神經鏈接的角色列表：展開的世界裡照分組列，每組一條小標題。
+- 神經鏈接的角色列表：展開的世界裡照分組列，每組一條小標題。2026-12-26 起分在兩塊以上時多一排篩選「依分組／全部／某一組」，照主角配角分頁 × 世界記住（plans/character-tiles.md「小卡與世界裡的全部」）。
 - 匯出角色卡不帶 `worldSectionId`（跟 `groupId` 一樣是本機的整理方式）。
 - 純邏輯在 `utils/worldSections.ts`，測試 `utils/worldSections.test.ts`。
 
