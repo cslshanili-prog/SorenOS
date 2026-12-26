@@ -6,7 +6,7 @@
  * - 每筆事實照規劃書 5.3：加權差額 → 正的取（差額、難度單次上限、剩餘空間）最小、負的最多扣 10。
  * - 防刷（從羈絆的親近與信任搬來）：同一類好事一天內打折、禮物／讚美／討好一天合計有上限、道歉沒有行動遞減。
  * - 階段一次最多升一階，升階一定要有一句事實。
- * - 手動調整（換難度、換權重、改階段、改維度）都不加不扣實際好感。
+ * - 手動調整（換難度、換權重、改階段、改維度）都不加分；只有手動調低階段時，好感超過新上限的那截拿掉（2026-12-26）。
  * - 傷（第 3 批，從羈絆搬來）：負向 shift／major 的事實記一筆傷；之後一筆 repair 修好它，最多回補那筆扣掉的 70%。
  * - 依戀類型（plans/affinity-retreat.md）：總閘（只套更困難／地獄難）、波動係數、回撤（正在退的狀態、回暖補回、重放校驗）。
  *   每筆事件記落地當時的規則（`rules`），重放照它算；沒有 `rules` 的舊事件照舊算（波動 1、沒有總閘）。
@@ -818,9 +818,12 @@ export function sanitizeConduct(raw: string | undefined | null): string {
     return cut >= 20 ? head.slice(0, cut + 1) : head;
 }
 
-// ─── 手動調整：都不加不扣實際好感（規劃書 4.3 第 4 點、2 節換權重） ───
+// ─── 手動調整：不加分（規劃書 4.3 第 4 點、2 節換權重） ───
+// 手動調低階段＝你覺得估高了（2026-12-26，網友回報：估到⑤ +50、手動改成④上限 35，好感還停在 +50）：
+// 好感超過新一階上限的那截拿掉，記在這筆調整上（紀錄寫出降了多少，撤回就回來）。
+// 調高不補分；換難度照規劃書 3 節不扣，高過新上限先留著、暫停往上加；改六維、換權重不動好感。
 
-export function applyManual(prev: AffinitySnapshot, set: NonNullable<AffinityEvent['set']>): AffinitySnapshot {
+export function applyManual(prev: AffinitySnapshot, set: NonNullable<AffinityEvent['set']>, cfg: EngineConfig = {}): AffinitySnapshot {
     const next = cloneSnapshot(prev);
     if (set.dims) {
         for (const k of DIM_KEYS) {
@@ -834,6 +837,10 @@ export function applyManual(prev: AffinitySnapshot, set: NonNullable<AffinityEve
     if (validWeights(set.weights)) next.weights = { ...set.weights };
     // 用新權重／新維度重算基準，保留實際好感
     next.weighted = weightedValue(next.dims, next.weights);
+    if (next.stage < prev.stage) {
+        const cap = stageCap(next.stage, next.difficulty, cfg);
+        if (next.actual > cap) next.actual = round1(cap);
+    }
     return next;
 }
 
@@ -873,8 +880,8 @@ export function applyEvent(prev: AffinitySnapshot, ev: AffinityEvent, prior: Pri
         if (r.clarifies) out.clarifies = r.clarifies; else delete out.clarifies;
         if (r.voided) out.voided = true; else delete out.voided;
     } else if (ev.kind === 'manual' && ev.set) {
-        next = applyManual(prev, ev.set);
-        out.change = 0;
+        next = applyManual(prev, ev.set, cfg);
+        out.change = round1(next.actual - prev.actual);
         if (typeof ev.set.stage === 'number' && next.stage !== prev.stage) out.stageTo = next.stage; else delete out.stageTo;
     } else {
         next = cloneSnapshot(prev);

@@ -87,9 +87,38 @@ export function legacyText(ev: Pick<AffinityEvent, 'legacy'>): string {
     return `舊的親近與信任紀錄（不另計）${d ? `：${d}` : ''}`;
 }
 
+/**
+ * 起點以前的事件（重估以前記的、從羈絆搬過來的舊紀錄）：重放不算它們，只留著看（2026-12-26）。
+ * 沒有起點＝都不算起點以前。
+ */
+export const isBeforeStart = (record: Pick<AffinityRecord, 'start'> | null | undefined, ev: Pick<AffinityEvent, 'at'>) =>
+    !!record?.start && ev.at <= record.start.at;
+
+/** 只更新了此刻的感覺或分寸、沒動分數的那種（紀錄頁預設收起來） */
+export const isQuietEvent = (ev: Pick<AffinityEvent, 'kind'>) => ev.kind === 'state';
+
 /** 畫面上列的事件：沒撤回的、照時間新到舊 */
 export const visibleEvents = (events: AffinityEvent[]) =>
     [...events].filter(e => !e.deletedAt).sort((a, b) => b.at - a.at || (b.id < a.id ? -1 : 1));
 
 /** 實際好感那個大字底下要不要另外寫「看法」（兩個不一樣時才寫） */
 export const showWeighted = (state: Pick<AffinitySnapshot, 'actual' | 'weighted'>) => Math.abs(state.actual - Math.round(state.weighted * 10) / 10) >= 0.1;
+
+/**
+ * 好感大字旁邊那句（2026-12-26，網友回報好感 +50 高過上限 35 時還寫「先停在上限」）：
+ * 高過這一階的上限（換了更難的難度、角色卡寫明的分數）→ 先留著、不再往上加；
+ * 真的頂到上限、看法更高 → 先停在上限；看法和好感不一樣的其他情況 → 好感跟著發生的事走；都沒有回空字串。
+ */
+export function weightedNote(state: Pick<AffinitySnapshot, 'actual' | 'weighted' | 'stage' | 'difficulty'>): string {
+    const cap = stageCap(state.stage, state.difficulty);
+    if (state.actual > cap + 0.05) return `比這一階的上限 ${cap} 高，先留著，暫停往上加`;
+    if (!showWeighted(state)) return '';
+    if (Math.abs(state.actual - cap) < 0.05 && state.weighted > state.actual) return '經歷還不夠，先停在上限';
+    return '好感跟著發生的事慢慢動，不直接等於看法';
+}
+
+/** 手動調整把好感壓到新上限時，紀錄上那句（撤回那筆就回來） */
+export function capCutText(ev: Pick<AffinityEvent, 'kind' | 'change' | 'after'>): string {
+    if (ev.kind !== 'manual' || !ev.after || typeof ev.change !== 'number' || ev.change >= 0) return '';
+    return `上限變低了，好感降到 ${signed(ev.after.actual)}（撤回這筆就回來）`;
+}
