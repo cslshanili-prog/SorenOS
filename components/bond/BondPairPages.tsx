@@ -523,8 +523,8 @@ export const PairTreasurePage: React.FC<{
                                         <button key={e.id} type="button" className="w-full text-left py-3.5 flex items-center gap-3" onClick={() => onOpenGift(e.id)}>
                                             <Key size={19} className="shrink-0 text-[var(--bond-accent)]" />
                                             <span className="min-w-0 flex-1">
-                                                <span className="block bond-serif text-[13.5px] line-clamp-1">{e.title || e.text}</span>
-                                                {e.title && e.text && <span className="block mt-0.5 text-[11.5px] text-[var(--bond-ink-2)] line-clamp-1">{e.text}</span>}
+                                                <span className="bond-serif text-[13.5px] line-clamp-1">{e.title || e.text}</span>
+                                                {e.title && e.text && <span className="mt-0.5 text-[11.5px] text-[var(--bond-ink-2)] line-clamp-1">{e.text}</span>}
                                             </span>
                                             <span className="shrink-0 text-[10.5px] text-[var(--bond-muted)]">{formatEventDate(e.eventDate)}</span>
                                         </button>
@@ -552,7 +552,7 @@ export const PairTreasurePage: React.FC<{
                                             <span className="block text-[11px] text-[var(--bond-muted)]">
                                                 {nameOfId(space, e.author)} 寫給 {nameOfId(space, e.letter!.to)}{e.letter!.replyTo ? '・回信' : ''}{e.letter!.origin === 'story' ? '・故事裡' : ''}
                                             </span>
-                                            <span className="block mt-0.5 bond-serif text-[13.5px] line-clamp-1">{e.text.replace(/\s+/g, ' ').slice(0, 80)}</span>
+                                            <span className="mt-0.5 bond-serif text-[13.5px] line-clamp-1">{e.text.replace(/\s+/g, ' ').slice(0, 80)}</span>
                                         </span>
                                         <span className="shrink-0 text-[10.5px] text-[var(--bond-muted)]">{e.letter!.sentAt ? new Date(e.letter!.sentAt).toLocaleDateString() : ''}</span>
                                     </button>

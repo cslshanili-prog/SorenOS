@@ -4,7 +4,7 @@ import type { CharacterProfile, StoryTheaterMask, StoryTheaterMaskSelection, Use
 import TokenImg from '../os/TokenImg';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import { personaOptions } from '../../utils/calendarView';
-import { globalPersonaKey, profileForPersonaKey } from '../../utils/userPersona';
+import { globalPersonaKey } from '../../utils/userPersona';
 import { knowsPersona } from '../../utils/chatLine';
 import { isPersonaSelection, resolveStoryPresent, selectionKey, togglePresenceSelection } from '../../utils/storyPresence';
 import { createStoryTheaterMaskDraft } from '../../utils/storyTheater';
@@ -136,7 +136,6 @@ export const MeetingPresencePickerPage: React.FC<{
                     {personas.filter(p => hit(p.name)).map(p => {
                         const selection: StoryTheaterMaskSelection = { type: 'persona', key: p.key };
                         const on = has(selection);
-                        const bio = profileForPersonaKey(profileBase, p.key).bio;
                         const knowers = knownBy(p.key);
                         const line = p.key === lineKey;
                         return (
@@ -151,7 +150,6 @@ export const MeetingPresencePickerPage: React.FC<{
                                         <span className="text-sm font-semibold truncate">{p.name || '你'}</span>
                                         {line && <span className="shrink-0 px-1.5 rounded-full bg-slate-100 text-[9px] font-bold text-slate-500">這場那條線</span>}
                                     </span>
-                                    <span className="block mt-0.5 text-[10px] text-slate-400 line-clamp-1">{bio || '沒寫簡介'}</span>
                                     {showKnowers && (
                                         <span className={`block mt-0.5 text-[10px] truncate ${knowers.length ? 'text-violet-500' : 'text-slate-400'}`}>
                                             {knowers.length ? `${knowers.join('、')}認識` : '在場的人都不認識'}

@@ -235,7 +235,7 @@ const SelectDelete: React.FC<{ space: ResolvedSpace; entries: BondEntry[]; onBac
                                             {formatEventDate(e.eventDate)}{e.fragment?.time ? ` ${e.fragment.time}` : ''}
                                             {isFragment(e) ? <span className="bond-tag !text-[10px]" data-tone={tagTone(e.fragment!.tag)}>{e.fragment!.tag}</span> : <span>你寫的</span>}
                                         </span>
-                                        <span className="block mt-1 text-[13px] leading-relaxed line-clamp-2">{itemHeadline(e, 80)}</span>
+                                        <span className="mt-1 text-[13px] leading-relaxed line-clamp-2">{itemHeadline(e, 80)}</span>
                                     </span>
                                 </button>
                             );

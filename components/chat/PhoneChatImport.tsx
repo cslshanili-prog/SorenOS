@@ -350,7 +350,7 @@ const PhoneChatImport = forwardRef<PhoneChatImportHandle, { onDone?: (r: ChatImp
                                             <input type="checkbox" className="mt-0.5 accent-violet-500" checked={!!memoryOn[m.key]} onChange={e => setMemoryOn(s => ({ ...s, [m.key]: e.target.checked }))} />
                                             <span className="min-w-0 flex-1">
                                                 <span className="text-[10px] text-slate-400">{m.kind === 'fact' ? '記得的事' : m.kind === 'memory' ? '記憶' : '總結'} · {m.date}</span>
-                                                <span className="mt-0.5 block whitespace-pre-wrap break-words text-slate-700 line-clamp-4">{m.summary}</span>
+                                                <span className="mt-0.5 whitespace-pre-wrap break-words text-slate-700 line-clamp-4">{m.summary}</span>
                                             </span>
                                         </label>
                                     ))}
