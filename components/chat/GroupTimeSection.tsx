@@ -2,12 +2,13 @@ import React, { useEffect, useState } from 'react';
 import type { GroupProfile } from '../../types';
 import { formatStoryClock, isDefaultStoryTime } from '../../utils/dateStoryTime';
 import { jumpsOf, withoutJump } from '../../utils/timeJump';
+import { jumpCount } from '../../utils/timeModeEdit';
 import { trackEvent } from '../../utils/analytics';
 import {
-    groupClockFor, groupClockMembers, groupOwnTimeline, groupTimeFromPatch, groupTimePatch, groupTimeSource, groupTimeWithJump, memberGroupLine,
+    groupClockFor, groupClockMembers, groupOwnFromCurrent, groupOwnTimeline, groupTimeFromPatch, groupTimePatch, groupTimeSource, groupTimeWithJump, memberGroupLine,
     type GroupClockEnv,
 } from '../../utils/groupChat/groupClock';
-import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
+import TimeModeFields from '../common/TimeModeFields';
 import TimeJumpPanel from '../common/TimeJumpPanel';
 
 /**
@@ -30,11 +31,12 @@ const GroupTimeSection: React.FC<{
     const gc = groupClockFor(env);
     const choice: string = src.mode === 'own' ? 'own' : src.auto ? 'auto' : (group.timeFrom || 'auto');
     const ownTimeline = groupOwnTimeline(env);
-    const current = (src.mode === 'own' && src.time) || DEFAULT_TIME_MODE;
+    const current = src.mode === 'own' ? src.time : undefined;
     const choices: Array<[string, string]> = [['auto', '自動'], ...members.map(m => [m.id, `跟著 ${m.name}`] as [string, string]), ['own', '自己設']];
     const pick = (v: string) => {
         if (v === choice) return;
-        void onSave(v === 'own' ? groupTimePatch(undefined) : groupTimeFromPatch(v));
+        // 換成自己設：從群現在的時間接著走（以前一律變回現實）
+        void onSave(v === 'own' ? groupOwnFromCurrent(env) : groupTimeFromPatch(v));
         trackEvent('改群聊时间', { 项目: '时间来源', 来源: v === 'own' ? '自己设' : v === 'auto' ? '自动' : '跟着成员' });
     };
     // 真的跟著一條有設時間的線才寫「跟著誰」；指定的那位照現實、或不認識群裡的你，群裡照現實
@@ -44,6 +46,7 @@ const GroupTimeSection: React.FC<{
     const tz = gc ? gc.tz : env.userTz;
     const timeline = gc ? gc.timeline : ownTimeline;
     const ownJumps = src.mode === 'own' ? jumpsOf(src.time) : [];
+    const jumped = jumpCount(current);
     // 跳了之後一定是自己設，照你這邊（群裡那張卡的所在地）說；跟著的那位在別的時區時先講清楚
     const jumpTz = env.userTz;
     const jumpTimeline = ownTimeline;
@@ -65,7 +68,7 @@ const GroupTimeSection: React.FC<{
                 <TimeModeFields value={current} tz={env.userTz} timeline={ownTimeline}
                     onChange={next => {
                         void onSave(groupTimePatch(next));
-                        trackEvent('改群聊时间', { 项目: '时间', 开关: next.source === 'real' && next.flow === 'flowing' && !jumpsOf(next).length ? '关' : '开' });
+                        trackEvent('改群聊时间', { 项目: '时间', 开关: isDefaultStoryTime(next) ? '关' : '开' });
                     }} />
             )}
             <p className="text-[10px] leading-relaxed text-slate-400" data-group-clock>
@@ -74,14 +77,14 @@ const GroupTimeSection: React.FC<{
                     : `${src.member?.name || '那位'} 跟你私聊照現實時間，群裡也照現實。`)}
                 {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間${gc?.clock.frozen ? '（停著）' : ''}：`}
                 {src.mode === 'own' && !gc && '跟著現實時間走。'}
-                {src.mode === 'own' && gc && !gc.clock.custom && '停在改設定的那一刻。'}
-                {src.mode === 'own' && gc?.clock.custom && (gc.clock.frozen ? '停在填的時間：' : '從填的時間起，跟著現實往前走：')}
-                {gc && <span className="font-bold text-slate-500"> 群裡現在是 {formatStoryClock(gc.clock, tz, timeline)}</span>}
+                {src.mode === 'own' && gc && !gc.clock.custom && (gc.clock.frozen ? '時間停著不走：' : '跟著現實時間走。')}
+                {src.mode === 'own' && gc?.clock.custom && (gc.clock.frozen ? '時間停著不走。' : '從上面的時間起跟著現實往前走。')}
+                {gc && !(src.mode === 'own' && (gc.clock.custom || !gc.clock.frozen)) && <span className="font-bold text-slate-500"> 群裡現在是 {formatStoryClock(gc.clock, tz, timeline)}</span>}
             </p>
             <button type="button" onClick={() => setShowJump(true)} data-group-time-jump
                 className="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left active:scale-[0.99] transition">
                 <span className="text-[11px] font-bold text-slate-600">時間跳轉</span>
-                <span className="text-[10px] text-slate-400">{ownJumps.length ? `跳過 ${ownJumps.length} 次` : '例如跳到隔天早上'}</span>
+                <span className="text-[10px] text-slate-400">{jumped ? `跳過 ${jumped} 次` : '例如跳到隔天早上'}</span>
             </button>
             <p className="text-[9px] text-slate-400 leading-tight">成員的「現在幾點」、隔了多久、群裡記錄的時間、群記憶的日期、私聊裡看到的群聊都照這裡；群裡跳時間不會動到成員跟你的私聊。訊息旁邊顯示的時間照現實。</p>
             {showJump && (
@@ -110,7 +113,7 @@ const GroupTimeSection: React.FC<{
                                     if (src.mode !== 'own') return;
                                     const next = withoutJump(src.time, jump.id);
                                     await onSave({ timeFrom: 'own', time: next && !isDefaultStoryTime(next) ? next : undefined });
-                                    addToast('已撤回這次跳轉', 'success');
+                                    addToast(jump.kind ? '已撤回這次改動' : '已撤回這次跳轉', 'success');
                                 }}
                             />
                         </div>

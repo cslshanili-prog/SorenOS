@@ -130,8 +130,25 @@ export function groupClockFor(env: GroupClockEnv, realNow = Date.now()): GroupCl
 }
 
 /** 設定頁「自己設」改了時間：記成自己設；真實＋流動不存時間（＝照現實），其他的從這一刻起算（跳轉照留） */
-export const groupTimePatch = (next: DateStoryTime | undefined, now = Date.now()): Pick<GroupProfile, 'time' | 'timeFrom'> =>
-    ({ timeFrom: 'own', time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : { ...next, anchorAt: now } });
+/**
+ * 時間設定那幾格改了（utils/timeModeEdit.ts）：照原樣存。改動是從改的那一刻起加的一段，
+ * 起算點不再蓋成存的那一刻（2026-12-27：蓋了之前的訊息會被新設定重算）。
+ */
+export const groupTimePatch = (next: DateStoryTime | undefined): Pick<GroupProfile, 'time' | 'timeFrom'> =>
+    ({ timeFrom: 'own', time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : next });
+
+/** 跟著成員（或照現實）的群改成自己設時的起點：從群現在的時刻接著走（流動照流動、停著照停著），照你這邊的時區寫 */
+const groupOwnBase = (env: GroupClockEnv, realNow: number): DateStoryTime | undefined => {
+    const gc = groupClockFor(env, realNow);
+    if (!gc) return undefined;
+    const flow = gc.clock.frozen ? 'frozen' : 'flowing';
+    if (!gc.clock.custom) return gc.clock.frozen ? { source: 'real', flow, anchorAt: realNow } : undefined;
+    return { source: 'custom', flow, customStart: calendarWallNow(env.userTz, groupOwnTimeline(env), gc.clock.now), anchorAt: realNow };
+};
+
+/** 從「跟著誰」換成「自己設」：從群現在的時間接著走（以前換過去一律變回現實） */
+export const groupOwnFromCurrent = (env: GroupClockEnv, realNow = Date.now()): Pick<GroupProfile, 'time' | 'timeFrom'> =>
+    groupTimeSource(env, realNow).mode === 'own' ? { timeFrom: 'own', time: env.group.time } : groupTimePatch(groupOwnBase(env, realNow));
 
 /** 設定頁選了跟著誰：'auto'＝自動（清掉）、成員 id＝跟著那位；自己設走 groupTimePatch */
 export const groupTimeFromPatch = (choice: 'auto' | string): Pick<GroupProfile, 'time' | 'timeFrom'> =>
@@ -147,11 +164,7 @@ export function groupTimeWithJump(env: GroupClockEnv, to: number, realNow = Date
     const from = gc?.clock.now ?? realNow;
     const jump: StoryTimeJump = { id: newJumpId(), at: realNow, to, from, frozen: !!gc?.clock.frozen, by: 'user' };
     if (src.mode === 'own') return { timeFrom: 'own', time: withJump(src.time, jump) };
-    const timeline = groupOwnTimeline(env);
-    const base: DateStoryTime = gc
-        ? { source: 'custom', flow: gc.clock.frozen ? 'frozen' : 'flowing', customStart: calendarWallNow(env.userTz, timeline, from), anchorAt: realNow }
-        : { source: 'real', flow: 'flowing', anchorAt: realNow };
-    return { timeFrom: 'own', time: withJump(base, jump) };
+    return { timeFrom: 'own', time: withJump(groupOwnBase(env, realNow) ?? { source: 'real', flow: 'flowing', anchorAt: realNow }, jump) };
 }
 
 /**

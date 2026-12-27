@@ -89,7 +89,7 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
                         }}
                         onUndo={async jump => {
                             const ok = await undoMeetingJump({ char, storyId: story?.id, jumpId: jump.id, updateCharacter, followers });
-                            addToast(ok ? '已撤回這次跳轉' : '找不到這次跳轉', ok ? 'success' : 'error');
+                            addToast(ok ? (jump.kind ? '已撤回這次改動' : '已撤回這次跳轉') : '找不到這次跳轉', ok ? 'success' : 'error');
                         }}
                     />
                 </Card>

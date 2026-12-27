@@ -20,9 +20,9 @@ import SideRateSlider from './SideRateSlider';
 import PairMessageMenu from './PairMessageMenu';
 import { copyText } from '../../utils/assistant/richText';
 import { dispatchPairAltTags, pairAltNote } from './altDecideRun';
-import { ownerOf, pairClockFor, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
-import TimeModeFields, { DEFAULT_TIME_MODE } from '../common/TimeModeFields';
-import { formatStoryClock } from '../../utils/dateStoryTime';
+import { ownerOf, pairClockFor, pairOwnFromCurrent, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings, type PairLineSettings } from '../../utils/pairSettings';
+import TimeModeFields from '../common/TimeModeFields';
+import { formatStoryClock, isDefaultStoryTime } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { useStickToBottom } from '../date/useStickToBottom';
@@ -562,7 +562,7 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
     const src = pairTimeSource(left, right);
     const choice: 'auto' | 'own' | string = src.mode === 'own' ? 'own' : src.auto ? 'auto' : (settings.timeFrom || 'auto');
-    const current = (src.mode === 'own' && src.time) || DEFAULT_TIME_MODE;
+    const current = src.mode === 'own' ? src.time : undefined;
     const clock = pairClockFor(left, right);
     const otherTz = resolveCharTimeZone(other);
     const otherTimeline = resolveCharCalendar(other);
@@ -570,7 +570,8 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
     const choices: Array<[string, string]> = [['auto', '自動'], [left.id, `跟著 ${left.name}`], [right.id, `跟著 ${right.name}`], ['own', '自己設']];
     const pick = (v: string) => {
         if (v === choice) return;
-        onChange(v === 'own' ? pairTimePatch(undefined) : pairTimeFromPatch(v));
+        // 換成自己設：從這一對現在的時間接著走（以前一律變回現實）
+        onChange(v === 'own' ? pairOwnFromCurrent(left, right) : pairTimeFromPatch(v));
         trackEvent('改角色私聊设定', { 项目: '时间来源', 来源: v === 'own' ? '自己设' : v === 'auto' ? '自动' : '跟着角色' });
     };
     const followName = src.mode === 'follow' ? src.follow?.name : undefined;
@@ -590,14 +591,14 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
             </div>
             {choice === 'own' && (
                 <TimeModeFields value={current} tz={tz} timeline={timeline}
-                    onChange={next => { onChange(pairTimePatch(next)); trackEvent('改角色私聊设定', { 项目: '时间', 开关: next.source === 'real' && next.flow === 'flowing' ? '关' : '开' }); }} />
+                    onChange={next => { onChange(pairTimePatch(next)); trackEvent('改角色私聊设定', { 项目: '时间', 开关: isDefaultStoryTime(next) ? '关' : '开' }); }} />
             )}
             <p className="text-[10px] leading-relaxed text-slate-400" data-pair-clock>
                 {src.mode === 'follow' && !followName && (src.auto ? `${left.name} 和 ${right.name} 跟你私聊都照現實時間，這裡也照現實。` : '那位跟你私聊照現實時間，這裡也照現實。')}
                 {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間：`}
                 {src.mode === 'own' && !clock && '跟著現實時間走。'}
-                {src.mode === 'own' && clock && !clock.custom && '停在改設定的那一刻。'}
-                {src.mode === 'own' && clock?.custom && (clock.frozen ? '停在填的時間：' : '從填的時間起，跟著現實往前走：')}
+                {src.mode === 'own' && clock && !clock.custom && (clock.frozen ? '時間停著不走：' : '跟著現實時間走：')}
+                {src.mode === 'own' && clock?.custom && (clock.frozen ? '時間停著不走：' : '從填的時間起跟著現實往前走：')}
                 {clock && <span className="font-bold text-slate-500"> {owner.name} 那邊現在是 {formatStoryClock(clock, tz, timeline)}{!sameClock ? `，${other.name} 那邊是 ${formatStoryClock(clock, otherTz, otherTimeline)}` : ''}</span>}
             </p>
             <p className="text-[10px] leading-relaxed text-slate-400">查手機裡讓他們聊、群聊裡私訊過去回的那句也照這裡。訊息旁邊顯示的時間照現實。</p>

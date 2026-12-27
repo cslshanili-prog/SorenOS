@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pairClockFor, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings } from './pairSettings';
+import { pairClockFor, pairOwnFromCurrent, pairSettingsFor, pairTimeFromPatch, pairTimePatch, pairTimeSource, updatePairSettings } from './pairSettings';
 import { makeChatClock } from './dateStoryTime';
 
 describe('角色私聊這一對的設定', () => {
@@ -21,11 +21,11 @@ describe('這一對的時間', () => {
         { id: 'a1', name: 'A', customTimezoneEnabled: true, customTimezone: 'Asia/Taipei', pairLineSettings: { b2: { time } } },
         { id: 'b2', name: 'B', customTimezoneEnabled: true, customTimezone: 'Europe/London' },
     ] as any[];
-    it('自己設：記成 own；真實＋流動不存時間；其他的從這一刻起算', () => {
+    it('自己設：記成 own；真實＋流動不存時間；其他的照原樣存（起算點不蓋成存的那刻，之前的訊息才照原本的時間）', () => {
         expect(pairTimePatch({ source: 'real', flow: 'flowing' })).toEqual({ timeFrom: 'own', time: undefined });
         expect(pairTimePatch(undefined)).toEqual({ timeFrom: 'own', time: undefined });
-        expect(pairTimePatch({ source: 'custom', flow: 'frozen', customStart: '2031-01-02T03:04' }, 1000))
-            .toEqual({ timeFrom: 'own', time: { source: 'custom', flow: 'frozen', customStart: '2031-01-02T03:04', anchorAt: 1000 } });
+        const t = { source: 'custom', flow: 'frozen', customStart: '2031-01-02T03:04', anchorAt: 5, jumps: [{ id: 'j', at: 9, to: 99, from: 9, frozen: true, by: 'user', kind: 'setting' }] } as const;
+        expect(pairTimePatch(t as any)).toEqual({ timeFrom: 'own', time: t });
     });
     it('沒設＝沒有時鐘（照現實，提示詞一字不差）', () => {
         const [a, b] = withTime(undefined);
@@ -65,6 +65,17 @@ describe('這一對的時間跟著角色（2026-12-23）', () => {
         expect(pairTimeSource(a, b)).toEqual({ mode: 'follow', auto: true });
         const [c, d] = pair({ source: 'real', flow: 'flowing' }, { source: 'off', flow: 'flowing' });
         expect(pairClockFor(c, d)).toBeNull();
+    });
+
+    it('跟著誰換成自己設：從這一對現在的時間接著走，不跳回現實（2026-12-27）', () => {
+        const [a, b] = pair(undefined, custom('2026-12-05T20:45'));
+        const now = pairClockFor(a, b, 5_000)!.now;
+        const patch = pairOwnFromCurrent(a, b, 5_000);
+        expect(patch).toEqual({ timeFrom: 'own', time: { source: 'custom', flow: 'frozen', customStart: '2026-12-05T20:45', anchorAt: 5_000 } });
+        const own = [{ ...a, pairLineSettings: { b2: patch } }, b];
+        expect(pairClockFor(own[0], own[1], 9_000)!.now).toBe(now);
+        const [c, d] = pair();
+        expect(pairOwnFromCurrent(c, d, 5_000)).toEqual({ timeFrom: 'own', time: undefined });
     });
 
     it('只有一位設了：跟著那位（兩個方向一樣）', () => {

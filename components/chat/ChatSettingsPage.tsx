@@ -221,9 +221,10 @@ const ChatSettingsPage: React.FC<Props> = ({ isOpen, char, chatUser, onClose, on
                 ? { enabled: replyDrafts, withActions: draftActions || undefined } : undefined,
             chatPresetId: presetChoice || undefined,
             callPresetId: callPresetChoice || undefined,
-            // 沒改就照舊（起算點不動）；改了從按「完成」這一刻起算
+            // 沒改就照舊；改了照草稿存：時間設定那幾格的改動是從改的那一刻起加的一段（utils/timeModeEdit.ts），
+            // 起算點不再蓋成按「完成」的那刻（蓋了之前的訊息會被新設定重算）
             // 時間跳轉在跳轉頁就直接存了，草稿跟著換過，比內容不比參照（plans/time-jump.md）
-            chatTime: chatTime === char.chatTime || JSON.stringify(chatTime ?? null) === JSON.stringify(char.chatTime ?? null) ? char.chatTime : chatTime ? { ...chatTime, anchorAt: Date.now() } : undefined,
+            chatTime: chatTime === char.chatTime || JSON.stringify(chatTime ?? null) === JSON.stringify(char.chatTime ?? null) ? char.chatTime : chatTime,
             chatLanguage: cleanChatLanguage(chatLanguage),
         });
     };

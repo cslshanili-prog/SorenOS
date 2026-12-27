@@ -1,0 +1,162 @@
+/**
+ * 時間設定那幾格怎麼改（2026-12-27，網友回報看不懂：輸入框是最早填的起點，底下「現在是」才是實際的時間；
+ * Liora 實測切「靜止 → 流動」時間會被打回舊起點，跳過的三十幾次全白跳）。
+ *
+ * 定案：欄位只顯示一個時間＝這一刻故事裡是幾點（連同跳轉、流動），任何改動都是「從現在起」：
+ * - 改「現在是」＝從現在起改成填的時間
+ * - 切流動／靜止＝從現在的時間接著走
+ * - 切到自定義＝從現在的時間開始；切回真實＝從現在起跟著現實（停著就停在現實的現在）
+ *
+ * 之前的訊息照原本的時間：設定頁的改動不動起點（source／flow／customStart／anchorAt），
+ * 而是在 jumps 加一段（`kind: 'setting'`，回到現實的是 `kind: 'real'`），跟時間跳轉同一套分段（utils/timeJump.ts）。
+ * 這次打開設定之後改出來的段（`keepJumpIds` 以外的）再改就併成一筆，來回切不會留一串紀錄、切回原樣就不留。
+ *
+ * 例外：
+ * - 下一場見面的範本（`template`，還沒開始、沒有以前的訊息）照舊直接改起點，開場時才從開場那刻起算
+ * - 見面的「關閉」（沒有時間）照舊改起點；從關閉打開時從那一刻起照新的設定
+ *
+ * 畫面在 components/common/TimeModeFields.tsx（私聊、見面、群聊、角色私聊共用）。
+ */
+
+import type { DateStoryTime, StoryTimeJump, WorldTimeline } from '../types';
+import { clockFromTime } from './dateStoryTime';
+import { jumpsOf, newJumpId, withJump } from './timeJump';
+import { calendarWallNow, worldWallClockToTimestamp } from './worldCalendar';
+
+export type TimeModeSource = DateStoryTime['source'];
+export type TimeModeFlow = DateStoryTime['flow'];
+
+/** 欄位現在顯示的樣子 */
+export interface TimeModeView {
+    source: TimeModeSource;
+    flow: TimeModeFlow;
+    /** 這一刻故事裡是幾點（範本：下一場從幾點開始） */
+    now: number;
+}
+
+export interface TimeEditContext {
+    tz?: string;
+    timeline?: WorldTimeline;
+    /** 改的那一刻（現實） */
+    realNow: number;
+    /** 這次打開設定之前就有的紀錄：之後在設定裡改出來的段再改就併成一筆。沒給＝都留著 */
+    keepJumpIds?: readonly string[];
+    /** 下一場見面的範本：沒有以前的訊息，直接改起點 */
+    template?: boolean;
+}
+
+/** 在時間設定那幾格改出來的段（不是跳轉） */
+export const isSettingSegment = (j: Pick<StoryTimeJump, 'kind'>): boolean => j.kind === 'setting' || j.kind === 'real';
+
+/** 時間跳轉那邊算「跳過幾次」：設定頁改的段不算 */
+export const jumpCount = (time: DateStoryTime | null | undefined): number => jumpsOf(time).filter(j => !isSettingSegment(j)).length;
+
+/** 「現在是」那一格的字（datetime-local 的格式，照角色時區與世界曆法） */
+export const nowFieldText = (now: number, tz?: string, timeline?: WorldTimeline): string => calendarWallNow(tz, timeline, now);
+
+const REAL_FLOWING: DateStoryTime = { source: 'real', flow: 'flowing' };
+
+/** 範本（下一場）從幾點開始 */
+const templateStart = (value: DateStoryTime, ctx: TimeEditContext): number => {
+    if (value.source !== 'custom' || !value.customStart) return ctx.realNow;
+    const at = worldWallClockToTimestamp(value.customStart, ctx.tz, ctx.timeline);
+    return Number.isFinite(at) ? at : ctx.realNow;
+};
+
+/** 欄位現在顯示什麼：照這一刻那一段（跳過的、改過的都算進去） */
+export const timeModeView = (value: DateStoryTime | null | undefined, ctx: TimeEditContext): TimeModeView => {
+    const time = value ?? REAL_FLOWING;
+    if (ctx.template) return { source: time.source, flow: time.flow, now: templateStart(time, ctx) };
+    if (time.source === 'off') return { source: 'off', flow: time.flow, now: ctx.realNow };
+    const clock = clockFromTime(time, ctx.tz, ctx.realNow, undefined, ctx.timeline);
+    if (!clock) return { source: 'real', flow: 'flowing', now: ctx.realNow };
+    return { source: clock.custom ? 'custom' : 'real', flow: clock.frozen ? 'frozen' : 'flowing', now: clock.now };
+};
+
+/**
+ * 一份時間設定照現在的樣子抄成下一場的範本（見面跟著私聊、下一場還沒自己設時用）：
+ * 真實照真實；自定義的從這一刻故事裡的時間起。沒有起算點、沒有紀錄。
+ */
+export const templateFromTime = (value: DateStoryTime | null | undefined, ctx: Omit<TimeEditContext, 'template'>): DateStoryTime | undefined => {
+    if (!value) return undefined;
+    if (value.source === 'off') return { source: 'off', flow: value.flow };
+    const view = timeModeView(value, { ...ctx, template: false });
+    if (view.source === 'custom') return { source: 'custom', flow: view.flow, customStart: nowFieldText(view.now, ctx.tz, ctx.timeline) };
+    return view.flow === 'frozen' ? { source: 'real', flow: 'frozen' } : undefined;
+};
+
+/** 拿掉這次打開設定之後改出來的段（還沒人看過，再改就併成一筆） */
+const withoutDraftSegments = (value: DateStoryTime | undefined, keep: readonly string[] | undefined): DateStoryTime | undefined => {
+    if (!value || !keep) return value;
+    const kept = new Set(keep);
+    const all = jumpsOf(value);
+    const rest = all.filter(j => !isSettingSegment(j) || kept.has(j.id));
+    if (rest.length === all.length) return value;
+    const { jumps: _old, ...plain } = value;
+    return rest.length ? { ...plain, jumps: rest } : plain;
+};
+
+interface Target { source: 'real' | 'custom'; flow: TimeModeFlow; to: number }
+
+/** 從現在起變成 target：在後面加一段（跟現在一樣就不加） */
+const appendSegment = (value: DateStoryTime | undefined, target: Target, ctx: TimeEditContext): DateStoryTime | undefined => {
+    const base = withoutDraftSegments(value, ctx.keepJumpIds);
+    const prev = timeModeView(base, ctx);
+    // 跟原樣一樣（照欄位顯示到分鐘比：流動了幾秒又切回靜止，不留一筆）
+    const sameMinute = nowFieldText(prev.now, ctx.tz, ctx.timeline) === nowFieldText(target.to, ctx.tz, ctx.timeline);
+    if (prev.source === target.source && prev.flow === target.flow && sameMinute) return base;
+    const jump: StoryTimeJump = {
+        id: newJumpId(), at: ctx.realNow, from: prev.now, to: target.to,
+        frozen: target.flow === 'frozen', by: 'user', kind: target.source === 'real' ? 'real' : 'setting',
+    };
+    return withJump(base, jump);
+};
+
+/** 從關閉打開：沒有時間的那段不用留，從這一刻起照新的設定 */
+const reopenFromOff = (value: DateStoryTime, source: 'real' | 'custom', ctx: TimeEditContext): DateStoryTime => {
+    const { customStart: _start, ...rest } = value;
+    return source === 'custom'
+        ? { ...rest, source, customStart: nowFieldText(ctx.realNow, ctx.tz, ctx.timeline), anchorAt: ctx.realNow }
+        : { ...rest, source, anchorAt: ctx.realNow };
+};
+
+/** 換來源；跟現在顯示的一樣回 null（不用存）。回 undefined＝回到預設（真實＋流動、沒有紀錄） */
+export const editTimeSource = (value: DateStoryTime | undefined, source: TimeModeSource, ctx: TimeEditContext): DateStoryTime | undefined | null => {
+    const view = timeModeView(value, ctx);
+    if (source === view.source) return null;
+    const time = value ?? REAL_FLOWING;
+    if (ctx.template) {
+        const { customStart: _start, anchorAt: _anchor, jumps: _jumps, ...rest } = time;
+        return source === 'custom' ? { ...rest, source, customStart: nowFieldText(view.now, ctx.tz, ctx.timeline) } : { ...rest, source };
+    }
+    if (source === 'off') return { ...time, source: 'off', anchorAt: ctx.realNow };
+    if (view.source === 'off') return reopenFromOff(time, source, ctx);
+    if (source === 'custom') return appendSegment(value, { source: 'custom', flow: view.flow, to: view.now }, ctx);
+    return appendSegment(value, { source: 'real', flow: view.flow, to: ctx.realNow }, ctx);
+};
+
+/** 換流動／靜止：從現在的時間接著走（真實的：流動跟著現實、靜止停在現實的現在） */
+export const editTimeFlow = (value: DateStoryTime | undefined, flow: TimeModeFlow, ctx: TimeEditContext): DateStoryTime | undefined | null => {
+    const view = timeModeView(value, ctx);
+    if (flow === view.flow) return null;
+    const time = value ?? REAL_FLOWING;
+    if (ctx.template || view.source === 'off') return { ...time, flow };
+    if (view.source === 'real') return appendSegment(value, { source: 'real', flow, to: ctx.realNow }, ctx);
+    return appendSegment(value, { source: 'custom', flow, to: view.now }, ctx);
+};
+
+/** 「現在是」改成填的時間（從現在起）；沒填、填壞了或跟現在一樣回 null */
+export const editTimeNow = (value: DateStoryTime | undefined, typed: string, ctx: TimeEditContext): DateStoryTime | undefined | null => {
+    const text = typed.trim();
+    const view = timeModeView(value, ctx);
+    if (!text || text === nowFieldText(view.now, ctx.tz, ctx.timeline)) return null;
+    const to = worldWallClockToTimestamp(text, ctx.tz, ctx.timeline);
+    if (!Number.isFinite(to)) return null;
+    const time = value ?? REAL_FLOWING;
+    if (ctx.template) {
+        const { anchorAt: _anchor, jumps: _jumps, ...rest } = time;
+        return { ...rest, source: 'custom', customStart: text };
+    }
+    if (view.source === 'off') return null;
+    return appendSegment(value, { source: 'custom', flow: view.flow, to }, ctx);
+};
