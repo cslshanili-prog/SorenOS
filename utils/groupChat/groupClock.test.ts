@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupClockFor, groupTimeFromPatch, groupTimePatch, groupTimeSource, groupTimeWithJump, memberGroupLine } from './groupClock';
+import { groupClockFor, groupOwnFromCurrent, groupTimeFromPatch, groupTimePatch, groupTimeSource, groupTimeWithJump, memberGroupLine } from './groupClock';
 import { makeChatClock } from '../dateStoryTime';
 
 const custom = (customStart: string, flow: 'flowing' | 'frozen' = 'frozen', extra: object = {}) =>
@@ -87,7 +87,15 @@ describe('群聊現在幾點：指定成員、自己設', () => {
     });
     it('設定頁的寫法', () => {
         expect(groupTimePatch({ source: 'real', flow: 'flowing' })).toEqual({ timeFrom: 'own', time: undefined });
-        expect(groupTimePatch(custom('2031-01-02T03:04'), 1000)).toEqual({ timeFrom: 'own', time: { ...custom('2031-01-02T03:04'), anchorAt: 1000 } });
+        // 照原樣存：起算點不蓋成存的那刻（之前的訊息才照原本的時間，utils/timeModeEdit.ts）
+        expect(groupTimePatch(custom('2031-01-02T03:04'))).toEqual({ timeFrom: 'own', time: custom('2031-01-02T03:04') });
+        // 跟著成員換成自己設：從群現在的時間接著走，不跳回現實
+        const env = envOf([member('a', 'A', custom('2031-01-02T03:04'))]);
+        const now = groupClockFor(env, 5_000)!.clock.now;
+        const own = groupOwnFromCurrent(env, 5_000);
+        expect(own).toEqual({ timeFrom: 'own', time: { source: 'custom', flow: 'frozen', customStart: '2031-01-02T03:04', anchorAt: 5_000 } });
+        expect(groupClockFor({ ...env, group: { ...env.group, ...own } }, 9_000)!.clock.now).toBe(now);
+        expect(groupOwnFromCurrent(envOf([member('a', 'A')]), 5_000)).toEqual({ timeFrom: 'own', time: undefined });
         expect(groupTimeFromPatch('auto')).toEqual({ timeFrom: undefined, time: undefined });
         expect(groupTimeFromPatch('b')).toEqual({ timeFrom: 'b', time: undefined });
     });

@@ -116,10 +116,23 @@
 - **時鐘**：`utils/dateStoryTime.ts` 把「一份設定 → 時鐘」抽成 `clockFromTime`，見面的 `makeDateClock` 和私聊的 `makeChatClock` 都用它。
 - **提示詞**：`buildSystemPromptParts` 算一次 `makeChatClock(char)`：核心上下文的時間塊照它說「現在是」並附那句話（`buildTimeAwarenessBlock` 的 `now`／`clockNote`）；實時那段不再報時、不報節日；用戶節假日那行自定義時不給（真實＋靜止照給）；日程照真實的今天讀，但「現在哪個時段」照時鐘。歷史：`chatHistoryTimeOptions` → `buildMessageHistory` 的 `mapTimestamp`，整條線一把尺換算、距離上次照換算後的算；靜止的不標時間戳、不算距離。雲端兩條路（fire pack、即時對話）照現實，不看這個。
 - **見面跟私聊**（第 6 節定的）：`effectiveStoryTime` 在故事和角色都沒設時回 `char.chatTime`；見面設定顯示「沒另外設，跟著私聊的時間走」，在那裡改了就是自己的，有「改回跟著私聊的時間」。完結時見面沒自己設就什麼都不留，下一場照樣跟私聊。
-- **介面**：欄位抽成 `components/common/TimeModeFields.tsx`（見面多一檔關閉），聊天設定加「時間 (TIME)」一節（`components/chat/ChatTimeSettings.tsx`），草稿跟著頁面按「完成」才存、那時定起算點。
+- **介面**：欄位抽成 `components/common/TimeModeFields.tsx`（見面多一檔關閉），聊天設定加「時間 (TIME)」一節（`components/chat/ChatTimeSettings.tsx`），草稿跟著頁面按「完成」才存（2026-12-27 起存的時候不再改起算點，改動都是一段，見下面「只有一個時間」）。
 - 電話 2026-12-26 接了（照這條線的私聊時鐘，見下面「電話的時間」）；群聊 2026-12-24 接了（自己一把時鐘，預設跟著成員的私聊，見下面「群聊的時間」）。
 - 測試：`utils/dateStoryTime.test.ts`「私聊的時鐘」那組。
 - 角色私聊（`pair~A~B`）也有自己的時鐘（2026-12-12）：存在那一對的設定、`utils/pairSettings.ts` 的 `pairClockFor`，見 `plans/persona-line-batch6.md`「這段私聊的時間」。2026-12-23 起沒設＝跟著兩人跟你私聊的時鐘（`pairTimeSource`：只有一位設了跟那位、都設了跟比較早的、都照現實才照現實；也能指定跟誰或自己設），見同一份「時間跟著角色」。
+
+### 只有一個時間（2026-12-27，網友回報看不懂）
+
+以前自定義那格是最早填的起點，底下另寫一行「現在是」（連同跳轉、流動走掉的），兩個時間看不出以哪個為準；改那格要按「完成」底下才變，切「靜止 → 流動」還會把時間打回舊起點（跳過的幾十次全白跳）。
+
+- **欄位**（`components/common/TimeModeFields.tsx`）：自定義只有一格「現在是」＝這一刻故事裡是幾點（`timeModeView`，照 `clockFromTime` 這一刻那一段），流動的每 30 秒走一格，改到一半不被走動的時間蓋掉、失焦才算。來源、流動那兩排也照這一刻那一段顯示（切回真實過的就是真實）。
+- **怎麼改**（純邏輯 `utils/timeModeEdit.ts`）：改「現在是」＝從現在起變成填的時間；切流動／靜止＝從現在的時間接著走；真實→自定義＝從現在的時間開始；自定義→真實＝從現在起照現實（停著就停在現實的現在）。**起點（source／flow／customStart／anchorAt）不動**，在 `jumps` 加一段 `kind: 'setting'`（切回真實是 `kind: 'real'`），跟時間跳轉同一套分段，之前的訊息照原本的時間，紀錄裡寫「在時間設定裡改了時間」「切成靜止」「切回真實」、能撤回；「跳過幾次」不算這些（`jumpCount`）。同一次打開設定改出來的段（`keepJumpIds` 以外的）再改就併成一筆，改回原樣就不留。
+- **時鐘**：`clockFromTime` 的 `frozen`／`custom` 照這一刻那一段（`timeJump.ts` 的 `activeJump`；`kind: 'real'` 的段不算故事時間）；`followsRealNow` 判這一刻是不是照現實走，`chatHasStoryTime` 照它（私聊切回真實＋流動後，見面不再當私聊是故事時間線）。
+- **例外**：下一場見面的範本（`template`，還沒開始、沒有以前的訊息）照舊直接改起點、不帶起算點與紀錄；見面跟著私聊時下一場的範本照私聊現在的樣子抄（`templateFromTime`），進行中的這場抄私聊整份（連同紀錄）；見面「關閉」照舊改起點，從關閉打開從那刻起照新設定。
+- **存**：私聊按「完成」照草稿原樣存（不再把 `anchorAt` 蓋成存的那刻）；角色私聊、群聊的 `pairTimePatch`／`groupTimePatch` 也照原樣存；「跟著誰」換成「自己設」從現在的時間接著走（`pairOwnFromCurrent`／`groupOwnFromCurrent`，以前一律變回現實）。見面跳轉照私聊時鐘的 `frozen`（`chatFollowJump`），見面沒自己設時跳轉的底照私聊那份（不只演的那場）。
+- **下一場**：`nextStoryTimeAfter` 照那場結束那刻的時鐘（自定義或真實、流動或靜止都照那一段）。
+- 雲端不用改：Worker 照資料包的時鐘（`base`／`anchor`／`frozen`／`custom`）算，時鐘本來就照段給。
+- 測試：`utils/timeModeEdit.test.ts`（截圖那個情境：自定義靜止＋跳過一次，切流動不打回、之前的訊息不動）。
 
 ### 第 3 批（2026-11-17 做完）：世界的曆法與時區、身份卡所在地
 

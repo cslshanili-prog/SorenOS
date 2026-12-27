@@ -22,7 +22,7 @@ import type { CharacterProfile, DateStoryTime } from '../types';
 import { buildActionNote } from './chatAction';
 import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
 import { resolveCharTimeZone } from './timezone';
-import { resolveCharCalendar } from './worldCalendar';
+import { calendarWallNow, resolveCharCalendar } from './worldCalendar';
 
 export interface PairLineSettings {
     /**
@@ -71,8 +71,27 @@ export function updatePairSettings(
 /**
  * 設定頁「自己設」改了時間：記成自己設（不再跟著角色）；真實＋流動不存時間（＝照現實），其他的從這一刻起算。
  */
-export const pairTimePatch = (next: DateStoryTime | undefined, now = Date.now()): PairLineSettings =>
-    ({ timeFrom: 'own', time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : { ...next, anchorAt: now } });
+/**
+ * 時間設定那幾格改了（utils/timeModeEdit.ts）：照原樣存。改動是從改的那一刻起加的一段，
+ * 起算點不再蓋成存的那一刻（2026-12-27：蓋了之前的訊息會被新設定重算）。
+ */
+export const pairTimePatch = (next: DateStoryTime | undefined): PairLineSettings =>
+    ({ timeFrom: 'own', time: !next || next.source === 'off' || isDefaultStoryTime(next) ? undefined : next });
+
+/**
+ * 從「跟著誰」換成「自己設」：從這一對現在的時間接著走（流動照流動、停著照停著），照存設定那位的時區寫；
+ * 照現實的就照現實。以前換過去一律變回現實，故事時間一下子跳回今天。
+ */
+export const pairOwnFromCurrent = (a: CharacterProfile, b: CharacterProfile, realNow = Date.now()): PairLineSettings => {
+    const clock = pairClockFor(a, b, realNow);
+    if (!clock || clock.off) return pairTimePatch(undefined);
+    const [owner] = ownerOf(a, b);
+    if (!clock.custom) return pairTimePatch(clock.frozen ? { source: 'real', flow: 'frozen', anchorAt: realNow } : undefined);
+    return pairTimePatch({
+        source: 'custom', flow: clock.frozen ? 'frozen' : 'flowing',
+        customStart: calendarWallNow(resolveCharTimeZone(owner), resolveCharCalendar(owner), clock.now), anchorAt: realNow,
+    });
+};
 
 /** 設定頁選了跟著誰：'auto'＝自動（清掉）、角色 id＝跟著那位；自己設走 pairTimePatch */
 export const pairTimeFromPatch = (choice: 'auto' | string): PairLineSettings =>

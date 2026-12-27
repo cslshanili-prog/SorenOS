@@ -17,7 +17,7 @@
 import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline } from '../types';
 import { resolveCharTimeZone } from './timezone';
 import { calendarWallNow, formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
-import { jumpsOf, segmentedMap } from './timeJump';
+import { activeJump, jumpsOf, segmentedMap } from './timeJump';
 import type { StoryTimeMap } from './storyTimeMap';
 
 export const isDefaultStoryTime = (time: DateStoryTime | undefined | null): boolean =>
@@ -84,11 +84,12 @@ export const clockFromTime = (time: DateStoryTime | undefined, tz: string | unde
     if (plain && !jumps.length) return null;
     const baseMap = (realMs: number) => (plain ? realMs : frozen ? base : base + (realMs - anchor));
     const map = jumps.length ? segmentedMap(baseMap, time!.anchorAt, jumps) : baseMap;
-    // 跳過（或往後的時間跟現實不一樣）就算故事裡的時間；靜止看這一刻落在哪一段
+    // 靜止看這一刻落在哪一段；跳過之後就算故事裡的時間，設定頁切回現實的那一段（kind: 'real'）不算
     const now = map(realNow);
-    const lastJump = jumps.filter(j => j.at <= realNow).pop();
-    const segmentFrozen = lastJump && !(time!.anchorAt !== undefined && time!.anchorAt > lastJump.at) ? lastJump.frozen : frozen;
-    return { now, frozen: segmentFrozen, custom: time!.source === 'custom' || jumps.length > 0, storyId, map };
+    const seg = activeJump(time, realNow);
+    const segmentFrozen = seg ? seg.frozen : frozen;
+    const custom = seg ? seg.kind !== 'real' : time!.source === 'custom';
+    return { now, frozen: segmentFrozen, custom, storyId, map };
 };
 
 /**
@@ -179,9 +180,19 @@ export const describeClockNote = (clock: DateClock): string =>
 export const clockTurnNote = (clock: DateClock, tz?: string, timeline?: WorldTimeline): string => `故事裡現在是 ${formatStoryClock(clock, tz, timeline)}。`;
 
 /** 私聊是故事時間線（自定義、靜止或跳過過）：見面往前走時私聊跟著（utils/timeJumpRun.ts）；照現實走的不拉離現實 */
-export const chatHasStoryTime = (char: Pick<CharacterProfile, 'chatTime'>): boolean => {
+export const chatHasStoryTime = (char: Pick<CharacterProfile, 'chatTime'>, realNow = Date.now()): boolean => {
     const chat = char.chatTime;
-    return !!chat && chat.source !== 'off' && !isDefaultStoryTime(chat);
+    return !!chat && chat.source !== 'off' && !isDefaultStoryTime(chat) && !followsRealNow(chat, realNow);
+};
+
+/**
+ * 這一刻照現實走（真實＋流動）：在時間設定裡切回真實之後，之前的段還留著（以前的訊息照原本的時間），
+ * 但已經不是故事時間線了（utils/timeModeEdit.ts）。時區和曆法不影響這個判斷。
+ */
+export const followsRealNow = (time: DateStoryTime | null | undefined, realNow = Date.now()): boolean => {
+    if (!time || time.source === 'off') return !time;
+    const clock = clockFromTime(time, undefined, realNow);
+    return !clock || (!clock.custom && !clock.frozen);
 };
 
 /**
@@ -221,7 +232,9 @@ export const nextStoryTimeAfter = (
         const tz = resolveCharTimeZone(char as CharacterProfile);
         const timeline = resolveCharCalendar(char as CharacterProfile);
         const clock = clockFromTime(time, tz, realNow, undefined, timeline);
-        if (clock && !clock.off) return { source: 'custom', flow: rest.flow, customStart: calendarWallNow(tz, timeline, clock.now) };
+        // 流動照這一刻那一段（在時間設定裡切過流動／靜止的，起點那份不準）；最後切回真實的照真實
+        if (clock && !clock.off && !clock.custom) return clock.frozen ? { source: 'real', flow: 'frozen' } : undefined;
+        if (clock && !clock.off) return { source: 'custom', flow: clock.frozen ? 'frozen' : 'flowing', customStart: calendarWallNow(tz, timeline, clock.now) };
     }
     return isDefaultStoryTime(rest) ? undefined : rest;
 };

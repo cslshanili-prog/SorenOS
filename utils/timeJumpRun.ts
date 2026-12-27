@@ -191,7 +191,8 @@ const chatFollowJump = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezon
     if (!chatHasStoryTime(char)) return null;
     const clock = makeChatClock(char, realNow);
     if (!clock || clock.off || !(to > clock.now)) return null;
-    return { id: newJumpId(), at: realNow, to, from: clock.now, frozen: char.chatTime!.flow === 'frozen' || !!clock.frozen, ...extra };
+    // 停不停照這一刻那一段（在時間設定裡切過流動／靜止的，起點那份不準，utils/timeModeEdit.ts）
+    return { id: newJumpId(), at: realNow, to, from: clock.now, frozen: !!clock.frozen, ...extra };
 };
 
 /** 見面裡跳到故事裡的 to；跳不了回 null */
@@ -211,7 +212,7 @@ export const applyMeetingJump = async (args: {
     const host = meetingJumpHost(char, story);
     if (host === 'none' || !Number.isFinite(to)) return null;
     const clock = makeDateClock(char, story, realNow);
-    const frozen = (host === 'chat' ? char.chatTime : story.time)?.flow === 'frozen' || !!clock?.frozen;
+    const frozen = clock ? !!clock.frozen : (host === 'chat' ? char.chatTime : story.time)?.flow === 'frozen';
     const jump: StoryTimeJump = {
         id: newJumpId(), at: realNow, to, from: clock?.now ?? realNow, frozen, by,
         ...(messageId !== undefined ? { messageId } : {}), storyId: story.id,
@@ -225,8 +226,9 @@ export const applyMeetingJump = async (args: {
         updateCharacter(char.id, { chatTime: withJump(char.chatTime, jump) });
         return { jump, host, ...follow() };
     }
-    // 演的那場跟著私聊的時鐘時：抄私聊現在那份當起點（跳之前的時間跟原本一樣，之後只動這場）
-    const base = story.fiction === true && !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
+    // 跟著私聊的時鐘、這次卻跳這場的（演的那場；私聊在時間設定裡切回了真實）：抄私聊現在那份當起點
+    // （跳之前的時間跟原本一樣，之後只動這場）
+    const base = !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
     await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump, base) }));
     // 這場自己設了時間：私聊是故事時間線就跟著往前（演的那場不算）
     const chatJump = story.fiction === true ? null : chatFollowJump(char, to, realNow, {

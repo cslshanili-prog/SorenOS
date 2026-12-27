@@ -3371,6 +3371,12 @@ export interface StoryTimeJump {
   mirrorOf?: string;
   /** 見面結束（完結、存檔離開、快速離開）時私聊接上見面那一刻 */
   catchUp?: boolean;
+  /**
+   * 在時間設定那幾格改的（2026-12-27，utils/timeModeEdit.ts）：設定頁的改動也記成一段，之前的訊息才照原本的時間。
+   * setting＝在時間設定裡改的（改「現在是」、切流動／靜止、切到自定義）；real＝切回真實（從那刻起照現實）。
+   * 沒有＝時間跳轉（你按的、AI 寫的、見面跟著跳的）。
+   */
+  kind?: 'setting' | 'real';
 }
 
 /** 線下故事的一段總結（utils/dateSummary.ts） */

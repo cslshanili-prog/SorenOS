@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import type { DateStoryTime, WorldTimeline } from '../../types';
 import { nowInTimeZone } from '../../utils/timezone';
-import { calendarWallNow, formatEpochYear } from '../../utils/worldCalendar';
+import { formatEpochYear } from '../../utils/worldCalendar';
+import { jumpsOf } from '../../utils/timeJump';
+import { editTimeFlow, editTimeNow, editTimeSource, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
 
 /**
- * 「時間模式」那幾格（plans/time-system.md 第 2b 節）：來源 真實／自定義（見面多一檔 關閉）× 流動／靜止 × 起始時間。
- * 見面設定（components/date/DateStoryTimeSettings.tsx）和聊天設定（components/chat/ChatTimeSettings.tsx）共用，
- * 存去哪、起算點怎麼算各自管；這裡只畫欄位、回報改動。
+ * 「時間模式」那幾格（plans/time-system.md 第 2b 節）：來源 真實／自定義（見面多一檔 關閉）× 流動／靜止 × 現在幾點。
+ * 見面設定、聊天設定、群聊、角色私聊共用，存去哪各自管；這裡只畫欄位、回報改動。
+ *
+ * 只有一個時間（2026-12-27，網友回報上面一個起點、下面一個「現在是」看不懂）：那一格就是「故事裡現在幾點」，
+ * 改它、切流動靜止、切來源都是從現在起，之前的訊息照原本的時間（怎麼改在 utils/timeModeEdit.ts）。
  */
 
 const pad = (n: number) => String(n).padStart(2, '0');
-/** 角色那邊此刻的牆上時間，給自定義欄位當起點 */
+/** 角色那邊此刻的牆上時間 */
 export const charWallNow = (tz?: string): string => {
     const d = nowInTimeZone(tz, new Date());
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -30,52 +34,80 @@ export const Segment = <T extends string>({ value, options, onPick, label }: {
 );
 
 const TimeModeFields: React.FC<{
-    value: DateStoryTime;
-    onChange: (next: DateStoryTime) => void;
-    /** 角色的時區：自定義的起點照它填 */
+    /** 存的（或草稿的）設定；沒有＝真實＋流動 */
+    value: DateStoryTime | undefined;
+    /** undefined＝回到真實＋流動、沒有紀錄 */
+    onChange: (next: DateStoryTime | undefined) => void;
+    /** 角色的時區：「現在是」照它顯示、照它讀 */
     tz?: string;
     /** 給不給「關閉」（見面才有；私聊要角色沒時間概念是角色卡的「時間感知」） */
     allowOff?: boolean;
-    /** 自定義欄位失焦存檔時叫一聲（見面那邊要跳 toast） */
-    onCustomCommitted?: () => void;
-    /** 所在世界的架空曆法（utils/worldCalendar.ts）：自定義的時間照它填、起點也照它 */
+    /** 「現在是」改完存檔時叫一聲（見面那邊要跳 toast） */
+    onNowCommitted?: () => void;
+    /** 所在世界的架空曆法（utils/worldCalendar.ts）：時間照它填、照它顯示 */
     timeline?: WorldTimeline;
-}> = ({ value, onChange, tz, allowOff, onCustomCommitted, timeline }) => {
-    const [customDraft, setCustomDraft] = useState(value.customStart || '');
-    useEffect(() => { setCustomDraft(value.customStart || ''); }, [value.customStart]);
-    const off = value.source === 'off';
+    /** 下一場見面（還沒開始）：沒有以前的訊息，改的是那場開始的時間 */
+    template?: boolean;
+    /** 這次打開之前就有的紀錄（沒給＝打開這頁時的那份）：之後改的再改就併成一筆 */
+    keepJumpIds?: readonly string[];
+    /** 「現在是」那格的名字 */
+    nowLabel?: string;
+}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel }) => {
+    // 打開這頁時就有的紀錄：之後在這裡改出來的段再改就併成一筆（來回切不會留一串）
+    const [mountKeep] = useState(() => jumpsOf(value).map(j => j.id));
+    const keep = keepJumpIds ?? mountKeep;
+    // 流動的時間每 30 秒走一格
+    const [, tick] = useState(0);
+    useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
+    const ctx = (): TimeEditContext => ({ tz, timeline, realNow: Date.now(), keepJumpIds: keep, template });
+    const view = timeModeView(value, ctx());
+    const shown = nowFieldText(view.now, tz, timeline);
+    // 正在改「現在是」：改完（失焦）才存，改到一半不被走動的時間蓋掉
+    const [typing, setTyping] = useState<string | null>(null);
 
-    const setSource = (source: DateStoryTime['source']) => {
-        if (source === value.source) return;
-        onChange({ ...value, source, customStart: source === 'custom' ? (value.customStart || (timeline ? calendarWallNow(tz, timeline) : charWallNow(tz))) : value.customStart });
-    };
-    const commitCustom = () => {
-        if (!customDraft || customDraft === value.customStart) return;
-        onChange({ ...value, customStart: customDraft });
-        onCustomCommitted?.();
+    const apply = (next: DateStoryTime | undefined | null) => { if (next !== null) onChange(next); };
+    const commitNow = () => {
+        const typed = typing;
+        setTyping(null);
+        if (typed === null) return;
+        const next = editTimeNow(value, typed, ctx());
+        if (next === null) return;
+        onChange(next);
+        onNowCommitted?.();
     };
     const sourceOptions = allowOff
         ? ([['real', '真實'], ['custom', '自定義'], ['off', '關閉']] as const)
         : ([['real', '真實'], ['custom', '自定義']] as const);
+    const off = view.source === 'off';
+    const year = timeline ? formatEpochYear(timeline, Number(shown.slice(0, 4))) : '';
 
     return (
         <div className="space-y-3">
             <div className="flex items-center justify-between gap-3">
                 <span className="text-[11px] text-slate-500 font-bold">時間來源</span>
-                <Segment value={value.source} options={sourceOptions} onPick={setSource} label="時間來源" />
+                <Segment value={view.source} options={sourceOptions} onPick={source => apply(editTimeSource(value, source, ctx()))} label="時間來源" />
             </div>
             {off && <p className="text-[10px] text-slate-400 leading-relaxed">關閉：提示詞不帶時間，記錄也不標時間戳，劇情脫離現實時間線（純架空）。</p>}
-            {value.source === 'custom' && (
-                <>
-                    <input type="datetime-local" value={customDraft} onChange={e => setCustomDraft(e.target.value)} onBlur={commitCustom} aria-label="自定義的時間"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 focus:outline-none focus:ring-1 focus:ring-primary/30" />
-                    {timeline && <p className="text-[10px] text-slate-400 leading-relaxed">照這個世界的曆法填（此刻是 {calendarWallNow(tz, timeline).replace('T', ' ')}，年份寫成「{formatEpochYear(timeline, Number(calendarWallNow(tz, timeline).slice(0, 4)))}」）。</p>}
-                </>
+            {view.source === 'custom' && (
+                <div className="space-y-1.5" data-time-now-field>
+                    <div className="flex items-center justify-between gap-3">
+                        <span className="shrink-0 text-[11px] text-slate-500 font-bold">{nowLabel ?? (template ? '從幾點開始' : '現在是')}</span>
+                        <input type="datetime-local" value={typing ?? shown}
+                            onChange={e => setTyping(e.target.value)} onBlur={commitNow}
+                            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                            aria-label={nowLabel ?? (template ? '從幾點開始' : '現在是')}
+                            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 tabular-nums focus:outline-none focus:ring-1 focus:ring-primary/30" />
+                    </div>
+                    <p className="text-[10px] text-slate-400 leading-relaxed">
+                        {template ? '這場見面開始時從這個時間起。' : '改這裡＝從現在起變成填的時間；之前的訊息照原本的時間。'}
+                        {timeline && `照這個世界的曆法填，年份寫成「${year}」。`}
+                    </p>
+                </div>
             )}
             {!off && (
                 <div className="flex items-center justify-between gap-3">
                     <span className="text-[11px] text-slate-500 font-bold">時間</span>
-                    <Segment value={value.flow} options={[['flowing', '流動'], ['frozen', '靜止']] as const} onPick={flow => { if (flow !== value.flow) onChange({ ...value, flow }); }} label="時間流動" />
+                    <Segment value={view.flow} options={[['flowing', '流動'], ['frozen', '靜止']] as const} onPick={flow => apply(editTimeFlow(value, flow, ctx()))} label="時間流動" />
                 </div>
             )}
         </div>

@@ -44,6 +44,22 @@ export const segmentedMap = (
     return pick.frozen ? pick.to : pick.to + (realMs - pick.at);
 };
 
+/**
+ * 這一刻落在哪一次跳轉之後（設定在那次跳轉之後又改過就不算）；跟 segmentedMap 同一套分段。
+ * 時鐘的靜止／流動、是不是故事裡的時間（utils/dateStoryTime.ts）和設定頁顯示（utils/timeModeEdit.ts）都照它。
+ */
+export const activeJump = (time: Pick<DateStoryTime, 'jumps' | 'anchorAt'> | null | undefined, realNow: number): StoryTimeJump | undefined => {
+    let pick: StoryTimeJump | undefined;
+    for (const jump of jumpsOf(time)) {
+        if (jump.at <= realNow) pick = jump;
+        else break;
+    }
+    if (!pick) return undefined;
+    const anchorAt = time?.anchorAt;
+    if (anchorAt !== undefined && anchorAt > pick.at && anchorAt <= realNow) return undefined;
+    return pick;
+};
+
 /** 加一次跳轉；沒有設定時（照現實走）先當成真實＋流動 */
 export const withJump = (time: DateStoryTime | undefined, jump: StoryTimeJump): DateStoryTime => {
     const base: DateStoryTime = time ?? { source: 'real', flow: 'flowing' };

@@ -19,7 +19,7 @@ import type { DateStory } from '../../types';
 import DateAppearanceSettings from './DateAppearanceSettings';
 import DateSummarySettings from './DateSummarySettings';
 import DateTimePage from './DateTimePage';
-import { effectiveStoryTime, formatStoryClock, isStoryTimeOff, makeDateClock, storyClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
+import { formatStoryClock, isStoryTimeOff, makeDateClock, storyClock, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
@@ -110,11 +110,11 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
     const [showTime, setShowTime] = useState(false);
     const timeSummary = (() => {
         if (isStoryTimeOff(char, story)) return '關閉（不帶時間）';
-        const time = effectiveStoryTime(char, story);
         const follow = storyTimeIsOwn(char, story) ? '' : '跟著私聊・';
         const clock = storyClock(makeDateClock(char, story));
-        const mode = !time || (time.source === 'real' && time.flow === 'flowing' && !time.jumps?.length) ? '跟著現實'
-            : `${time.source === 'custom' || time.jumps?.length ? '故事裡的時間' : '現實'}${time.flow === 'frozen' ? '・靜止' : '・流動'}`;
+        // 照這一刻那一段說（在時間設定裡切過流動／靜止、切回真實的，起點那份不準，utils/timeModeEdit.ts）
+        const mode = !clock || (!clock.custom && !clock.frozen) ? '跟著現實'
+            : `${clock.custom ? '故事裡的時間' : '現實'}${clock.frozen ? '・靜止' : '・流動'}`;
         return `${follow}${mode}${clock && story ? `：現在是 ${formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char))}` : ''}`;
     })();
     // 這個角色現在用哪份（自己選的 > 預設 App 的見面場景預設 > 內建；utils/presetBinding.ts）

@@ -23,6 +23,9 @@ export interface TimeJumpRecord extends StoryTimeJump {
 /** 紀錄底下那行：誰跳的、跳到哪裡（私聊設定裡列的是私聊時鐘：見面帶過來的標出來） */
 const jumpNote = (j: TimeJumpRecord): string => {
     if (j.catchUp) return '見面結束時私聊接上見面的時間';
+    // 在時間設定那幾格改的（utils/timeModeEdit.ts）
+    if (j.kind === 'real') return `在時間設定裡切回真實${j.frozen ? '（停住）' : ''}`;
+    if (j.kind === 'setting') return j.to === j.from ? `在時間設定裡切成${j.frozen ? '靜止' : '流動'}` : `在時間設定裡改了時間${j.frozen ? '（停住）' : ''}`;
     const who = j.by === 'ai' ? 'AI 寫到時間往前跳' : '你按的';
     const where = j.host === 'chat' || j.chatToo ? '・私聊一起跳'
         : !j.host && (j.mirrorOf || j.storyId) ? '・在見面裡跳的'
@@ -130,7 +133,7 @@ const TimeJumpPanel: React.FC<{
                 </div>
             </div>
 
-            <p className="text-[10px] text-slate-400 leading-relaxed">跳過之前的記錄留在原本的時間，之後照跳到的時刻往下算。你在故事裡寫「三小時後」「隔天早上」時，AI 也會自己把時間跳過去。</p>
+            <p className="text-[10px] text-slate-400 leading-relaxed">跳過之前的記錄留在原本的時間，之後照跳到的時刻往下算。你在故事裡寫「三小時後」「隔天早上」時，AI 也會自己把時間跳過去。在時間設定裡改的時間、切的流動／靜止也記在底下，一樣能撤回。</p>
 
             <div>
                 <div className="text-[11px] font-bold text-slate-500 mb-2">跳轉紀錄</div>
