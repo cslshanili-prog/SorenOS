@@ -3433,7 +3433,7 @@ const MessageItem = React.memo(({
                         {chapters.slice(0, 3).map((c, i) => (
                             <div key={i} className="text-[12px] leading-relaxed text-amber-950/85">
                                 <span className="text-amber-700 font-semibold font-serif mr-1">第{c.index ?? '?'}章</span>
-                                <span className="border-l-2 border-amber-600/25 pl-2 block mt-0.5 line-clamp-3 font-serif">{(c.summary || '').trim()}</span>
+                                <span className="border-l-2 border-amber-600/25 pl-2 mt-0.5 line-clamp-3 font-serif">{(c.summary || '').trim()}</span>
                             </div>
                         ))}
                         {chapters.length > 3 && <div className="text-[10px] text-amber-700/50 text-center pt-0.5">…共 {chapters.length} 章歸檔</div>}

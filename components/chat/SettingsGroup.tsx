@@ -46,7 +46,7 @@ const SettingsGroup: React.FC<{
                     <span className={open
                         ? 'block text-[11px] font-bold tracking-widest text-slate-400'
                         : 'block text-[14px] font-bold text-slate-700'}>{title}</span>
-                    {!open && summary && <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-400 line-clamp-2">{summary}</span>}
+                    {!open && summary && <span className="mt-0.5 text-[11px] leading-relaxed text-slate-400 line-clamp-2">{summary}</span>}
                 </span>
                 <CaretDown aria-hidden="true" size={open ? 12 : 14} weight="bold"
                     className={`shrink-0 text-slate-400 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
