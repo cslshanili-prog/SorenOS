@@ -16,6 +16,7 @@ import { resolveCharacterChatApi, resolveCharacterMeterApi } from '../../utils/c
 import { isScheduleFeatureOn } from '../../utils/scheduleFeature';
 import { WORLDBOOK_POSITION_LABELS } from '../../utils/worldbook';
 import { trackEvent } from '../../utils/analytics';
+import { useOS } from '../../context/OSContext';
 
 export type InsightJump = 'identity' | 'memory' | 'impression' | 'plates' | 'worldbook' | 'palace';
 
@@ -77,6 +78,8 @@ const ContextInsightPanel: React.FC<{
     onJump: (to: InsightJump) => void;
 }> = ({ char, userProfile, apiConfig, groups, profileBase, characters, personaLinesEnabled, onJump }) => {
     const scheduleOn = isScheduleFeatureOn(char);
+    // 見面那一場可能選了別的模型（utils/dateStoryApi.ts 認預設要用 API 預設清單）
+    const { apiPresets } = useOS();
     const [scene, setScene] = useState<InsightScene>('chat');
     // 群聊：它在的群（小號、配角也可能在群裡），選一個看
     const memberGroups = useMemo(() => groups.filter(g => g.members.includes(char.id)), [groups, char.id]);
@@ -95,7 +98,7 @@ const ContextInsightPanel: React.FC<{
         let cancelled = false;
         setInsight(null); setError('');
         const run = scene === 'chat' ? inspectChatContext(char, userProfile, { groups, apiConfig })
-            : scene === 'date' ? inspectDateContext(char, userProfile, { apiConfig, characters, profileBase })
+            : scene === 'date' ? inspectDateContext(char, userProfile, { apiConfig, characters, profileBase, apiPresets })
             : scene === 'call' ? inspectCallContext(char, userProfile)
             : scene === 'group' ? (group ? inspectGroupContext(char, group, { profileBase, characters, personaLinesEnabled, apiConfig }) : Promise.reject(new Error('它不在任何群裡')))
             : inspectScheduleContext(char, userProfile);

@@ -162,6 +162,7 @@ import {
   charApiFallbackFor, clearCharApiStays, describeCharFallback, setCharApiRedirect, type CharApiFallback, type CharApiOwner,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
+import { meetingApiOf } from '../utils/dateStoryApi';
 import { migrateTrajectoryMomentsToPool, MOMENT_CREATED_EVENT } from '../utils/momentsStore';
 import { appReturn } from '../utils/appLaunch';
 import { runMomentsAutomation, scheduleReactionsForPost } from '../utils/momentsAutoRuntime';
@@ -1670,11 +1671,13 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
           return null;
       };
-      /** 角色身上自己設的那幾組（角色自己的 API 掛了先退一層用，2026-12-25）；主動消息的單獨 API 開著才算 */
+      /** 角色身上自己設的那幾組（角色自己的 API 掛了先退一層用，2026-12-25）；主動消息的單獨 API 開著才算；
+       *  見面這一場另外選的模型（utils/dateStoryApi.ts 的 meetingApiOf，送出前記下）也算一層，掛了先退回對話模型 */
       const charApiOwners = (): CharApiOwner[] => (charactersRef.current || []).map(c => ({
           id: c.id,
           name: c.name,
           chat: c.chatApi,
+          date: meetingApiOf(c.id),
           meter: c.emotionConfig?.api,
           amsg: [
               c.proactiveConfig?.useSecondaryApi ? c.proactiveConfig.secondaryApi : null,

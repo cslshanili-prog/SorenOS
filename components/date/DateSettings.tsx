@@ -26,7 +26,8 @@ import { resolveDatePresetId, sceneDefault } from '../../utils/presetBinding';
 import DatePresetChoices, { useMeetingPresets } from './DatePresetChoices';
 import DateMeetingSettings from './DateMeetingSettings';
 import { forgetDateStreamUnsupported, isDateStreamEnabled, setDateStreamEnabled, shouldStreamDate } from '../../utils/dateStream';
-import { resolveCharacterChatApi } from '../../utils/characterApi';
+import { dateChatApiFor } from '../../utils/dateStoryApi';
+import DateApiPicker from './DateApiPicker';
 import { DATE_TRANSLATION_OPTIONS, languageLabel, resolveChatLanguage } from '../../utils/chatLanguage';
 
 interface DateSettingsProps {
@@ -46,11 +47,12 @@ const Section: React.FC<{ title: string; defaultOpen?: boolean; children: React.
 );
 
 const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
-    const { updateCharacter, addToast, userProfileBase, openApp, updateUserProfile, apiConfig } = useOS();
-    // 生成中邊寫邊顯示（utils/dateStream.ts）：整台手機一份；這個角色用的那組 API 之前不收串流就照實說
+    const { updateCharacter: updateCharacterRaw, updateLine, addToast, userProfileBase, openApp, updateUserProfile, apiConfig, apiPresets } = useOS();
+    // char 是這場那條線的視圖：大綱、下一場的時間與模型跟著線走，寫回那條線（別張身份卡的見面以前會寫到主線去）
+    const updateCharacter = (id: string, patch: Partial<CharacterProfile>) => (id === char.id ? updateLine(char, patch) : updateCharacterRaw(id, patch));
+    // 生成中邊寫邊顯示（utils/dateStream.ts）：整台手機一份；這一場用的那組 API 之前不收串流就照實說
     const [streamOn, setStreamOn] = useState(isDateStreamEnabled);
-    const chatApi = resolveCharacterChatApi(char, apiConfig);
-    const [streamBlocked, setStreamBlocked] = useState(() => isDateStreamEnabled() && !shouldStreamDate(chatApi));
+    const [, setStreamRetry] = useState(0);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // 文風與敘事（即時生效：system prompt 每次請求重建，存上就影響下一條回覆）
@@ -106,6 +108,10 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
         return () => { cancelled = true; window.removeEventListener(DATE_STORY_UPDATED_EVENT, load); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [char.id, char.activeDateStoryId]);
+    // 這一場用的模型（utils/dateStoryApi.ts）：串流那句照它說
+    const meetingApi = dateChatApiFor(char, story, apiConfig, apiPresets || []);
+    const chatApi = meetingApi.api;
+    const streamBlocked = streamOn && !shouldStreamDate(chatApi);
     // 「時間」那一列的摘要（點進去是全螢幕的時間頁）
     const [showTime, setShowTime] = useState(false);
     const timeSummary = (() => {
@@ -207,6 +213,11 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                     <button onClick={() => openApp(AppID.Presets)} className="mt-2 w-full py-2 text-[12px] font-bold text-slate-500">到「預設」App 管理全部預設、設場景預設 ›</button>
                 </Section>
 
+                {/* 這一場用哪組模型（utils/dateStoryApi.ts）：只管這一場，私聊的對話模型在神經鏈接或見面裡的「換模型」改 */}
+                <Section title={story ? '這一場用的模型 (Model)' : '下一場用的模型 (Model)'}>
+                    <DateApiPicker char={char} story={story} where="见面设定" />
+                </Section>
+
                 <section className="bg-white rounded-2xl border border-slate-100 shadow-sm divide-y divide-slate-100">
                     <div className="p-4" data-testid="date-stream-setting">
                         <div className="flex items-center justify-between gap-4">
@@ -215,7 +226,7 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                                 <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">回覆和開場一邊寫一邊照最後的樣子出現，不用等整則寫完；寫到一半也能先去做別的，回來接著看。所有角色共用。有的中轉不收這種送法，會自動改成寫完一次送回，並記住那組 API。</p>
                             </div>
                             <button
-                                onClick={() => { const next = !streamOn; setDateStreamEnabled(next); setStreamOn(next); setStreamBlocked(next && !shouldStreamDate(chatApi)); }}
+                                onClick={() => { const next = !streamOn; setDateStreamEnabled(next); setStreamOn(next); }}
                                 type="button"
                                 role="switch"
                                 aria-checked={streamOn}
@@ -227,8 +238,8 @@ const DateSettings: React.FC<DateSettingsProps> = ({ char, onBack }) => {
                         </div>
                         {streamOn && streamBlocked && (
                             <div className="mt-2 flex items-center justify-between gap-3">
-                                <p className="text-[10px] text-amber-600 leading-relaxed">{char.name}用的這組 API（{chatApi.model || '沒填模型'}）之前不收邊寫邊送，現在是寫完才看得到。</p>
-                                <button type="button" onClick={() => { forgetDateStreamUnsupported(chatApi); setStreamBlocked(false); addToast('下一則會再試一次邊寫邊顯示', 'info'); }}
+                                <p className="text-[10px] text-amber-600 leading-relaxed">{meetingApi.own ? '這一場用的這組 API' : `${char.name}用的這組 API`}（{chatApi.model || '沒填模型'}）之前不收邊寫邊送，現在是寫完才看得到。</p>
+                                <button type="button" onClick={() => { forgetDateStreamUnsupported(chatApi); setStreamRetry(n => n + 1); addToast('下一則會再試一次邊寫邊顯示', 'info'); }}
                                     className="shrink-0 rounded-full border border-slate-200 px-3 py-1 text-[11px] font-bold text-slate-500 active:scale-95">再試一次</button>
                             </div>
                         )}

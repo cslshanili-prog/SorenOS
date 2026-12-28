@@ -251,14 +251,16 @@ export const dateSummaryApiSource = (lightLLM: Partial<DateSummaryApi> | null | 
 /**
  * 見面總結（分段總結：自動、手動、選範圍；整場總結：完結時、見面記錄裡補寫）用哪組 API
  * （2026-12-23 Liora：總結改用記憶副 API）：記憶副 API（API 中心那格，記憶宮殿的 lightLLM）網址和模型都填了就用它，
- * 沒填才用這個角色的對話模型（角色沒另外設就是主 API），總結不會因為沒設副 API 就停。
+ * 沒填才用這個角色的對話模型（角色沒另外設就是主 API；這一場選了別的模型就用那組，2026-12-29），總結不會因為沒設副 API 就停。
  * 拍照寫畫面不是總結，照舊用角色的對話模型。走記憶副 API 時那格的備援鏈也接得住（全局攔截器照網址＋Key＋模型認槽）。
  */
 export const resolveDateSummaryApi = (
     lightLLM: Partial<DateSummaryApi> | null | undefined,
     char: CharacterProfile,
     apiConfig: DateSummaryApi,
-): DateSummaryApi => memoryLightOr(lightLLM, resolveCharacterChatApi(char, apiConfig));
+    /** 這一場選了別的模型（utils/dateStoryApi.ts 的 dateChatApiFor(...).api）：沒設記憶副 API 時用它，不用對話模型 */
+    meetingApi?: DateSummaryApi | null,
+): DateSummaryApi => memoryLightOr(lightLLM, meetingApi?.baseUrl ? meetingApi : resolveCharacterChatApi(char, apiConfig));
 
 /**
  * 記憶副 API 填好了（網址和模型）就用它，沒有就用 fallback。總結和演後筆記這類「整理成記憶」的請求共用

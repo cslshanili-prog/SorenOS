@@ -1,7 +1,7 @@
 import { charSubtitle } from '../utils/charIdentity';
 import { resolveCharCalendar } from '../utils/worldCalendar';
 import { normalizeLibraryDescription } from '../utils/library';
-import { resolveCharacterChatApi } from '../utils/characterApi';
+import { dateChatApiFor, noteMeetingApi, type DateApiView } from '../utils/dateStoryApi';
 import { loadCharacterContextMessages } from '../utils/chatContextRange';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -123,7 +123,7 @@ interface DateLiveRequest { kind: DateLiveKind; seed: number; char?: CharacterPr
 const loadRememberedOpening = (): DateOpeningMode => (loadRememberedEntry() === 'invite' ? 'invite' : 'approach');
 
 const DateApp: React.FC = () => {
-    const { closeApp, openApp, characters: rawCharacters, activeCharacterId, setActiveCharacterId, setActivePersonaId, apiConfig, addToast, updateCharacter: updateCharacterRaw, activeLineFor, updateLine, personaLinesEnabled, updateUserProfile, virtualTime, userProfile, userProfileBase, memoryPalaceConfig, remoteVectorConfig, dateAutoStartCharId, dateAutoStartMeetup, consumeDateAutoStart, characterGroups, groups, realtimeConfig } = useOS();
+    const { closeApp, openApp, characters: rawCharacters, activeCharacterId, setActiveCharacterId, setActivePersonaId, apiConfig, addToast, updateCharacter: updateCharacterRaw, activeLineFor, updateLine, personaLinesEnabled, updateUserProfile, virtualTime, userProfile, userProfileBase, memoryPalaceConfig, remoteVectorConfig, dateAutoStartCharId, dateAutoStartMeetup, consumeDateAutoStart, characterGroups, groups, realtimeConfig, apiPresets } = useOS();
 
     // 關係線（plans/persona-line-batch1-2.md）：見面裡的角色一律是「現在的我」那條線的視圖——
     // 讀到的見面存檔、故事、設定都是那條線的；讀寫見面訊息用 lineArgOf / lineMsgFields；
@@ -547,15 +547,32 @@ const DateApp: React.FC = () => {
 
     const formatTime = () => `${virtualTime.hours.toString().padStart(2, '0')}:${virtualTime.minutes.toString().padStart(2, '0')}`;
 
+    /**
+     * 這一場用的模型（utils/dateStoryApi.ts，2026-12-29 Liora：入口、見面設定就能選，只管這一場）：
+     * 有進行中的故事看那場選的；還沒開故事（感知頁寫開場）看入口選的下一場；沒選＝私聊的對話模型（沒設就是主 API）。
+     * 每次送出前從庫裡讀那場，見面設定剛改的下一句就生效。
+     */
+    const meetingApiView = async (c: CharacterProfile): Promise<DateApiView> => {
+        const liveC = charactersRef.current.find(x => x.id === c.id) || c;
+        const story = await loadActiveDateStory(liveC).catch(() => null);
+        return dateChatApiFor(liveC, story, apiConfig, apiPresets || []);
+    };
+    /** 總結、演後筆記沒設記憶副 API 時退回的那組：那一場選的模型 */
+    const summaryFallbackOf = (c: CharacterProfile, story: DateStory | null | undefined) =>
+        dateChatApiFor(c, story ?? null, apiConfig, apiPresets || []).api;
+
     // peek / send / reroll 共用的 LLM 調用（提示詞構建統一在 utils/datePrompts.ts）
-    // 見面跟私聊用同一個模型：角色設了專屬「對話模型」就用它，沒設才落到全局 API
+    // 用這一場的模型（上面的 meetingApiView）：沒選就跟私聊同一個「對話模型」，沒設才落到全局 API
     // 生成中的那一則放在 utils/dateLive.ts（照角色存、離開再回來還看得到），畫面照寫完的樣子顯示；
     // 寫完不清，等正式那則落庫換上去（呼叫的地方 settleDateLive）
     // 見面預設串流（utils/dateStream.ts）：中轉不收就當場改成不串流再送一次、記住這組 API
     // bondLock：好幾個人的見面換成在場每一位的關係底線（utils/bond/scene.ts），沒給照主角那條
     const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest, bondLockOverride?: string): Promise<DateReply> => {
         const target = live?.char ?? char;
-        const chatApi = target ? resolveCharacterChatApi(target, apiConfig) : apiConfig;
+        const view = target ? await meetingApiView(target) : null;
+        const chatApi = view ? view.api : apiConfig;
+        // 這場選了別的模型：記給攔截器，掛了先退回對話模型再退主 API（utils/apiFailover.ts 的 date 那一層）
+        if (target) noteMeetingApi(target.id, view);
         const seed = live?.seed ?? newDisplaySeed();
         const liveId = live && target ? target.id : null;
         // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
@@ -711,7 +728,7 @@ const DateApp: React.FC = () => {
         const { messages, generation, multi } = await buildMeetingPresetOpeningPayload(turnEnv(), {
             story: input.story ?? null, preset: input.preset, host: input.char, userProfile: input.userProfile, allMsgs: input.msgs, emojis,
             openingMode: input.openingMode, meetup: input.meetup, clock: input.clock, bridge: input.bridge,
-            model: resolveCharacterChatApi(input.char, apiConfig).model,
+            model: (await meetingApiView(input.char)).api.model,
         });
         const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined, multi?.bondLock);
         const env = { charName: multi?.charLabel ?? input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char), ...(typeof reply.seed === 'number' ? { randomSeed: reply.seed } : {}) };
@@ -856,6 +873,8 @@ const DateApp: React.FC = () => {
             savedDateState: undefined,
             dateScenario: story.scenario,
             dateNextStoryTime: storyTimeDraftBack(live, story),
+            // 這場選的模型也還回去，下一次進來還是它
+            dateNextApi: story.api,
             ...(chatBack !== live.chatTime ? { chatTime: chatBack } : {}),
         });
         if (activeStoryRef.current?.id === story.id) setActiveStory(null);
@@ -1032,7 +1051,7 @@ const DateApp: React.FC = () => {
         if (!host) return;
         void writeMeetingPlayNotes({
             story, characters: rawCharacters, profileBase: userProfileBase, masks: meetingMasks,
-            api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, host, apiConfig), trigger, minPending,
+            api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, host, apiConfig, summaryFallbackOf(host, story)), trigger, minPending,
         }).then(out => {
             // 演到一半補的那次不打擾；離開、完結的那次說一聲
             if (out.done.length && trigger !== '累积') addToast(`${out.done.join('、')}寫好了這場戲的演後筆記`, 'success');
@@ -1098,7 +1117,7 @@ const DateApp: React.FC = () => {
                 const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(c, story), 'date', 2000);
                 const done = await finishDateStoryWithSummary({
                     char: c, story, userName: resolveUserProfileForChar(userProfileBase, c).name,
-                    api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, c, apiConfig), messages: msgs,
+                    api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, c, apiConfig, summaryFallbackOf(c, story)), messages: msgs,
                     palace: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
                     // 好幾個人的見面：故事總覽也送給全程在場、開了宮殿的其他人
                     guests: { characters: rawCharacters, configFor: x => resolveDatePalaceConfig(x, memoryPalaceConfig, apiConfig) },
@@ -1449,7 +1468,7 @@ const DateApp: React.FC = () => {
             if (!shouldAutoSummarize(config, story, dateMsgs)) return;
             const done = await runDateSummary({
                 char: live, story, userName: resolveUserProfileForChar(userProfileBase, live).name,
-                api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, live, apiConfig), messages: dateMsgs, kind: 'auto',
+                api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, live, apiConfig, summaryFallbackOf(live, story)), messages: dateMsgs, kind: 'auto',
             });
             if (!done) return;
             if (activeStoryRef.current?.id === done.story.id) setActiveStory(done.story);
@@ -1620,7 +1639,7 @@ const DateApp: React.FC = () => {
         // 一對一照舊；名單超過一位走多人版（components/date/meetingTurnRun.ts）
         const built = await buildMeetingTurnPayload(turnEnv(), {
             story: activeStoryRef.current, preset, host: storyChar, userProfile: dateUserProfile, allMsgs: preparedAllMsgs, emojis,
-            userText: modelText, variant: 'send', recap: sendRecap, clock, model: resolveCharacterChatApi(char, apiConfig).model, joinRule: joinPlan.rule,
+            userText: modelText, variant: 'send', recap: sendRecap, clock, model: (await meetingApiView(char)).api.model, joinRule: joinPlan.rule,
             arrival: meetingArrivalNoteFor(arrival, castNameOf) || undefined,
         });
         const { generation, multi } = built;
@@ -1813,7 +1832,7 @@ const DateApp: React.FC = () => {
             : recap;
         const rerollBuilt = await buildMeetingTurnPayload(turnEnv(), {
             story: rerollStory, preset, host: storyChar, userProfile: dateUserProfile, allMsgs: rerollMsgs, emojis,
-            userText: rerollText, variant: 'reroll', recap: rerollRecap, clock, model: resolveCharacterChatApi(char, apiConfig).model, joinRule: joinPlan.rule,
+            userText: rerollText, variant: 'reroll', recap: rerollRecap, clock, model: (await meetingApiView(char)).api.model, joinRule: joinPlan.rule,
             arrival: meetingArrivalNoteFor(rerollArrival, castNameOf) || undefined,
         });
         const { generation, multi } = rerollBuilt;
@@ -2001,7 +2020,8 @@ const DateApp: React.FC = () => {
             const yous = momentYousOf(youKeys);
             const result = await captureDateMoment({
                 char, user: dateUserProfile, story, messages: msgs,
-                chatApi: resolveCharacterChatApi(char, apiConfig), imageConfig,
+                // 拍照寫畫面也用這一場的模型
+                chatApi: (await meetingApiView(char)).api, imageConfig,
                 timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
                 people,
                 castNames: groupShot && story ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
@@ -2105,7 +2125,7 @@ const DateApp: React.FC = () => {
     };
     const handleMomentRevise = (scene: string, instruction: string) => {
         if (!char) return Promise.reject(new Error('沒有角色'));
-        return reviseMomentScene({ chatApi: resolveCharacterChatApi(char, apiConfig), scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name), yous: momentYouOf(momentMsg)?.map(u => u.name || '對方') });
+        return meetingApiView(char).then(view => reviseMomentScene({ chatApi: view.api, scene, instruction, charName: char.name, userName: dateUserProfile.name, names: momentCastOf(momentMsg)?.map(c => c.name), yous: momentYouOf(momentMsg)?.map(u => u.name || '對方') }));
     };
     const handleMomentSave = async () => {
         if (!char || !momentMsg) return;
@@ -2404,7 +2424,7 @@ const DateApp: React.FC = () => {
         let written: DateStory | null = null;
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
-            written = await writeDateFinalSummary({ char, story, userName: dateUserProfile?.name || '', api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig), messages: msgs });
+            written = await writeDateFinalSummary({ char, story, userName: dateUserProfile?.name || '', api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig, summaryFallbackOf(char, story)), messages: msgs });
             await refreshHistoryStory(story.id);
             if (!written?.finalSummary) addToast('這場沒有內容可以總結', 'info');
             else addToast('整場總結寫好了', 'success');

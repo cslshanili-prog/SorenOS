@@ -15,6 +15,7 @@ import { makeDateClock, memoryWallMap, startStoryTime, type DateClock } from './
 import { resolveCharTimeZone } from './timezone';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { lineFor, lineView } from './chatLine';
+import { normalizeDateApiChoice } from './dateStoryApi';
 
 export const DATE_STORY_UPDATED_EVENT = 'soren-date-story-updated';
 
@@ -64,6 +65,8 @@ export const buildNewDateStory = (char: CharacterProfile, now = Date.now(), extr
     status: 'ongoing',
     ...(char.dateScenario?.trim() ? { scenario: char.dateScenario.trim() } : {}),
     ...(startStoryTime(char.dateNextStoryTime, now) ? { time: startStoryTime(char.dateNextStoryTime, now) } : {}),
+    // 入口選的這一場用哪組模型（utils/dateStoryApi.ts）：只管這一場，搬進來就從角色身上清掉
+    ...(normalizeDateApiChoice(char.dateNextApi) ? { api: normalizeDateApiChoice(char.dateNextApi) } : {}),
     createdAt: now,
     updatedAt: now,
     ...extra,
@@ -77,7 +80,7 @@ export const startDateStory = async (char: CharacterProfile, extra: Partial<Date
     const story = buildNewDateStory(char, Date.now(), extra);
     await DB.saveDateStory(story);
     notify();
-    return { story, charPatch: { activeDateStoryId: story.id, dateScenario: undefined, dateNextStoryTime: undefined } };
+    return { story, charPatch: { activeDateStoryId: story.id, dateScenario: undefined, dateNextStoryTime: undefined, dateNextApi: undefined } };
 };
 
 /** 收回一場空的故事（直接見面沒開口就離開，utils/dateEntry.ts）：從表裡刪掉。角色欄位交給呼叫的人寫 */
