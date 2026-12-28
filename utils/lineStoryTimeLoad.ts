@@ -3,7 +3,7 @@
  * 私聊沒設時間就不讀資料庫、回 null。
  */
 import type { CharacterProfile, DateStory, Message } from '../types';
-import { chatHistoryTimeOptions, chatMemoryTime, makeChatClock } from './dateStoryTime';
+import { chatHistoryTimeOptions, chatMemoryTime, clockWallMap, makeChatClock } from './dateStoryTime';
 import { storyClockFor } from './dateStory';
 import { writeClockOf, type MemoryNodeTime, type MemoryWriteClock, type StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
@@ -133,5 +133,5 @@ export async function lineMemoryWriteClock(char: CharacterProfile, realNow = Dat
  * 見面完結時照場景整理、好幾個人的見面一次寫每個人、總結送進宮殿都用它。時間沒設或關著回 undefined＝照現實。
  */
 export function meetingWriteClock(host: CharacterProfile, story: DateStory, realNow = Date.now()): MemoryWriteClock | undefined {
-    return writeClockOf(storyClockFor(host, story, realNow)?.map);
+    return writeClockOf(clockWallMap(storyClockFor(host, story, realNow)));
 }

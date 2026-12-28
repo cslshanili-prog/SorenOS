@@ -18,6 +18,8 @@ import { addProposal } from './eventCardRun';
 import { contactOf, sendPairMemoriesToPalace } from '../../utils/pairChatRun';
 import { storyPendingKey } from '../../utils/memoryPalace/pendingWrites';
 import { pairLineId } from '../../utils/pairLine';
+import { knownPersonaNames } from '../../utils/chatLine';
+import { DB } from '../../utils/db';
 import { chapterLabel } from '../../utils/bond/story';
 import { normName, upsertContact } from '../../utils/relationshipChat';
 import { trackEvent } from '../../utils/analytics';
@@ -237,10 +239,12 @@ export async function applyStoryWriteback(args: {
         const meter = meterApiOf(apiConfig) || { baseUrl: apiConfig.baseUrl, apiKey: apiConfig.apiKey, model: apiConfig.model };
         void (async () => {
             const palace: Array<{ charId: string; nodeId: string }> = [];
+            // 記憶開頭寫「誰不在場」：這位認識的你的身份卡名字（不寫「用戶」）
+            const profileBase = await Promise.resolve().then(() => DB.getUserProfile()).catch(() => null);
             for (const x of byChar) {
                 const chapter = chapterLabel(story) || story.title || '他們的故事';
                 // 每條先放進待存記憶再送：宮殿正忙、沒送成、送到一半頁面關掉都不會丟，背景自動再送、存好記回這一章（plans/memory-palace-detail.md 5.6）
-                const ids = await sendPairMemoriesToPalace(x.owner, x.partner, [{ content: storyPalaceContent(x.partner.name, x.topic.text), happenedAt: x.topic.createdAt }], meter as any, '角色故事',
+                const ids = await sendPairMemoriesToPalace(x.owner, x.partner, [{ content: storyPalaceContent(x.partner.name, x.topic.text, knownPersonaNames(profileBase, x.owner)), happenedAt: x.topic.createdAt }], meter as any, '角色故事',
                     { kind: 'pair', label: chapter, refId: pairLineId(x.owner.id, x.partner.id) },
                     { label: `他們的故事〈${chapter}〉（和「${x.partner.name}」）`, key: storyPendingKey(story.id), then: { kind: 'story-derived', entryId: story.id } });
                 ids.forEach(nodeId => palace.push({ charId: x.owner.id, nodeId }));

@@ -11,7 +11,7 @@
  * 私聊沒設時間（真實＋流動）回 null，呼叫端照原本的路走，一字不差。
  */
 import type { CharacterProfile, DateStory, Message } from '../types';
-import { isDefaultStoryTime, makeChatClock, makeDateClock, type DateClock } from './dateStoryTime';
+import { clockWall, clockWallMap, isDefaultStoryTime, makeChatClock, makeDateClock, type DateClock } from './dateStoryTime';
 
 type TimedMessage = Pick<Message, 'timestamp'> & { metadata?: Message['metadata'] | null };
 
@@ -106,7 +106,10 @@ export function makeLineMemoryTime(
     joined?: Array<{ story: DateStory; host: CharacterProfile }>,
 ): LineMemoryTime | null {
     const chat = makeChatClock(char, realNow);
-    const chatAt = chat ? chat.map : (realMs: number) => realMs;
+    // 記憶那邊用設備的時區排日期：每把鐘換成照它那個時區讀的牆上時間（dateStoryTime.ts 的 clockWallMap，
+    // 2026-12-28 角色在舊金山、自定義 12/12，寫進宮殿成了 12/13）。照現實的那段照舊是現實的時刻
+    const identity = (realMs: number) => realMs;
+    const chatAt = chat ? clockWallMap(chat)! : identity;
     const byStory = new Map<string, (realMs: number) => number>();
     let storyClock = false;
     const add = (story: DateStory, owner: CharacterProfile) => {
@@ -114,13 +117,13 @@ export function makeLineMemoryTime(
         const clock = makeDateClock(owner, story, realNow);
         // 明確設了「真實」＝現實的時刻；時間「關閉」當成私聊的（同 makeLineStoryTime）
         if (clock && !clock.off) storyClock = true;
-        byStory.set(story.id, clock ? (clock.off ? chatAt : clock.map) : (realMs: number) => realMs);
+        byStory.set(story.id, clock ? (clock.off ? chatAt : clockWallMap(clock)!) : identity);
     };
     for (const story of stories || []) add(story, char);
     for (const { story, host } of joined || []) add(story, host);
     if (!chat && !storyClock) return null;
     return {
-        now: chat ? chat.now : realNow,
+        now: chat ? clockWall(chat)(chat.now) : realNow,
         chatAt,
         storyAt: (storyId) => byStory.get(storyId),
         at: (m) => {

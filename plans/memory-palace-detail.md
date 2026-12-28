@@ -248,7 +248,7 @@ aboutNames?: string[];   // 認不出是誰的名字
 - **多人視角提取（共用）**：`utils/memoryPalace/perspectiveExtraction.ts`。一次請求寫好幾個人的記憶，輸出是一串平的 JSON，每條帶 `who`（誰的記憶），不用 `{"名字": […]}`：名字裡有引號、別名、撞名時平的比較好解析，漏寫某人也不會整包壞掉。寫法照 2.3（每個人用自己的「我」、只寫自己在場看到的），標頭照 2.1（`sceneHeader` 的 `perPerson` 寫「每個人通常寫…」）。截斷照 2.5 補送一次，還沒寫到的回 `uncoveredFromId`；`topics: true` 時每個人再多一條 `{who, topic}`（角色私聊的話題盒用）。
 - **存前檢查併一次**：`vectorStore.ts` 的 `vectorizeAndStoreMany`（每個人一批：同一組向量 API 一起算、各自跟自己的舊記憶比、落在 0.80～0.90 的全部人一起問一次），管線那頭是 `pipeline.ts` 的 `storeMemoriesForOwners`。提示詞每組標「X的記憶」，並說明不同人記同一件事不算重複。某個人存失敗不影響別人。
 - **群聊（3.1）**：舊的 `processGroupNewMessages` 其實沒有人在叫，群聊進成員記憶一直是靠話題盒寫進成員私聊的 `group_topic_card`，再被私聊那條路整理。改成：**整理出話題盒的那一刻**（`apps/GroupChat.tsx` 的 `createNextGroupTopicBox`），同一段在背景跑 `groupPipeline.ts` 的 `processGroupPalace`，一次寫完每個開了宮殿的成員（超過 6 位照 `GROUP_OWNERS_PER_CALL` 拆）。群自己有水位線（localStorage `mp_lastMsgId_group_<id>`＋assets 備份，取大的；沒有就從這次整理前的 `archivedThroughMessageId` 起）。這些成員收到的話題卡標 `groupTopicBox.palaceByGroup`，私聊那條路看到就跳過（`handledByGroupPalace`，水位線照樣走過去），不會同一件事寫兩次；沒開宮殿或沒設副 API／向量化的成員照舊靠話題卡。來源 `kind: 'group'`、`label` 群名、`refId` 群 id，事件盒不綁（群的事件盒歸各人私聊那條路）。`groupExtraction.ts` 刪了。
-- **角色私聊（3.2）**：`utils/pairChatRun.ts` 的 `archivePairIfNeeded`，照舊每 100 行一段，但改成一次請求寫 A、B 兩邊的記憶＋兩人各自的話題（模型沒給話題就拿前三條記憶接起來）。行和訊息對得上（行數、每行的話和說話的人都一樣）才用資料庫裡的時間切場景（`pairLinesAsMessages`），對不上就照劇本、不切時間。記憶開頭照舊帶〔這是你跟「X」私下聊的，用戶不在場〕，來源 `kind: 'pair'`、`label` 對方名字、`refId` 是 `pair~A~B`，`aboutIds` 帶對方。**跟規劃不同的地方**：一段只有一次請求，用 A 的主動消息 API（沒設用 B 的、再沒有用全局），不是各用各的。
+- **角色私聊（3.2）**：`utils/pairChatRun.ts` 的 `archivePairIfNeeded`，照舊每 100 行一段，但改成一次請求寫 A、B 兩邊的記憶＋兩人各自的話題（模型沒給話題就拿前三條記憶接起來）。行和訊息對得上（行數、每行的話和說話的人都一樣）才用資料庫裡的時間切場景（`pairLinesAsMessages`），對不上就照劇本、不切時間。記憶開頭帶〔這是你跟「X」私下聊的，「（角色認識的你的名字）」不在場〕（2026-12-28 改，以前寫「用戶不在場」，見文末），來源 `kind: 'pair'`、`label` 對方名字、`refId` 是 `pair~A~B`，`aboutIds` 帶對方。**跟規劃不同的地方**：一段只有一次請求，用 A 的主動消息 API（沒設用 B 的、再沒有用全局），不是各用各的。
 - **見面（3.3）**：`utils/dateStoryPalace.ts`。完結時（`DateApp` 的 `finishStory`）背景跑 `extractDateStoryToPalace`：走 `processMessageRange` 的 `onlyUnprocessed`＋新的 `filter`（只要這一場的訊息），夾在中間的私聊不算整理過（整理過的範圍照區間裡所有訊息切段記）。沒完結、最後一則超過一天的那場由 OSContext 每 5 分鐘的 tick 補（`runDueDateStoryPalace`，一輪一場、只看 14 天內、失敗一小時後再試），寫到哪記在 `DateStory.palaceExtractedThroughId`。總結的「送進宮殿」只剩兩檔（`DatePalaceMode`：不送（預設）／完結時另外送一份故事總覽），舊的「每份」「只送完結」讀成完結時送、「手動」讀成不送，設定頁對存著「每份」的角色說明一次。總覽的來源標 `overview: true`。
 - **來源（3.4）**：日記第 1 批就有了（`sceneOverride`）；外部搬家補 `kind: 'import'`；他們的故事回寫是 `kind: 'pair'`、`label` 章名（`chapterLabel`）；消化不標；劇情的鏡像本來就照場景標 `kind: 'story'`，不用動。
 - **召回還看不到來源**（那是第 3 批），所以要讓角色分得清的先寫進內容開頭：故事總覽〔見面〈X〉的故事總覽〕、手動送的一段〔見面〈X〉的劇情摘要〕、角色私聊照舊的那句。
@@ -388,6 +388,15 @@ Liora 問「角色私聊的記憶是怎麼記、聊完多久」，查下來有�
 - **什麼時候看**：讓他們聊一輪之後（照舊）、私訊來回落下來之後（本機、雲端、群裡的 DM 都經 `settlePairLine`）、OSContext 每 5 分鐘 `settleIdlePairLines` 掃停下來的線（兩位都在戲上、至少一位開了宮殿；沒成功 30 分鐘後再試，都寫過了等有新訊息才再看）。存那一步沒成照舊排進待存記憶。
 - **跟你私聊時那段**（`utils/pairContext.ts`）：照每條線分開，`archivedThru` 之後的原文全帶（整理過的帶自己話題盒最近 2 條重點、原文至少留 12 行、一條最多 200 行），時間照 `pairClockFor`（停著不標）、照角色的時間感知三檔。
 - 刪改那條線（`pairLineEdit.ts`、查手機清空）要 `forgetPairMarks`，清空時兩條水位線一起歸零。
+
+### 5.8 補記：「用戶不在場」改成名字、角色在別的時區時日期多一天（2026-12-28 做完）
+
+Liora 轉網友：角色私聊的記憶開頭寫〔這是你跟「X」私下聊的，用戶不在場〕，很多人對「用戶」兩個字反感；另外角色設了自訂時間、人在歐美時，記進宮殿的日期常常多一天（SF 是 12/12，記成 12/13），但不是每條都錯。
+
+- **名字**：角色私聊（`pairChatRun.ts` 的 `extractPairRange`）和他們的故事回寫（`storyWriteback.ts`）的開頭改成角色認識的你的名字：認識一張卡〔…私下聊的，「Liora」不在場〕，好幾張「「P」「Q」都不在場」，誰都不認識（`knowsNobody`）就不寫這半句。名字一律 `utils/chatLine.ts` 的 `knownPersonaNames`（沒線欄位的舊角色照跟它聊天用的那張），寫法只在 `sourceLabel.ts`（`pairChatPrefix`／`pairStoryPrefix`／`absentNamesText`），只列名字、不透露哪幾張卡是同一個人。送去整理的那段開頭也不寫「用戶」了（「只有他們兩個人」）。
+- **舊的**：存的不改。宮殿畫面（`MemoryTimeText`、詳情的來源、比對頁）照那位角色認識的名字換（`displayMemoryContent`，以前的「用戶不在場」換成名字、沒名字就拿掉那半句），召回時一句話照這條線你的名字（`formatter.ts` 的 `userName`）；在宮殿裡打開編輯就是換好的字，存下去就變成新寫法。來源推斷與召回拿掉開頭那句新舊寫法都認。
+- **多一天**：時鐘的 `map`／`now` 是絕對時間（自訂的那格照角色時區解讀），聊天記錄照角色時區報時是對的；記憶這頭照手機時區讀日期，SF 早上 8 點以後就跨到台北的隔天，所以只有一部分錯。記憶這頭一律先換成角色那邊的牆上時間（`dateStoryTime.ts` 的 `clockWall`／`clockWallMap`；`memoryTimeOf`、`makeLineMemoryTime`、`meetingWriteClock`、角色私聊兩條寫入與日記、群聊歸檔與群記憶時間、羈絆角色之間的今天、見面故事名都接了）。手機跟角色同時區或沒設時區時一字不差。測試 `utils/memoryStoryTimeZone.test.ts`（手機設台北、角色在洛杉磯）。
+- **還沒動**：沒設自訂時間（照現實）的角色在別的時區，記憶日期照舊是手機的日子。
 
 ## 6. 不做的
 

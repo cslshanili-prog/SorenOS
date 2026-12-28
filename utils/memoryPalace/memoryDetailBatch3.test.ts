@@ -23,7 +23,7 @@ const node = (over: Partial<MemoryNode> = {}): MemoryNode => ({
 } as MemoryNode);
 
 const names: Record<string, string> = { c1: '阿澄', c2: '小渝', c3: '沈硯' };
-const opts = { nameOf: (id: string) => names[id], ownerId: 'c1' };
+const opts = { nameOf: (id: string) => names[id], ownerId: 'c1', absentNames: ['Liora'] };
 
 describe('來源：新記憶照存的寫', () => {
     it('私聊、電話、群聊、劇情、日記', () => {
@@ -41,10 +41,10 @@ describe('來源：新記憶照存的寫', () => {
     });
 
     it('角色私聊照 aboutIds 找對方名字（跳過自己），他們的故事帶章名', () => {
-        expect(memorySourceText(node({ source: { kind: 'pair', label: '小渝', refId: 'pair~c1~c2' }, aboutIds: ['c1', 'c2'] }), opts)).toBe('和「小渝」私下聊（用戶不在場）');
-        expect(memorySourceText(node({ source: { kind: 'pair', label: '第三章' }, tags: ['角色故事'], aboutIds: ['c2'] }), opts)).toBe('和「小渝」的故事〈第三章〉（用戶不在場）');
+        expect(memorySourceText(node({ source: { kind: 'pair', label: '小渝', refId: 'pair~c1~c2' }, aboutIds: ['c1', 'c2'] }), opts)).toBe('和「小渝」私下聊（「Liora」不在場）');
+        expect(memorySourceText(node({ source: { kind: 'pair', label: '第三章' }, tags: ['角色故事'], aboutIds: ['c2'] }), opts)).toBe('和「小渝」的故事〈第三章〉（「Liora」不在場）');
         // 他們的故事沒有對方 id：label 是章名，不能當成名字
-        expect(memorySourceText(node({ source: { kind: 'pair', label: '第三章' }, tags: ['角色故事'] }), opts)).toBe('你們的故事〈第三章〉（用戶不在場）');
+        expect(memorySourceText(node({ source: { kind: 'pair', label: '第三章' }, tags: ['角色故事'] }), opts)).toBe('你們的故事〈第三章〉（「Liora」不在場）');
     });
 });
 
@@ -60,9 +60,9 @@ describe('來源：舊記憶照線索推', () => {
     });
 
     it('角色私聊與他們的故事', () => {
-        expect(memorySourceText(node({ content: '〔這是你跟「小渝」私下聊的，用戶不在場〕約了週末' }), opts)).toBe('和「小渝」私下聊（用戶不在場）');
-        expect(memorySourceText(node({ tags: ['角色私聊', '小渝'] }), opts)).toBe('和「小渝」私下聊（用戶不在場）');
-        expect(memorySourceText(node({ content: '〔這是你跟「小渝」之間發生的事，用戶不在場〕吵了一架' }), opts)).toBe('和「小渝」的故事（用戶不在場）');
+        expect(memorySourceText(node({ content: '〔這是你跟「小渝」私下聊的，用戶不在場〕約了週末' }), opts)).toBe('和「小渝」私下聊（「Liora」不在場）');
+        expect(memorySourceText(node({ tags: ['角色私聊', '小渝'] }), opts)).toBe('和「小渝」私下聊（「Liora」不在場）');
+        expect(memorySourceText(node({ content: '〔這是你跟「小渝」之間發生的事，用戶不在場〕吵了一架' }), opts)).toBe('和「小渝」的故事（「Liora」不在場）');
     });
 
     it('推不出來就不標，篩選算「不知道」', () => {
@@ -140,6 +140,15 @@ describe('召回：來源標在日期前面', () => {
         expect(lines[at('那天下雨') - 1]).toMatch(/\(見面〈書店〉的故事總覽 · .+, 重要性: 5\)$/);
         expect(out).not.toContain('〔見面〈書店〉的故事總覽〕');
         expect(lines[at('睡不好') - 1]).toMatch(/\(\d{4}年.+, 重要性: 5\)$/);
+    });
+
+    it('角色之間的事標「誰不在場」：照這條線你的名字，舊的「用戶不在場」也換掉', async () => {
+        const pair = node({ id: 'mp-b3-pair', charId: 'b3-c', content: '〔這是你跟「小渝」私下聊的，用戶不在場〕約了週末去看海', source: { kind: 'pair', label: '小渝', refId: 'pair~b3-c~c2' } });
+        await MemoryNodeDB.save(pair);
+        const out = await expandAndFormat([{ node: pair, finalScore: 1 }] as any, 'b3-c', [], 'Liora');
+        expect(out).toContain('和「小渝」私下聊（「Liora」不在場）');
+        expect(out).not.toContain('用戶不在場');
+        expect(out).toContain('約了週末去看海');
     });
 });
 

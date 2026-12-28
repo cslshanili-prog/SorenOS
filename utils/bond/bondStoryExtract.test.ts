@@ -97,7 +97,8 @@ describe('故事回寫：寫成卡', () => {
         expect(buildStoryPersonalPrompt({ selfName: 'A', otherName: 'B', title: 't', text: 'x', diary: true })).toContain('"diary"');
         expect(parseStoryPersonal('{"memory":"我記得","diary":"今天"}')).toEqual({ memory: '我記得', diary: '今天' });
         expect(parseStoryPersonal('{}')).toBeNull();
-        expect(storyPalaceContent('Mio', ' 那天 ')).toBe('〔這是你跟「Mio」之間發生的事，用戶不在場〕那天');
+        expect(storyPalaceContent('Mio', ' 那天 ')).toBe('〔這是你跟「Mio」之間發生的事〕那天');
+        expect(storyPalaceContent('Mio', '那天', ['Liora'])).toBe('〔這是你跟「Mio」之間發生的事，「Liora」不在場〕那天');
         expect([countBucket(0), countBucket(1), countBucket(5)]).toEqual(['0', '1', '2+']);
     });
 });

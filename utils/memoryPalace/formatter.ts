@@ -20,15 +20,19 @@ import { recordRecallReceipt } from './recallReceipts';
 import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
 import { storyAtFor, type StoryTimeMap } from '../storyTimeMap';
 import { memoryContentForRecall } from './relativeTime';
-import { memorySourceText, stripSourcePrefix } from './sourceLabel';
+import { displayMemoryContent, memorySourceText, stripSourcePrefix } from './sourceLabel';
 import { getCharNameById } from '../charNameRegistry';
 
 /**
  * 召回時日期前面標來源（plans/memory-palace-detail.md 4.1）：「見面〈雨夜的書店〉 · 2026年12月3日（約11天前）」。
  * 推不出來就只有日期；標了來源的，內容開頭那句一樣意思的〔…〕拿掉。
  */
-function sourcedDateAndContent(node: MemoryNode, date: string, content: string): { head: string; content: string } {
-    const src = memorySourceText(node, { ownerId: node.charId, nameOf: id => getCharNameById(id) || undefined });
+function sourcedDateAndContent(node: MemoryNode, date: string, content: string, userName?: string): { head: string; content: string } {
+    // 角色之間的事寫「誰不在場」：這條線你的名字（2026-12-28 不寫「用戶」）
+    const src = memorySourceText(node, {
+        ownerId: node.charId, nameOf: id => getCharNameById(id) || undefined,
+        ...(userName?.trim() ? { absentNames: [userName.trim()] } : {}),
+    });
     return src ? { head: `${src} · ${date}`, content: stripSourcePrefix(content) } : { head: date, content };
 }
 
@@ -125,15 +129,15 @@ export async function expandAndFormat(
         const box = await EventBoxDB.getById(boxId);
         if (!box) {
             // box 丟失 → 退化為單條命中
-            renderItems.push(buildStandaloneItem(hit.sample, dates, lineLabels));
+            renderItems.push(buildStandaloneItem(hit.sample, dates, lineLabels, userName));
             continue;
         }
-        const item = await buildBoxItem(box, hit.topScore, localNodeMap, dates, hit.guaranteed, lineLabels);
+        const item = await buildBoxItem(box, hit.topScore, localNodeMap, dates, hit.guaranteed, lineLabels, userName);
         if (item) renderItems.push(item);
     }
 
     for (const r of standaloneItems) {
-        renderItems.push(buildStandaloneItem(r, dates, lineLabels));
+        renderItems.push(buildStandaloneItem(r, dates, lineLabels, userName));
     }
 
     // 3. 排序（finalScore 降序，同分時較新者優先）+ 截斷到 MAX_OUTPUT_ITEMS
@@ -234,7 +238,7 @@ export async function expandAndFormat(
         for (const node of pinnedNodes) {
             const daysLeft = Math.ceil((node.pinnedUntil! - now) / (24 * 60 * 60 * 1000));
             const pLabel = memoryLineLabel(node, lineLabels);
-            output += `- [${dates.day(node.createdAt, node)}]${pLabel ? ` ${pLabel}` : ''} ${dates.content(node)}（剩餘 ${daysLeft} 天）\n`;
+            output += `- [${dates.day(node.createdAt, node)}]${pLabel ? ` ${pLabel}` : ''} ${displayMemoryContent(dates.content(node), userName?.trim() ? [userName.trim()] : undefined)}（剩餘 ${daysLeft} 天）\n`;
         }
         output += `\n`;
         console.log(`📌 [MemoryPalace] 便利貼置頂 ${pinnedNodes.length} 條`);
@@ -305,10 +309,10 @@ export function recallDates(realNow: number, storyTime?: StoryTimeMap): RecallDa
     };
 }
 
-function buildStandaloneItem(r: ScoredMemory, dates: RecallDates, lineLabels?: MemoryLineLabels): RenderItem {
+function buildStandaloneItem(r: ScoredMemory, dates: RecallDates, lineLabels?: MemoryLineLabels, userName?: string): RenderItem {
     const node = r.node;
     const label = memoryLineLabel(node, lineLabels);
-    const { head, content } = sourcedDateAndContent(node, dates.day(node.createdAt, node), dates.content(node));
+    const { head, content } = sourcedDateAndContent(node, dates.day(node.createdAt, node), dates.content(node), userName);
     const body = `(${head}, 重要性: ${node.importance})${label ? ` ${label}` : ''}\n${content}`;
     return {
         guaranteed: r.recallGuarantee === 'explicit_entity',
@@ -355,6 +359,7 @@ async function buildBoxItem(
     dates: RecallDates,
     guaranteed: boolean = false,
     lineLabels?: MemoryLineLabels,
+    userName?: string,
 ): Promise<RenderItem | null> {
     // 加載 summary（如有）
     let summary: MemoryNode | null = null;
@@ -402,7 +407,7 @@ async function buildBoxItem(
         body += summary ? `_新增片段_：\n` : '';
         for (const n of liveToShow) {
             const nLabel = memoryLineLabel(n, lineLabels);
-            const { head, content } = sourcedDateAndContent(n, dates.day(n.createdAt, n), dates.content(n));
+            const { head, content } = sourcedDateAndContent(n, dates.day(n.createdAt, n), dates.content(n), userName);
             body += `- [${head}]${nLabel ? ` ${nLabel}` : ''} ${content}\n`;
         }
         if (omitted > 0) body += `（另有 ${omitted} 條同盒活節點未展示）\n`;

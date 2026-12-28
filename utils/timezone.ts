@@ -127,14 +127,25 @@ export const tzShortLabel = (tz: string): string => {
  * 當地牆上時間」的 Date。tz 為空或非法時，原樣返回 base（本機時間）。
  * 這樣所有現有用 new Date().getHours() 之類讀取的代碼都不用改讀取方式，只換一下這個源。
  */
-export const nowInTimeZone = (tz?: string, base: Date = new Date()): Date => {
-    if (!tz) return base;
-    try {
-        const parts = new Intl.DateTimeFormat('en-US', {
+// 每個時區的格式器留一份：記憶的日期照角色時區換算時一次要換好幾百則，每次都新建很慢
+const wallFormatters = new Map<string, Intl.DateTimeFormat>();
+const wallFormatter = (tz: string): Intl.DateTimeFormat => {
+    let fmt = wallFormatters.get(tz);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-US', {
             timeZone: tz,
             year: 'numeric', month: '2-digit', day: '2-digit',
             hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-        }).formatToParts(base);
+        });
+        wallFormatters.set(tz, fmt);
+    }
+    return fmt;
+};
+
+export const nowInTimeZone = (tz?: string, base: Date = new Date()): Date => {
+    if (!tz) return base;
+    try {
+        const parts = wallFormatter(tz).formatToParts(base);
         const map: Record<string, string> = {};
         for (const p of parts) map[p.type] = p.value;
         let hour = parseInt(map.hour, 10);

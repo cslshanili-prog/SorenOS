@@ -15,7 +15,7 @@
  */
 
 import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline } from '../types';
-import { resolveCharTimeZone } from './timezone';
+import { resolveCharTimeZone, tsInTimeZone } from './timezone';
 import { calendarWallNow, formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
 import { activeJump, jumpsOf, segmentedMap } from './timeJump';
 import type { StoryTimeMap } from './storyTimeMap';
@@ -41,6 +41,8 @@ export interface DateClock {
     map: (realMs: number) => number;
     /** 時間關著（來源「關閉」，取代舊的線下時間感知開關）：提示詞不帶時間、記錄不標時間戳。此時 now 就是現實、map 是原樣 */
     off?: boolean;
+    /** 這把鐘照哪個時區讀（角色的；沒有＝跟著設備）。故事時刻是絕對的時間戳，聊天照這個時區寫成幾月幾日幾點 */
+    tz?: string;
 }
 
 /** 有在走的故事時鐘（關著的不算）：提示詞裡「故事裡的時間」那幾句用這個判斷 */
@@ -89,7 +91,24 @@ export const clockFromTime = (time: DateStoryTime | undefined, tz: string | unde
     const seg = activeJump(time, realNow);
     const segmentFrozen = seg ? seg.frozen : frozen;
     const custom = seg ? seg.kind !== 'real' : time!.source === 'custom';
-    return { now, frozen: segmentFrozen, custom, storyId, map };
+    return { now, frozen: segmentFrozen, custom, storyId, map, ...(tz ? { tz } : {}) };
+};
+
+/**
+ * 記憶那邊的日期照這把鐘的時區讀（2026-12-28，Liora：角色在舊金山、自定義 12/12，寫進宮殿成了 12/13）。
+ * 故事時刻是絕對的時間戳，聊天照角色時區寫成「12/12 20:00」；記憶那一整套（行首時間、場景、存前補日期、
+ * 召回的日期、記事的故事日）都用設備的時區排日期，台北看舊金山晚上已經是隔天。這裡把故事時刻換成
+ * 「照設備讀出來正好是這把鐘那個時區牆上時間」的時刻（`tsInTimeZone`，聊天記錄的時間戳也是這樣換），
+ * 記憶那邊不用改讀法。角色沒設時區、或跟設備同一個時區時一字不差。
+ */
+export const clockWall = (clock: Pick<DateClock, 'tz'> | null | undefined) =>
+    (storyMs: number): number => tsInTimeZone(storyMs, clock?.tz);
+
+/** 寫進記憶時用的那把尺（現實時刻 → 照這把鐘的時區讀的牆上時間）；沒有時鐘或時間關著回 undefined */
+export const clockWallMap = (clock: DateClock | null | undefined): ((realMs: number) => number) | undefined => {
+    if (!clock || clock.off) return undefined;
+    const wall = clockWall(clock);
+    return (realMs: number) => wall(clock.map(realMs));
 };
 
 /**
@@ -98,7 +117,7 @@ export const clockFromTime = (time: DateStoryTime | undefined, tz: string | unde
  * 沒有時鐘或時間關著回 undefined＝照現實、一字不差。
  */
 export const memoryTimeOf = (clock: DateClock | null | undefined): StoryTimeMap | undefined =>
-    clock && !clock.off ? { now: clock.now, at: clock.map } : undefined;
+    clock && !clock.off ? { now: clockWall(clock)(clock.now), at: clockWallMap(clock)! } : undefined;
 
 /** 私聊這條線的時鐘換算記憶的日期（char 給線上的樣子） */
 export const chatMemoryTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): StoryTimeMap | undefined =>

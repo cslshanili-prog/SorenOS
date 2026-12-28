@@ -38,8 +38,43 @@ export const SOURCE_KIND_CHIP: Record<MemorySourceKind, string> = {
 export const SOURCE_KIND_ORDER: MemorySourceKind[] = ['chat', 'date', 'call', 'group', 'pair', 'story', 'diary', 'import', 'sim', 'other'];
 
 const DATE_OVERVIEW_RE = /^〔見面〈(.+?)〉的(故事總覽|劇情摘要)〕/;
-const PAIR_CHAT_RE = /^〔這是你跟「(.+?)」私下聊的，用戶不在場〕/;
-const PAIR_STORY_RE = /^〔這是你跟「(.+?)」之間發生的事，用戶不在場〕/;
+// 角色之間的記憶開頭那句。2026-12-28 以前寫「，用戶不在場」，之後寫你的名字（「，「小雨」不在場」）或不寫，三種都認
+const PAIR_CHAT_RE = /^〔這是你跟「(.+?)」私下聊的(?:，[^〕]*不在場)?〕/;
+const PAIR_STORY_RE = /^〔這是你跟「(.+?)」之間發生的事(?:，[^〕]*不在場)?〕/;
+const OLD_ABSENT_PREFIX_RE = /^(〔這是你跟「.+?」(?:私下聊的|之間發生的事))，用戶不在場〕/;
+
+/**
+ * 「誰不在場」那半句（2026-12-28，Liora：網友看到「用戶」兩個字很不舒服，直接寫名字）：
+ * 名字是這個角色認識的你的身份卡；一張 →「「小雨」不在場」，好幾張 →「「小雨」「Lio」都不在場」，一張都不認識＝空字串（不寫這半句）。
+ */
+export function absentNamesText(names: readonly string[] | null | undefined): string {
+    const list = [...new Set((names || []).map(n => n?.trim()).filter((n): n is string => !!n))];
+    if (!list.length) return '';
+    const quoted = list.map(n => `「${n}」`).join('');
+    return list.length > 1 ? `${quoted}都不在場` : `${quoted}不在場`;
+}
+
+/** 角色私聊寫進宮殿的記憶開頭那句（存進內容裡；召回時換成來源標籤） */
+export function pairChatPrefix(partnerName: string, absentNames?: readonly string[] | null): string {
+    const absent = absentNamesText(absentNames);
+    return `〔這是你跟「${partnerName}」私下聊的${absent ? `，${absent}` : ''}〕`;
+}
+
+/** 他們的故事寫進宮殿的記憶開頭那句 */
+export function pairStoryPrefix(partnerName: string, absentNames?: readonly string[] | null): string {
+    const absent = absentNamesText(absentNames);
+    return `〔這是你跟「${partnerName}」之間發生的事${absent ? `，${absent}` : ''}〕`;
+}
+
+/**
+ * 畫面上顯示記憶內容時，把以前存的「，用戶不在場〕」換成名字（存的不動）。
+ * 名字給這個角色認識的你的身份卡；沒有就拿掉那半句。不是那兩種開頭的原樣回。
+ */
+export function displayMemoryContent(content: string, absentNames?: readonly string[] | null): string {
+    if (!content || !OLD_ABSENT_PREFIX_RE.test(content)) return content;
+    const absent = absentNamesText(absentNames);
+    return content.replace(OLD_ABSENT_PREFIX_RE, (_m, head: string) => `${head}${absent ? `，${absent}` : ''}〕`);
+}
 const DATE_BASE_TAGS = new Set(['見面', '線下故事']);
 
 type SourceNode = Pick<MemoryNode, 'content' | 'tags'> & Partial<Pick<MemoryNode, 'source' | 'groupId' | 'groupName' | 'aboutIds'>>;
@@ -84,6 +119,8 @@ export interface SourceTextOptions {
     nameOf?: (id: string) => string | undefined;
     /** 這條是誰的記憶（找「對方」時跳過自己） */
     ownerId?: string;
+    /** 角色之間的事「誰不在場」寫誰：這個角色認識的你的身份卡名字（召回時給這條線的那張）；沒給就不寫那半句 */
+    absentNames?: readonly string[];
 }
 
 /** 角色私聊／他們的故事的對方：aboutIds 裡第一個不是自己的；沒有就用 label（私下聊的 label 是對方名字） */
@@ -113,11 +150,13 @@ export function sourceText(source: ResolvedMemorySource, node: Partial<Pick<Memo
         case 'group': return label ? `群聊「${label}」` : '群聊';
         case 'pair': {
             const partner = partnerName(source, node, opts);
+            const absent = absentNamesText(opts.absentNames);
+            const tail = absent ? `（${absent}）` : '';
             if (source.flavor === 'story') {
                 const chapter = !source.inferred && label ? `〈${label}〉` : '';
-                return `${partner ? `和「${partner}」` : '你們'}的故事${chapter}（用戶不在場）`;
+                return `${partner ? `和「${partner}」` : '你們'}的故事${chapter}${tail}`;
             }
-            return `${partner ? `和「${partner}」` : ''}私下聊（用戶不在場）`;
+            return `${partner ? `和「${partner}」` : ''}私下聊${tail}`;
         }
         case 'diary': return '交換日記';
         case 'import': return '搬來的記憶';

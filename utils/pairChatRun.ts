@@ -15,6 +15,8 @@ import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript
 import { syncPairPhones } from './pairLineEdit';
 import { pairClockFor, pairSettingsFor } from './pairSettings';
 import { writeClockOf, type MemoryWriteClock } from './storyTimeMap';
+import { clockWall, clockWallMap } from './dateStoryTime';
+import { knownPersonaNames } from './chatLine';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
 import { pairAffinityBuilt, pairAffinityLines } from './affinity/promptBlock';
@@ -250,6 +252,9 @@ async function extractPairRange(args: {
     const { loadKnownMemosForOwners, memoStoryDate } = await import('./memoryPalace/memoStore');
     // 角色之間的事不分身份卡（跟記憶一樣算主線）
     const knownByOwner = await loadKnownMemosForOwners([{ id: a.id }, { id: b.id }]);
+    // 記憶開頭寫「誰不在場」：各自認識的你的身份卡名字（不寫「用戶」）
+    const { pairChatPrefix } = await import('./memoryPalace/sourceLabel');
+    const profileBase = await Promise.resolve().then(() => DB.getUserProfile()).catch(() => null);
     const owner = (c: CharacterProfile) => ({
         id: c.id, name: c.name, aliases: charAliases(c),
         brief: charOneLiner(c).replace(/\s+/g, ' ').trim().slice(0, 80) || undefined,
@@ -268,7 +273,7 @@ async function extractPairRange(args: {
             owners: [owner(a), owner(b)],
             lineOf: m => `${nameOf(pairSpeakerOf(m)) || a.name}: ${m.content}`,
             setting: { kind: 'pair', label: `${a.name}與${b.name}`, refId: pairId },
-            intro: `下面是「${a.name}」和「${b.name}」兩個人私下的聊天，用戶不在場。`,
+            intro: `下面是「${a.name}」和「${b.name}」兩個人私下的聊天，只有他們兩個人。`,
             topics,
             people: [a, b].map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
@@ -295,7 +300,7 @@ async function extractPairRange(args: {
             for (const node of result.byOwner[self.id] || []) {
                 // 行的 id 是行號＋1：整段都在 palaceThru 之前的，停下來時已經寫過了
                 if (alreadyInPalace(node.source, args.palaceThru)) continue;
-                node.content = `〔這是你跟「${partner.name}」私下聊的，用戶不在場〕${node.content}`;
+                node.content = `${pairChatPrefix(partner.name, knownPersonaNames(profileBase, self))}${node.content}`;
                 node.source = pairNodeSource(node.source, partner.name, pairId, asMessages);
                 if (!node.aboutIds?.includes(partner.id)) node.aboutIds = [...(node.aboutIds || []), partner.id];
                 memories[self.id].push(node);
@@ -412,7 +417,7 @@ export async function archivePairIfNeeded(args: {
         const asMessages = pairLinesAsMessages(lines, await loadPairMessages(a.id, b.id).catch(() => []), a, b);
         const llm = args.apiA || args.apiB || api;
         // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
-        const writeClock = writeClockOf(pairClockFor(a, b)?.map);
+        const writeClock = writeClockOf(clockWallMap(pairClockFor(a, b)));
         const { mark, aTopics, bTopics, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from: startMark, to: lines.length, topics: true, fullChunksOnly: true,
             palaceThru: marks.palaceThru, llm, writeClock,
@@ -428,7 +433,10 @@ export async function archivePairIfNeeded(args: {
         if (isOnStage(a) && isOnStage(b) && (aTopics.length || bTopics.length)) {
             // 日記上的「今天」照角色私聊的時鐘（設了過去的時間就寫那天），沒設照現實
             const pairClock = pairClockFor(a, b);
-            const date = getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date(pairClock ? pairClock.now : Date.now())));
+            // 設了時間照那把鐘的時區讀（時鐘照存設定那位的時區算，見 dateStoryTime.ts 的 clockWall）；沒設照 A 那邊的今天
+            const date = pairClock
+                ? getLocalDateKey(new Date(clockWall(pairClock)(pairClock.now)))
+                : getLocalDateKey(nowInTimeZone(resolveCharTimeZone(a), new Date()));
             void import('../components/bond/pairRun').then(m => m.autoPairDiaries({
                 a, b, aTopicIds: aTopics.map(t => t.id), bTopicIds: bTopics.map(t => t.id), date, apiConfig: api as any,
             })).catch(e => console.warn('[角色私聊] 自動日記沒寫成', e));
@@ -475,7 +483,7 @@ export async function flushPairTail(args: {
     if (!claimPairArchive(pairId)) return 0;
     try {
         const asMessages = pairLinesAsMessages(lines, msgs, a, b);
-        const writeClock = writeClockOf(pairClockFor(a, b, now)?.map);
+        const writeClock = writeClockOf(clockWallMap(pairClockFor(a, b, now)));
         const { mark, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from, to: lines.length, topics: false, fullChunksOnly: false,
             palaceThru: marks.palaceThru, llm, writeClock,

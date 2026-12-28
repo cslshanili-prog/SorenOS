@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { DateStoryTime } from '../types';
-import { clockFromTime, memoryTimeOf } from './dateStoryTime';
+import { clockFromTime, clockWall, memoryTimeOf } from './dateStoryTime';
 import { storyAtFor, storyDateLabel, type StoryTimeMap } from './storyTimeMap';
 import { recallDates } from './memoryPalace/formatter';
 import { memoryContentForRecall } from './memoryPalace/relativeTime';
@@ -14,6 +14,8 @@ const DAY = 24 * 3600_000;
 const H = 3600_000;
 const TZ = 'Asia/Taipei';
 const wall = (text: string) => new Date(`${text}:00+08:00`).getTime();
+/** 本機讀起來是這個時刻（記憶這頭的時間是角色那邊的牆上時間，照本機的 getDate／getHours 讀，2026-12-28） */
+const local = (text: string) => new Date(`${text}:00`).getTime();
 /** 本機時區的某天中午（記憶日期的格式化照本機時區） */
 const noon = (y: number, m: number, d: number) => new Date(y, m - 1, d, 12).getTime();
 
@@ -57,18 +59,18 @@ describe('記憶跟聊天記錄同一把尺（2026-12-16 Liora：私聊停在 12
         const frozen = { source: 'custom', flow: 'frozen', customStart: '2026-12-04T18:00', anchorAt: real0 } as DateStoryTime;
         const clock = clockFromTime(frozen, TZ, real0 + 5 * DAY)!;
         const time = memoryTimeOf(clock)!;
-        expect(time.now).toBe(wall('2026-12-04T18:00'));
+        expect(time.now).toBe(local('2026-12-04T18:00'));
         // 現實十天前那件事：故事裡也是 12/4，不是「十天前」
-        expect(time.at(real0 - 10 * DAY)).toBe(wall('2026-12-04T18:00'));
-        expect(time.at(real0 + 3 * DAY)).toBe(wall('2026-12-04T18:00'));
-        // 跟聊天記錄的時間戳一樣
-        expect(time.at(real0 - 10 * DAY)).toBe(clock.map(real0 - 10 * DAY));
+        expect(time.at(real0 - 10 * DAY)).toBe(local('2026-12-04T18:00'));
+        expect(time.at(real0 + 3 * DAY)).toBe(local('2026-12-04T18:00'));
+        // 跟聊天記錄的時間戳一樣（聊天記錄照角色時區報 clock.map，記憶這頭先換成角色那邊的牆上時間）
+        expect(time.at(real0 - 10 * DAY)).toBe(clockWall(clock)(clock.map(real0 - 10 * DAY)));
     });
 
     it('自定義＋流動：照時鐘的間隔', () => {
         const flowing = { source: 'custom', flow: 'flowing', customStart: '2026-12-04T18:00', anchorAt: real0 } as DateStoryTime;
         const time = memoryTimeOf(clockFromTime(flowing, TZ, real0 + 2 * H))!;
-        expect(time.at(real0 - DAY)).toBe(wall('2026-12-03T18:00'));
+        expect(time.at(real0 - DAY)).toBe(local('2026-12-03T18:00'));
     });
 
     it('見面來的記憶照那場見面的時鐘，而且不晚於現在', () => {
