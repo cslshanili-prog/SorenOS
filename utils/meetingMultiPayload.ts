@@ -91,7 +91,7 @@ export const defaultMeetingDeps: MeetingMultiDeps = {
     },
     recall: async (view, query, userName, clock, inspect) => {
         if (inspect) await prepareInspectRecall(view, userName);
-        else await injectMemoryPalace(view, query, undefined, userName, { storyTime: memoryTimeOf(clock) });
+        else await injectMemoryPalace(view, query, undefined, userName, { storyTime: memoryTimeOf(clock, resolveCharTimeZone(view)) });
     },
     loadOtherChats: (view, profile) => loadOtherChats(view, profile, { scene: 'date' }),
 };
@@ -403,7 +403,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             skipTimeAwareness: actor.isHost ? (!timeOn || !!clock) : true,
             conversational: actor.isHost,
             emotionTime: emotionTimeOf(rawClock),
-            memoryTime: memoryTimeOf(rawClock),
+            memoryTime: memoryTimeOf(rawClock, resolveCharTimeZone(view)),
         });
         const links = actor.knowsUser ? formatPersonaLinksBlock(view, profile) : '';
         if (actor.isHost) {
@@ -417,7 +417,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             const lineProfile = resolveUserProfileForChar(profileBase, lineActor);
             const lineSections = ContextBuilder.buildCoreSections(lineActor, lineProfile, true, undefined, {
                 skipUserProfile: true, skipWorldview: true, skipWorldbookIds: allBookIds,
-            }, { skipTimeAwareness: true, conversational: false, emotionTime: emotionTimeOf(rawClock), memoryTime: memoryTimeOf(rawClock) });
+            }, { skipTimeAwareness: true, conversational: false, emotionTime: emotionTimeOf(rawClock), memoryTime: memoryTimeOf(rawClock, resolveCharTimeZone(lineActor)) });
             // 這條線沒有記憶時那段只是一句佔位，不放
             const about = [lineSections.impression, lineSections.bond, lineSections.affinity, lineSections.memoryBank.includes('暫無特定記憶') ? '' : lineSections.memoryBank]
                 .join('').trim().split('\n').filter(Boolean).map(line => `  ${line}`).join('\n');

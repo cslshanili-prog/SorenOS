@@ -7671,10 +7671,11 @@ var COMMON_TIMEZONES = [
   { id: "Pacific/Auckland", label: "\u5967\u514B\u862D (UTC+12/+13)" }
 ];
 var tzLabel = (tz) => COMMON_TIMEZONES.find((t) => t.id === tz)?.label || tz;
-var nowInTimeZone = (tz, base = /* @__PURE__ */ new Date()) => {
-  if (!tz) return base;
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
+var wallFormatters = /* @__PURE__ */ new Map();
+var wallFormatter = (tz) => {
+  let fmt = wallFormatters.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
       timeZone: tz,
       year: "numeric",
       month: "2-digit",
@@ -7683,7 +7684,15 @@ var nowInTimeZone = (tz, base = /* @__PURE__ */ new Date()) => {
       minute: "2-digit",
       second: "2-digit",
       hour12: false
-    }).formatToParts(base);
+    });
+    wallFormatters.set(tz, fmt);
+  }
+  return fmt;
+};
+var nowInTimeZone = (tz, base = /* @__PURE__ */ new Date()) => {
+  if (!tz) return base;
+  try {
+    const parts = wallFormatter(tz).formatToParts(base);
     const map = {};
     for (const p of parts) map[p.type] = p.value;
     let hour = parseInt(map.hour, 10);

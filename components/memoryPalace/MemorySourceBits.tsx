@@ -97,7 +97,9 @@ export const MemorySourcePanel: React.FC<{
     nameOf: (id: string) => string | undefined;
     onJump: () => void;
     onOpenPerson: (id: string) => void;
-}> = ({ node, nameOf, onJump, onOpenPerson }) => {
+    /** 角色之間的事「誰不在場」寫這個角色認識的你的名字（不給就不寫這半句） */
+    absentNames?: readonly string[];
+}> = ({ node, nameOf, onJump, onOpenPerson, absentNames }) => {
     const source = resolveMemorySource(node);
     const jump = memoryJumpTarget(node);
     // 刪掉的角色找不到名字就不列
@@ -114,7 +116,7 @@ export const MemorySourcePanel: React.FC<{
             {source && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span style={chipStyle(color)}>{SOURCE_KIND_CHIP[source.kind]}</span>
-                    <span style={{ fontWeight: 600, color: '#374151' }}>{sourceText(source, node, { ownerId: node.charId, nameOf })}</span>
+                    <span style={{ fontWeight: 600, color: '#374151' }}>{sourceText(source, node, { ownerId: node.charId, nameOf, ...(absentNames?.length ? { absentNames } : {}) })}</span>
                     {source.inferred && <span style={{ fontSize: 10, color: '#9ca3af' }}>（舊記憶，照線索推的）</span>}
                 </div>
             )}

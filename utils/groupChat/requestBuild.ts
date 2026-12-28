@@ -27,7 +27,7 @@ import { buildKnownPeopleNote, membersKnownPeople } from './knownPeople';
 import { buildDirectorInstruction, buildEmojiContextStr, buildGroupHistoryBlock, buildRoundRobinInstruction, groupRoundBubbles, withoutGroupStyle, type GroupHistoryBlock } from './prompts';
 import { buildGroupTopicContext } from './topicBoxes';
 import { assembleGroupPreset, loadGroupPresetDoc } from '../groupPresetSession';
-import { describeClockNote } from '../dateStoryTime';
+import { clockWall, describeClockNote } from '../dateStoryTime';
 import { loadLineStoryTime, chatMemoryTimeFor } from '../lineStoryTimeLoad';
 import type { LineStoryTime } from '../lineStoryTime';
 import type { StoryTimeMap } from '../storyTimeMap';
@@ -144,7 +144,9 @@ export const groupClockOf = (env: GroupPromptEnv): GroupClock | null => {
 export async function groupMemoryTime(gc: GroupClock | null, line: CharacterProfile | null, realNow = Date.now()): Promise<StoryTimeMap | undefined> {
     const own = line ? await chatMemoryTimeFor(line, realNow).catch(() => undefined) : undefined;
     if (!gc || gc.clock.off) return own;
-    return { now: gc.clock.now, at: own?.at ?? gc.clock.map, ...(own?.atStory ? { atStory: own.atStory } : {}) };
+    // 記憶那邊用設備的時區排日期：群的鐘照它的時區讀（dateStoryTime.ts 的 clockWall）
+    const wall = clockWall({ tz: gc.clock.tz ?? gc.tz });
+    return { now: wall(gc.clock.now), at: own?.at ?? (realMs => wall(gc.clock.map(realMs))), ...(own?.atStory ? { atStory: own.atStory } : {}) };
 }
 
 /**

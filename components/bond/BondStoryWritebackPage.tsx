@@ -34,7 +34,7 @@ const SECTION_HINT: Partial<Record<StoryWriteItem['kind'], string>> = {
     gift: '進珍藏 › 禮物',
     letter: '進珍藏 › 信件；全文是寄信的那位另外寫的，寄出就到',
     diary: '進心意 › 日記，各自寫自己怎麼看',
-    memory: '兩人各自記得（話題盒；開了記憶宮殿也送一份），標「用戶不在場」',
+    memory: '兩人各自記得（話題盒；開了記憶宮殿也送一份），開頭寫明你不在場（寫你的名字）',
     affinity: '照這一章，各自怎麼看對方（記進兩人之間的好感度；刪這一章會一起撤回）',
 };
 

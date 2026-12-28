@@ -14,7 +14,7 @@ import { ChatPrompts } from './chatPrompts';
 import { cleanApiMessages, flattenImageContentParts } from './promptMessageCleanup';
 import { getFlowNarrativeKey, isScheduleFeatureOn } from './scheduleFeature';
 import { getLocalDateKey } from './localDate';
-import { nowInTimeZone } from './timezone';
+import { nowInTimeZone, resolveCharTimeZone } from './timezone';
 import { isAltChar } from './charAlt';
 import { loadCalendarEvents, newEvent } from './calendarEvents';
 import { ownBirthdayEvents } from './calendarBirthdays';
@@ -223,17 +223,19 @@ export async function buildCharContext(char: CharacterProfile, userProfile: User
     const clock = makeChatClock(char, realNow);
     // 記憶宮殿：召回在副本上（不改動傳進來的角色卡），由 buildCoreContext 讀副本上的結果
     const view: CharacterProfile = { ...char };
+    // 召回的日期照私聊的時鐘；照現實的角色在跟設備不同的時區照那邊的日子（都不用換是 undefined）
+    const storyTime = opts.inspect ? undefined : await chatMemoryTimeFor(char, realNow).catch(() => undefined);
     try {
         if (opts.inspect) await prepareInspectRecall(view, userProfile?.name);
-        else await injectMemoryPalace(view, historyMessages, undefined, userProfile?.name, { storyTime: clock ? await chatMemoryTimeFor(char, realNow) : undefined });
+        else await injectMemoryPalace(view, historyMessages, undefined, userProfile?.name, { storyTime });
     } catch (e) {
         console.warn('[Schedule] memory palace inject failed (non-fatal):', e);
-        if (clock) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
+        if (clock || storyTime) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
     }
     const core = ContextBuilder.buildCoreContextWithSections(view, userProfile, true, undefined, undefined, {
         worldbookMessages: historyMessages,
         ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}),
-        memoryTime: memoryTimeOf(clock),
+        memoryTime: memoryTimeOf(clock, resolveCharTimeZone(char), realNow),
     });
     const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
     const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, userProfile?.name), char, userProfile, emojis, historyTimeOpts);

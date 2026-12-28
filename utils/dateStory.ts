@@ -11,7 +11,7 @@
 import type { CharacterProfile, DateStory, Message } from '../types';
 import { lineViewPersonaKey } from './userPersona';
 import { DB } from './db';
-import { makeDateClock, startStoryTime, type DateClock } from './dateStoryTime';
+import { makeDateClock, memoryWallMap, startStoryTime, type DateClock } from './dateStoryTime';
 import { resolveCharTimeZone } from './timezone';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
 import { lineFor, lineView } from './chatLine';
@@ -141,7 +141,10 @@ export const dateStoryLabel = (story: DateStory, host?: CharacterProfile | null)
  */
 export function storyStartedAt(host: CharacterProfile, story: DateStory, realNow = Date.now()): number {
     const clock = storyClockFor(host, story, realNow);
-    return clock ? clock.map(story.createdAt) : story.createdAt;
+    // 名字照設備讀出月日：照那把鐘的時區換（2026-12-28 角色在舊金山，名字多一天，見 dateStoryTime.ts 的 clockWall）；
+    // 時間沒設照角色那邊的日子（memoryWallMap：跟設備同一個時區就是原樣）
+    const wall = memoryWallMap(clock, resolveCharTimeZone(storyLineChar(host, story), new Date(realNow)));
+    return wall ? wall(story.createdAt) : story.createdAt;
 }
 
 /** 這場見面那條線上的主角卡（線視圖：私聊的時鐘、時區照那條線） */

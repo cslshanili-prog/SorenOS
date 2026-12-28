@@ -14,6 +14,7 @@
 import type { BondEntry, BondEventDate, BondPromiseRepeat, BondRoute, BondSyncProposal } from '../../types';
 import type { ParsedAffinity } from '../affinity/prompt';
 import { newBondEntryId } from './ids';
+import { pairStoryPrefix } from '../memoryPalace/sourceLabel';
 import { parseJsonObject } from './outputPromptCore';
 import { MILESTONE_KINDS, milestoneKindsFor, newHabit, newMilestone, newPromise, newWish, publishWish } from './pact';
 import { SYNC_KINDS, syncProposalFor } from './eventCards';
@@ -356,9 +357,12 @@ export function newPairDiary(input: {
     };
 }
 
-/** 故事寫進記憶宮殿的那一條（標「用戶不在場」，跟角色私聊同一個寫法） */
-export function storyPalaceContent(partnerName: string, text: string): string {
-    return `〔這是你跟「${partnerName}」之間發生的事，用戶不在場〕${text.trim()}`;
+/**
+ * 故事寫進記憶宮殿的那一條（開頭標「誰不在場」，跟角色私聊同一個寫法，見 sourceLabel.ts 的 pairStoryPrefix）：
+ * absentNames 是這個角色認識的你的身份卡名字（不寫「用戶」），沒給就只寫跟誰。
+ */
+export function storyPalaceContent(partnerName: string, text: string, absentNames?: readonly string[]): string {
+    return `${pairStoryPrefix(partnerName, absentNames)}${text.trim()}`;
 }
 
 /** 回寫埋點的分檔（0／1／2+） */

@@ -90,6 +90,7 @@ import { withApiCallMeta } from '../utils/apiCallLog';
 import { buildGroupDirectorRequest, buildGroupHistory, buildGroupMemberBlock, buildGroupSystemHeader as buildGroupSystemHeaderFor, buildGroupTurnMessages, groupClockOf, groupHistoryUserLabel, groupPresentUserNames, type GroupPromptEnv, type GroupSharedScene } from '../utils/groupChat/requestBuild';
 import { groupTopicTimeLabel } from '../utils/groupChat/groupClock';
 import { writeClockOf } from '../utils/storyTimeMap';
+import { clockWallMap } from '../utils/dateStoryTime';
 const TWEMOJI_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72';
 const twemojiUrl = (codepoint: string) => `${TWEMOJI_BASE}/${codepoint}.png`;
 
@@ -1708,7 +1709,7 @@ const GroupChat: React.FC = () => {
                     ? personaNameForKey(userProfileBase, groupMessagePersonaKey(m, groupPersonaKey))
                     : (m.charId && nameById.get(m.charId)) || '群友',
                 people: charactersRef.current.map(ch => ({ id: ch.id, name: ch.name, aliases: ch.aliases })),
-                ...(archiveClock ? { clock: writeClockOf(archiveClock.clock.map) } : {}),
+                ...(archiveClock ? { clock: writeClockOf(clockWallMap(archiveClock.clock)) } : {}),
             });
             // 話題盒卡片是直接寫進成員私聊歷史的，也就是 fire_pack 轉寫的直接來源
             markGroupMembersDirty(groupForArchive.members);

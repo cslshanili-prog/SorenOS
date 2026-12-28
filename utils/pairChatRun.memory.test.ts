@@ -84,6 +84,8 @@ beforeEach(async () => {
     extractCalls.length = 0;
     stored.length = 0;
     forgetPairMarks(pairId);
+    // 記憶開頭寫「誰不在場」照角色認識的你的名字（沒線欄位的舊角色＝真實身份）
+    await DB.saveUserProfile({ name: 'Liora' } as never);
 });
 
 describe('水位線', () => {
@@ -124,7 +126,7 @@ describe('停下來先寫進宮殿', () => {
         expect(extractCalls).toEqual([{ ids: Array.from({ length: 30 }, (_, i) => i + 1), topics: false }]);
         await vi.waitFor(() => expect(stored.length).toBe(2));
         expect(stored.map(s => s.charId).sort()).toEqual(['c1', 'c2']);
-        expect(stored[0].memories[0].content).toContain('私下聊的，用戶不在場');
+        expect(stored[0].memories[0].content).toContain('私下聊的，「Liora」不在場');
         expect(w.contact('c1').palaceThru).toBe(30);
         expect(w.contact('c2').palaceThru).toBe(30);
         expect(w.contact('c1').archivedThru).toBeUndefined();
@@ -157,7 +159,7 @@ describe('停下來先寫進宮殿', () => {
         expect(extractCalls[1]).toEqual({ ids: Array.from({ length: 100 }, (_, i) => i + 1), topics: true });
         await vi.waitFor(() => expect(stored.length).toBe(2));
         // 每 10 行一條：1～30 那三條寫過了，剩 31～100 的七條
-        for (const s of stored) expect(s.memories.map(m => m.content)).toEqual(Array.from({ length: 7 }, (_, i) => `〔這是你跟「${s.charId === 'c1' ? '小雨' : '阿澈'}」私下聊的，用戶不在場〕第${31 + i * 10}到${40 + i * 10}行`));
+        for (const s of stored) expect(s.memories.map(m => m.content)).toEqual(Array.from({ length: 7 }, (_, i) => `〔這是你跟「${s.charId === 'c1' ? '小雨' : '阿澈'}」私下聊的，「Liora」不在場〕第${31 + i * 10}到${40 + i * 10}行`));
         expect(w.contact('c1').archivedThru).toBe(100);
         expect(w.contact('c1').topicBox?.[0].text).toBe('c1 的重點');
         expect(w.contact('c2').topicBox?.[0].text).toBe('c2 的重點');

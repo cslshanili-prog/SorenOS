@@ -4,7 +4,9 @@ import { CaretLeft } from '@phosphor-icons/react';
 import type { DatePalaceDup } from '../../types';
 import type { MemoryNode } from '../../utils/memoryPalace/types';
 import { MemoryNodeDB } from '../../utils/memoryPalace/db';
-import { memorySourceText } from '../../utils/memoryPalace/sourceLabel';
+import { displayMemoryContent, memorySourceText } from '../../utils/memoryPalace/sourceLabel';
+import { knownPersonaNames } from '../../utils/chatLine';
+import { useOS } from '../../context/OSContext';
 import { formatDateHistoryTime } from '../../utils/dateHistory';
 
 /**
@@ -31,6 +33,7 @@ const PalaceDupPage: React.FC<{
     /** 宮殿裡那條已經不在了：照一般的送 */
     onSend: () => void;
 }> = ({ title, text, dup, busy, onBack, onForce, onAccept, onSend }) => {
+    const { characters, userProfileBase } = useOS();
     const [node, setNode] = useState<MemoryNode | null | undefined>(undefined);
     useEffect(() => {
         let cancelled = false;
@@ -44,7 +47,10 @@ const PalaceDupPage: React.FC<{
     const card = 'rounded-2xl bg-white p-4 shadow-sm space-y-2';
     const h = 'text-[11px] font-bold tracking-wide text-slate-400';
     const gone = node === null;
-    const source = node ? memorySourceText(node) : '';
+    // 角色之間的那條：「誰不在場」照那位角色認識的你的名字
+    const owner = node ? characters.find(c => c.id === node.charId) : undefined;
+    const absentNames = owner ? knownPersonaNames(userProfileBase, owner) : [];
+    const source = node ? memorySourceText(node, absentNames.length ? { absentNames } : undefined) : '';
     const page = (
         <div role="dialog" aria-label="宮殿裡有一條很像的" data-testid="palace-dup-page"
             className="fixed inset-0 z-[10040] flex flex-col bg-slate-50 text-slate-800" style={{ height: 'var(--app-height, 100%)' }}>
@@ -71,7 +77,7 @@ const PalaceDupPage: React.FC<{
                             <div className="text-[10px] text-slate-400">
                                 {formatDateHistoryTime(node.createdAt, true)}{source ? ` · ${source}` : ''}{node.archived ? ' · 已收進事件盒' : ''}
                             </div>
-                            <p className="text-[13px] leading-relaxed whitespace-pre-wrap">{node.content}</p>
+                            <p className="text-[13px] leading-relaxed whitespace-pre-wrap">{displayMemoryContent(node.content, absentNames)}</p>
                         </>
                     )}
                 </div>

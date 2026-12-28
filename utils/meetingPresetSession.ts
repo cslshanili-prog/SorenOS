@@ -92,7 +92,7 @@ export const buildMeetingPresetPayload = async (input: {
     const scan: WorldbookScanMessage[] = [...history, { role: 'user', content: userText }];
 
     if (input.inspect) await prepareInspectRecall(char, userName);
-    else await injectMemoryPalace(char, allMsgs, undefined, userName, { storyTime: memoryTimeOf(rawClock) });
+    else await injectMemoryPalace(char, allMsgs, undefined, userName, { storyTime: memoryTimeOf(rawClock, resolveCharTimeZone(char)) });
     const sections = ContextBuilder.buildCoreSections(char, userProfile, true, undefined, undefined, {
         skipTimeAwareness: !timeOn || !!clock,
         conversational: true,
@@ -102,7 +102,7 @@ export const buildMeetingPresetPayload = async (input: {
         // 情緒褪了多少照這場見面的時鐘（沒有時鐘＝現實；utils/emotionDecay.ts）
         emotionTime: emotionTimeOf(rawClock),
         // 每日／月度總結的日期照這場見面的時鐘（utils/storyTimeMap.ts）
-        memoryTime: memoryTimeOf(rawClock),
+        memoryTime: memoryTimeOf(rawClock, resolveCharTimeZone(char)),
     });
 
     const lengthGlobals = presetLengthGlobals(preset.globalVars, char);

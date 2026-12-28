@@ -765,7 +765,7 @@ export const ChatPrompts = {
         // 私聊設了自定義／靜止的時間：「約幾小時前」照聊天的時鐘說
         volatileState += buildInnerStateBlock(char.innerVoices, char.affinities, {
             withAge: !forFirePack,
-            ...memoryTimeOf(chatClock),
+            ...memoryTimeOf(chatClock, resolveCharTimeZone(char)),
         });
         volatileState += anniversaryText;
         // 相識天數每天在變，放易變段；主動消息模板到點才渲染，天數會過期，只給起點日期

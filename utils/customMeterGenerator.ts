@@ -9,6 +9,7 @@
  */
 import { prepareMeetingHistory } from './meetingHistoryView';
 import { describeClockNote, makeChatClock, memoryTimeOf } from './dateStoryTime';
+import { resolveCharTimeZone } from './timezone';
 import { chatHistoryTimeOptionsFor, chatMemoryTimeFor } from './lineStoryTimeLoad';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { CharacterProfile, CharacterCustomMeter, UserProfile } from '../types';
@@ -47,12 +48,13 @@ async function recallForMeter(
 ): Promise<CharacterProfile> {
   if (!char.memoryPalaceEnabled) return char;
   const view: CharacterProfile = { ...char };
+  // 召回的日期照私聊的時鐘；照現實的角色在跟設備不同的時區照那邊的日子（都不用換是 undefined）
+  const storyTime = await chatMemoryTimeFor(char, clockRealNow ?? Date.now()).catch(() => undefined);
   try {
-    const storyTime = clockRealNow !== undefined ? await chatMemoryTimeFor(char, clockRealNow) : undefined;
     await injectMemoryPalace(view, historyMessages, undefined, user?.name, { storyTime });
   } catch (e) {
     console.warn('[CustomMeter] memory palace recall failed (non-fatal):', e);
-    if (clockRealNow !== undefined) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
+    if (clockRealNow !== undefined || storyTime) { view.memoryPalaceInjection = ''; view.roomPlatesInjection = ''; }
     else { view.memoryPalaceInjection = char.memoryPalaceInjection; view.roomPlatesInjection = char.roomPlatesInjection; }
   }
   return view;
@@ -75,7 +77,7 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
     true,
     undefined,
     undefined,
-    { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}), memoryTime: memoryTimeOf(clock) },
+    { worldbookMessages: historyMessages, ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}), memoryTime: memoryTimeOf(clock, resolveCharTimeZone(char), realNow) },
   );
   const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, user?.name), char, user, emojis, historyTimeOpts);
   // 「上一次」那段照聊天的時鐘說（跟聊天記錄同一套，時間停著就是「剛剛」，見 memoryTimeOf）

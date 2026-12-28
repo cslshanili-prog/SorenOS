@@ -10,7 +10,7 @@
 import type {
     ActiveMsg2CharacterConfig, CharacterProfile, CharLineFields, ChatLine, LineField, LineSettingField, LineStateField, UserProfile,
 } from '../types';
-import { LINE_VIEW_PERSONA, lineViewPersonaKey, personaKeyForChar } from './userPersona';
+import { LINE_VIEW_PERSONA, lineViewPersonaKey, personaKeyForChar, personaNameForKey } from './userPersona';
 
 export const LINE_STATE_FIELDS = [
     'impression', 'chatNickname', 'userNickname', 'userViewRelationship', 'charViewRelationship',
@@ -180,11 +180,31 @@ export function lineMsgFields(char: Pick<CharacterProfile, 'id'>): { charId: str
     return personaKey ? { charId: char.id, personaKey } : { charId: char.id };
 }
 
+/** 角色認識的身份卡（有哪幾條線）。還沒補欄位的舊角色只認識主線；`knowsNobody` 的一張都不認識 */
+export function knownPersonaKeysOf(char: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'> & Partial<Pick<CharacterProfile, 'knowsNobody'>>): string[] {
+    if (char.knowsNobody) return [];
+    return char.knownPersonaKeys?.length ? [...char.knownPersonaKeys] : (char.primaryPersonaKey ? [char.primaryPersonaKey] : []);
+}
+
 /** 角色認不認識這張卡（有沒有這條線）。還沒補欄位的舊角色只認識主線。 */
 export function knowsPersona(char: Pick<CharacterProfile, 'knownPersonaKeys' | 'primaryPersonaKey'> & Partial<Pick<CharacterProfile, 'knowsNobody'>>, personaKey: string): boolean {
-    if (char.knowsNobody) return false;
-    const known = char.knownPersonaKeys?.length ? char.knownPersonaKeys : (char.primaryPersonaKey ? [char.primaryPersonaKey] : []);
-    return known.includes(personaKey);
+    return knownPersonaKeysOf(char).includes(personaKey);
+}
+
+/**
+ * 角色認識的你叫什麼（每張認識的卡的名字，去重）。記憶裡角色之間的事寫「誰不在場」用（2026-12-28，
+ * 不寫「用戶」）；只列名字，不說哪幾張卡是同一個人。沒給你的檔案或一張都不認識回空陣列。
+ */
+export function knownPersonaNames(
+    profileBase: UserProfile | null | undefined,
+    char: Pick<CharacterProfile, 'id' | 'knownPersonaKeys' | 'primaryPersonaKey'> & Partial<Pick<CharacterProfile, 'knowsNobody' | 'groupId'>>,
+): string[] {
+    if (!profileBase || char.knowsNobody) return [];
+    const keys = knownPersonaKeysOf(char);
+    // 還沒補線欄位的舊角色：認識的是跟它聊天用的那張（同 withLineFields 補主線的算法）
+    if (!keys.length) keys.push(personaKeyForChar(profileBase, { id: char.id, groupId: char.groupId }));
+    const names = keys.map(key => personaNameForKey(profileBase, key)?.trim()).filter((n): n is string => !!n);
+    return [...new Set(names)];
 }
 
 /**

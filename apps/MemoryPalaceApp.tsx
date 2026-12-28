@@ -2,7 +2,7 @@ import { appReturn, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChat
 import { resolveDateJump } from '../utils/meetingMirrorRun';
 import { characterLaunch } from '../utils/characterLaunch';
 import { MemorySourceChip, MemorySourceFilter, MemorySourcePanel, filterBySource, type MemorySourceFilterValue } from '../components/memoryPalace/MemorySourceBits';
-import { memoryJumpTarget, type MemoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
+import { displayMemoryContent, memoryJumpTarget, type MemoryJumpTarget } from '../utils/memoryPalace/sourceLabel';
 import type { MemoryMemo } from '../utils/memoryPalace/memos';
 import { memoJumpTarget } from '../utils/memoryPalace/memoWall';
 import { MemoWallPage } from '../components/memoryPalace/MemoWallPage';
@@ -10,6 +10,7 @@ import { MemoBackfillPage } from '../components/memoryPalace/MemoBackfillPage';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../utils/userPersona';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import { MemoryTimeText } from '../components/MemoryTimeText';
+import { knownPersonaNames } from '../utils/chatLine';
 import { relativeTimeEdit } from '../utils/memoryPalace/relativeTime';
 import { MemoryContentEditor } from '../components/MemoryContentEditor';
 import { DB } from '../utils/db';
@@ -736,6 +737,11 @@ export default function MemoryPalaceApp() {
     const memoryPalaceUserProfile = useMemo(
         () => (char ? resolveUserProfileForChar(userProfileBase, char) : userProfile),
         [char, userProfileBase, userProfile],
+    );
+    // 角色之間的記憶開頭寫「誰不在場」：照這個角色認識的你的名字（以前存的「用戶不在場」畫面上換掉，2026-12-28）
+    const palaceAbsentNames = useMemo(
+        () => (char ? knownPersonaNames(userProfileBase, char) : []),
+        [char, userProfileBase],
     );
     const [selectGroupId, setSelectGroupId] = useState(GROUP_FILTER_ALL); // 選角色頁的分組篩選
 
@@ -1645,7 +1651,8 @@ export default function MemoryPalaceApp() {
     const openMemory = (node: MemoryNode, from?: 'room' | 'all' | 'boxes') => {
         setSelectedNode(node);
         setEditing(false);
-        setEditContent(node.content);
+        // 編輯框跟畫面上看到的一樣：舊的「用戶不在場」換成名字，存了就是新寫法
+        setEditContent(displayMemoryContent(node.content, palaceAbsentNames));
         setEditImportance(node.importance);
         setEditMood(node.mood);
         setEditRoom(node.room);
@@ -5573,7 +5580,7 @@ create table if not exists memory_vectors (
                                 }}>
                                     <div style={{ flex: 1, cursor: 'pointer' }} onClick={() => openMemory(node, 'all')}>
                                         <div style={{ fontSize: 13, lineHeight: 1.5, color: '#1f2937' }}>
-                                            <MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
+                                            <MemoryTimeText absentNames={palaceAbsentNames} node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
                                         </div>
                                         <div style={{ fontSize: 10, color: '#92400e', marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                             <RoomIcon room={node.room} size={12} style={{ color: ROOM_COLORS[node.room] }} />
@@ -5621,7 +5628,7 @@ create table if not exists memory_vectors (
                                     }}
                                 >
                                     <div style={{ fontSize: 13, lineHeight: 1.5, color: '#1f2937' }}>
-                                        <MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={100} />
+                                        <MemoryTimeText absentNames={palaceAbsentNames} node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={100} />
                                     </div>
                                     <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -5892,7 +5899,7 @@ create table if not exists memory_vectors (
                                 backgroundColor: '#fafafa',
                             }}
                         >
-                            <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
+                            <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText absentNames={palaceAbsentNames} node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
                             <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                 <MemorySourceChip node={node} />
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -6151,7 +6158,7 @@ create table if not exists memory_vectors (
                                                         }}
                                                     >
                                                         <div style={{ fontSize: 12, lineHeight: 1.5, color: '#1f2937' }}>
-                                                            <MemoryTimeText node={n} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
+                                                            <MemoryTimeText absentNames={palaceAbsentNames} node={n} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
                                                         </div>
                                                         <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 3, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                                             <RoomIcon room={n.room} size={11} style={{ color: ROOM_COLORS[n.room] }} />
@@ -6180,7 +6187,7 @@ create table if not exists memory_vectors (
                                                         }}
                                                     >
                                                         <div style={{ fontSize: 12, lineHeight: 1.5, color: '#4b5563', paddingRight: 56 }}>
-                                                            <MemoryTimeText node={n} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
+                                                            <MemoryTimeText absentNames={palaceAbsentNames} node={n} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
                                                         </div>
                                                         <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 3, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                                             <RoomIcon room={n.room} size={11} style={{ color: ROOM_COLORS[n.room] }} />
@@ -6305,7 +6312,7 @@ create table if not exists memory_vectors (
                                     <Icon name={selectedIds.has(node.id) ? 'square-check' : 'square'} size={16} />
                                 </div>
                             )}
-                            <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
+                            <div style={{ fontSize: 13, lineHeight: 1.5 }}><MemoryTimeText absentNames={palaceAbsentNames} node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
                             <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                 <MemorySourceChip node={node} />
                                 <span>重要性: {node.importance}</span>
@@ -6435,7 +6442,7 @@ create table if not exists memory_vectors (
                                 <button
                                     onClick={() => {
                                         setEditing(false);
-                                        setEditContent(selectedNode.content);
+                                        setEditContent(displayMemoryContent(selectedNode.content, palaceAbsentNames));
                                         setEditImportance(selectedNode.importance);
                                         setEditMood(selectedNode.mood);
                                         setEditRoom(selectedNode.room);
@@ -6454,12 +6461,13 @@ create table if not exists memory_vectors (
                     ) : (
                         /* ─── 查看模式 ─── */
                         <>
-                            <div style={{ fontSize: 15, lineHeight: 1.6, marginBottom: 12 }}><MemoryTimeText node={selectedNode} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
+                            <div style={{ fontSize: 15, lineHeight: 1.6, marginBottom: 12 }}><MemoryTimeText absentNames={palaceAbsentNames} node={selectedNode} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} /></div>
                             <MemorySourcePanel
                                 node={selectedNode}
                                 nameOf={charNameOf}
                                 onJump={() => { void jumpToSource(selectedNode); }}
                                 onOpenPerson={id => openPersonFromMemory(selectedNode, id)}
+                                absentNames={palaceAbsentNames}
                             />
 
                             <div style={{ fontSize: 12, color: '#6b7280', lineHeight: 1.8 }}>
@@ -6547,7 +6555,7 @@ create table if not exists memory_vectors (
                                                 }}>
                                                     <div style={{ flex: 1 }}>
                                                         <div style={{ fontSize: 11, lineHeight: 1.5, color: '#1f2937' }}>
-                                                            <MemoryTimeText node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={60} />
+                                                            <MemoryTimeText absentNames={palaceAbsentNames} node={node} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={60} />
                                                         </div>
                                                         <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                                             <RoomIcon room={node.room} size={11} style={{ color: ROOM_COLORS[node.room] }} />
@@ -6636,7 +6644,7 @@ create table if not exists memory_vectors (
                                                     <span>{relationText}</span>
                                                 </div>
                                                 <div style={{ fontSize: 12, lineHeight: 1.5, color: '#1f2937' }}>
-                                                    <MemoryTimeText node={linkedNode} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
+                                                    <MemoryTimeText absentNames={palaceAbsentNames} node={linkedNode} enabled={memoryPalaceConfig.relativeTimeAnnotations === true} maxLength={80} />
                                                 </div>
                                                 <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                                     <RoomIcon room={linkedNode.room} size={11} style={{ color: ROOM_COLORS[linkedNode.room] }} />
