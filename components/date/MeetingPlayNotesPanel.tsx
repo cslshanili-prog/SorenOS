@@ -8,6 +8,7 @@ import {
     loadMeetingPlayNotesState, MEETING_PLAY_NOTES_EVENT, meetingPlayNotesStatus, subscribeMeetingPlayNotes, writeMeetingPlayNotes,
     type MeetingPlayActorState, type MeetingPlayNotesStatus,
 } from './meetingPlayNotesRun';
+import TokenImg from '../os/TokenImg';
 
 /**
  * 見面設定「這場見面」裡演的那場的「演後筆記」（plans/meeting-merge.md 7.4）：
@@ -87,7 +88,7 @@ const MeetingPlayNotesPanel: React.FC<{
                             <button type="button" disabled={!row.latest} onClick={() => setOpenId(open ? null : row.actorId)}
                                 className="w-full flex items-center gap-2.5 px-2.5 py-2 text-left disabled:cursor-default">
                                 {row.avatar
-                                    ? <img src={row.avatar} alt="" className="w-7 h-7 rounded-full object-cover shrink-0" />
+                                    ? <TokenImg value={row.avatar} alt="" className="w-7 h-7 rounded-full object-cover shrink-0" />
                                     : <div className="w-7 h-7 rounded-full bg-amber-100 text-amber-700 text-[11px] font-bold flex items-center justify-center shrink-0">{row.name.slice(0, 1)}</div>}
                                 <div className="min-w-0 flex-1">
                                     <div className="text-[12px] font-bold text-slate-700 truncate">{row.name}</div>

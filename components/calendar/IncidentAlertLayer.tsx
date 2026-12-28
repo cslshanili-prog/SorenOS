@@ -21,6 +21,7 @@ import { dualTime } from '../../utils/calendarView';
 import { resolveCharTimeZone, nowInTimeZone } from '../../utils/timezone';
 import { getLocalDateKey } from '../../utils/localDate';
 import { trackEvent } from '../../utils/analytics';
+import TokenImg from '../os/TokenImg';
 
 type QueueItem =
     | { kind: 'banner'; hit: IncidentHit }
@@ -32,7 +33,7 @@ const TICK_MS = 60_000;
 
 const Avatar: React.FC<{ char?: CharacterProfile; size: number }> = ({ char, size }) => (
     char?.avatar
-        ? <img src={char.avatar} alt="" className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />
+        ? <TokenImg value={char.avatar} alt="" className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />
         : <div className="grid shrink-0 place-items-center rounded-full bg-amber-100 text-amber-600 font-bold" style={{ width: size, height: size, fontSize: size * 0.42 }}>{char?.name?.slice(0, 1) || '?'}</div>
 );
 
