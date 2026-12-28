@@ -9,6 +9,7 @@ import { listKnownPersonaSpaces } from '../../utils/bond/spaces';
 import { allRegisteredBonds } from '../../utils/bond/registry';
 import { personaNameForKey } from '../../utils/userPersona';
 import { EmojiTile } from './MallParts';
+import TokenImg from '../os/TokenImg';
 
 export interface GiftPlanTarget { bondId: string; charId: string; personaKey: string; charName: string }
 
@@ -63,7 +64,7 @@ const GiftPlanTargetPage: React.FC<{
                 ) : shown.map(r => (
                     <button key={r.id} onClick={() => onPick({ bondId: r.id, charId: r.charId, personaKey: r.personaKey, charName: r.char.name })}
                         className="w-full flex items-center gap-3 px-4 py-3 border-b border-slate-50 text-left active:bg-slate-50">
-                        {r.char.avatar ? <img src={r.char.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0" /> : <div className="w-10 h-10 rounded-full bg-slate-200 shrink-0" />}
+                        {r.char.avatar ? <TokenImg value={r.char.avatar} alt="" className="w-10 h-10 rounded-full object-cover shrink-0" /> : <div className="w-10 h-10 rounded-full bg-slate-200 shrink-0" />}
                         <div className="min-w-0">
                             <div className="text-[14.5px] font-bold text-slate-900 truncate">{r.char.name}</div>
                             {r.persona && <div className="text-[11.5px] text-slate-400 truncate">和「{r.persona}」的那段</div>}

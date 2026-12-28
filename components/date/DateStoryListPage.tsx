@@ -4,6 +4,7 @@ import Modal from '../os/Modal';
 import { joinedHostOf, listDateLabel, storyStatusText, type DateStoryListItem } from '../../utils/dateStoryList';
 import { isFictionMeeting, meetingCast, meetingWithLabel } from '../../utils/meetingCast';
 import type { DateStory } from '../../types';
+import TokenImg from '../os/TokenImg';
 
 /**
  * 見面記錄（plans/date-story-list.md）：一場故事一列，點進去用見面畫面讀（唯讀）。
@@ -244,7 +245,7 @@ const DateStoryListPage: React.FC<Props> = ({
                                     {others.slice(0, 3).map(id => {
                                         const person = people?.get(id);
                                         return person?.avatar
-                                            ? <img key={id} src={person.avatar} alt="" className="w-8 h-8 rounded-full object-cover ring-2 ring-white bg-slate-100" />
+                                            ? <TokenImg key={id} value={person.avatar} alt="" className="w-8 h-8 rounded-full object-cover ring-2 ring-white bg-slate-100" />
                                             : <span key={id} className="w-8 h-8 rounded-full ring-2 ring-white bg-slate-200 text-slate-500 text-xs font-bold flex items-center justify-center">{(person?.name || '?').slice(0, 1)}</span>;
                                     })}
                                 </div>

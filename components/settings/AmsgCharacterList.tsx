@@ -9,6 +9,7 @@ import { getPendingTasks, isAmsg2EnabledForChar } from '../../utils/amsg2Tasks';
 import { cloudCharId } from '../../utils/amsgCloudLine';
 import { lineViewPersonaKey } from '../../utils/chatLine';
 import { personaNameForKey } from '../../utils/userPersona';
+import TokenImg from '../os/TokenImg';
 
 const AmsgCharacterList: React.FC<{
     views: CharacterProfile[];
@@ -45,7 +46,7 @@ const AmsgCharacterList: React.FC<{
                         className="w-full flex items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-left active:bg-slate-50"
                     >
                         {view.avatar
-                            ? <img src={view.avatar} alt="" className="w-9 h-9 rounded-full object-cover shrink-0" />
+                            ? <TokenImg value={view.avatar} alt="" className="w-9 h-9 rounded-full object-cover shrink-0" />
                             : <span className="w-9 h-9 rounded-full bg-slate-100 shrink-0 grid place-items-center text-slate-400 text-sm">{view.name.slice(0, 1)}</span>}
                         <span className="min-w-0 flex-1">
                             <span className="block text-[13px] font-semibold text-slate-700 truncate">

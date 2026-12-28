@@ -21,6 +21,7 @@ import { migrateChatThemeBlobRefs, migrateDataUrlToRef } from '../utils/blobRef'
 import { shareOrDownloadFile } from '../utils/shareExport';
 import { safeShareFileName } from '../utils/pngShare';
 import { trackEvent } from '../utils/analytics';
+import TokenImg from '../components/os/TokenImg';
 
 /**
  * 裝扮 App（plans/decoration-app.md）：取代桌面的氣泡工坊。
@@ -336,7 +337,7 @@ const DecorationApp: React.FC = () => {
     );
     const row = (t: DecorationTargetRef, label: string, sub?: string, avatar?: string) => (
         <button key={targetKey(t)} type="button" onClick={() => setTargetSheet(t)} className="w-full flex items-center gap-3 px-4 py-3 text-left active:bg-slate-50" data-decoration-row={targetKey(t)}>
-            {avatar !== undefined && (avatar ? <img src={avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" /> : <span className="h-8 w-8 shrink-0 rounded-full bg-slate-200" />)}
+            {avatar !== undefined && (avatar ? <TokenImg value={avatar} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" /> : <span className="h-8 w-8 shrink-0 rounded-full bg-slate-200" />)}
             <span className="min-w-0 flex-1">
                 <span className="block truncate text-[14px] text-slate-800">{label}</span>
                 {sub && <span className="block truncate text-[11px] text-slate-400">{sub}</span>}
