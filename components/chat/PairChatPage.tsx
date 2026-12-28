@@ -1,7 +1,7 @@
 import { actionSegments } from '../../utils/chatAction';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CaretLeft, ChatsCircle, DotsThree } from '@phosphor-icons/react';
+import { CaretLeft, ChatsCircle, GearSix } from '@phosphor-icons/react';
 import type { CharacterProfile, Message } from '../../types';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
@@ -58,14 +58,13 @@ const PairChatPage: React.FC<{
     const [showDirection, setShowDirection] = useState(false);
     // 這一對自己的設定（私下找人、動作描寫）：全螢幕頁
     const [settingsOpen, setSettingsOpen] = useState(false);
-    // 刪改（2026-12-01）：長按一則跳選單；多選刪除；右上「⋯」清空整段
+    // 刪改（2026-12-01）：長按一則跳選單（多選也從那裡進）；清空整段在設定頁最下面（2026-12-28，右上「⋯」換成齒輪）
     const [menuFor, setMenuFor] = useState<Message | null>(null);
     const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
     const [selecting, setSelecting] = useState(false);
     const [picks, setPicks] = useState<Set<number>>(new Set());
     /** 上帝視角：點開看那則私訊為什麼找（plans/side-messages-lively.md 第 2 批） */
     const [openMotive, setOpenMotive] = useState<Set<number>>(new Set());
-    const [headerMenu, setHeaderMenu] = useState(false);
     const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => Promise<void> } | null>(null);
     const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
 
@@ -274,9 +273,9 @@ const PairChatPage: React.FC<{
                 </div>
             ) : <div className="text-sm font-bold text-slate-800">讓兩個角色聊聊</div>}
             {left && right && !collecting && (
-                <button type="button" onClick={() => setHeaderMenu(true)} aria-label="更多"
+                <button type="button" onClick={() => setSettingsOpen(true)} aria-label="這段私聊的設定" title="這段私聊的設定"
                     className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100">
-                    <DotsThree size={22} weight="bold" />
+                    <GearSix className="w-5 h-5" weight="bold" />
                 </button>
             )}
             {left && right && onCollect && msgs.length > 0 && !selecting && (
@@ -472,44 +471,27 @@ const PairChatPage: React.FC<{
                 />
             )}
 
-            {/* 右上「⋯」 */}
-            {headerMenu && (
-                <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/35 px-8 animate-fade-in" onClick={() => setHeaderMenu(false)}>
-                    <div role="menu" className="w-full max-w-[280px] overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={e => e.stopPropagation()}>
-                        <div className="divide-y divide-slate-100 text-[14px]">
-                            <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { setHeaderMenu(false); setSettingsOpen(true); }}>這段私聊的設定</button>
-                            {msgs.length > 0 && <button type="button" role="menuitem" className="w-full py-3 text-slate-700 active:bg-slate-50"
-                                onClick={() => { setHeaderMenu(false); setCollecting(false); setSelecting(true); setPicks(new Set()); }}>多選刪除</button>}
-                            {msgs.length > 0 && <button type="button" role="menuitem" className="w-full py-3 font-bold text-rose-500 active:bg-rose-50"
-                                onClick={() => {
-                                    setHeaderMenu(false);
-                                    setConfirm({
-                                        title: '清空這段角色私聊？', label: '清空',
-                                        message: `${left.name} 和 ${right.name} 私下聊過的 ${msgs.length} 則全部刪掉，兩人查手機裡的這段聊天、從這段整理出來的話題記憶也一起清，這個視窗會從訊息列表消失。好感度、記憶宮殿和羈絆的拾光不動。刪了不能復原。`,
-                                        run: async () => {
-                                            setBusy(true);
-                                            try {
-                                                await clearPairLine({ a: left, b: right, updateCharacter });
-                                                addToast('已清空這段角色私聊', 'success');
-                                                trackEvent('改角色私聊', { 动作: '清空' });
-                                                onClose();
-                                            } catch (e: any) {
-                                                addToast(e?.message || '沒清成，再試一次', 'error');
-                                            } finally { setBusy(false); }
-                                        },
-                                    });
-                                }}>清空這段私聊</button>}
-                            <button type="button" className="w-full py-3 text-slate-400 active:bg-slate-50" onClick={() => setHeaderMenu(false)}>取消</button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
             {settingsOpen && (
                 <PairSettingsPage left={left} right={right} settings={pairSettingsFor(left, right)}
                     onChange={patch => updatePairSettings(left, right, patch, updateCharacter)}
-                    onClose={() => setSettingsOpen(false)} />
+                    onClose={() => setSettingsOpen(false)}
+                    msgCount={msgs.length}
+                    onClear={() => setConfirm({
+                        title: '清空這段角色私聊？', label: '清空',
+                        message: `${left.name} 和 ${right.name} 私下聊過的 ${msgs.length} 則全部刪掉，兩人查手機裡的這段聊天、從這段整理出來的話題記憶也一起清，這個視窗會從訊息列表消失。好感度、記憶宮殿和羈絆的拾光不動。刪了不能復原。`,
+                        run: async () => {
+                            setBusy(true);
+                            try {
+                                await clearPairLine({ a: left, b: right, updateCharacter });
+                                addToast('已清空這段角色私聊', 'success');
+                                trackEvent('改角色私聊', { 动作: '清空' });
+                                setSettingsOpen(false);
+                                onClose();
+                            } catch (e: any) {
+                                addToast(e?.message || '沒清成，再試一次', 'error');
+                            } finally { setBusy(false); }
+                        },
+                    })} />
             )}
 
             {/* 編輯一則 */}
@@ -530,9 +512,10 @@ const PairChatPage: React.FC<{
                 </div>
             )}
 
-            {/* 二次確認 */}
-            {confirm && (
-                <div className="fixed inset-0 z-[310] flex items-center justify-center bg-black/40 px-8 animate-fade-in" onClick={() => setConfirm(null)}>
+            {/* 二次確認：清空是從設定頁（另外掛到 body、z-[320]）問的，這個也掛到 body、蓋在它上面；
+                留在這頁裡面會被關在這頁 z-[110] 的層裡，壓在設定頁底下看不到 */}
+            {confirm && createPortal(
+                <div className="fixed inset-0 z-[330] flex items-center justify-center bg-black/40 px-8 animate-fade-in" onClick={() => setConfirm(null)}>
                     <div className="w-full max-w-[300px] rounded-3xl bg-white p-5 shadow-2xl" onClick={e => e.stopPropagation()}>
                         <div className="text-[15px] font-bold text-slate-800">{confirm.title}</div>
                         <p className="mt-2 text-[12px] leading-relaxed text-slate-500">{confirm.message}</p>
@@ -542,7 +525,8 @@ const PairChatPage: React.FC<{
                                 className="flex-1 py-2.5 rounded-2xl bg-rose-500 text-white text-sm font-bold">{confirm.label}</button>
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body,
             )}
         </div>,
         document.body,
@@ -606,11 +590,18 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
     );
 };
 
-/** 這段私聊的設定（全螢幕）：私下找人兩顆、動作描寫一顆、時間；改了當下就存 */
+/**
+ * 這段私聊的設定（全螢幕）：私下找人兩顆、動作描寫一顆、時間；改了當下就存。
+ * 右上齒輪直接開這頁（2026-12-28，Liora：「⋯」小選單太小容易誤按）；清空整段放最下面，還有訊息才出現。
+ */
 const PairSettingsPage: React.FC<{
     left: CharacterProfile; right: CharacterProfile; settings: PairLineSettings;
     onChange: (patch: PairLineSettings) => void; onClose: () => void;
-}> = ({ left, right, settings, onChange, onClose }) => {
+    /** 這段現在幾則（0 就不出現清空） */
+    msgCount: number;
+    /** 清空這段私聊（外面會再問一次） */
+    onClear: () => void;
+}> = ({ left, right, settings, onChange, onClose, msgCount, onClear }) => {
     type Row = {
         key: '私下找你' | '私讯别的角色' | '动作描写'; label: string; hint: string; on: boolean; patch: (on: boolean) => PairLineSettings;
         /** 多常（開著才出現；plans/side-messages-lively.md 第 10 節） */
@@ -646,7 +637,7 @@ const PairSettingsPage: React.FC<{
                     <div className="text-[10px] text-slate-400 truncate">{left.name} × {right.name}</div>
                 </div>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+            <div className="flex-1 overflow-y-auto px-4 pt-4 space-y-3" style={{ paddingBottom: 'calc(1.5rem + var(--safe-bottom, 0px))' }}>
                 <div className="rounded-[1.5rem] bg-white border border-slate-100 divide-y divide-slate-100">
                     {rows.map(r => (
                         <div key={r.key} className="flex items-start gap-3 px-5 py-4">
@@ -669,6 +660,15 @@ const PairSettingsPage: React.FC<{
                 <p className="px-2 text-[11px] leading-relaxed text-slate-400">
                     這裡只管 {left.name} 和 {right.name} 之間這段。他們跟你私聊時，照各自聊天設定裡的「允許 TA 私下找別人」和「線上模式動作描寫」；群聊在群設定另外開關。拉黑中的那條線一律不會收到私訊。
                 </p>
+                {msgCount > 0 && (
+                    <div className="pt-3 mt-2 border-t border-slate-200/70" data-pair-clear>
+                        <button type="button" onClick={onClear}
+                            className="w-full rounded-2xl border border-red-200 bg-white py-3 text-sm font-bold text-red-500 active:bg-red-50">清空這段私聊…</button>
+                        <p className="mt-2 px-2 text-center text-[10px] leading-relaxed text-slate-400">
+                            刪掉他們私下聊過的 {msgCount} 則，兩人查手機裡的這段、從這段整理出來的話題記憶也一起清；會再問一次。想只刪幾則，長按那則訊息選「多選」。
+                        </p>
+                    </div>
+                )}
             </div>
         </div>,
         document.body,
