@@ -2912,6 +2912,8 @@ export async function importDateStorySummary(
             origin: 'extraction',
             ...(input.source ? { source: input.source } : {}),
             ...(input.aboutIds?.length ? { aboutIds: input.aboutIds } : {}),
+            // 這段是哪條線的：記憶也標那條線（沒有＝主線；2026-12-28 以前見面別條線的總結都記成主線）
+            ...(input.memoLine?.personaKey ? { personaKey: input.memoLine.personaKey } : {}),
         };
         // 記事牆（plans/memory-memos.md 第 3 批）：存前檢查那一次順便把總結裡的小事寫成記事，不多打請求；關著時提示詞一字不差
         const memoLine = input.memoLine || {};
@@ -3001,6 +3003,151 @@ export async function importDateStorySummary(
         return { stored: 0, skipped: 0, error: error?.message || String(error) };
     } finally {
         processingLocks.delete(input.charId);
+    }
+}
+
+/** 一段總結要一起送的那幾位之一（多人見面在場的角色，plans/meeting-merge.md 6.6） */
+export interface SummaryOwnerInput {
+    charId: string;
+    charName?: string;
+    embeddingConfig: EmbeddingConfig;
+    /** 這條記憶用的 id（待存記憶排隊時先定好）；宮殿裡已經有就當上次存進去了 */
+    nodeId?: string;
+    /** 這條提到的角色（其他在場的人） */
+    aboutIds?: string[];
+    /** 這條記憶標哪條線（那個人自己跟你的那條：主看那份副本的線） */
+    personaKey?: string;
+    withPersonaKeys?: string[];
+}
+
+/**
+ * 同一段總結送進好幾個人的宮殿（多人見面的總結，plans/meeting-merge.md 6.6）：
+ * 向量化、存前檢查（重複＋關聯＋照內容分類）所有人併成一次請求，每組標明是誰的、只跟他自己的舊記憶比、只連到他自己的記憶。
+ * 判斷標準、標籤、時間跟 importDateStorySummary 一樣；記事不寫（每個人的記事由照場景整理那條寫）。
+ * 有人正在整理別的（同一把角色鎖）就那位回 'lock'，其他人照送。永遠不丟例外。
+ */
+export async function importDateStorySummaryForOwners(
+    owners: SummaryOwnerInput[],
+    input: {
+        content: string;
+        happenedAt: number;
+        final?: boolean;
+        tags?: string[];
+        baseTags?: string[];
+        source?: import('./types').MemorySource;
+        /** 用戶叫什麼（照內容分房間時用） */
+        userName?: string;
+        clock?: MemoryWriteClock;
+        /** 用戶看過很像的那條、說還是要存（這一批都是） */
+        force?: boolean;
+    },
+    llmConfig: LightLLMConfig,
+): Promise<Record<string, DateStorySummaryImportResult>> {
+    const out: Record<string, DateStorySummaryImportResult> = {};
+    const content = input.content.trim();
+    if (!content) {
+        for (const o of owners) out[o.charId] = { stored: 0, skipped: 0, error: 'empty' };
+        return out;
+    }
+    const live: SummaryOwnerInput[] = [];
+    for (const o of owners) {
+        if (o.nodeId) {
+            try {
+                if (await MemoryNodeDB.getById(o.nodeId)) { out[o.charId] = { stored: 0, skipped: 0, nodeId: o.nodeId, alreadyStored: true }; continue; }
+            } catch { /* 讀不到就照常存 */ }
+        }
+        if (processingLocks.has(o.charId)) { out[o.charId] = { stored: 0, skipped: 0, error: 'lock' }; continue; }
+        processingLocks.add(o.charId);
+        live.push(o);
+    }
+    if (live.length === 0) return out;
+    try {
+        const existingBefore = new Map<string, MemoryNode[]>();
+        for (const o of live) {
+            existingBefore.set(o.charId, await MemoryNodeDB.getByCharId(o.charId).catch(() => [] as MemoryNode[]));
+            try {
+                if (await checkModelConsistency(o.charId, o.embeddingConfig.model) === 'mismatch') {
+                    await rebuildAllVectors(o.charId, o.embeddingConfig, getRemoteVectorConfig());
+                }
+            } catch (error: any) {
+                console.warn(`🏰 [DateSummary] ${o.charName || o.charId} 模型一致性檢查失敗（繼續寫入）: ${error?.message || error}`);
+            }
+        }
+        const tags = [...(input.baseTags || ['見面', '線下故事']), ...(input.tags || [])].filter((tag, index, all) => tag && all.indexOf(tag) === index);
+        const nodeOf = new Map<string, MemoryNode>();
+        for (const o of live) {
+            nodeOf.set(o.charId, {
+                id: o.nodeId || newDateSummaryNodeId(),
+                charId: o.charId,
+                content,
+                room: input.final ? 'bedroom' : 'living_room',
+                tags: [...tags],
+                importance: input.final ? 8 : 6,
+                mood: 'neutral',
+                embedded: false,
+                createdAt: input.happenedAt,
+                lastAccessedAt: input.happenedAt,
+                accessCount: 0,
+                pinnedUntil: null,
+                eventBoxId: null,
+                origin: 'extraction',
+                ...(input.source ? { source: { ...input.source } } : {}),
+                ...(o.aboutIds?.length ? { aboutIds: o.aboutIds } : {}),
+                ...(o.personaKey ? { personaKey: o.personaKey } : {}),
+                ...(o.withPersonaKeys?.length ? { withPersonaKeys: o.withPersonaKeys } : {}),
+            });
+        }
+        // 每個人自己最近的記憶當 L（只能連到自己的）
+        const linkCandidates = live.flatMap(o => pickLinkCandidates(existingBefore.get(o.charId) || []));
+        const remote = getRemoteVectorConfig();
+        const results = await vectorizeAndStoreMany(
+            live.map(o => ({
+                nodes: [nodeOf.get(o.charId)!], embeddingConfig: o.embeddingConfig, remoteVectorConfig: remote,
+                ...(o.charName ? { ownerName: o.charName } : {}),
+            })),
+            {
+                skipDedup: true, skipIdentical: true, normalizeTime: 'replace', ...(input.clock ? { clock: input.clock } : {}),
+                nearDup: {
+                    llm: llmConfig, charId: live[0].charId, ...(live.length === 1 && live[0].charName ? { charName: live[0].charName } : {}),
+                    ...(linkCandidates.length ? { linkCandidates, linkAll: true } : {}),
+                    summary: input.force ? { force: true } : {},
+                    classify: {
+                        ...(input.userName ? { userLabel: input.userName } : {}),
+                        importance: input.final ? FINAL_SUMMARY_IMPORTANCE : SUMMARY_IMPORTANCE,
+                        entities: readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter,
+                    },
+                },
+            },
+        );
+        for (let i = 0; i < live.length; i++) {
+            const o = live[i];
+            const r = results[i];
+            const node = nodeOf.get(o.charId)!;
+            if (r.error) { out[o.charId] = { stored: 0, skipped: 0, error: r.error.message || String(r.error) }; continue; }
+            try {
+                await bindNearDupLinks(o.charId, r.nearDupLinks);
+                if (r.stored > 0) {
+                    const justStored = (await MemoryNodeDB.getByCharId(o.charId)).filter(item => item.id === node.id);
+                    if (r.linksJudged) await saveDeepLinks(r.deepLinks || []);
+                    await buildLinks(justStored, existingBefore.get(o.charId) || [], r.linksJudged ? null : llmConfig);
+                    await runConsolidation(o.charId, remote);
+                }
+            } catch (error: any) {
+                console.warn(`🏰 [DateSummary] ${o.charName || o.charId} 建立關聯或鞏固失敗，記憶已寫入: ${error?.message || error}`);
+            }
+            const dup = r.dupOf?.find(item => item.newId === node.id);
+            out[o.charId] = {
+                stored: r.stored, skipped: r.skipped,
+                ...(r.stored > 0 ? { nodeId: node.id } : {}),
+                ...(r.stored === 0 && dup ? { dupOf: { memoryId: dup.memoryId, why: dup.why } } : {}),
+            };
+        }
+        return out;
+    } catch (error: any) {
+        for (const o of live) if (!out[o.charId]) out[o.charId] = { stored: 0, skipped: 0, error: error?.message || String(error) };
+        return out;
+    } finally {
+        for (const o of live) processingLocks.delete(o.charId);
     }
 }
 

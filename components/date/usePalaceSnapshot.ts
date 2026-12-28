@@ -25,3 +25,23 @@ export function usePalaceSnapshot(charId: string, enabled: boolean): { palace: P
     }, [reload]);
     return { palace, reload };
 }
+
+/** 好幾個人的宮殿快照（多人見面：總結也送給其他在場的人，utils/meetingSummaryPalace.ts）；角色 id → 快照 */
+export function usePalaceSnapshots(charIds: string[]): { palaces: Record<string, PalaceSnapshot>; reload: () => void } {
+    const [palaces, setPalaces] = useState<Record<string, PalaceSnapshot>>({});
+    const [tick, setTick] = useState(0);
+    const reload = useCallback(() => setTick(n => n + 1), []);
+    const key = [...charIds].sort().join('|');
+    useEffect(() => {
+        if (!key) { setPalaces({}); return; }
+        let cancelled = false;
+        Promise.all(key.split('|').map(id => MemoryNodeDB.getByCharId(id).then(nodes => [id, palaceSnapshot(nodes)] as const).catch(() => null)))
+            .then(list => { if (!cancelled) setPalaces(Object.fromEntries(list.filter((x): x is readonly [string, PalaceSnapshot] => !!x))); });
+        return () => { cancelled = true; };
+    }, [key, tick]);
+    useEffect(() => {
+        window.addEventListener(DATE_STORY_UPDATED_EVENT, reload);
+        return () => window.removeEventListener(DATE_STORY_UPDATED_EVENT, reload);
+    }, [reload]);
+    return { palaces, reload };
+}

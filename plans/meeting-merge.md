@@ -77,6 +77,8 @@
   - 多人見面整理時，一次替每個在場的人寫他自己視角的記憶（照群聊那套 `perspectiveExtraction`＋`storeMemoriesForOwners`）。
   - 照場景切、標來源 `{ kind: 'date' }`，誰在場就只寫誰。
   - 副本在各自那條線的水位線上跳過（`handledByMeetingPalace`），免得同一件事記兩次。
+  - 每個人寫到哪各記各的（`DateStory.palaceExtractedBy`）；晚開記憶宮殿的人可以補寫他在場、還沒寫的那段（2026-12-28，見第 9 節）。
+  - 總結（分段、整場）送進宮殿時，全程在場、開了宮殿的其他角色也收一份（2026-12-28，見第 9 節）。
 - **羈絆片段**、查手機、搜尋：照線讀的就讀得到副本；擋主角沒看到的那段。
 
 ## 4. 提示詞：一次寫所有在場的人
@@ -310,6 +312,17 @@
 - **留著的**：劇情的四張表與備份（舊備份還原要再搬一次）；`utils/storyTheater.ts` 的型別、`normalizeStoryTheater`、引擎（搬家與見面演的那場還在用）；`storyPresence`／`storyActorView`／`storyCast`／`storyMirror`／`storyTheaterTime`／`storySceneRegistry`（見面多人那套照劇情的口徑做的，一直共用）；`storyBridge`／`storyBridgeMeta`、`companionToStory`／`companionToStoryMeta`、`storyPlayMemory`、`storyMirrorMeta` 的讀法（舊訊息上的 `dateBridge`／`dateToStory`／`theaterPlayRecap` 照舊看得懂）。
 - **知道的邊角**：搬過來那幾段的好感事件記在劇情中央那則的 id 上，重新生成搬過來的段落不會撤回當時的好感；14 天以前、沒被整理過的多人段落不會被見面的完結整理撿到；角色頁「上下文」的只看不送不算舊分區的召回。
 - 埋點多「旧剧情搬家」「从见面打开搬过来的剧情」；劇情那幾條（劇情角色進出、帶去陪伴、寫進角色記憶、從劇情接過來的陪伴開場、從見面打開轉過去的劇情…）停發，預設的「剧情」場景與來源不再出現。
+
+**多人見面的總結與記憶補上其他在場的人（2026-12-28）**：Liora 回報：A 開的見面，配角 B、C、D 也在，總結送進記憶宮殿時只有 A 有；完結時照場景整理也沒寫到 B、C、D。
+
+- **完結時為什麼沒寫到**：照場景整理只替開了記憶宮殿的人寫（`meetingPalaceCandidates`），B、C、D 多半是那時還沒開。以前故事上只有一個「整理到哪」（`palaceExtractedThroughId`），主角寫過了就推過去，之後 B、C、D 開了宮殿也不會再寫。
+- **每個人寫到哪各記各的**：`DateStory.palaceExtractedBy`（角色 id → 寫到哪一則）。舊故事沒記的，宮殿裡有這場照場景寫的記憶（`isMeetingSceneMemory`：來源是這場見面、不是總覽）就當寫到故事記的那則，沒有就是還沒寫（`meetingPalaceDoneOf`／`loadMeetingPalaceDone`）。`extractMeetingToPalace` 每次先替落後的人補寫：照各自寫到哪分組，一組一次請求，只送他在場、還沒寫、而且已經整理過的那段（`planMeetingPalace` 的 `after`／`until`），再照常寫新的那段給大家。補寫失敗的人不記、下次再補。到期補整理（OSContext 的 `runDueDateStoryPalace`）不會為了補寫自己跑，避免沒按就多打請求；有新段落要整理時才順便補，或按畫面上的「替X補寫」（`catchUpOnly`：只補，不動還沒到完結的新段落；已完結的那場會一起寫完）。
+- **照場景整理的狀態**：見面設定的總結區和見面記錄的總結頁多一塊「照場景整理進記憶宮殿」（`components/date/MeetingPalaceProgress.tsx`，資料 `loadMeetingPalaceProgress`）：每個在場過的角色一行，寫好了／還有幾則沒寫／沒開記憶宮殿（幾則沒寫）。有人落後就有「替X補寫」。
+- **總結也送其他在場的人**：只送**每一則都在場**的人（`utils/meetingSummaryPalace.ts` 的 `summaryAudience`：那段總結涵蓋的範圍裡每一則都在場＝`full`），只在場一部分的不送整段（他有照場景寫的、只含自己在場的那幾段），演的那場不送。開了宮殿的才送（`planSummaryGuests`）。好幾位一起送是一次向量化、一次存前檢查（`importDateStorySummaryForOwners`：查重、分類、關聯併一次，每組標是誰的、關聯只能連自己的舊記憶），每位的那條記憶照自己那條線標 `personaKey`（`meetingOwnerLine`）、`aboutIds` 是其他在場的角色；主角那條也補了 `aboutIds`、來源記 `cast`。
+- **什麼時候送**：主角那份照舊（按「送進記憶宮殿」、完結時照「整場總結送不送」）；主角送的那一刻其他人一起送（`sendSummaryToUnsentGuests`：只送還沒有狀態的人，主角沒開宮殿也照送其他人）；完結選了「送整場總結」時一起送（`finishDateStoryWithSummary` 的 `guests`）。
+- **每位的狀態**：記在總結上的 `palaceGuests`（`DatePalaceGuestState`：`at`／`memoryId`／`dup`／`queuedAt`，跟主角那幾格同一套判斷，`guestPalaceState`）。總結底下一行一位（`components/date/SummaryGuestsBlock.tsx`）：在宮殿裡／很像的 ›／宮殿裡找不到／排隊中／還沒送／沒開記憶宮殿／只在場一部分，不送整段；按「送給X、Y」送還沒送的與找不到的，很像的點進比對頁（`PalaceDupPage`）可以還是存進去或算它已經在。
+- **沒存成的照人排**：正忙或沒送成的那一位排進待存記憶（`date-summary`，`dateSummary.guest: true`、charId 是那一位，鍵 `date:<故事>:<總結|final>:<角色>`），重試照那位重送（`attemptGuestDateSummary`）；已經存了或總結刪了就銷帳。
+- 測試：`utils/meetingSummaryPalace.test.ts`（誰收得到、每位的狀態、好幾個人一起問的提示詞與讀回覆、走真庫的一次存兩位）、`utils/meetingPalace.catchUp.test.ts`（晚開的人補寫、補寫失敗下次再補、舊故事怎麼算）。埋點「总结送进记忆宫殿」多方式「其他人」，「见面多人记忆」多結果「补写」。
 
 每一批都要：
 

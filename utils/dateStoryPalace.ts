@@ -58,6 +58,8 @@ export async function extractDateStoryToPalace(input: {
     /** 好幾個人的見面：所有角色＋每個人的宮殿設定（沒給就只替主角寫） */
     characters?: CharacterProfile[];
     configFor?: (char: CharacterProfile) => DatePalaceConfig | null;
+    /** 好幾個人的見面：只替晚開宮殿的人補寫（新的那段留給完結時；utils/meetingPalace.ts） */
+    catchUpOnly?: boolean;
 }): Promise<DateStoryPalaceOutcome> {
     // 演的那場不進記憶宮殿（plans/meeting-merge.md 7.3）
     if (isFictionMeeting(input.story)) return 'skipped';
@@ -72,9 +74,10 @@ export async function extractDateStoryToPalace(input: {
             return await extractMeetingToPalace({
                 story, host: input.char, characters: input.characters!, configFor: input.configFor!,
                 userName: input.userName, messages: input.messages,
+                ...(input.catchUpOnly ? { catchUpOnly: true } : {}),
             });
         }
-        if (!input.config) return 'skipped';
+        if (!input.config || input.catchUpOnly) return 'skipped';
         const msgs = input.messages || await DB.getRecentMessagesByCharIdAndSource(
             story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
         );

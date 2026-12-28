@@ -65,10 +65,16 @@ export function planMeetingPalace(input: {
     messages: Message[];
     candidateIds: string[];
     hostProcessed: (id: number) => boolean;
+    /** 從哪一則之後（不含）；沒給＝故事記的整理到哪（替晚開宮殿的人補寫時給他寫到的那則） */
+    after?: number;
+    /** 到哪一則（含）；沒給＝最後一則 */
+    until?: number;
 }): MeetingPalacePlan {
     const { story } = input;
     const candidates = new Set(input.candidateIds);
-    const fresh = meetingStoryMessages(input.messages, story).filter(m => m.id > (story.palaceExtractedThroughId ?? 0));
+    const after = input.after ?? story.palaceExtractedThroughId ?? 0;
+    const fresh = meetingStoryMessages(input.messages, story)
+        .filter(m => m.id > after && (input.until === undefined || m.id <= input.until));
     const messages: Message[] = [];
     const hostOnlyIds: number[] = [];
     const owners = new Set<string>();
@@ -177,60 +183,115 @@ export function meetingPalaceCandidates(
     });
 }
 
+/** 每個人寫到哪一則（純邏輯）：故事上記的；舊故事沒記的，宮殿裡有這場照場景寫的記憶＝寫到故事記的那則，沒有＝還沒寫 */
+export function meetingPalaceDoneOf(story: Pick<DateStory, 'palaceExtractedThroughId' | 'palaceExtractedBy'>, charId: string, hasSceneMemory: boolean): number {
+    const explicit = story.palaceExtractedBy?.[charId];
+    if (explicit !== undefined) return explicit;
+    return hasSceneMemory ? (story.palaceExtractedThroughId ?? 0) : 0;
+}
+
+/** 這條記憶是不是這場照場景寫的（故事總覽不算） */
+export const isMeetingSceneMemory = (node: Pick<MemoryNode, 'source'>, storyId: string): boolean =>
+    node.source?.kind === 'date' && node.source.refId === storyId && !node.source.overview;
+
+/** 讀每個人寫到哪（沒記的才翻宮殿） */
+export async function loadMeetingPalaceDone(story: DateStory, charIds: string[]): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const id of charIds) {
+        if (story.palaceExtractedBy?.[id] !== undefined) { out[id] = story.palaceExtractedBy[id]; continue; }
+        let has = false;
+        if ((story.palaceExtractedThroughId ?? 0) > 0) {
+            const { MemoryNodeDB } = await import('./memoryPalace/db');
+            const nodes = await MemoryNodeDB.getByCharId(id).catch(() => [] as MemoryNode[]);
+            has = nodes.some(n => isMeetingSceneMemory(n, story.id));
+        }
+        out[id] = meetingPalaceDoneOf(story, id, has);
+    }
+    return out;
+}
+
+/** 照場景整理每一位的狀態（畫面用） */
+export type MeetingPalacePersonState = 'done' | 'behind' | 'off';
+export interface MeetingPalacePerson {
+    char: CharacterProfile;
+    state: MeetingPalacePersonState;
+    /** behind：還沒寫的、他在場的那幾則 */
+    missing: number;
+}
+
 /**
- * 把這場還沒整理的那段一次替每個在場的人寫進記憶宮殿。永遠不丟例外。
- * 呼叫的人（dateStoryPalace.extractDateStoryToPalace）已經拿著這場的鎖。
+ * 這場每個在場過的人照場景整理寫到了沒。沒完結的只看故事記的整理到哪之前（之後的等完結時一起寫）；
+ * 完結了的看到最後一則（該寫的都該寫了）
  */
-export async function extractMeetingToPalace(input: {
+export async function loadMeetingPalaceProgress(input: {
+    story: DateStory;
+    characters: CharacterProfile[];
+    configFor: (char: CharacterProfile) => DatePalaceConfig | null;
+    messages: Message[];
+}): Promise<MeetingPalacePerson[]> {
+    const { story } = input;
+    const current = story.palaceExtractedThroughId ?? 0;
+    const people = meetingCast(story).flatMap(id => {
+        const char = input.characters.find(c => c.id === id);
+        return char ? [char] : [];
+    });
+    const done = await loadMeetingPalaceDone(story, people.map(c => c.id));
+    const all = meetingStoryMessages(input.messages, story);
+    const until = story.status === 'completed' ? Infinity : current;
+    return people.map(char => {
+        const seen = all.filter(m => m.id > done[char.id] && m.id <= until && meetingWitnesses(m, story).includes(char.id)).length;
+        if (!input.configFor(char)) return { char, state: 'off' as const, missing: seen };
+        return { char, state: seen > 0 ? 'behind' as const : 'done' as const, missing: seen };
+    });
+}
+
+interface MeetingPassContext {
     story: DateStory;
     host: Pick<CharacterProfile, 'id' | 'name'>;
     characters: CharacterProfile[];
-    configFor: (char: CharacterProfile) => DatePalaceConfig | null;
     userName: string;
-    /** 主角那條線的見面訊息（沒給就自己讀） */
-    messages?: Message[];
-}): Promise<DateStoryPalaceOutcome> {
-    const { story } = input;
-    const candidates = meetingPalaceCandidates(story, input.characters, input.configFor);
-    if (!candidates.length) return 'skipped';
-    const msgs = input.messages || await DB.getRecentMessagesByCharIdAndSource(
-        story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
-    );
+    hostHwm: number;
+}
 
-    const hostIsOwner = candidates.some(c => c.char.id === story.charId);
-    const { getReliableMemoryPalaceHighWaterMark } = await import('./memoryPalace/highWaterMark');
-    const { loadManualRanges, wasProcessed, coveredRuns, recordManualRange } = await import('./memoryPalace/processedRanges');
-    const hostHwm = hostIsOwner ? await getReliableMemoryPalaceHighWaterMark(story.charId) : 0;
-    const hostRanges = hostIsOwner ? await loadManualRanges(story.charId) : [];
-    const plan = planMeetingPalace({
-        story, messages: msgs, candidateIds: candidates.map(c => c.char.id),
-        hostProcessed: id => wasProcessed(id, hostHwm, hostRanges),
-    });
-    const current = story.palaceExtractedThroughId ?? 0;
-    if (!plan.fresh.length) return 'nothing';
-    const lastFresh = plan.fresh[plan.fresh.length - 1].id;
-    if (!plan.messages.length || !plan.ownerIds.length) {
-        await patchDateStory(story.id, { palaceExtractedThroughId: lastFresh, palaceExtractedAt: Date.now() });
-        return 'nothing';
-    }
+interface MeetingPassResult {
+    /** 整段都寫到了 */
+    ok: boolean;
+    /** 一次都沒成功（什麼都沒寫） */
+    failed: boolean;
+    uncoveredFromId?: number;
+    stored: number;
+    memosStored: number;
+    /** 這次寫到哪一則（沒寫完停在沒寫到的前面） */
+    reached: number;
+}
 
-    const owners = candidates.filter(c => plan.ownerIds.includes(c.char.id));
-    const nameOf = (id: string) => input.characters.find(c => c.id === id)?.name || (id === input.host.id ? input.host.name : undefined);
+/** 照一份計畫替那幾位寫一次（送、存、沒存成排進待存記憶、主角那幾段記成整理過）。不動故事記的整理到哪 */
+async function writeMeetingPass(
+    ctx: MeetingPassContext,
+    plan: MeetingPalacePlan,
+    owners: Array<{ char: CharacterProfile; config: DatePalaceConfig }>,
+    after: number,
+): Promise<MeetingPassResult> {
+    const { story } = ctx;
+    const lastFresh = plan.fresh[plan.fresh.length - 1]?.id ?? after;
+    if (!plan.messages.length || !owners.length) return { ok: true, failed: false, stored: 0, memosStored: 0, reached: lastFresh };
+    const nameOf = (id: string) => ctx.characters.find(c => c.id === id)?.name || (id === ctx.host.id ? ctx.host.name : undefined);
     const title = story.title?.trim() || '';
+    const ownerIds = owners.map(o => o.char.id);
     // 設過在場的你：開頭寫在場過的你是誰（旁觀寫用戶不在場），規則裡的「用戶」照這場那條線的那位（不在就第一位）
     const you = meetingPalaceYouOf(plan.messages);
     const userLabel = you
-        ? (you.names.includes(input.userName) ? input.userName : you.names[0])
-        : input.userName;
-    const lineOf = meetingPalaceLineOf({ story, hostName: input.host.name, userName: userLabel || '作者', ownerIds: plan.ownerIds, nameOf });
+        ? (you.names.includes(ctx.userName) ? ctx.userName : you.names[0])
+        : ctx.userName;
+    const lineOf = meetingPalaceLineOf({ story, hostName: ctx.host.name, userName: userLabel || '作者', ownerIds, nameOf });
     const intro = meetingPalaceIntro({ title, names: meetingCast(story).map(id => {
-        const c = input.characters.find(x => x.id === id);
+        const c = ctx.characters.find(x => x.id === id);
         return c ? charNameLine(c) : (nameOf(id) || '');
-    }).filter(Boolean), userName: input.userName, ...(you ? { you } : {}) });
+    }).filter(Boolean), userName: ctx.userName, ...(you ? { you } : {}) });
     const llm = owners[0].config.llm;
     const sizeLabel = owners.length >= 3 ? '3+' : String(owners.length);
     // 這場的時鐘（見面設了時間就照它，沒設跟著主角那條線的私聊）：行首、日期、「今天」照故事裡的時刻寫
-    const hostChar = input.characters.find(c => c.id === story.charId);
+    const hostChar = ctx.characters.find(c => c.id === story.charId);
     const writeClock = hostChar ? meetingWriteClock(hostChar, story) : undefined;
 
     const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
@@ -267,9 +328,9 @@ export async function extractMeetingToPalace(input: {
             setting: { kind: 'date', label: title || '見面', refId: story.id },
             intro,
             userLabel: userLabel || undefined,
-            people: input.characters.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
+            people: ctx.characters.map(c => ({ id: c.id, name: c.name, aliases: charAliases(c) })),
             llm,
-            meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: input.host.id, charName: input.host.name },
+            meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: ctx.host.id, charName: ctx.host.name },
             ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
             ...(knownByOwner ? { memos: { knownByOwner, dateOf: memoStoryDate } } : {}),
         });
@@ -282,9 +343,8 @@ export async function extractMeetingToPalace(input: {
         for (const [id, ups] of Object.entries(result.memoUpdatesByOwner || {})) (memoUpdatesByOwner[id] ||= []).push(...ups);
     }
     if (!anyOk) {
-        await patchDateStory(story.id, { palaceTriedAt: Date.now() }).catch(() => null);
         trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: '失败' });
-        return 'error';
+        return { ok: false, failed: true, stored: 0, memosStored: 0, reached: after };
     }
 
     const cast = meetingCast(story);
@@ -308,7 +368,7 @@ export async function extractMeetingToPalace(input: {
             ...(memosByOwner[char.id]?.length || memoUpdatesByOwner[char.id]?.length ? { memoLine: lines[char.id] || {} } : {}),
         })),
         llm,
-        { bindEventBoxes: true, userName: input.userName, ...(writeClock ? { clock: writeClock } : {}) },
+        { bindEventBoxes: true, userName: ctx.userName, ...(writeClock ? { clock: writeClock } : {}) },
     );
     const stored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.stored || 0), 0);
     const memosStored = owners.reduce((n, { char }) => n + (outcomes[char.id]?.memosStored || 0), 0);
@@ -319,19 +379,19 @@ export async function extractMeetingToPalace(input: {
         const { queuePendingNodes } = await import('./memoryPalace/pendingWrites');
         for (const { char } of failedOwners) {
             const id = await queuePendingNodes({
-                charId: char.id, charName: char.name, origin: 'meeting', label: `見面〈${title || dateStoryLabel(story, input.characters.find(c => c.id === story.charId) || null)}〉`,
-                nodes: byOwner[char.id], ...(writeClock ? { clock: writeClock } : {}), bindEventBoxes: true, userName: input.userName,
+                charId: char.id, charName: char.name, origin: 'meeting', label: `見面〈${title || dateStoryLabel(story, ctx.characters.find(c => c.id === story.charId) || null)}〉`,
+                nodes: byOwner[char.id], ...(writeClock ? { clock: writeClock } : {}), bindEventBoxes: true, userName: ctx.userName,
                 error: outcomes[char.id]?.error || '沒存成',
             });
             if (id) queuedIds.add(char.id);
         }
     }
 
-    // 寫到哪一則：全部寫到＝這場最後一則（整理過、不用送的也算）；有沒寫到的停在它前面
+    // 寫到哪一則：全部寫到＝這段最後一則（整理過、不用送的也算）；有沒寫到的停在它前面
     const coveredIds = new Set(plan.messages.filter(m => uncoveredFromId === undefined || m.id < uncoveredFromId).map(m => m.id));
-    const through = uncoveredFromId === undefined
+    const reached = uncoveredFromId === undefined
         ? lastFresh
-        : Math.max(current, ...plan.fresh.filter(m => m.id < uncoveredFromId!).map(m => m.id));
+        : Math.max(after, ...plan.fresh.filter(m => m.id < uncoveredFromId!).map(m => m.id));
     // 一起送了的「只有主角」那幾段記成主角整理過（主角自己那條線之後不再整理一次）
     const hostOutcome = outcomes[story.charId];
     // 主角的沒存成但排進待存記憶了，也算整理過（不然主角那條線之後又整理一次，存兩份）
@@ -340,21 +400,106 @@ export async function extractMeetingToPalace(input: {
         if (done.length) {
             try {
                 const { loadRangeMessageContents } = await import('./memoryPalace/rangeMessagePage');
+                const { coveredRuns, recordManualRange } = await import('./memoryPalace/processedRanges');
                 const lo = Math.min(...done);
                 const hi = Math.max(...done);
                 const lineIds = (await loadRangeMessageContents(story.charId, lo, hi)).map(m => m.id).sort((a, b) => a - b);
-                for (const [a, b] of coveredRuns(lineIds, new Set(done))) await recordManualRange(story.charId, a, b, hostHwm);
+                for (const [a, b] of coveredRuns(lineIds, new Set(done))) await recordManualRange(story.charId, a, b, ctx.hostHwm);
             } catch (e: any) {
                 console.warn(`🏰 [MeetingPalace] 主角那幾段沒記成整理過（不影響記憶）: ${e?.message || e}`);
             }
         }
     }
+    trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: stored > 0 ? '写入' : '没有' });
+    return { ok: uncoveredFromId === undefined, failed: false, ...(uncoveredFromId !== undefined ? { uncoveredFromId } : {}), stored, memosStored, reached };
+}
+
+/**
+ * 把這場還沒整理的那段一次替每個在場的人寫進記憶宮殿。永遠不丟例外。
+ * 呼叫的人（dateStoryPalace.extractDateStoryToPalace）已經拿著這場的鎖。
+ *
+ * 每個人寫到哪記在 palaceExtractedBy（plans/meeting-merge.md 6.6）：之前沒開宮殿、後來才開的人
+ * 先補寫他在場、還沒寫的那段（同樣寫到哪的人併一次），再跟大家一起寫新的。
+ * catchUpOnly：只補寫落後的人（畫面上的「補寫」），新的那段留給完結時。
+ */
+export async function extractMeetingToPalace(input: {
+    story: DateStory;
+    host: Pick<CharacterProfile, 'id' | 'name'>;
+    characters: CharacterProfile[];
+    configFor: (char: CharacterProfile) => DatePalaceConfig | null;
+    userName: string;
+    /** 主角那條線的見面訊息（沒給就自己讀） */
+    messages?: Message[];
+    catchUpOnly?: boolean;
+}): Promise<DateStoryPalaceOutcome> {
+    const { story } = input;
+    const candidates = meetingPalaceCandidates(story, input.characters, input.configFor);
+    if (!candidates.length) return 'skipped';
+    const msgs = input.messages || await DB.getRecentMessagesByCharIdAndSource(
+        story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
+    );
+
+    const hostIsOwner = candidates.some(c => c.char.id === story.charId);
+    const { getReliableMemoryPalaceHighWaterMark } = await import('./memoryPalace/highWaterMark');
+    const { loadManualRanges, wasProcessed } = await import('./memoryPalace/processedRanges');
+    const hostHwm = hostIsOwner ? await getReliableMemoryPalaceHighWaterMark(story.charId) : 0;
+    const hostRanges = hostIsOwner ? await loadManualRanges(story.charId) : [];
+    const hostProcessed = (id: number) => wasProcessed(id, hostHwm, hostRanges);
+    const ctx: MeetingPassContext = { story, host: input.host, characters: input.characters, userName: input.userName, hostHwm };
+    const title = story.title?.trim() || '';
+    const current = story.palaceExtractedThroughId ?? 0;
+    const doneOf = await loadMeetingPalaceDone(story, candidates.map(c => c.char.id));
+    const by: Record<string, number> = { ...(story.palaceExtractedBy || {}) };
+    let stored = 0;
+    let memosStored = 0;
+    let failed = false;
+    let partial = false;
+
+    // 1. 晚開宮殿的人：補寫他在場、還沒寫的那段（到故事記的整理到哪為止）
+    const behind = candidates.filter(c => doneOf[c.char.id] < current);
+    const groups = new Map<number, typeof behind>();
+    for (const c of behind) groups.set(doneOf[c.char.id], [...(groups.get(doneOf[c.char.id]) || []), c]);
+    for (const [after, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+        const plan = planMeetingPalace({ story, messages: msgs, candidateIds: group.map(c => c.char.id), hostProcessed, after, until: current });
+        const owners = group.filter(c => plan.ownerIds.includes(c.char.id));
+        const res = await writeMeetingPass(ctx, plan, owners, after);
+        if (res.failed) { failed = true; continue; }
+        if (!res.ok) partial = true;
+        stored += res.stored;
+        memosStored += res.memosStored;
+        // 這段沒在場的人也算寫到了（他沒有要寫的）
+        const reached = res.ok ? current : res.reached;
+        for (const c of group) by[c.char.id] = reached;
+    }
+    if (behind.length) console.log(`✅ [MeetingPalace] 「${title || story.id}」替晚開宮殿的 ${behind.length} 位補寫，存入 ${stored} 條`);
+
+    // 2. 新的那段：跟上了的人一起寫
+    let through = current;
+    if (!input.catchUpOnly) {
+        const ready = candidates.filter(c => (by[c.char.id] ?? doneOf[c.char.id]) >= current);
+        const plan = planMeetingPalace({ story, messages: msgs, candidateIds: ready.map(c => c.char.id), hostProcessed });
+        if (plan.fresh.length) {
+            const owners = ready.filter(c => plan.ownerIds.includes(c.char.id));
+            const res = await writeMeetingPass(ctx, plan, owners, current);
+            if (res.failed) failed = true;
+            else {
+                if (!res.ok) partial = true;
+                stored += res.stored;
+                memosStored += res.memosStored;
+                through = res.reached;
+                for (const c of ready) by[c.char.id] = through;
+            }
+        } else if (!behind.length) {
+            return 'nothing';
+        }
+    }
     await patchDateStory(story.id, {
         ...(through > current ? { palaceExtractedThroughId: through, palaceExtractedAt: Date.now() } : {}),
-        ...(uncoveredFromId !== undefined ? { palaceTriedAt: Date.now() } : {}),
+        ...(failed || partial ? { palaceTriedAt: Date.now() } : {}),
+        palaceExtractedBy: by,
     }).catch(() => null);
-    console.log(`✅ [MeetingPalace] 「${title || story.id}」替 ${owners.length} 位寫好、存入 ${stored} 條${memosStored ? `、記事 ${memosStored} 條` : ''}，寫到 ${current} → ${through}`);
-    trackEvent('见面多人记忆', { 人数: sizeLabel, 结果: stored > 0 ? '写入' : '没有' });
-    if (uncoveredFromId !== undefined) return stored > 0 ? 'stored' : 'error';
+    console.log(`✅ [MeetingPalace] 「${title || story.id}」替 ${candidates.length} 位寫好、存入 ${stored} 條${memosStored ? `、記事 ${memosStored} 條` : ''}，寫到 ${current} → ${through}`);
+    if (failed && stored === 0) return 'error';
+    if (partial) return stored > 0 ? 'stored' : 'error';
     return stored > 0 ? 'stored' : 'nothing';
 }

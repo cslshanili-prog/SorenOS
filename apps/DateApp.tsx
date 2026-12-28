@@ -22,7 +22,7 @@ import { rollbackAffinityForMessages } from '../utils/affinity/store';
 import { affinityMacroValues } from '../utils/affinity/presetMacros';
 import { expandGreeting, pickGreeting } from '../utils/dateExtras';
 import { buildDateRecap, resolveDateSummaryApi, resolveDateSummaryConfig, runDateSummary, shouldAutoSummarize } from '../utils/dateSummary';
-import { dropQueuedDateSummary, resolveDatePalaceConfig } from '../utils/dateSummaryPalace';
+import { dropQueuedDateSummary, guestOutcomeText, resolveDatePalaceConfig, sendSummaryToUnsentGuests, type GuestPalaceOutcome } from '../utils/dateSummaryPalace';
 import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, storyTimeDraftBack, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
@@ -1081,6 +1081,12 @@ const DateApp: React.FC = () => {
         else if (outcome === 'error') addToast('整場總結沒送進記憶宮殿，之後可以在見面記錄裡再送', 'error');
     };
 
+    const guestToast = (out: Record<string, GuestPalaceOutcome | 'queued'>) => {
+        const text = guestOutcomeText(out, id => rawCharacters.find(x => x.id === id)?.name || '');
+        if (text) addToast(`整場總結${text}`, 'info');
+        for (const r of Object.values(out)) trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: '其他人', 结果: r === 'stored' ? '存了' : r === 'duplicate' ? '很像没存' : r === 'busy' || r === 'queued' ? '忙' : '失败' });
+    };
+
     /** 完結一場故事；withSummary 就先寫整場總結（失敗就不完結，回 false）。完結了回存進角色的時間那幾格（下一場的時間、私聊接上） */
     const finishStory = async (c: CharacterProfile, story: DateStory, withSummary: boolean, entry: '开新故事' | '见面菜单'): Promise<false | Pick<CharacterProfile, 'dateNextStoryTime'> & Partial<Pick<CharacterProfile, 'chatTime'>>> => {
         setFinishingStory(true);
@@ -1094,10 +1100,13 @@ const DateApp: React.FC = () => {
                     char: c, story, userName: resolveUserProfileForChar(userProfileBase, c).name,
                     api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, c, apiConfig), messages: msgs,
                     palace: resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig),
+                    // 好幾個人的見面：故事總覽也送給全程在場、開了宮殿的其他人
+                    guests: { characters: rawCharacters, configFor: x => resolveDatePalaceConfig(x, memoryPalaceConfig, apiConfig) },
                 });
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
                 addToast(`「${dateStoryLabel(done.story, c)}」完結了`, 'success');
                 palaceToast(done.palace);
+                if (done.guests) guestToast(done.guests);
             } else {
                 const done = await completeDateStory(story);
                 updateCharacter(c.id, { ...done.charPatch, ...timeForNext });
@@ -2323,10 +2332,37 @@ const DateApp: React.FC = () => {
         if (fresh) setListStories(list => list.map(item => (item.id === id ? fresh : item)));
         return fresh;
     };
+    /** 好幾個人的見面：整場總結也送給全程在場、還沒送過的其他人（主角沒開宮殿也照送）；回傳送了幾位 */
+    const sendFinalGuestsForHistory = async (story: DateStory, msgs: Message[], happenedAt: number, userName?: string): Promise<number> => {
+        if (!char) return 0;
+        const latest = (await DB.getDateStory(story.id)) || story;
+        const out = await sendSummaryToUnsentGuests({
+            host: char, story: latest, messages: msgs, characters: rawCharacters,
+            configFor: x => resolveDatePalaceConfig(x, memoryPalaceConfig, apiConfig), happenedAt, ...(userName ? { userName } : {}),
+        }).catch(() => ({} as Record<string, GuestPalaceOutcome | 'queued'>));
+        guestToast(out);
+        return Object.keys(out).length;
+    };
     const sendFinalForHistory = async (story: DateStory, quietIfUnset = false, force = false) => {
         if (!char) return;
         const palace = resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig);
-        if (!palace) { if (!quietIfUnset) addToast('這個角色沒開記憶宮殿，或還沒設 Embedding', 'info'); return; }
+        if (!palace) {
+            // 主角沒開宮殿：其他在場的人照送
+            let sent = 0;
+            if (!force && story.finalSummary) {
+                setHistoryStoryBusy(story.id);
+                try {
+                    const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
+                    const last = msgs.filter(m => m.metadata?.dateStoryId === story.id).sort((a, b) => a.id - b.id).pop();
+                    sent = await sendFinalGuestsForHistory(story, msgs, last?.timestamp ?? story.completedAt ?? Date.now(), dateUserProfile?.name || undefined);
+                    if (sent) await refreshHistoryStory(story.id);
+                } finally {
+                    setHistoryStoryBusy(null);
+                }
+            }
+            if (!sent && !quietIfUnset) addToast('這個角色沒開記憶宮殿，或還沒設 Embedding', 'info');
+            return;
+        }
         setHistoryStoryBusy(story.id);
         try {
             const msgs = await DB.getRecentMessagesByCharIdAndSource(storyLineArg(char, story), 'date', 2000);
@@ -2349,6 +2385,8 @@ const DateApp: React.FC = () => {
             else if (outcome === 'queued') addToast('記憶宮殿正在整理別的、或剛剛沒送成，整場總結排進待存記憶了，等一下會自動送進去', 'info');
             else palaceToast(outcome);
             if (outcome !== 'skipped' && outcome !== 'queued') trackEvent('总结送进记忆宫殿', { 范围: '整场', 方式: force ? '还是存' : '一般', 结果: outcome === 'stored' ? '存了' : outcome === 'duplicate' ? '很像没存' : outcome === 'busy' ? '忙' : '失败' });
+            // 好幾個人的見面：順手送給全程在場、還沒送過的其他人
+            if (!force) await sendFinalGuestsForHistory(story, msgs, happenedAt, userName);
             await refreshHistoryStory(story.id);
         } finally {
             setHistoryStoryBusy(null);
@@ -2796,6 +2834,9 @@ const DateApp: React.FC = () => {
                     {readerPanel === 'summary' && story && !joined && (
                         <DateStorySummaryPage
                             story={story}
+                            host={char}
+                            messages={readerItem.messages}
+                            userName={dateUserProfile?.name || ''}
                             title={readerItem.title}
                             busy={historyStoryBusy === story.id}
                             palaceEnabled={!!resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig)}
