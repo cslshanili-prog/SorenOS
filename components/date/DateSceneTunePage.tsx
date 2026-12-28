@@ -8,10 +8,11 @@ import DateStoryTimeSettings from './DateStoryTimeSettings';
 import { DateGreetingsField, DateScenarioField } from './DateStoryExtras';
 import DatePresetChoices, { builtinStyleSummary, useMeetingPresets } from './DatePresetChoices';
 import MeetingPresetManager from './MeetingPresetManager';
+import DateApiPicker from './DateApiPicker';
 
 /**
  * 見面入口底下的「場景與微調」（照上游 SullyOS 入口底下那顆，Soren 做成全螢幕頁、不用彈窗）。
- * 一頁看完這次見面會帶什麼：故事時間、劇情大綱、開場白、用哪份預設，當場就能改。
+ * 一頁看完這次見面會帶什麼：故事時間、劇情大綱、開場白、用哪份預設、用哪組模型（只管這一場），當場就能改。
  * 欄位本身跟見面設定共用（DateStoryTimeSettings、DateStoryExtras 的大綱／開場白、DatePresetChoices），
  * 存的位置也一樣：沒有進行中的故事就是下一場的（角色卡上的 dateNextStoryTime／dateScenario），開故事時帶進去。
  */
@@ -38,7 +39,9 @@ interface Props {
 }
 
 const DateSceneTunePage: React.FC<Props> = ({ char, choice, onBack, onOpenSettings }) => {
-    const { updateCharacter, addToast, userProfileBase, openApp, registerBackHandler } = useOS();
+    const { updateCharacter: updateCharacterRaw, updateLine, addToast, userProfileBase, openApp, registerBackHandler } = useOS();
+    // char 是這場那條線的視圖：大綱、下一場的時間跟著線走，寫回那條線（別張身份卡的見面以前會寫到主線去）
+    const updateCharacter = (id: string, patch: Partial<CharacterProfile>) => (id === char.id ? updateLine(char, patch) : updateCharacterRaw(id, patch));
     const presets = useMeetingPresets();
     const [managingPresetId, setManagingPresetId] = useState<string | null>(null);
 
@@ -107,6 +110,10 @@ const DateSceneTunePage: React.FC<Props> = ({ char, choice, onBack, onOpenSettin
                     <DatePresetChoices char={char} presets={presets} onManage={setManagingPresetId} />
                     <button type="button" onClick={onOpenSettings} className="mt-3 w-full py-2 text-[12px] font-bold text-slate-500" data-testid="date-scene-tune-settings">匯入、複製、匯出預設，改內建文風 → 見面設定 ›</button>
                     <button type="button" onClick={() => openApp(AppID.Presets)} className="w-full py-2 text-[12px] font-bold text-slate-500">到「預設」App 設場景預設 ›</button>
+                </Card>
+
+                <Card title={story ? '這一場用的模型' : '這次用的模型'} testId="date-scene-tune-api">
+                    <DateApiPicker char={char} story={story} where="场景与微调" />
                 </Card>
             </div>
             {managingPresetId && <MeetingPresetManager presetId={managingPresetId} onClose={() => setManagingPresetId(null)} />}

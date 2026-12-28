@@ -239,8 +239,12 @@ export const preferredSlotForApp = (appName: string | undefined): FailoverSlot |
  *     沒設就照 resolveCharacterAmsgApi 的順序：角色的對話模型 → 主 API → 主 API 的鏈
  * 跟系統哪一格的主用一模一樣（網址、Key、模型都對上）就是那一格的請求，照舊用那一格的鏈。
  */
-export type CharApiLayer = 'chat' | 'meter' | 'amsg';
-export const CHAR_API_LAYER_LABEL: Record<CharApiLayer, string> = { chat: '對話模型', meter: '情緒／日程 API', amsg: '主動消息單獨 API' };
+/**
+ * date：這場見面自己選的那組（2026-12-29，utils/dateStoryApi.ts）。它不是角色卡上的設定，見面送出前登記；
+ * 掛了先退回這位角色私聊的對話模型，再退主 API（沒選的時候本來就是用這兩組）。
+ */
+export type CharApiLayer = 'chat' | 'meter' | 'amsg' | 'date';
+export const CHAR_API_LAYER_LABEL: Record<CharApiLayer, string> = { chat: '對話模型', meter: '情緒／日程 API', amsg: '主動消息單獨 API', date: '這場見面用的模型' };
 
 /** 一個角色身上自己設的那幾組（攔截器從角色卡讀出來給這裡） */
 export interface CharApiOwner {
@@ -252,6 +256,8 @@ export interface CharApiOwner {
     meter?: Partial<SlotApi> | null;
     /** 主動消息的單獨 API：開著才放進來（1.0 的 proactiveConfig、2.0 的 activeMsg2Config 各一組） */
     amsg?: Array<Partial<SlotApi> | null | undefined>;
+    /** 這場見面自己選的那組（跟對話模型一樣就沒有；utils/dateStoryApi.ts 的 meetingApiOf） */
+    date?: Partial<SlotApi> | null;
 }
 
 /** 退一層時先試的一組 */
@@ -287,13 +293,15 @@ const usableSlot = (api: SlotApi | null | undefined): api is SlotApi => filled(a
  */
 export const charLayerHint = (meta?: { appName?: string; purpose?: string } | null): CharApiLayer | null => {
     const text = `${meta?.appName || ''} ${meta?.purpose || ''}`;
+    // 見面的回覆與開場（評估、總結那些帶的用途另外認）
+    if (/見面(回覆|開場)/.test(text)) return 'date';
     if (/情緒|心聲|日程|意識流|已讀不回|好感/.test(text)) return 'meter';
     if (/主動消息|私下找|角色私聊|想一想/.test(text)) return 'amsg';
     return null;
 };
 
 const layerApis = (owner: CharApiOwner, layer: CharApiLayer): SlotApi[] =>
-    (layer === 'chat' ? [owner.chat] : layer === 'meter' ? [owner.meter] : owner.amsg || []).filter(filled);
+    (layer === 'chat' ? [owner.chat] : layer === 'meter' ? [owner.meter] : layer === 'date' ? [owner.date] : owner.amsg || []).filter(filled);
 
 /**
  * 這條掛掉的請求是不是某個角色自己設的那組、該退去哪幾組。不是（或就是系統某一格的主用）回 null，照舊認槽。
@@ -317,8 +325,8 @@ export const charApiFallbackFor = (
         : owners;
     const want = charLayerHint(hint);
     const layers: CharApiLayer[] = want
-        ? [want, ...(['chat', 'amsg', 'meter'] as CharApiLayer[]).filter(l => l !== want)]
-        : ['chat', 'amsg', 'meter'];
+        ? [want, ...(['chat', 'date', 'amsg', 'meter'] as CharApiLayer[]).filter(l => l !== want)]
+        : ['chat', 'date', 'amsg', 'meter'];
     let hit: { owner: CharApiOwner; layer: CharApiLayer } | null = null;
     for (const owner of ordered) {
         const layer = layers.find(l => layerApis(owner, l).some(a => sameApiModel(a, failed)));
@@ -341,8 +349,9 @@ export const charApiFallbackFor = (
         slot = 'amsg';
         raw.push({ entry: entryOf(globalOf('amsg')!, 'amsg', '系統的主動消息單獨 API'), label: '系統的主動消息單獨 API', primary: true });
     } else {
-        // 主動消息單獨 API 沒有系統那格：照 resolveCharacterAmsgApi，下一層是角色自己的對話模型
-        if (layer === 'amsg' && filled(owner.chat)) {
+        // 主動消息單獨 API 沒有系統那格：照 resolveCharacterAmsgApi，下一層是角色自己的對話模型；
+        // 這場見面自己選的那組：沒選的時候本來就是對話模型，先退回它
+        if ((layer === 'amsg' || layer === 'date') && filled(owner.chat)) {
             raw.push({ entry: entryOf(owner.chat, `chat:${owner.id}`, `${owner.name}自己的對話模型`), label: `${owner.name}自己的對話模型`, primary: false });
         }
         raw.push({ entry: entryOf(main, 'chat', '主 API'), label: '主 API', primary: true });
@@ -351,7 +360,7 @@ export const charApiFallbackFor = (
     const steps = raw.filter((st, i) => !sameApiModel(st.entry, failed)
         && !raw.slice(i + 1).some(later => sameApiModel(later.entry, st.entry)));
     if (!steps.some(st => st.primary)) return null;
-    const label = `${owner.name}自己的${CHAR_API_LAYER_LABEL[layer]}`;
+    const label = layer === 'date' ? `${owner.name}${CHAR_API_LAYER_LABEL.date}` : `${owner.name}自己的${CHAR_API_LAYER_LABEL[layer]}`;
     return { charId: owner.id, charName: owner.name, layer, label, steps, slot, toastKey: `char:${owner.id}:${layer}` };
 };
 

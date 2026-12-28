@@ -3311,6 +3311,22 @@ export interface DateStory {
   fromTheaterId?: string;
   /** 舊劇情有封存成向量的舊正文：這場召回時也從 `story-theater:<fromTheaterId>` 那個分區找 */
   theaterVector?: true;
+  /**
+   * 這一場用哪組模型（2026-12-29 Liora：入口的「場景與微調」、見面設定就能選，不用等開場寫完才換）。
+   * 只管這一場：沒有＝跟私聊的對話模型（char.chatApi，沒設就是主 API），下一場又從對話模型開始。
+   * 存的是哪一組（主 API／API 預設的 id）和模型名，不存 Key。讀一律走 utils/dateStoryApi.ts。
+   */
+  api?: DateApiChoice;
+}
+
+/** 這場見面用的模型（DateStory.api／CharacterProfile.dateNextApi；utils/dateStoryApi.ts） */
+export interface DateApiChoice {
+  /** chat＝私聊的對話模型那組（換了模型名才會存）；main＝系統設置的主 API；preset＝API 預設裡的一組 */
+  source: 'chat' | 'main' | 'preset';
+  /** source 是 preset 時是哪一組（ApiPreset.id） */
+  presetId?: string;
+  /** 換成同一家的別的模型；沒填＝那組自己的模型 */
+  model?: string;
 }
 
 /** 你剛改的名單、還沒寫到的（DateStory.arrival／訊息的 metadata.dateArrival） */
@@ -3800,6 +3816,8 @@ export interface CharacterProfile {
   dateSummaryConfig?: DateSummaryConfig;
   /** 下一場故事的時間設定（開新故事時帶進 DateStory.time），見 utils/dateStoryTime.ts */
   dateNextStoryTime?: DateStoryTime;
+  /** 下一場見面用哪組模型（入口「場景與微調」、見面設定選的；開新故事時帶進 DateStory.api 並清掉），見 utils/dateStoryApi.ts */
+  dateNextApi?: DateApiChoice;
   /** 故事進行中關閉線上功能（主動消息、定時消息），見 utils/dateOffline.ts */
   dateOfflineMode?: boolean;
   /** 正在暫停：何時開始、先取消掉的主動消息任務（恢復時照原樣排回去）；resuming＝有幾條還沒排回去，下次再試 */
@@ -5879,7 +5897,7 @@ export type LineStateField =
     | 'acquaintanceStartDate' | 'savedDateState' | 'activeDateStoryId' | 'dateNextStoryTime' | 'dateScenario'
     | 'dateOfflinePause' | 'chatBlock' | 'chatBlockLog' | 'charBlockCooldown' | 'specialMomentRecords'
     | 'affinities' | 'contextUserStartMessageId' | 'hideBeforeMessageId' | 'refinedMemories' | 'activeMemoryMonths'
-    | 'memoryPalaceInjection' | 'roomPlatesInjection' | 'proactiveLineEnabled' | 'activeMsg2Config' | 'chatTime';
+    | 'memoryPalaceInjection' | 'roomPlatesInjection' | 'proactiveLineEnabled' | 'activeMsg2Config' | 'chatTime' | 'dateNextApi';
 /** 聊天設定：這條線沒設就照主線。 */
 export type LineSettingField =
     | 'chatBackground' | 'chatAppearance' | 'chatDecorationCssIsolated' | 'bubbleStyle' | 'bubbleOwn' | 'chatFineTune'

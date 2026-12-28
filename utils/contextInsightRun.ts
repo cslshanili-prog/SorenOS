@@ -6,7 +6,7 @@
  */
 import { buildJoinRule, joinProposalPool } from './companionToStory';
 import { prepareMeetingHistory } from './meetingHistoryView';
-import type { APIConfig as ApiConfig, CharacterProfile, GroupProfile, Message, UserProfile } from '../types';
+import type { APIConfig as ApiConfig, ApiPreset, CharacterProfile, GroupProfile, Message, UserProfile } from '../types';
 import { DB } from './db';
 import { buildChatRequestPayload } from './chatRequestPayload';
 import { loadCharacterContextRange, type ContextRangeSnapshot } from './chatContextRange';
@@ -24,7 +24,7 @@ import { withStoryEmotion } from './dateEmotion';
 import { buildDateRecap } from './dateSummary';
 import { makeDateClock } from './dateStoryTime';
 import { BUILTIN_PRESET, sceneDefault } from './presetBinding';
-import { resolveCharacterChatApi } from './characterApi';
+import { dateChatApiFor } from './dateStoryApi';
 import { buildCallRequest } from './callRequest';
 import { callLanguagePlan } from './chatLanguage';
 import { activeGroupMembers, buildGroupDirectorRequest, buildGroupHistory, buildGroupTurnRequest, type GroupMemberBlock, type GroupPromptEnv } from './groupChat/requestBuild';
@@ -126,7 +126,7 @@ async function loadDatePreset(char: CharacterProfile, userProfile: UserProfile) 
 }
 
 /** 見面：跟 DateApp 送出去那份同一條路（這場進行中的故事、它的劇情大綱、前情提要、故事時鐘；你這句當成空的） */
-export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig; characters?: CharacterProfile[]; profileBase?: UserProfile }): Promise<ContextInsight> {
+export async function inspectDateContext(char: CharacterProfile, userProfile: UserProfile, deps: { apiConfig: ApiConfig; characters?: CharacterProfile[]; profileBase?: UserProfile; apiPresets?: ApiPreset[] }): Promise<ContextInsight> {
     const c = copyOf(char);
     const loaded = await loadCharacterContextRange(c);
     const story = await loadActiveDateStory(c).catch(() => null);
@@ -138,6 +138,8 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     // 見面送出去前會把以前完結、整理過的那幾場收起來（utils/meetingHistoryView.ts），統計也看收過的
     const range = { ...loaded, messages: await prepareMeetingHistory(withPlay, c, userProfile.name, { regex: false, skipStoryId: story?.id }) };
     const storyChar = copyOf(withStoryEmotion(withStoryScenario(c, story), story));
+    // 這一場用的模型（utils/dateStoryApi.ts，沒選＝對話模型）：預設的 {{model}} 照它填
+    const dateModel = dateChatApiFor(c, story, deps.apiConfig, deps.apiPresets || []).api.model;
     const recap = buildDateRecap(story);
     const clock = makeDateClock(c, story);
     const emojis = await DB.getEmojis().catch(() => []);
@@ -165,7 +167,7 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
                 .map(a => ({ group: 'memory' as const, key: 'date.otherChats', label: '親歷的近期群聊、私下跟別人聊的（角色私聊）', text: a.parts.others })),
         ];
         if (preset) {
-            const payload = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: '', model: resolveCharacterChatApi(c, deps.apiConfig).model });
+            const payload = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: '', model: dateModel });
             const g = payload.gathered;
             return summarizeSceneInsight({
                 scene: 'date', fullMessages: payload.messages, core: g.onStage[0].sections,
@@ -209,7 +211,7 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
         const payload = await buildMeetingPresetPayload({
             preset: preset.doc, char: storyChar, userProfile, allMsgs: range.messages, emojis, userText: '',
             useVisionDescriptions: deps.apiConfig.visionApi?.enabled === true,
-            model: resolveCharacterChatApi(c, deps.apiConfig).model, recap, clock, inspect: true, otherChats, joinRule,
+            model: dateModel, recap, clock, inspect: true, otherChats, joinRule,
         });
         const ins = payload.inspection!;
         const parts: RawPart[] = [

@@ -15,6 +15,7 @@ import type { TimeJumpRecord } from '../common/TimeJumpPanel';
 import { formatCalendarClock, resolveCharCalendar } from '../../utils/worldCalendar';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import ChatApiSettingsPanel from '../chat/ChatApiSettingsPanel';
+import DateApiPicker from './DateApiPicker';
 import { useBlobRefUrl } from '../../utils/blobRef';
 import TokenImg from '../os/TokenImg';
 import { clearDateResumeAttempt } from '../../utils/dateSessionRecovery';
@@ -421,7 +422,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     const [showSettings, setShowSettings] = useState(false);
     // 時間頁（plans/time-jump.md）：選單「見面設定」下面那顆
     const [showTime, setShowTime] = useState(false);
-    // 換模型：見面跟私聊用同一個「對話模型」（char.chatApi），API 掛了或想換不用先存檔退出
+    // 換模型：上面選這一場用哪組（utils/dateStoryApi.ts），下面是私聊的對話模型（char.chatApi）；API 掛了或想換不用先存檔退出
     const [showApiPanel, setShowApiPanel] = useState(false);
 
     // 頂欄摺疊菜單：常駐只留「輸入」+「菜單」兩鈕，低頻操作全收進來
@@ -1740,7 +1741,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             </>)}
             </div>
 
-            {/* 換模型：跟聊天設定的「對話模型」同一個面板、同一個欄位，存了下一句就用新的 */}
+            {/* 換模型：這一場用的模型（只管這場）＋私聊的對話模型（跟聊天設定同一個面板、同一個欄位），存了下一句就用新的 */}
             {showApiPanel && (
                 <div className="absolute inset-0 z-[200] animate-slide-up bg-white flex flex-col">
                     <div className="shrink-0 flex items-center gap-3 px-4 pb-3 border-b border-slate-100" style={{ paddingTop: 'max(1rem, var(--safe-top))' }}>
@@ -1748,19 +1749,29 @@ const DateSession: React.FC<DateSessionProps> = ({
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
                         </button>
                         <div className="min-w-0">
-                            <div className="text-sm font-bold text-slate-700">對話模型</div>
-                            <div className="text-[11px] text-slate-400">見面跟私聊共用，存了下一句就生效</div>
+                            <div className="text-sm font-bold text-slate-700">換模型</div>
+                            <div className="text-[11px] text-slate-400">選了下一句就生效</div>
                         </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(var(--safe-bottom) + 1rem)' }}>
-                        <ChatApiSettingsPanel
-                            char={char}
-                            apiPresets={apiPresets || []}
-                            onSave={(chatApi) => {
-                                updateCharacter(char.id, { chatApi });
-                                addToast(chatApi?.baseUrl ? `已換成 ${chatApi.model || '自訂模型'}` : '已改回跟隨全域 API', 'success');
-                            }}
-                        />
+                    <div className="flex-1 overflow-y-auto p-4 space-y-5 bg-slate-50" style={{ paddingBottom: 'calc(var(--safe-bottom) + 1rem)' }}>
+                        {/* 這一場用哪組（utils/dateStoryApi.ts）：只管這一場 */}
+                        <section className="bg-white rounded-2xl border border-slate-100 shadow-sm px-4 py-4" data-testid="date-session-api">
+                            <h3 className="text-xs font-bold text-slate-400 mb-2">這一場用的模型</h3>
+                            <DateApiPicker char={char} where="见面里" />
+                        </section>
+                        {/* 私聊的對話模型：私聊、之後沒另外選的見面都用它 */}
+                        <section className="bg-white rounded-2xl border border-slate-100 shadow-sm px-4 py-4">
+                            <h3 className="text-xs font-bold text-slate-400 mb-1">私聊的對話模型</h3>
+                            <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">私聊、之後沒另外選模型的見面都用它；上面選了別組，這場照上面的。</p>
+                            <ChatApiSettingsPanel
+                                char={char}
+                                apiPresets={apiPresets || []}
+                                onSave={(chatApi) => {
+                                    updateCharacter(char.id, { chatApi });
+                                    addToast(chatApi?.baseUrl ? `私聊的對話模型換成 ${chatApi.model || '自訂模型'}` : '私聊的對話模型改回跟隨全域 API', 'success');
+                                }}
+                            />
+                        </section>
                     </div>
                 </div>
             )}

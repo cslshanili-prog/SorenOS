@@ -17,6 +17,7 @@ import SummaryGuestsBlock from './SummaryGuestsBlock';
 import MeetingPalaceProgress from './MeetingPalaceProgress';
 import { isFictionMeeting, isMultiMeeting, meetingGuests } from '../../utils/meetingCast';
 import { DATE_STORY_UPDATED_EVENT } from '../../utils/dateStory';
+import { dateChatApiFor } from '../../utils/dateStoryApi';
 import { formatDateHistoryTime } from '../../utils/dateHistory';
 
 // 見面設定的「對話總結」：設定跟著角色走，總結紀錄跟著進行中的故事走。
@@ -36,7 +37,7 @@ const PALACE_OPTIONS: { value: DatePalaceMode; label: string; hint: string }[] =
 const makePresetId = () => `dsp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
-    const { updateCharacter, addToast, apiConfig, memoryPalaceConfig, userProfileBase, characters } = useOS();
+    const { updateCharacter, addToast, apiConfig, memoryPalaceConfig, userProfileBase, characters, apiPresets } = useOS();
     const config = resolveDateSummaryConfig(char);
     const patchConfig = (patch: Partial<DateSummaryConfig>) =>
         updateCharacter(char.id, { dateSummaryConfig: { ...(char.dateSummaryConfig || {}), ...patch } });
@@ -105,11 +106,13 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     const [rangeFrom, setRangeFrom] = useState('');
     const [rangeTo, setRangeTo] = useState('');
     const userName = resolveUserProfileForChar(userProfileBase, char).name;
-    // 總結走記憶副 API，沒設才用角色的對話模型（utils/dateSummary.ts 的 resolveDateSummaryApi）
+    // 總結走記憶副 API，沒設才用這一場的模型（這場沒另外選就是角色的對話模型，utils/dateSummary.ts 的 resolveDateSummaryApi）
+    const meetingView = dateChatApiFor(char, story, apiConfig, apiPresets || []);
     const summaryApi = {
         source: dateSummaryApiSource(memoryPalaceConfig?.lightLLM),
         own: !!char.chatApi?.baseUrl,
-        model: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig).model,
+        meeting: meetingView.own ? meetingView.label : '',
+        model: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig, meetingView.api).model,
     };
     const runSummary = async (kind: 'all' | 'range') => {
         if (!story || busy || isDateSummaryRunning(story.id)) return;
@@ -122,7 +125,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
         }
         setBusy(kind);
         try {
-            const done = await runDateSummary({ char, story, userName, api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig), messages, kind, range });
+            const done = await runDateSummary({ char, story, userName, api: resolveDateSummaryApi(memoryPalaceConfig?.lightLLM, char, apiConfig, meetingView.api), messages, kind, range });
             if (!done) { addToast(kind === 'all' ? '沒有還沒總結的劇情' : '這個範圍沒有內容', 'info'); return; }
             addToast('總結好了', 'success');
         } catch (e: any) {
@@ -213,6 +216,7 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
             <p className="text-[10px] text-slate-400 -mt-2 mb-3 leading-relaxed">
                 總結用的是{summaryApi.source === 'memory'
                     ? '記憶副 API（系統設置 → API 中心）'
+                    : summaryApi.meeting ? `這一場用的模型「${summaryApi.meeting}」（還沒設記憶副 API）`
                     : summaryApi.own ? '這個角色自己的對話模型（還沒設記憶副 API）' : '主 API（還沒設記憶副 API，這個角色也沒另外設對話模型）'}：<span className="font-mono text-slate-500">{summaryApi.model || '（沒填模型）'}</span>。
                 API 調用記錄裡標「見面 · 見面總結」；沒成功會寫進設置的錯誤記錄。
             </p>
