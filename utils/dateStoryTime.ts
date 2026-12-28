@@ -15,7 +15,7 @@
  */
 
 import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline } from '../types';
-import { resolveCharTimeZone, tsInTimeZone } from './timezone';
+import { isDeviceTimeZone, resolveCharTimeZone, tsInTimeZone } from './timezone';
 import { calendarWallNow, formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
 import { activeJump, jumpsOf, segmentedMap } from './timeJump';
 import type { StoryTimeMap } from './storyTimeMap';
@@ -112,16 +112,35 @@ export const clockWallMap = (clock: DateClock | null | undefined): ((realMs: num
 };
 
 /**
+ * 照現實的角色在跟設備不同的時區（2026-12-28 第二件，Liora：「照現實時間的角色就按照他的時區比較合理」）：
+ * 時間沒設、記憶那邊照角色那邊的牆上時間讀日期（跟聊天記錄的時間戳同一套，`tsInTimeZone`）。
+ * 角色沒有時區、或跟設備同一個時區回 undefined＝照現實、一字不差。
+ */
+export const tzWallMap = (tz: string | undefined): ((realMs: number) => number) | undefined =>
+    !tz || isDeviceTimeZone(tz) ? undefined : (realMs: number) => tsInTimeZone(realMs, tz);
+
+/**
+ * 記憶用的那把尺：有在走的時鐘照時鐘（clockWallMap）；沒有時鐘或時間關著，照 `tz`（角色那邊）的牆上時間。
+ * 都不用換回 undefined。
+ */
+export const memoryWallMap = (clock: DateClock | null | undefined, tz: string | undefined): ((realMs: number) => number) | undefined =>
+    clockWallMap(clock) ?? tzWallMap(clock?.tz ?? tz);
+
+/**
  * 記憶的日期、心聲的「上一次」照這個時鐘說（utils/storyTimeMap.ts）：跟聊天記錄的時間戳同一個 map，
  * 時間停著時以前的事都在停住的那一刻（2026-12-16 Liora：照現實間隔往回推會把十幾個小時前的事說成十天前）。
- * 沒有時鐘或時間關著回 undefined＝照現實、一字不差。
+ * 沒有時鐘或時間關著：給了 `tz`（角色那邊的時區）又跟設備不同，照那邊的牆上時間（tzWallMap）；
+ * 不然回 undefined＝照現實、一字不差。
  */
-export const memoryTimeOf = (clock: DateClock | null | undefined): StoryTimeMap | undefined =>
-    clock && !clock.off ? { now: clockWall(clock)(clock.now), at: clockWallMap(clock)! } : undefined;
+export const memoryTimeOf = (clock: DateClock | null | undefined, tz?: string, realNow = Date.now()): StoryTimeMap | undefined => {
+    if (clock && !clock.off) return { now: clockWall(clock)(clock.now), at: clockWallMap(clock)! };
+    const wall = tzWallMap(tz);
+    return wall ? { now: wall(clock ? clock.now : realNow), at: wall } : undefined;
+};
 
-/** 私聊這條線的時鐘換算記憶的日期（char 給線上的樣子） */
+/** 私聊這條線的時鐘換算記憶的日期（char 給線上的樣子）；照現實的角色在別的時區照那邊的日期 */
 export const chatMemoryTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): StoryTimeMap | undefined =>
-    memoryTimeOf(makeChatClock(char, realNow));
+    memoryTimeOf(makeChatClock(char, realNow), resolveCharTimeZone(char as CharacterProfile, new Date(realNow)), realNow);
 
 /** 預設（真實＋流動）回 null：呼叫端照原本的路走 */
 export const makeDateClock = (

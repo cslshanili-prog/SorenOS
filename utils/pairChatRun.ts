@@ -15,7 +15,7 @@ import { newPairMessages, pairLineId, pairMessage, pairSpeakerOf, pairTranscript
 import { syncPairPhones } from './pairLineEdit';
 import { pairClockFor, pairSettingsFor } from './pairSettings';
 import { writeClockOf, type MemoryWriteClock } from './storyTimeMap';
-import { clockWall, clockWallMap } from './dateStoryTime';
+import { clockWall, memoryWallMap } from './dateStoryTime';
 import { knownPersonaNames } from './chatLine';
 import { isOnStage } from './castRole';
 import { getLocalDateKey } from './localDate';
@@ -416,8 +416,9 @@ export async function archivePairIfNeeded(args: {
     try {
         const asMessages = pairLinesAsMessages(lines, await loadPairMessages(a.id, b.id).catch(() => []), a, b);
         const llm = args.apiA || args.apiB || api;
-        // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）
-        const writeClock = writeClockOf(clockWallMap(pairClockFor(a, b)));
+        // 這一對自己的時鐘（角色私聊設了時間）：行首、日期、「今天」照他們故事裡的時刻寫（utils/storyTimeMap.ts）；
+        // 沒設照 A 那邊的日子（跟日記的「今天」同一邊，A 跟設備同一個時區就是原樣）
+        const writeClock = writeClockOf(memoryWallMap(pairClockFor(a, b), resolveCharTimeZone(a)));
         const { mark, aTopics, bTopics, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from: startMark, to: lines.length, topics: true, fullChunksOnly: true,
             palaceThru: marks.palaceThru, llm, writeClock,
@@ -483,7 +484,7 @@ export async function flushPairTail(args: {
     if (!claimPairArchive(pairId)) return 0;
     try {
         const asMessages = pairLinesAsMessages(lines, msgs, a, b);
-        const writeClock = writeClockOf(clockWallMap(pairClockFor(a, b, now)));
+        const writeClock = writeClockOf(memoryWallMap(pairClockFor(a, b, now), resolveCharTimeZone(a, new Date(now))));
         const { mark, memories, memos, memoUpdates } = await extractPairRange({
             a, b, asMessages, from, to: lines.length, topics: false, fullChunksOnly: false,
             palaceThru: marks.palaceThru, llm, writeClock,

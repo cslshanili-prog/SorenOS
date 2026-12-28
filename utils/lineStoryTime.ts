@@ -11,7 +11,8 @@
  * 私聊沒設時間（真實＋流動）回 null，呼叫端照原本的路走，一字不差。
  */
 import type { CharacterProfile, DateStory, Message } from '../types';
-import { clockWall, clockWallMap, isDefaultStoryTime, makeChatClock, makeDateClock, type DateClock } from './dateStoryTime';
+import { clockWall, clockWallMap, isDefaultStoryTime, makeChatClock, makeDateClock, tzWallMap, type DateClock } from './dateStoryTime';
+import { resolveCharTimeZone } from './timezone';
 
 type TimedMessage = Pick<Message, 'timestamp'> & { metadata?: Message['metadata'] | null };
 
@@ -86,7 +87,8 @@ export const needsLineStories = (char: Pick<CharacterProfile, 'chatTime'>): bool
 /**
  * 記憶（寫進宮殿、召回）照的這條線的時間（2026-12-21，Liora：見面設在 12/5、私聊照現實，
  * 那場見面的記憶卻寫成現實的 12/18、12/19）。跟 makeLineStoryTime 同一套，差在**私聊沒設時間、
- * 只有某場見面自己設了時間也算**：私聊照現實，那場見面照它自己的時鐘。私聊和見面都沒設回 null（一字不差）。
+ * 只有某場見面自己設了時間也算**：私聊照現實，那場見面照它自己的時鐘。照現實的部分，角色在跟設備不同的時區時
+ * 照角色那邊的牆上時間（2026-12-28）。私聊和見面都沒設、角色也跟設備同一個時區回 null（一字不差）。
  */
 export interface LineMemoryTime {
     /** 私聊的「現在」（私聊沒設時間就是現實） */
@@ -107,8 +109,10 @@ export function makeLineMemoryTime(
 ): LineMemoryTime | null {
     const chat = makeChatClock(char, realNow);
     // 記憶那邊用設備的時區排日期：每把鐘換成照它那個時區讀的牆上時間（dateStoryTime.ts 的 clockWallMap，
-    // 2026-12-28 角色在舊金山、自定義 12/12，寫進宮殿成了 12/13）。照現實的那段照舊是現實的時刻
-    const identity = (realMs: number) => realMs;
+    // 2026-12-28 角色在舊金山、自定義 12/12，寫進宮殿成了 12/13）。照現實的那段照角色那邊的牆上時間
+    // （tzWallMap：角色在跟設備不同的時區才換，同一個時區就是現實的時刻）
+    const real = tzWallMap(resolveCharTimeZone(char, new Date(realNow)));
+    const identity = real ?? ((realMs: number) => realMs);
     const chatAt = chat ? clockWallMap(chat)! : identity;
     const byStory = new Map<string, (realMs: number) => number>();
     let storyClock = false;
@@ -121,9 +125,9 @@ export function makeLineMemoryTime(
     };
     for (const story of stories || []) add(story, char);
     for (const { story, host } of joined || []) add(story, host);
-    if (!chat && !storyClock) return null;
+    if (!chat && !storyClock && !real) return null;
     return {
-        now: chat ? clockWall(chat)(chat.now) : realNow,
+        now: chat ? clockWall(chat)(chat.now) : identity(realNow),
         chatAt,
         storyAt: (storyId) => byStory.get(storyId),
         at: (m) => {

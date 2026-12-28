@@ -159,6 +159,19 @@ export const nowInTimeZone = (tz?: string, base: Date = new Date()): Date => {
     }
 };
 
+/**
+ * `tz` 跟設備是不是同一個時區（照 IANA 名字比）。沒給 tz＝跟著設備，算同一個。
+ * 記憶那邊用它判斷要不要換成角色那邊的牆上時間（utils/dateStoryTime.ts 的 tzWallMap）：同一個就不換、一字不差。
+ */
+export const isDeviceTimeZone = (tz?: string): boolean => {
+    if (!tz) return true;
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone === tz;
+    } catch {
+        return true;
+    }
+};
+
 /** 把某個時間戳折算成 `tz` 當地牆上時間對應的時間戳（用於歷史消息時間戳顯示）。 */
 export const tsInTimeZone = (ts: number, tz?: string): number =>
     tz ? nowInTimeZone(tz, new Date(ts)).getTime() : ts;

@@ -396,7 +396,7 @@ Liora 轉網友：角色私聊的記憶開頭寫〔這是你跟「X」私下聊�
 - **名字**：角色私聊（`pairChatRun.ts` 的 `extractPairRange`）和他們的故事回寫（`storyWriteback.ts`）的開頭改成角色認識的你的名字：認識一張卡〔…私下聊的，「Liora」不在場〕，好幾張「「P」「Q」都不在場」，誰都不認識（`knowsNobody`）就不寫這半句。名字一律 `utils/chatLine.ts` 的 `knownPersonaNames`（沒線欄位的舊角色照跟它聊天用的那張），寫法只在 `sourceLabel.ts`（`pairChatPrefix`／`pairStoryPrefix`／`absentNamesText`），只列名字、不透露哪幾張卡是同一個人。送去整理的那段開頭也不寫「用戶」了（「只有他們兩個人」）。
 - **舊的**：存的不改。宮殿畫面（`MemoryTimeText`、詳情的來源、比對頁）照那位角色認識的名字換（`displayMemoryContent`，以前的「用戶不在場」換成名字、沒名字就拿掉那半句），召回時一句話照這條線你的名字（`formatter.ts` 的 `userName`）；在宮殿裡打開編輯就是換好的字，存下去就變成新寫法。來源推斷與召回拿掉開頭那句新舊寫法都認。
 - **多一天**：時鐘的 `map`／`now` 是絕對時間（自訂的那格照角色時區解讀），聊天記錄照角色時區報時是對的；記憶這頭照手機時區讀日期，SF 早上 8 點以後就跨到台北的隔天，所以只有一部分錯。記憶這頭一律先換成角色那邊的牆上時間（`dateStoryTime.ts` 的 `clockWall`／`clockWallMap`；`memoryTimeOf`、`makeLineMemoryTime`、`meetingWriteClock`、角色私聊兩條寫入與日記、群聊歸檔與群記憶時間、羈絆角色之間的今天、見面故事名都接了）。手機跟角色同時區或沒設時區時一字不差。測試 `utils/memoryStoryTimeZone.test.ts`（手機設台北、角色在洛杉磯）。
-- **還沒動**：沒設自訂時間（照現實）的角色在別的時區，記憶日期照舊是手機的日子。
+- **照現實的角色**（同一天第二件，Liora：「不同時區『照現實時間的角色』就按照他的時區比較合理…那個也一起修吧」）：沒設自訂時間、人在跟手機不同的時區，記憶也照角色那邊的日子寫、照那邊的日子想起來（`dateStoryTime.ts` 的 `tzWallMap`／`memoryWallMap`，`memoryTimeOf` 帶角色時區；私聊、見面、角色私聊、日程、心聲都接了）。群聊沒設時鐘照舊照手機（群頭本來就是手機的時間）。
 
 ## 6. 不做的
 

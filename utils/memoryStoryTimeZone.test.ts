@@ -16,7 +16,9 @@ afterAll(() => {
 
 import { chatMemoryTime, clockFromTime, clockWall, clockWallMap, makeChatClock, memoryTimeOf } from './dateStoryTime';
 import { makeLineMemoryTime } from './lineStoryTime';
-import { meetingWriteClock } from './lineStoryTimeLoad';
+import { chatMemoryTimeFor, loadMemoryNodeTime, meetingWriteClock } from './lineStoryTimeLoad';
+import { tsInTimeZone } from './timezone';
+import { nodeStoryAt } from './storyTimeMap';
 import { dateStoryLabel } from './dateStory';
 import { extractionLineText } from './memoryPalace/extraction';
 import { getLocalDateKey } from './localDate';
@@ -60,8 +62,9 @@ describe('角色在舊金山、手機在台北', () => {
         const host = char({ chatTime: undefined });
         const line = makeLineMemoryTime(host, [meeting()], R + 3 * H)!;
         expect(dayOf(line.at(msg(2, R + H, { source: 'date', dateStoryId: 'd1' })))).toBe('2026-12-12');
-        // 私聊照現實的那段照舊是現實的時刻
-        expect(line.at(msg(3, R + H))).toBe(R + H);
+        // 私聊照現實的那段照舊金山的日子（照現實的角色也照自己那邊，見下面那組）
+        expect(line.at(msg(3, R + H))).toBe(tsInTimeZone(R + H, SF));
+        expect(dayOf(line.at(msg(3, R + H)))).toBe('2026-12-12');
         const write = meetingWriteClock(host, meeting(), R + 3 * H)!;
         expect(dayOf(write.timeOf(msg(4, R + H, { source: 'date', dateStoryId: 'd1' })))).toBe('2026-12-12');
         expect(dateStoryLabel(meeting(), host)).toBe('12月12日開始的故事');
@@ -89,8 +92,59 @@ describe('沒有時區差：一字不差', () => {
         expect(time.now).toBe(clock.now);
         expect(time.at(R + 2 * H)).toBe(clock.map(R + 2 * H));
     });
-    it('沒有時鐘：沒有', () => {
-        expect(chatMemoryTime(char({ chatTime: undefined }), R)).toBeUndefined();
-        expect(makeLineMemoryTime(char({ chatTime: undefined }), [], R)).toBeNull();
+    it('沒有時鐘、角色沒設時區：沒有', () => {
+        const c = char({ chatTime: undefined, customTimezoneEnabled: false, customTimezone: undefined });
+        expect(chatMemoryTime(c, R)).toBeUndefined();
+        expect(makeLineMemoryTime(c, [], R)).toBeNull();
+        expect(memoryTimeOf(null, undefined, R)).toBeUndefined();
+        expect(meetingWriteClock(c, meeting({ time: undefined }), R)).toBeUndefined();
+    });
+    it('沒有時鐘、角色跟手機同一個時區：沒有', () => {
+        const c = char({ chatTime: undefined, customTimezone: 'Asia/Taipei' });
+        expect(chatMemoryTime(c, R)).toBeUndefined();
+        expect(makeLineMemoryTime(c, [], R)).toBeNull();
+        expect(memoryTimeOf(null, 'Asia/Taipei', R)).toBeUndefined();
+        expect(meetingWriteClock(c, meeting({ time: undefined }), R)).toBeUndefined();
+        expect(dateStoryLabel(meeting({ time: undefined, createdAt: R }), c)).toBe('12月13日開始的故事');
+    });
+});
+
+/**
+ * 照現實的角色在舊金山（2026-12-28 第二件，Liora：「照現實時間的角色就按照他的時區比較合理」）：
+ * 時間沒設也照舊金山的日子記、照舊金山的日子想起來，跟聊天記錄的時間戳同一套。
+ */
+describe('照現實的角色在舊金山、手機在台北', () => {
+    const real = () => char({ chatTime: undefined });
+    it('記憶裡的現在是舊金山的 12/12 晚上', () => {
+        const time = chatMemoryTime(real(), R)!;
+        expect(dayOf(time.now)).toBe('2026-12-12');
+        expect(new Date(time.now).getHours()).toBe(20);
+        expect(dayOf(time.at(R + 3 * H))).toBe('2026-12-12');
+        expect(dayOf(time.at(R + 4 * H))).toBe('2026-12-13');
+        expect(memoryTimeOf(null, SF, R)!.now).toBe(time.now);
+    });
+    it('送去整理的行首時間照舊金山的', () => {
+        const line = makeLineMemoryTime(real(), [], R)!;
+        expect(line.now).toBe(tsInTimeZone(R, SF));
+        const text = extractionLineText(msg(1, R - H), '凱恩', '我', m => line.at(m));
+        expect(text.startsWith('[2026-12-12 19:00]')).toBe(true);
+    });
+    it('見面沒設時間：寫進宮殿、故事名照舊金山的那天', () => {
+        const story = meeting({ time: undefined });
+        const write = meetingWriteClock(real(), story, R)!;
+        expect(dayOf(write.timeOf(msg(2, R, { source: 'date', dateStoryId: 'd1' })))).toBe('2026-12-12');
+        expect(dateStoryLabel(story, real())).toBe('12月12日開始的故事');
+    });
+    it('見面時間關著：照舊金山的日子', () => {
+        const time = memoryTimeOf({ now: R, frozen: false, custom: false, map: ms => ms, off: true }, SF, R + H)!;
+        expect(time.now).toBe(tsInTimeZone(R, SF));
+        expect(dayOf(time.at(R))).toBe('2026-12-12');
+    });
+    it('召回與舊記憶整理（讀資料庫的那兩條）也照舊金山的', async () => {
+        const recall = await chatMemoryTimeFor(real(), R);
+        expect(recall && dayOf(recall.now)).toBe('2026-12-12');
+        const nodeTime = await loadMemoryNodeTime(real(), R);
+        expect(nodeTime).toBeDefined();
+        expect(dayOf(nodeStoryAt(nodeTime, {}, R - H))).toBe('2026-12-12');
     });
 });
