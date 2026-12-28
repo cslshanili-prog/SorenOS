@@ -100,6 +100,8 @@ export interface PendingPalaceWrite {
         userName?: string;
         /** 用戶看過很像的那條、說還是要存 */
         force?: true;
+        /** 好幾個人的見面：送給主角以外的這一位（charId；plans/meeting-merge.md 6.6），結果記在總結的 palaceGuests */
+        guest?: true;
     };
 }
 
@@ -319,8 +321,9 @@ export async function queuePendingSummary(input: QueueSummaryInput, now = Date.n
 /** 他們的故事那一章排的 key 開頭（撤回一章時照它拿掉：`story:<id>:<誰>:<第幾條>`） */
 export const storyPendingKey = (storyEntryId: string) => `story:${storyEntryId}`;
 
-/** 見面總結那筆的 key：同一段只排一筆 */
-export const dateSummaryPendingKey = (storyId: string, summaryId?: string) => `date:${storyId}:${summaryId || 'final'}`;
+/** 見面總結那筆的 key：同一段只排一筆；送給主角以外的人一位一筆 */
+export const dateSummaryPendingKey = (storyId: string, summaryId?: string, guestId?: string) =>
+    `date:${storyId}:${summaryId || 'final'}${guestId ? `:${guestId}` : ''}`;
 
 export interface QueueDateSummaryInput {
     charId: string;
@@ -333,6 +336,8 @@ export interface QueueDateSummaryInput {
     force?: boolean;
     error?: unknown;
     busy?: boolean;
+    /** 送給主角以外的人（charId 是那一位） */
+    guest?: boolean;
 }
 
 /** 見面的一段總結／整場總覽送不進去（宮殿正忙、沒送成）：排進待存，背景照見面故事現在的樣子再送 */
@@ -342,7 +347,7 @@ export async function queuePendingDateSummary(input: QueueDateSummaryInput, now 
         id: newPendingId(), kind: 'date-summary', charId: input.charId,
         ...(input.charName ? { charName: input.charName } : {}),
         origin: input.summaryId ? 'date-segment' : 'date-final', label: input.label,
-        key: dateSummaryPendingKey(input.storyId, input.summaryId),
+        key: dateSummaryPendingKey(input.storyId, input.summaryId, input.guest ? input.charId : undefined),
         createdAt: now,
         attempts: busy ? 0 : 1,
         nextAt: now + (busy ? PENDING_BUSY_RETRY_MS : pendingBackoffMs(1)),
@@ -354,6 +359,7 @@ export async function queuePendingDateSummary(input: QueueDateSummaryInput, now 
             happenedAt: input.happenedAt,
             ...(input.userName ? { userName: input.userName } : {}),
             ...(input.force ? { force: true as const } : {}),
+            ...(input.guest ? { guest: true as const } : {}),
         },
     };
     try {
@@ -519,7 +525,7 @@ export async function retryPendingPalaceWrites(ctx: PendingRetryContext): Promis
             summary.tried++;
             let result: PendingAttempt;
             try {
-                result = await attemptPending(entry, char, config);
+                result = await attemptPending(entry, char, config, ctx.characters);
             } catch (e) {
                 result = { done: false, error: pendingErrorText(e) };
             }
@@ -553,12 +559,17 @@ export async function discardPending(id: string): Promise<void> {
     await PendingWriteDB.delete(id).catch(() => null);
     if (!entry) return;
     void trackPending(entry.origin, '不要了');
-    if (entry.kind === 'date-summary' && entry.dateSummary) await clearDateQueuedMark(entry.dateSummary.storyId, entry.dateSummary.summaryId);
+    if (entry.kind === 'date-summary' && entry.dateSummary) await clearDateQueuedMark(entry.dateSummary.storyId, entry.dateSummary.summaryId, entry.dateSummary.guest ? entry.charId : undefined);
 }
 
-/** 見面總結上的「排隊中」拿掉 */
-async function clearDateQueuedMark(storyId: string, summaryId?: string): Promise<void> {
+/** 見面總結上的「排隊中」拿掉（guestId：那一位的） */
+async function clearDateQueuedMark(storyId: string, summaryId?: string, guestId?: string): Promise<void> {
     try {
+        if (guestId) {
+            const { patchSummaryGuests } = await import('../dateSummaryPalace');
+            await patchSummaryGuests(storyId, summaryId, { [guestId]: { queuedAt: undefined } });
+            return;
+        }
         const { patchDateStory } = await import('../dateStory');
         await patchDateStory(storyId, prev => summaryId
             ? { summaries: (prev.summaries || []).map(s => s.id === summaryId ? { ...s, palaceQueuedAt: undefined } : s) }
@@ -574,9 +585,12 @@ export async function attemptPending(
     entry: PendingPalaceWrite,
     char: CharacterProfile,
     config: { embedding: EmbeddingConfig; llm: LightLLMConfig },
+    /** 所有角色（送給見面主角以外的人時要找主角）；沒給就讀資料庫 */
+    characters?: CharacterProfile[],
 ): Promise<PendingAttempt> {
     if (entry.kind === 'nodes') return attemptNodes(entry, char, config);
     if (entry.kind === 'summary') return attemptSummary(entry, config);
+    if (entry.dateSummary?.guest) return attemptGuestDateSummary(entry, char, config, characters);
     return attemptDateSummary(entry, char, config);
 }
 
@@ -652,6 +666,36 @@ async function attemptDateSummary(entry: PendingPalaceWrite, char: CharacterProf
     if (out === 'busy') return { done: false, busy: true };
     if (out === 'error') return { done: false, error: '送進記憶宮殿沒成功' };
     return { done: true, stored: out === 'stored' ? 1 : 0, nodeIds: [] };
+}
+
+/** 見面總結送給主角以外的那一位：照故事現在的樣子再送（那一位已經在了、不在排隊了、總結刪了就不送） */
+async function attemptGuestDateSummary(
+    entry: PendingPalaceWrite, guest: CharacterProfile, config: { embedding: EmbeddingConfig; llm: LightLLMConfig }, characters?: CharacterProfile[],
+): Promise<PendingAttempt> {
+    const d = entry.dateSummary;
+    if (!d) return { done: true, stored: 0, nodeIds: [] };
+    const { DB } = await import('../db');
+    const story = await DB.getDateStory(d.storyId);
+    if (!story) return { done: true, stored: 0, nodeIds: [] };
+    const target = d.summaryId ? (story.summaries || []).find(s => s.id === d.summaryId) : story.finalSummary;
+    const state = target?.palaceGuests?.[guest.id];
+    if (!target?.text?.trim() || !state?.queuedAt || state.at) return { done: true, stored: 0, nodeIds: [] };
+    const host = characters?.find(c => c.id === story.charId) || await DB.getCharacter(story.charId).catch(() => undefined);
+    // 主角刪了：這場的正本也沒了，不用送了
+    if (!host) return { done: true, stored: 0, nodeIds: [] };
+    const messages = await DB.getRecentMessagesByCharIdAndSource(
+        story.personaKey ? { charId: story.charId, personaKey: story.personaKey } : story.charId, 'date', 4000,
+    ).catch(() => []);
+    const { sendSummaryToGuests } = await import('../dateSummaryPalace');
+    const out = await sendSummaryToGuests({
+        host, story, ...(d.summaryId ? { summary: target as import('../../types').DateStorySummary } : {}),
+        guests: [{ char: guest, config }], happenedAt: d.happenedAt, messages,
+        ...(d.userName ? { userName: d.userName } : {}), ...(d.force ? { force: true } : {}),
+    });
+    const r = out[guest.id];
+    if (r === 'busy') return { done: false, busy: true };
+    if (r !== 'stored' && r !== 'duplicate') return { done: false, error: '送進記憶宮殿沒成功' };
+    return { done: true, stored: r === 'stored' ? 1 : 0, nodeIds: [] };
 }
 
 /** 測試用：清掉執行期的狀態 */

@@ -10,9 +10,12 @@ import {
     DATE_SUMMARY_ROUNDS, DEFAULT_DATE_SUMMARY_PROMPT, dateSummaryApiSource, deleteDateSummary, isDateSummaryRunning,
     resolveDateSummaryApi, resolveDateSummaryConfig, runDateSummary, storyMessages, updateDateSummary, type DatePalaceMode,
 } from '../../utils/dateSummary';
-import { dropQueuedDateSummary, markDateSummaryInPalace, queueDateSummaryForPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, summaryPalaceState } from '../../utils/dateSummaryPalace';
-import { usePalaceSnapshot } from './usePalaceSnapshot';
+import { dropQueuedDateSummary, guestOutcomeText, markDateSummaryInPalace, queueDateSummaryForPalace, resolveDatePalaceConfig, sendDateSummaryToPalace, sendSummaryToUnsentGuests, summaryPalaceState } from '../../utils/dateSummaryPalace';
+import { usePalaceSnapshot, usePalaceSnapshots } from './usePalaceSnapshot';
 import PalaceDupPage from './PalaceDupPage';
+import SummaryGuestsBlock from './SummaryGuestsBlock';
+import MeetingPalaceProgress from './MeetingPalaceProgress';
+import { isFictionMeeting, isMultiMeeting, meetingGuests } from '../../utils/meetingCast';
 import { DATE_STORY_UPDATED_EVENT } from '../../utils/dateStory';
 import { formatDateHistoryTime } from '../../utils/dateHistory';
 
@@ -33,7 +36,7 @@ const PALACE_OPTIONS: { value: DatePalaceMode; label: string; hint: string }[] =
 const makePresetId = () => `dsp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
-    const { updateCharacter, addToast, apiConfig, memoryPalaceConfig, userProfileBase } = useOS();
+    const { updateCharacter, addToast, apiConfig, memoryPalaceConfig, userProfileBase, characters } = useOS();
     const config = resolveDateSummaryConfig(char);
     const patchConfig = (patch: Partial<DateSummaryConfig>) =>
         updateCharacter(char.id, { dateSummaryConfig: { ...(char.dateSummaryConfig || {}), ...patch } });
@@ -132,6 +135,13 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
     const palace = resolveDatePalaceConfig(char, memoryPalaceConfig, apiConfig);
     // 宮殿裡實際有沒有（以前撞上很像的也會打勾，靠這個認出打了勾、宮殿裡其實沒有的）
     const { palace: palaceNow, reload: reloadPalace } = usePalaceSnapshot(char.id, !!palace);
+    // 好幾個人的見面：總結也送給全程在場的其他人（plans/meeting-merge.md 6.6），每位的宮殿快照一次讀好
+    const guestConfigFor = (c: CharacterProfile) => resolveDatePalaceConfig(c, memoryPalaceConfig, apiConfig);
+    const multiStory = !!story && isMultiMeeting(story) && !isFictionMeeting(story);
+    const guestIds = multiStory && story
+        ? meetingGuests(story).filter(id => { const c = characters.find(x => x.id === id); return !!c && !!guestConfigFor(c); })
+        : [];
+    const { palaces: guestPalaces, reload: reloadGuestPalaces } = usePalaceSnapshots(guestIds);
     // 撞上很像的那段：開比對頁
     const [dupFor, setDupFor] = useState<string | null>(null);
     const sendToPalace = async (target: DateStory, summaryId: string, force = false) => {
@@ -154,9 +164,21 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
             else if (result === 'stored') { addToast('已送進記憶宮殿', 'success'); setDupFor(null); }
             else { addToast('宮殿裡有一條很像的，這段先沒存', 'info'); setDupFor(summaryId); }
             trackEvent('总结送进记忆宫殿', { 范围: '分段', 方式: force ? '还是存' : '一般', 结果: result === 'stored' ? '存了' : result === 'duplicate' ? '很像没存' : result === 'busy' ? '忙' : '失败' });
+            // 好幾個人的見面：順手送給全程在場、還沒送過的其他人（撞上很像的、排著的那幾位在底下自己按）
+            if (!force) {
+                const latest = (await DB.getDateStory(target.id)) || target;
+                const fresh = latest.summaries?.find(item => item.id === summaryId) || summary;
+                const out = await sendSummaryToUnsentGuests({
+                    host: char, story: latest, summary: fresh, messages, characters, configFor: guestConfigFor, happenedAt, userName,
+                }).catch(() => ({}));
+                const text = guestOutcomeText(out, id => characters.find(c => c.id === id)?.name || '');
+                if (text) addToast(text, 'info');
+                for (const r of Object.values(out)) trackEvent('总结送进记忆宫殿', { 范围: '分段', 方式: '其他人', 结果: r === 'stored' ? '存了' : r === 'duplicate' ? '很像没存' : r === 'busy' || r === 'queued' ? '忙' : '失败' });
+            }
         } finally {
             setBusy('');
             reloadPalace();
+            reloadGuestPalaces();
         }
     };
     const acceptInPalace = async (summaryId: string) => {
@@ -324,11 +346,14 @@ const DateSummarySettings: React.FC<Props> = ({ char, story, Section }) => {
                                                     );
                                                 })()}
                                             </div>
+                                            <SummaryGuestsBlock host={char} story={story} summary={summary} messages={messages} userName={userName}
+                                                palaceOf={id => guestPalaces[id] ?? null} disabled={!!busy} onChanged={reloadGuestPalaces} />
                                         </li>
                                     );
                                 })}
                             </ol>
                         )}
+                        <div className="mt-3"><MeetingPalaceProgress host={char} story={story} messages={messages} userName={userName} /></div>
                         {(() => {
                             const summary = dupFor ? story.summaries?.find(item => item.id === dupFor) : undefined;
                             if (!summary?.palaceDup) return null;

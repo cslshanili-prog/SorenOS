@@ -112,15 +112,21 @@ export interface OwnerStoreBatch {
 /**
  * 好幾個人的記憶一起存（plans/memory-palace-detail.md 3.1）：每個人照自己的宮殿去重，
  * 0.80～0.90 的存前檢查所有人併成一次請求（每組標明是誰的記憶，只跟他自己的舊記憶比）。
- * 好幾個人時不帶「最近的記憶」L 清單、也不做 linkAll——深層關聯只對很像的那幾條順便問。
+ * 群聊、角色私聊這種一般整理不帶「最近的記憶」L 清單、也不做 linkAll——深層關聯只對很像的那幾條順便問。
+ * 多人見面的總結送給在場的每一位（pipeline.importDateStorySummaryForOwners）會帶 summary、classify、linkAll
+ * 與每個人自己的 L：所有人照樣併成一次請求，每組標明是誰的、只連到他自己的舊記憶；記事（memos）好幾個人時不寫。
  * 一個人的向量化失敗只影響他那一批（結果帶 error），其他人照存。
  */
 export async function vectorizeAndStoreMany(
     batches: OwnerStoreBatch[],
-    options: Omit<VectorizeOptions, 'skipDedup' | 'memos'> = {},
+    options: Omit<VectorizeOptions, 'memos'> = {},
 ): Promise<(VectorizeResult & { error?: Error })[]> {
     return storeBatches(batches, options);
 }
+
+/** 每條新記憶都送去問關聯（給了 linkAll 和最近的記憶 L 才算） */
+const linkAllOf = (options: VectorizeOptions): boolean =>
+    !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
 
 const emptyResult = (): VectorizeResult => ({ stored: 0, skipped: 0, nearDupLinks: [], deepLinks: [], linksJudged: false });
 
@@ -247,11 +253,12 @@ async function storeBatches(
             if (options.skipIdentical) identical.set(identityText(node.content), node.id);
             results[b].stored++;
         }
-        // 0.80～0.90：問模型（判斷不了就照常存）。只有一個人時，給了 linkCandidates 就同一次順便問深層關聯
+        // 0.80～0.90：問模型（判斷不了就照常存）。給了 linkCandidates 就同一次順便問深層關聯
         // （plans/memory-palace-detail.md 2.7）；linkAll 開著時沒有很像的也送，只問關聯——匯入那幾條路靠它省掉 buildLinks 的那一次。
-        // classify 開著也每條都送：同一次照內容分房間、標籤、心情（總結送進宮殿那條路，classifyRules.ts）
-        const linkAll = !multi && !!options.nearDup?.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
-        const sendAll = linkAll || (!multi && !!options.nearDup?.classify);
+        // classify 開著也每條都送：同一次照內容分房間、標籤、心情（總結送進宮殿那條路，classifyRules.ts）。
+        // 好幾個人一起存時只有呼叫的人給了才這樣（多人見面的總結）；群聊、角色私聊那條沒給，照舊只問很像的
+        const linkAll = linkAllOf(options);
+        const sendAll = linkAll || !!options.nearDup?.classify;
         if (!options.nearDup || (bands.length === 0 && !(sendAll && entries.length > 0))) continue;
         const bandByIndex = new Map(bands.map(c => [c.index, c]));
         for (let index = 0; index < entries.length; index++) {
@@ -269,9 +276,9 @@ async function storeBatches(
     }
 
     if (options.nearDup && candidates.length > 0) {
-        const judge: NearDupJudge = multi
-            ? { llm: options.nearDup.llm, charId: options.nearDup.charId, charName: options.nearDup.charName }
-            : options.nearDup;
+        // 好幾個人一起問時不寫記事（每個人已經記得的小事不一樣，K# 清單只能有一份）
+        const { memos: _memos, ...withoutMemos } = options.nearDup;
+        const judge: NearDupJudge = multi ? withoutMemos : options.nearDup;
         const { decisions, judgedIds, memoItems } = await judgeNearDupAndLinks(candidates, judge);
         const drop = new Set<string>();
         candidates.forEach((candidate, k) => {
@@ -302,7 +309,7 @@ async function storeBatches(
                 results[b].skipped++;
             }
             results[b].deepLinks = results[b].deepLinks.filter(link => !drop.has(link.sourceId));
-            const linkAll = !multi && !!options.nearDup.linkAll && (options.nearDup.linkCandidates?.length || 0) > 0;
+            const linkAll = linkAllOf(options);
             results[b].linksJudged = linkAll && entries.every(entry => judgedIds.has(entry.node.id));
         }
         // 順便寫的記事（總結送進宮殿那條路，plans/memory-memos.md 第 3 批）：判成重複沒存的那條不算

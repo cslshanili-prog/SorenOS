@@ -4,13 +4,16 @@
  * 副 API 沒設就用主 API（同 DateApp 的 runMemoryPalacePostHook）。
  */
 
-import type { CharacterProfile, DatePalaceDup, DateStory, DateStorySummary } from '../types';
+import type { CharacterProfile, DatePalaceDup, DatePalaceGuestState, DateStory, DateStorySummary, Message } from '../types';
 import type { EmbeddingConfig, MemoryNode } from './memoryPalace/types';
-import { importDateStorySummary, type DateStorySummaryImportResult, type LightLLMConfig } from './memoryPalace/pipeline';
+import { importDateStorySummary, importDateStorySummaryForOwners, type DateStorySummaryImportResult, type LightLLMConfig } from './memoryPalace/pipeline';
 import { stripSourcePrefix } from './memoryPalace/sourceLabel';
 import { updateDateSummary } from './dateSummary';
-import { dateStoryLabel } from './dateStory';
+import { dateStoryLabel, patchDateStory } from './dateStory';
 import { meetingWriteClock } from './lineStoryTimeLoad';
+import { isFictionMeeting, isMultiMeeting, meetingCast, meetingGuests } from './meetingCast';
+import { guestResultState, mergeGuestStates, planSummaryGuests, summaryRangeOf } from './meetingSummaryPalace';
+import { meetingOwnerLine } from './meetingPalace';
 
 export interface DatePalaceConfig { embedding: EmbeddingConfig; llm: LightLLMConfig }
 
@@ -22,9 +25,10 @@ export interface DatePalaceConfig { embedding: EmbeddingConfig; llm: LightLLMCon
 export const datePalaceSummaryContent = (story: DateStory, text: string, final: boolean, host?: CharacterProfile | null): string =>
     `〔見面〈${dateStoryLabel(story, host)}〉的${final ? '故事總覽' : '劇情摘要'}〕${text.trim()}`;
 
-/** 總結送進宮殿那條的來源 */
+/** 總結送進宮殿那條的來源；好幾個人的見面記這場的名單（跟照場景整理那條一樣） */
 export const datePalaceSummarySource = (story: DateStory, host?: CharacterProfile | null) => ({
     kind: 'date' as const, label: dateStoryLabel(story, host), refId: story.id, overview: true,
+    ...(isMultiMeeting(story) ? { cast: meetingCast(story) } : {}),
 });
 
 export const resolveDatePalaceConfig = (
@@ -69,6 +73,8 @@ export const sendDateSummaryToPalace = async (input: {
         final: input.final,
         tags: [dateStoryLabel(input.story, input.char)],
         source: datePalaceSummarySource(input.story, input.char),
+        // 好幾個人的見面：這條提到一起的人（照人找想得起來）
+        ...(isMultiMeeting(input.story) ? { aboutIds: meetingGuests(input.story) } : {}),
         // 總結裡的「今天、今晚」照這場見面的時鐘定成故事裡的那天（見面設在 12/5 就是 12 月 5 日）
         clock: meetingWriteClock(input.char, input.story),
         // 房間、標籤、心情照內容分（存前檢查那一次順便，classifyRules.ts）
@@ -82,6 +88,171 @@ export const sendDateSummaryToPalace = async (input: {
     // 撞上很像的不再當送過了（以前會打勾，宮殿裡其實沒有這段；2026-12-21 Liora）
     await updateDateSummary(input.story.id, input.summary.id, palaceResultPatch(result));
     return result.stored > 0 ? 'stored' : 'duplicate';
+};
+
+/** 送給一位的結果（跟主角那條同一套說法） */
+export type GuestPalaceOutcome = 'stored' | 'duplicate' | 'busy' | 'error';
+
+const withGuests = <T extends { palaceGuests?: Record<string, DatePalaceGuestState> }>(target: T, patch: Record<string, Partial<DatePalaceGuestState> | null>): T => {
+    const merged = mergeGuestStates(target.palaceGuests, patch);
+    const { palaceGuests: _old, ...rest } = target;
+    return (merged ? { ...rest, palaceGuests: merged } : rest) as T;
+};
+
+/** 改一段總結（summaryId 沒給＝整場總覽）上其他人的狀態；null＝拿掉那一位 */
+export const patchSummaryGuests = (storyId: string, summaryId: string | undefined, patch: Record<string, Partial<DatePalaceGuestState> | null>) =>
+    patchDateStory(storyId, prev => summaryId
+        ? { summaries: (prev.summaries || []).map(s => (s.id === summaryId ? withGuests(s, patch) : s)) }
+        : prev.finalSummary ? { finalSummary: withGuests(prev.finalSummary, patch) } : {});
+
+/**
+ * 好幾個人的見面：同一段總結（summary 沒給＝整場總覽）也送進其他全程在場的角色的宮殿（plans/meeting-merge.md 6.6）。
+ * 所有人併成一次請求（importDateStorySummaryForOwners）；每一位的記憶標他自己跟你的那條線（主看那份副本的線）、
+ * 提到這場的其他人；時間照這場的時鐘。送完把每一位的結果記在總結的 palaceGuests 上。
+ * guests 由呼叫的人照 meetingSummaryPalace.planSummaryGuests 挑；messages 是主角那條線的見面訊息（找每一位的線）。
+ */
+export const sendSummaryToGuests = async (input: {
+    host: CharacterProfile;
+    story: DateStory;
+    /** 沒給＝整場總覽 */
+    summary?: DateStorySummary;
+    guests: Array<{ char: CharacterProfile; config: DatePalaceConfig }>;
+    happenedAt: number;
+    messages: Message[];
+    userName?: string;
+    force?: boolean;
+}): Promise<Record<string, GuestPalaceOutcome>> => {
+    const out: Record<string, GuestPalaceOutcome> = {};
+    if (!input.guests.length || isFictionMeeting(input.story)) return out;
+    const final = !input.summary;
+    const text = (input.summary ? input.summary.text : input.story.finalSummary?.text) || '';
+    if (!text.trim()) return out;
+    const cast = meetingCast(input.story);
+    const owners = [];
+    for (const { char, config } of input.guests) {
+        const line = await meetingOwnerLine(char.id, input.story, input.messages).catch(() => ({} as { personaKey?: string; withPersonaKeys?: string[] }));
+        owners.push({
+            charId: char.id, charName: char.name, embeddingConfig: config.embedding,
+            aboutIds: cast.filter(id => id !== char.id),
+            ...(line.personaKey ? { personaKey: line.personaKey } : {}),
+            ...(line.withPersonaKeys?.length ? { withPersonaKeys: line.withPersonaKeys } : {}),
+        });
+    }
+    const results = await importDateStorySummaryForOwners(owners, {
+        content: datePalaceSummaryContent(input.story, text, final, input.host),
+        happenedAt: input.happenedAt,
+        final,
+        tags: final ? [dateStoryLabel(input.story, input.host), '完結'] : [dateStoryLabel(input.story, input.host)],
+        source: datePalaceSummarySource(input.story, input.host),
+        clock: meetingWriteClock(input.host, input.story),
+        ...(input.userName ? { userName: input.userName } : {}),
+        ...(input.force ? { force: true } : {}),
+    }, input.guests[0].config.llm);
+    const patch: Record<string, Partial<DatePalaceGuestState>> = {};
+    for (const { char } of input.guests) {
+        const r = results[char.id];
+        if (!r) { out[char.id] = 'error'; continue; }
+        if (r.error === 'lock') { out[char.id] = 'busy'; continue; }
+        const state = guestResultState(r);
+        if (!state) { out[char.id] = 'error'; continue; }
+        // 存了就把以前撞上的、排隊的那幾格清掉
+        patch[char.id] = state.at ? { ...state, dup: undefined, queuedAt: undefined } : { ...state, at: undefined, memoryId: undefined, queuedAt: undefined };
+        out[char.id] = state.at ? 'stored' : 'duplicate';
+    }
+    if (Object.keys(patch).length) await patchSummaryGuests(input.story.id, input.summary?.id, patch);
+    return out;
+};
+
+/**
+ * 主角那段送出去時順手送給其他全程在場、還沒送過的人（送過的、撞上很像的、排著的不動；那幾位畫面上自己按）。
+ * 主角沒開宮殿也照送。summary 沒給＝整場總覽
+ */
+export const sendSummaryToUnsentGuests = async (input: {
+    host: CharacterProfile;
+    story: DateStory;
+    summary?: DateStorySummary;
+    messages: Message[];
+    characters: CharacterProfile[];
+    configFor: (char: CharacterProfile) => DatePalaceConfig | null;
+    happenedAt: number;
+    userName?: string;
+}): Promise<Record<string, GuestPalaceOutcome | 'queued'>> => {
+    if (!isMultiMeeting(input.story) || isFictionMeeting(input.story)) return {};
+    const target = input.summary || input.story.finalSummary;
+    if (!target?.text?.trim()) return {};
+    const plan = planSummaryGuests({
+        story: input.story, messages: input.messages, characters: input.characters, configFor: input.configFor,
+        ...(input.summary ? { range: summaryRangeOf(input.summary) } : {}),
+    });
+    const guests = plan.send.filter(g => !target.palaceGuests?.[g.char.id]);
+    if (!guests.length) return {};
+    return sendSummaryToGuestsOrQueue({
+        host: input.host, story: input.story, ...(input.summary ? { summary: input.summary } : {}), guests,
+        happenedAt: input.happenedAt, messages: input.messages, ...(input.userName ? { userName: input.userName } : {}),
+    });
+};
+
+/** 送給其他人的結果寫成一句（toast 用）；沒有送任何人回空字串 */
+export const guestOutcomeText = (out: Record<string, GuestPalaceOutcome | 'queued'>, nameOf: (id: string) => string): string => {
+    const pick = (kind: GuestPalaceOutcome | 'queued') => Object.keys(out).filter(id => out[id] === kind).map(nameOf).filter(Boolean);
+    const parts: string[] = [];
+    const stored = pick('stored');
+    const dup = pick('duplicate');
+    const queued = pick('queued');
+    const failed = [...pick('error'), ...pick('busy')];
+    if (stored.length) parts.push(`也送進了${stored.join('、')}的記憶宮殿`);
+    if (dup.length) parts.push(`${dup.join('、')}的宮殿裡有很像的、先沒存`);
+    if (queued.length) parts.push(`${queued.join('、')}的先排進待存記憶`);
+    if (failed.length) parts.push(`${failed.join('、')}的沒送成`);
+    return parts.join('；');
+};
+
+/** 用戶看過那一位很像的那條，說算它已經在那一位的宮殿裡 */
+export const markGuestSummaryInPalace = (storyId: string, summaryId: string | undefined, charId: string, dup?: DatePalaceDup) =>
+    patchSummaryGuests(storyId, summaryId, { [charId]: { at: Date.now(), dup: undefined, queuedAt: undefined, ...(dup?.memoryId ? { memoryId: dup.memoryId } : {}) } });
+
+/** 那一位沒送進去（正忙、沒送成）：排進待存記憶（一位一筆），總結上那一位記「排隊中」 */
+export const queueGuestSummaryForPalace = async (input: {
+    host: CharacterProfile; guest: CharacterProfile; story: DateStory; summaryId?: string; happenedAt: number;
+    userName?: string; busy?: boolean; error?: unknown; force?: boolean;
+}): Promise<boolean> => {
+    const { queuePendingDateSummary } = await import('./memoryPalace/pendingWrites');
+    const id = await queuePendingDateSummary({
+        charId: input.guest.id, charName: input.guest.name,
+        label: `見面〈${dateStoryLabel(input.story, input.host)}〉的${input.summaryId ? '劇情摘要' : '故事總覽'}`,
+        storyId: input.story.id, ...(input.summaryId ? { summaryId: input.summaryId } : {}), happenedAt: input.happenedAt,
+        guest: true,
+        ...(input.userName ? { userName: input.userName } : {}),
+        ...(input.force ? { force: true } : {}),
+        ...(input.busy ? { busy: true } : { error: input.error ?? '送進記憶宮殿沒成功' }),
+    });
+    if (!id) return false;
+    await patchSummaryGuests(input.story.id, input.summaryId, { [input.guest.id]: { queuedAt: Date.now() } });
+    return true;
+};
+
+/**
+ * 送給其他人＋沒送成的排進待存記憶（畫面、完結、待存記憶重試都走這條）。回傳每一位最後的結果（排進去了是 queued）
+ */
+export const sendSummaryToGuestsOrQueue = async (input: Parameters<typeof sendSummaryToGuests>[0]): Promise<Record<string, GuestPalaceOutcome | 'queued'>> => {
+    let out: Record<string, GuestPalaceOutcome | 'queued'> = {};
+    try {
+        out = await sendSummaryToGuests(input);
+    } catch (e) {
+        for (const { char } of input.guests) out[char.id] = 'error';
+        console.warn('🏰 [DateSummary] 送給其他人沒成功', e);
+    }
+    for (const { char } of input.guests) {
+        const r = out[char.id];
+        if (r !== 'busy' && r !== 'error') continue;
+        const queued = await queueGuestSummaryForPalace({
+            host: input.host, guest: char, story: input.story, ...(input.summary ? { summaryId: input.summary.id } : {}),
+            happenedAt: input.happenedAt, ...(input.userName ? { userName: input.userName } : {}),
+            ...(input.force ? { force: true } : {}), ...(r === 'busy' ? { busy: true } : {}),
+        }).catch(() => false);
+        if (queued) out[char.id] = 'queued';
+    }
+    return out;
 };
 
 /** 用戶看過很像的那條，說算它已經在宮殿裡：打勾、記那條記憶 */
@@ -116,9 +287,9 @@ export const queueDateSummaryForPalace = async (input: {
 };
 
 /** 用戶自己要送（或看過很像的那條決定了）：排著的那筆拿掉，之後背景不再送一次 */
-export const dropQueuedDateSummary = async (storyId: string, summaryId?: string): Promise<void> => {
+export const dropQueuedDateSummary = async (storyId: string, summaryId?: string, guestId?: string): Promise<void> => {
     const { dropPendingByKey, dateSummaryPendingKey } = await import('./memoryPalace/pendingWrites');
-    await dropPendingByKey(dateSummaryPendingKey(storyId, summaryId)).catch(() => 0);
+    await dropPendingByKey(dateSummaryPendingKey(storyId, summaryId, guestId)).catch(() => 0);
 };
 
 /** 兩個字一組（拿掉空白和開頭的〔來源〕） */

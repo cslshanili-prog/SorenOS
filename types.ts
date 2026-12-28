@@ -3259,7 +3259,7 @@ export interface DateStory {
   /** 自動總結做到哪一則訊息（含）；之後的才算新的 */
   summarizedThroughId?: number;
   /** 完結時寫的整場總結 */
-  finalSummary?: { text: string; createdAt: number; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup; palaceQueuedAt?: number };
+  finalSummary?: { text: string; createdAt: number; palaceAt?: number; palaceMemoryId?: string; palaceDup?: DatePalaceDup; palaceQueuedAt?: number; palaceGuests?: Record<string, DatePalaceGuestState> };
   /** 這場故事的時間（utils/dateStoryTime.ts）；沒設就是真實＋流動 */
   time?: DateStoryTime;
   /** 「線下情緒獨立」時這場故事自己的情緒（utils/dateEmotion.ts）；沒有就從私聊那份接 */
@@ -3267,6 +3267,11 @@ export interface DateStory {
   /** 原文照場景整理進記憶宮殿到哪一則（含）、什麼時候（utils/dateStoryPalace.ts，plans/memory-palace-detail.md 3.3） */
   palaceExtractedThroughId?: number;
   palaceExtractedAt?: number;
+  /**
+   * 好幾個人的見面：照場景整理替每一位寫到哪一則（角色 id → 訊息 id，含；utils/meetingPalace.ts）。
+   * 整理時還沒開記憶宮殿的人沒有，之後開了可以補寫那一段（plans/meeting-merge.md 6.6）；舊故事沒有，照宮殿裡有沒有這場的記憶推
+   */
+  palaceExtractedBy?: Record<string, number>;
   /** 上次自動整理失敗的時間（隔一小時再試） */
   palaceTriedAt?: number;
   /** 合併過的故事：每一段原本是哪一場、從哪一則開始（閱讀時畫成篇章；utils/dateStoryList.ts） */
@@ -3398,6 +3403,17 @@ export interface DateStorySummary {
   palaceDup?: DatePalaceDup;
   /** 送的時候記憶宮殿正忙／沒送成，排進待存記憶、背景會自動再送（plans/memory-palace-detail.md 5.6）：排隊的時間 */
   palaceQueuedAt?: number;
+  /** 好幾個人的見面：這段也送給了全程在場的其他角色（角色 id → 送的結果；plans/meeting-merge.md 6.6）。主角照舊記在上面那幾格 */
+  palaceGuests?: Record<string, DatePalaceGuestState>;
+}
+
+/** 一段總結送給主角以外的一位（多人見面，utils/meetingSummaryPalace.ts）：跟主角那幾格同一個意思 */
+export interface DatePalaceGuestState {
+  /** 存進去了（或用戶看過很像的那條、說算它在） */
+  at?: number;
+  memoryId?: string;
+  dup?: DatePalaceDup;
+  queuedAt?: number;
 }
 
 /**

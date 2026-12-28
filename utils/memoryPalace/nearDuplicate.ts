@@ -88,9 +88,12 @@ export interface NearDupJudge {
     linkCandidates?: MemoryNode[];
     /** 每條新記憶都送（沒有很像的也送、只問關聯）；匯入那幾條路用，取代 buildLinks 的那一次 */
     linkAll?: boolean;
-    /** 每條新記憶都送，同一次照內容分房間、標籤、心情、重要性（總結送進宮殿那條路用；好幾個人一起存時不帶） */
+    /**
+     * 每條新記憶都送，同一次照內容分房間、標籤、心情、重要性（總結送進宮殿那條路用）。
+     * 好幾個人一起存時（多人見面的總結送給在場的每一位）每組照標的那一位分
+     */
     classify?: MemoryClassify;
-    /** 送進來的是整理好的總結（見面、角色之間）：照總結的標準判斷重複；好幾個人一起存時不帶 */
+    /** 送進來的是整理好的總結（見面、角色之間）：照總結的標準判斷重複 */
     summary?: NearDupSummary;
     /**
      * 同一次順便把總結裡的小事寫成記事（plans/memory-memos.md 第 3 批）。
@@ -159,14 +162,18 @@ function summaryVerdictRules(summary: NearDupSummary): string {
 }
 
 /** 分類那段（開了 classify 才有） */
-function classifyBlock(classify: MemoryClassify, charName: string | undefined, withLinks: boolean, single: boolean): string {
+function classifyBlock(classify: MemoryClassify, charName: string | undefined, withLinks: boolean, single: boolean, multi = false): string {
     const userLabel = classify.userLabel || '用戶';
-    const owner = charName || '記憶的主人';
+    // 好幾個人一起問：每組照標的那一位分（同一段總結，各人放的房間、心情可以不一樣）
+    const owner = multi ? '那一組標的那一位' : charName || '記憶的主人';
+    const whose = multi
+        ? `下面的「我」是每組標的那一位（每組是那一位自己的記憶，照他的角度分），${userLabel}是跟他們說話的那個人`
+        : `下面的「我」是${owner}（這是${owner}的記憶），${userLabel}是跟${owner}說話的那個人`;
     const [lo, hi] = classify.importance || [1, 10];
     return `
 
 另外，${single ? '這條' : '這幾條'}新記憶是整理好才送進來的總結，還沒分房間、標籤和心情。照內容替每條新記憶填下面這些欄位（被判成 "dup" 的不用填）${withLinks ? '，跟 links 寫在同一項裡' : ''}：
-- room：放哪個房間。下面的「我」是${owner}（這是${owner}的記憶），${userLabel}是跟${owner}說話的那個人；一段總結裡有好幾件事，照最主要的那件分：
+- room：放哪個房間。${whose}；一段總結裡有好幾件事，照最主要的那件分：
 ${roomRuleLines(userLabel)}
 - importance：${lo}–${hi}，照這段經過對${owner}有多重要
 - mood：${MEMORY_MOODS.join(', ')} 選一個（照${owner}在這段經過裡主要的心情）
@@ -194,16 +201,20 @@ export function buildNearDupPrompt(
         ...c.matches.map((m, j) => `  N${i}-O${j}（舊）${line(m.node, summary ? SUMMARY_MATCH_LIMIT : undefined)}`),
         ...(c.matches.length === 0 ? [classify ? '  （沒有很像的舊記憶：verdict 寫 "new"）' : '  （沒有很像的舊記憶：verdict 寫 "new"，只看關聯）'] : []),
     ].join('\n')).join('\n\n');
+    // 好幾個人一起問：L 標是誰的，只能連到同一個人自己的舊記憶
+    const ownerOfChar = new Map(candidates.filter(c => c.ownerName).map(c => [c.node.charId, c.ownerName!]));
+    const linkOwner = (n: MemoryNode) => (multi && ownerOfChar.get(n.charId) ? `（${ownerOfChar.get(n.charId)}的）` : '');
     const linkBlock = withLinks ? `
 
 另外，順便找出新記憶和舊記憶之間的深層關聯（舊記憶包括每組裡的 O，和下面「最近的記憶」L）：
 - "causal"：因果（一件事導致了另一件事）
 - "person"：提到了同一個人
 - "metaphor"：隱喻／類比（不同的事，但情感模式相似）
-只列真的有關聯的，寫在那條新記憶的 links 裡，strength 0.3–0.8；沒有就不寫 links。被判成 "dup" 的不用寫。
+只列真的有關聯的，寫在那條新記憶的 links 裡，strength 0.3–0.8；沒有就不寫 links。被判成 "dup" 的不用寫。${multi ? `
+每條新記憶只能連到同一個人自己的舊記憶（那一組的 O、L 裡標了他名字的），不同人的記憶不互連。` : ''}
 
 最近的記憶：
-${linkCandidates.map((n, i) => `L${i} ${line(n)}`).join('\n')}` : '';
+${linkCandidates.map((n, i) => `L${i}${linkOwner(n)} ${line(n)}`).join('\n')}` : '';
     const classified = `"room": "bedroom", "importance": 7, "mood": "tender", "valence": 0.6, "arousal": 0.2, "tags": ["舊書店", "詩集", "十年前的字"]`;
     const baseExample = classify
         ? `[{"n": "N0", "verdict": "new", ${withLinks ? `"links": [{"to": "L2", "type": "person", "strength": 0.6}], ` : ''}${classified}}]`
@@ -223,7 +234,7 @@ ${linkCandidates.map((n, i) => `L${i} ${line(n)}`).join('\n')}` : '';
 
 ${rules}
 
-${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1) : ''}${memos ? memoBlock(memos, charName) : ''}
+${blocks}${linkBlock}${classify ? classifyBlock(classify, charName, withLinks, candidates.length === 1, multi) : ''}${memos ? memoBlock(memos, charName) : ''}
 
 ${memos ? '只輸出嚴格 JSON 數組（每條新記憶一項，每條記事也各一項），不要 markdown 包裹：' : '只輸出嚴格 JSON 數組，每條新記憶一項，不要 markdown 包裹：'}
 ${example}`;
@@ -270,7 +281,8 @@ function parseLinks(raw: unknown, candidate: NearDupCandidate, linkCandidates: M
         const l = /^L(\d+)$/.exec(to);
         const o = /(?:^|-)O(\d+)$/.exec(to);
         const target = l ? linkCandidates[Number(l[1])] : o ? candidate.matches[Number(o[1])]?.node : undefined;
-        if (!target || target.id === candidate.node.id || out.some(x => x.targetId === target.id && x.type === row.type)) continue;
+        // 好幾個人一起問時：只能連到這條新記憶的主人自己的舊記憶
+        if (!target || target.charId !== candidate.node.charId || target.id === candidate.node.id || out.some(x => x.targetId === target.id && x.type === row.type)) continue;
         const strength = typeof row.strength === 'number' && Number.isFinite(row.strength) ? row.strength : 0.5;
         out.push({ sourceId: candidate.node.id, targetId: target.id, type: row.type as DeepLink['type'], strength: Math.max(0.3, Math.min(0.8, strength)) });
     }

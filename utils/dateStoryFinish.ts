@@ -14,8 +14,9 @@ import { completeDateStory, patchDateStory, dateStoryLabel, storySpanText } from
 import { callDateSummaryLLM, DATE_SUMMARY_PURPOSE, dateSummaryMeta, MEETING_SUMMARY_CAST_RULE, meetingSummaryCast, meetingSummaryPeople, resolveDateSummaryConfig, runDateSummary, storyMessages, summaryCastOf, summaryYouOf, waitDateSummaryIdle, type DateSummaryApi } from './dateSummary';
 import type { MeetingYouAcross } from './meetingCastMeta';
 import { importDateStorySummary } from './memoryPalace/pipeline';
-import { isFictionMeeting } from './meetingCast';
-import { datePalaceSummaryContent, datePalaceSummarySource, palaceResultPatch, type DatePalaceConfig } from './dateSummaryPalace';
+import { isFictionMeeting, isMultiMeeting, meetingGuests } from './meetingCast';
+import { datePalaceSummaryContent, datePalaceSummarySource, palaceResultPatch, sendSummaryToGuestsOrQueue, type DatePalaceConfig, type GuestPalaceOutcome } from './dateSummaryPalace';
+import { planSummaryGuests } from './meetingSummaryPalace';
 import { meetingWriteClock } from './lineStoryTimeLoad';
 
 export const DEFAULT_DATE_FINAL_PROMPT = `這場故事已經結束。把下面各段總結整理成整場故事的回顧（約 300–600 字），用第三人稱、照時間順序。
@@ -122,6 +123,8 @@ export const sendDateFinalToPalace = async (input: {
         charName: input.char.name, ...(input.userName ? { userName: input.userName } : {}),
         ...(input.force ? { force: true } : {}),
         ...(input.story.personaKey ? { memoLine: { personaKey: input.story.personaKey } } : {}),
+        // 好幾個人的見面：這條提到一起的人
+        ...(isMultiMeeting(input.story) ? { aboutIds: meetingGuests(input.story) } : {}),
     }, input.config.embedding, input.config.llm);
     if (result.error === 'lock') return 'busy';
     if (result.error) return 'error';
@@ -171,15 +174,18 @@ export const finishDateStoryWithSummary = async (input: {
     api: DateSummaryApi;
     messages: Message[];
     palace: DatePalaceConfig | null;
+    /** 好幾個人的見面：故事總覽也送給全程在場、開了宮殿的其他角色（plans/meeting-merge.md 6.6）；沒給只送主角 */
+    guests?: { characters: CharacterProfile[]; configFor: (char: CharacterProfile) => DatePalaceConfig | null };
     fetchImpl?: typeof fetch;
-}): Promise<{ story: DateStory; charPatch: Partial<CharacterProfile>; palace: DatePalaceOutcome }> => {
+}): Promise<{ story: DateStory; charPatch: Partial<CharacterProfile>; palace: DatePalaceOutcome; guests?: Record<string, GuestPalaceOutcome | 'queued'> }> => {
     const written = (await writeDateFinalSummary(input)) || input.story;
     const done = await completeDateStory(written);
     const config = resolveDateSummaryConfig(input.char);
     let palace: DatePalaceOutcome = 'skipped';
+    let guests: Record<string, GuestPalaceOutcome | 'queued'> | undefined;
+    const last = storyMessages(input.messages, done.story).pop();
+    const happenedAt = last?.timestamp ?? Date.now();
     if (config.palaceMode === 'final' && input.palace && done.story.finalSummary) {
-        const last = storyMessages(input.messages, done.story).pop();
-        const happenedAt = last?.timestamp ?? Date.now();
         let error: unknown;
         try {
             palace = await sendDateFinalToPalace({ char: input.char, story: done.story, config: input.palace, happenedAt, userName: input.userName });
@@ -197,5 +203,15 @@ export const finishDateStoryWithSummary = async (input: {
             if (queued) palace = 'queued';
         }
     }
-    return { story: (await DB.getDateStory(done.story.id)) || done.story, charPatch: done.charPatch, palace };
+    // 其他全程在場的人（主角沒開宮殿也照送）
+    if (config.palaceMode === 'final' && input.guests && done.story.finalSummary && !isFictionMeeting(done.story)) {
+        const plan = planSummaryGuests({ story: done.story, messages: input.messages, characters: input.guests.characters, configFor: input.guests.configFor });
+        if (plan.send.length) {
+            const latest = (await DB.getDateStory(done.story.id)) || done.story;
+            guests = await sendSummaryToGuestsOrQueue({
+                host: input.char, story: latest, guests: plan.send, happenedAt, messages: input.messages, userName: input.userName,
+            });
+        }
+    }
+    return { story: (await DB.getDateStory(done.story.id)) || done.story, charPatch: done.charPatch, palace, ...(guests ? { guests } : {}) };
 };
