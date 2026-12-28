@@ -245,3 +245,79 @@ describe('鍵盤開著時哪些滑動放行', () => {
         expect(allowTouchMoveWhileKeyboardOpen(null)).toBe(false);
     });
 });
+
+/** jsdom 沒有排版：把捲動框的大小、位置寫死 */
+const fakeBox = (el: HTMLElement, box: { scrollHeight?: number; clientHeight?: number; top: number; bottom: number }) => {
+    if (box.scrollHeight !== undefined) Object.defineProperty(el, 'scrollHeight', { value: box.scrollHeight, configurable: true });
+    if (box.clientHeight !== undefined) Object.defineProperty(el, 'clientHeight', { value: box.clientHeight, configurable: true });
+    el.getBoundingClientRect = () => ({ top: box.top, bottom: box.bottom, left: 0, right: 390, width: 390, height: box.bottom - box.top, x: 0, y: box.top, toJSON: () => ({}) }) as DOMRect;
+};
+
+describe('寫在 style 裡的捲動區（記憶宮殿）鍵盤開著也滑得動', () => {
+    it('style 的 overflowY: auto、內容比框大才放行；捲不動的、overflow hidden 的照樣攔', async () => {
+        const { allowTouchMoveWhileKeyboardOpen } = await import('./iosStandalone');
+        document.body.innerHTML = `
+            <div id="sc" style="overflow-y: auto"><p id="inSc">欄位</p></div>
+            <div id="short" style="overflow-y: auto"><p id="inShort">一行</p></div>
+            <div id="hidden" style="overflow: hidden"><p id="inHidden">字</p></div>`;
+        fakeBox(document.getElementById('sc')!, { scrollHeight: 1200, clientHeight: 500, top: 0, bottom: 500 });
+        fakeBox(document.getElementById('short')!, { scrollHeight: 300, clientHeight: 500, top: 0, bottom: 500 });
+        fakeBox(document.getElementById('hidden')!, { scrollHeight: 1200, clientHeight: 500, top: 0, bottom: 500 });
+        expect(allowTouchMoveWhileKeyboardOpen(document.getElementById('inSc'))).toBe(true);
+        expect(allowTouchMoveWhileKeyboardOpen(document.getElementById('inShort'))).toBe(false);
+        expect(allowTouchMoveWhileKeyboardOpen(document.getElementById('inHidden'))).toBe(false);
+    });
+
+    it('isScrollableBox／revealScrollDelta', async () => {
+        const { isScrollableBox, revealScrollDelta } = await import('./iosStandalone');
+        const base = { overflowX: 'visible', scrollWidth: 390, clientWidth: 390 };
+        expect(isScrollableBox({ ...base, overflowY: 'auto', scrollHeight: 900, clientHeight: 500 })).toBe(true);
+        expect(isScrollableBox({ ...base, overflowY: 'scroll', scrollHeight: 900, clientHeight: 500 })).toBe(true);
+        expect(isScrollableBox({ ...base, overflowY: 'visible', scrollHeight: 900, clientHeight: 500 })).toBe(false);
+        expect(isScrollableBox({ ...base, overflowY: 'auto', scrollHeight: 500, clientHeight: 500 })).toBe(false);
+        expect(isScrollableBox({ overflowY: 'hidden', scrollHeight: 0, clientHeight: 0, overflowX: 'auto', scrollWidth: 800, clientWidth: 390 })).toBe(true);
+        expect(isScrollableBox({ overflowY: 'hidden', scrollHeight: 0, clientHeight: 0, overflowX: 'auto', scrollWidth: 800, clientWidth: 390 }, 'y')).toBe(false);
+        // 欄位在鍵盤底下：捲到欄位底邊離可視區底 16px
+        expect(revealScrollDelta({ top: 600, bottom: 640 }, { top: 0, bottom: 516 })).toBe(140);
+        // 看得到就不動
+        expect(revealScrollDelta({ top: 300, bottom: 340 }, { top: 0, bottom: 516 })).toBe(0);
+        // 在上緣外面：往上捲
+        expect(revealScrollDelta({ top: -50, bottom: -10 }, { top: 0, bottom: 516 })).toBe(-66);
+        // 欄位比可視區高：對齊頂端，不把頂端捲出去
+        expect(revealScrollDelta({ top: 400, bottom: 1400 }, { top: 0, bottom: 516 })).toBe(384);
+    });
+
+    it('鍵盤升起後，被蓋住的欄位捲到鍵盤上方', async () => {
+        document.body.className = '';
+        document.body.innerHTML = '';
+        setupIOSStandalone();
+        try {
+            await install();
+            const scroller = document.createElement('div');
+            scroller.style.overflowY = 'auto';
+            const input = document.createElement('input');
+            scroller.appendChild(input);
+            document.body.appendChild(scroller);
+            // 鍵盤升起後可視區只剩 516px，捲動框還沒變矮前量到 0～852；欄位在 760～800（鍵盤底下）
+            fakeBox(scroller, { scrollHeight: 2000, clientHeight: 852, top: 0, bottom: 852 });
+            let fieldTop = 760;
+            input.getBoundingClientRect = () => ({ top: fieldTop, bottom: fieldTop + 40, left: 0, right: 300, width: 300, height: 40, x: 0, y: fieldTop, toJSON: () => ({}) }) as DOMRect;
+            Object.defineProperty(scroller, 'scrollTop', {
+                configurable: true,
+                get: () => 760 - fieldTop,
+                set: (v: number) => { fieldTop = 760 - v; },
+            });
+            input.focus();
+            input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 60));
+            emitViewportResize(SCREEN_H - KEYBOARD_H);
+            expect(inKeyboardMode()).toBe(true);
+            await new Promise(r => setTimeout(r, 80));
+            const visibleBottom = SCREEN_H - KEYBOARD_H;
+            expect(fieldTop + 40).toBeLessThanOrEqual(visibleBottom - 16);
+            expect(fieldTop + 40).toBeGreaterThan(visibleBottom - 40);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+});
