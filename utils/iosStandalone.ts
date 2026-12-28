@@ -112,8 +112,101 @@ export const allowTouchMoveWhileKeyboardOpen = (target: EventTarget | null): boo
     if (!(target instanceof Element)) return false;
     if (target.closest('.overflow-y-auto')) return true;
     const entry = target.closest('textarea, [contenteditable=""], [contenteditable="true"]');
-    return !!entry;
+    if (entry) return true;
+    // 不是寫 class、而是寫在 style 裡的捲動區（記憶宮殿整個 App 都是 overflowY: 'auto'）也要放行，
+    // 不然鍵盤一開整頁滑不動、欄位被鍵盤蓋住也捲不上來（2026-12-28 Liora 回報）。
+    return !!findScrollableAncestor(target);
 };
+
+const SCROLLABLE_OVERFLOW = new Set(['auto', 'scroll', 'overlay']);
+
+export interface ScrollBox {
+    overflowY: string;
+    overflowX: string;
+    scrollHeight: number;
+    clientHeight: number;
+    scrollWidth: number;
+    clientWidth: number;
+}
+
+/** 這一塊自己捲得動嗎：overflow 是 auto／scroll，而且內容真的比框大。axis 給 'y' 只看直的。 */
+export const isScrollableBox = (box: ScrollBox, axis?: 'y'): boolean => {
+    const y = SCROLLABLE_OVERFLOW.has(box.overflowY) && box.scrollHeight > box.clientHeight + 1;
+    if (axis === 'y') return y;
+    return y || (SCROLLABLE_OVERFLOW.has(box.overflowX) && box.scrollWidth > box.clientWidth + 1);
+};
+
+const scrollBoxOf = (el: Element): ScrollBox => {
+    const style = window.getComputedStyle(el);
+    return {
+        overflowY: style.overflowY,
+        overflowX: style.overflowX,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+    };
+};
+
+/** 從 target 往外找第一個真的捲得動的框（不算 body／html：外層捲動本來就是要鎖的）。 */
+export const findScrollableAncestor = (target: Element | null, axis?: 'y'): Element | null => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+    for (let el: Element | null = target; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+        if (isScrollableBox(scrollBoxOf(el), axis)) return el;
+    }
+    return null;
+};
+
+/**
+ * 欄位要捲多少才看得到（正數往下捲、負數往上捲、0 不動）。view 是捲動框跟可視區（鍵盤上方）重疊的那段。
+ * 底下被蓋住就捲到欄位底邊離可視區底邊留 margin，但不把欄位頂端捲出上緣（欄位比可視區還高時對齊頂端）。
+ */
+export const revealScrollDelta = (
+    field: { top: number; bottom: number },
+    view: { top: number; bottom: number },
+    margin = 16,
+): number => {
+    const viewTop = view.top + margin;
+    const viewBottom = view.bottom - margin;
+    if (field.bottom > viewBottom) return Math.max(0, Math.min(field.bottom - viewBottom, field.top - viewTop));
+    if (field.top < viewTop) return field.top - viewTop;
+    return 0;
+};
+
+/**
+ * 鍵盤升起後把正在輸入的欄位捲到鍵盤上方。聚焦那一下鍵盤還沒出來、捲動框也還沒跟著 --app-height 變矮，
+ * 那時的 scrollIntoView 量到的是舊高度，所以等可視區真的變矮（進鍵盤態、或鍵盤又長高）再對一次。
+ * 找不到捲得動的框就退回 scrollIntoView。
+ */
+const revealFocusedField = () => {
+    const field = document.activeElement;
+    if (!isTextEntryElement(field)) return;
+    const rect = field.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    const vv = window.visualViewport;
+    const visibleTop = vv ? vv.offsetTop : 0;
+    const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    // 從外面那層找起：字多的多行輸入框自己也捲得動，捲它只會捲框裡的字
+    const scroller = findScrollableAncestor(field.parentElement, 'y');
+    if (!scroller) {
+        if (rect.bottom > visibleBottom || rect.top < visibleTop) {
+            try { field.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch { /* 舊版 iOS */ }
+        }
+        return;
+    }
+    const box = scroller.getBoundingClientRect();
+    const delta = revealScrollDelta(rect, { top: Math.max(box.top, visibleTop), bottom: Math.min(box.bottom, visibleBottom) });
+    if (delta !== 0) scroller.scrollTop += delta;
+};
+
+const scheduleRevealFocusedField = () => {
+    if (typeof window.requestAnimationFrame !== 'function') { revealFocusedField(); return; }
+    window.requestAnimationFrame(() => window.requestAnimationFrame(revealFocusedField));
+};
+
+// 上一次算出來的鍵盤態與 app 高度：鍵盤剛升起、或開著又長高（換輸入法、出現候選列）時把欄位捲上來
+let lastKeyboardOpen = false;
+let lastAppHeight = 0;
 
 // 鍵盤能開著的前提：焦點在輸入框上（或在 iframe 裡——HTML 卡片裡的輸入框，外層只看得到 iframe）。
 const focusMayHoldKeyboard = (): boolean => {
@@ -246,7 +339,10 @@ const setViewportVars = () => {
     // 聚焦中的輸入框被直接卸載（退出聊天頁）時 WebKit 不派發 focusout，標記會永久卡住。
     if (keyboardFixesEnabled) {
         document.body.classList.toggle('ios-keyboard-open', keyboardOpen);
+        if (keyboardOpen && (!lastKeyboardOpen || fullAppHeight < lastAppHeight)) scheduleRevealFocusedField();
     }
+    lastKeyboardOpen = keyboardOpen;
+    lastAppHeight = fullAppHeight;
 
     document.documentElement.style.setProperty('--app-height', `${fullAppHeight}px`);
     // 照上游：可視高度偶爾報髒值（≤150，例如剛從下載頁回來那一下），這格改用穩定基線或版面高度，別讓用它的地方縮成一條
@@ -295,6 +391,11 @@ export const installIOSStandaloneWorkaround = () => {
         window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
                 if (document.activeElement !== target) return;
+                // 鍵盤已經開著（從一格換到另一格）：照鍵盤上方的可視區捲，底下留一點空
+                if (document.body.classList.contains('ios-keyboard-open')) {
+                    revealFocusedField();
+                    return;
+                }
                 try {
                     target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                 } catch {
@@ -312,9 +413,17 @@ export const installIOSStandaloneWorkaround = () => {
 
     // 鍵盤彈出時鎖死外層滾動：只放行可滾區與輸入框本身（見 allowTouchMoveWhileKeyboardOpen），其餘 touchmove 一律攔掉。
     // 不鎖的話 iOS 會在輸入框聚焦時隨手勢把整頁頂飛（visualViewport.offsetTop 漂移、露出底層色塊、閃爍）。
+    // 一次手勢只判斷一次（要讀 computed style，別每一下 touchmove 都往上找一遍）；新手勢從 touchstart 重來
+    let touchTarget: EventTarget | null = null;
+    let touchAllowed = false;
+    const handleTouchStart = () => { touchTarget = null; };
     const handleTouchMove = (event: TouchEvent) => {
         if (!document.body.classList.contains('ios-keyboard-open')) return;
-        if (allowTouchMoveWhileKeyboardOpen(event.target)) return;
+        if (event.target !== touchTarget) {
+            touchTarget = event.target;
+            touchAllowed = allowTouchMoveWhileKeyboardOpen(event.target);
+        }
+        if (touchAllowed) return;
         event.preventDefault();
     };
 
@@ -343,6 +452,7 @@ export const installIOSStandaloneWorkaround = () => {
     if (useKeyboardFixes) {
         document.addEventListener('focusin', handleFocusIn);
         document.addEventListener('focusout', handleFocusOut);
+        document.addEventListener('touchstart', handleTouchStart, { passive: true });
         document.addEventListener('touchmove', handleTouchMove, { passive: false });
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('pageshow', resyncAfterResume);
