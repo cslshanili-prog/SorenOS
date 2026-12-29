@@ -57,6 +57,8 @@ import { cardKeyPrefix, cardOrdinalOf, cardStateKey } from '../../utils/decorati
 import { useDateLiveSeed } from './useDateLive';
 import DateLiveSlot from './DateLiveSlot';
 import { useStickToBottom } from './useStickToBottom';
+import DateScrollNav from './DateScrollNav';
+import { resolveScrollNavMode } from '../../utils/dateScrollNav';
 import { createDisplayCache, regexDepthBucket, regexUsesDepth } from '../../utils/dateDisplayCache';
 import type { MeetingRegexScript } from '../../utils/meetingPreset/types';
 import type { EmotionState } from '../../utils/emotionApply';
@@ -351,6 +353,8 @@ const DateSession: React.FC<DateSessionProps> = ({
         [appearance, light],
     );
     const decorationDarkCard = light && appearance?.decorationDarkCard === true;
+    /** 右側跳轉鈕；一直顯示時閱讀區右邊多留位置，按鈕才不會壓到字（寫 inline style：Tailwind 執行期晚一步補新 class，掛上後才變窄會整頁重排、跟著最新的位置跑掉） */
+    const scrollNavMode = resolveScrollNavMode(appearance);
     const [showEmotion, setShowEmotion] = useState(false);
     /** 情緒面板在看誰：null＝主角 */
     const [emotionWho, setEmotionWho] = useState<string | null>(null);
@@ -1513,7 +1517,7 @@ const DateSession: React.FC<DateSessionProps> = ({
             </div>
 
             {/* Reading View */}
-            <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto overflow-x-hidden no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: isReader ? 'calc(var(--safe-bottom, 0px) + 3rem)' : 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
+            <div ref={novelScrollRef} data-decoration-root className={`date-reading absolute inset-0 z-20 overflow-y-auto overflow-x-hidden no-scrollbar pt-24 px-8 mask-image-gradient overscroll-contain ${backdrop.overlayColor ? '' : light ? 'bg-[#faf8f5]/90' : 'bg-black/80 backdrop-blur-sm'}`} style={{ paddingBottom: isReader ? 'calc(var(--safe-bottom, 0px) + 3rem)' : 'calc(var(--safe-bottom, 0px) + 8.5rem)', ...(scrollNavMode === 'always' ? { paddingRight: '3rem' } : {}), ...(backdrop.overlayColor ? { backgroundColor: backdrop.overlayColor } : {}) }} onClick={(e) => { e.stopPropagation(); if (showMenu) closeMenu(); }}>
                 <div className={`min-h-full flex flex-col ${isReader ? 'justify-start' : 'justify-end'}`}>
                     <div ref={novelContentRef} className="max-w-2xl mx-auto w-full animate-fade-in space-y-6">
                         {isBatchSelectMode && (
@@ -1626,6 +1630,12 @@ const DateSession: React.FC<DateSessionProps> = ({
                     </div>
                 </div>
             </div>
+
+            {/* 右側跳轉鈕：最頂端／上一則／下一則／最底部（utils/dateScrollNav.ts）；選單開著時先收起 */}
+            <DateScrollNav scrollRef={novelScrollRef} mode={scrollNavMode} light={light} hidden={showMenu}
+                where={isReader ? '阅读' : '见面'}
+                onBeforeJump={isReader ? undefined : stick.detach}
+                onBottom={isReader ? undefined : stick.jumpToLatest} />
 
             {showRerollSheet && <DateRerollSheet onCancel={() => setShowRerollSheet(false)} onReroll={note => void handleRerollClick(note)} />}
 

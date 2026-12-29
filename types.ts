@@ -3488,7 +3488,12 @@ export interface DateAppearance {
   decorationDarkCard?: boolean;
   /** 自訂 CSS，套用前自動限定在 .date-root 裡 */
   customCss?: string;
+  /** 右側的跳轉鈕（最頂端／上一則／下一則／最底部）：沒設＝捲動時出現（utils/dateScrollNav.ts） */
+  scrollNav?: DateScrollNavMode;
 }
+
+/** 見面右側跳轉鈕怎麼出現：捲動時出現（停下來一會兒收起）／一直顯示／不要 */
+export type DateScrollNavMode = 'auto' | 'always' | 'off';
 
 /** 一段開場白：chat＝私聊用、date＝見面用（utils/greetings.ts） */
 export interface CharacterGreeting { id: string; text: string; chat?: boolean; date?: boolean }
