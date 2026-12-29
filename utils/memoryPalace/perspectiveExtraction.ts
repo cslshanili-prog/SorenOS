@@ -66,6 +66,11 @@ export interface PerspectiveInput {
      */
     timeOf?: (m: Message) => number;
     /**
+     * 每個人的「今天」照誰那邊的鐘（好幾個人的見面各在各的地方，utils/meetingPlace.ts）：錨點、記事的故事日照它；
+     * 行首時間與模型回的日期照舊照 timeOf（記錄是主角那邊的）。沒給＝照 timeOf
+     */
+    dayOfFor?: (ownerId: string) => ((m: Message) => number) | undefined;
+    /**
      * 記事牆（plans/memory-memos.md 2.2）：開著才給。每個人已經記得的小事（只放這條線、還是這樣的），
      * 每一窗照原文挑一部分附上；沒給＝提示詞一字不差。
      */
@@ -257,7 +262,7 @@ function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | unde
 
 /** 讀一次請求的回覆：照 who 分好每個人的記憶與話題盒（純邏輯） */
 export function parsePerspectiveReply(
-    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf'> & { memos?: PerspectiveInput['memos'] },
+    keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf' | 'dayOfFor'> & { memos?: PerspectiveInput['memos'] },
     known?: KnownMemoRef[],
 ): {
     byOwner: Record<string, MemoryNode[]>; topics: Record<string, string>; memosByOwner: Record<string, ParsedMemo[]>;
@@ -308,6 +313,7 @@ export function parsePerspectiveReply(
             includeEntities: false,
             people: input.people,
             ...(input.timeOf ? { timeOf: input.timeOf } : {}),
+            ...(input.dayOfFor?.(owner.id) ? { dayOf: input.dayOfFor(owner.id) } : {}),
         });
     }
     for (const owner of input.owners) {
@@ -326,6 +332,7 @@ export function parsePerspectiveReply(
             people: input.people,
             known: ownKnown,
             ...(input.timeOf ? { timeOf: input.timeOf } : {}),
+            ...(input.dayOfFor?.(owner.id) ? { dayOf: input.dayOfFor(owner.id) } : {}),
         });
         for (const p of parsed) if (p.replacesId === '') delete p.replacesId;
         if (parsed.length) memosByOwner[owner.id] = parsed;

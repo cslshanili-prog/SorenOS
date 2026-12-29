@@ -5,6 +5,9 @@
 import type { CharacterProfile, DateStory, Message } from '../types';
 import { chatHistoryTimeOptions, chatMemoryTime, makeChatClock, memoryWallMap } from './dateStoryTime';
 import { resolveCharTimeZone } from './timezone';
+import { getRegisteredCharacter } from './charNameRegistry';
+import { meetingCast } from './meetingCast';
+import { clockInTz, meetingActorTz, meetingClockTz, meetingPlaceOf } from './meetingPlace';
 import { storyClockFor, storyLineChar } from './dateStory';
 import { writeClockOf, type MemoryNodeTime, type MemoryWriteClock, type StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
@@ -135,6 +138,30 @@ export async function lineMemoryWriteClock(char: CharacterProfile, realNow = Dat
  * 時間沒設或關著：主角在跟設備不同的時區就照那邊的牆上時間（dateStoryTime.ts 的 memoryWallMap），不然回 undefined＝照現實。
  */
 export function meetingWriteClock(host: CharacterProfile, story: DateStory, realNow = Date.now()): MemoryWriteClock | undefined {
-    const tz = resolveCharTimeZone(storyLineChar(host, story), new Date(realNow));
-    return writeClockOf(memoryWallMap(storyClockFor(host, story, realNow), tz));
+    const lineChar = storyLineChar(host, story);
+    const tz = resolveCharTimeZone(lineChar, new Date(realNow));
+    const clock = storyClockFor(host, story, realNow);
+    const place = meetingPlaceOf(story);
+    if (!place) return writeClockOf(memoryWallMap(clock, tz));
+    // 大家在哪（utils/meetingPlace.ts）：同一個地方設了時區照那邊；各在各的，記錄照主角那邊、每個人的日期照自己那邊
+    const at = new Date(realNow);
+    const wallFor = (zone: string | undefined) => memoryWallMap(clock ? clockInTz(clock, zone) : clock, zone);
+    if (place.mode === 'together') return writeClockOf(wallFor(meetingClockTz(story, lineChar, at)));
+    const hostMap = memoryWallMap(clock, tz);
+    const maps = new Map<string, ((realMs: number) => number) | undefined>();
+    const mapFor = (charId: string) => {
+        if (!maps.has(charId)) {
+            const who = charId === host.id ? lineChar : getRegisteredCharacter<CharacterProfile>(charId);
+            maps.set(charId, who ? wallFor(meetingActorTz(story, lineChar, who, at)) : hostMap);
+        }
+        return maps.get(charId);
+    };
+    // 誰的鐘都跟現實一樣（沒有時鐘、大家都跟設備同一個時區）：照現實、一字不差
+    if (!hostMap && meetingCast(story).every(id => !mapFor(id))) return undefined;
+    const same = (ms: number) => ms;
+    return {
+        timeOf: m => (hostMap ?? same)(m.timestamp),
+        atFor: node => (node?.charId ? mapFor(node.charId) : hostMap) ?? same,
+        timeOfFor: charId => { const map = mapFor(charId) ?? same; return m => map(m.timestamp); },
+    };
 }

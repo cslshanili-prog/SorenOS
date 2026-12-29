@@ -169,3 +169,34 @@ describe('時間欄位只有一個「現在是」', () => {
         expect(nextStoryTimeAfter(host, { time: backToReal }, editAt + 30 * MIN)).toBeUndefined();
     });
 });
+
+/**
+ * 好幾個人的見面在同一個地方、設了那邊的時區（utils/meetingPlace.ts）：「現在是」照那邊填、照那邊顯示，
+ * 存的設定照舊照主角那邊解讀。沒給 fieldTz 一字不差。
+ */
+describe('「現在是」照這場的地方填', () => {
+    const custom: DateStoryTime = { source: 'custom', flow: 'flowing', customStart: '2026-12-12T18:00', anchorAt: t0 };
+    const LA = 'America/Los_Angeles';
+    const PARIS = 'Europe/Paris';
+    it('沒給 fieldTz 跟原本一樣', () => {
+        const a = editTimeNow(custom, '2026-12-13T09:00', { tz: LA, realNow: t0 + MIN });
+        const b = editTimeNow(custom, '2026-12-13T09:00', { tz: LA, realNow: t0 + MIN, fieldTz: undefined });
+        const noId = (t: DateStoryTime | null | undefined) => ({ ...t, jumps: jumpsOf(t ?? undefined).map(({ id: _id, ...j }) => j) });
+        expect(noId(b)).toEqual(noId(a));
+    });
+    it('填巴黎的 12/13 09:00＝洛杉磯的 12/13 00:00', () => {
+        const next = editTimeNow(custom, '2026-12-13T09:00', { tz: LA, realNow: t0 + MIN, fieldTz: PARIS })!;
+        const clock = clockFromTime(next, LA, t0 + 2 * MIN)!;
+        expect(formatStoryClock(clock, PARIS)).toContain('2026-12-13 09:0');
+        expect(formatStoryClock(clock, LA)).toContain('2026-12-13 00:0');
+    });
+    it('跟欄位顯示的一樣不算改', () => {
+        const view = timeModeView(custom, { tz: LA, realNow: t0 + MIN });
+        const shown = nowFieldText(view.now, PARIS);
+        expect(editTimeNow(custom, shown, { tz: LA, realNow: t0 + MIN, fieldTz: PARIS })).toBeNull();
+    });
+    it('下一場的範本照主角那邊存', () => {
+        const next = editTimeNow(undefined, '2026-12-13T09:00', { tz: LA, realNow: t0, template: true, fieldTz: PARIS });
+        expect(next).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-12-13T09:00' });
+    });
+});

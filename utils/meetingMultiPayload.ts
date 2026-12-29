@@ -10,7 +10,7 @@
  * 純文字的部分在 utils/meetingPrompt.ts；一對一不走這裡（utils/datePrompts.ts、utils/meetingPresetSession.ts）。
  */
 
-import type { CharacterProfile, DateStory, Emoji, Message, StoryTheaterMask, UserProfile } from '../types';
+import type { CharacterProfile, DateStory, Emoji, MeetingPlace, Message, StoryTheaterMask, UserProfile } from '../types';
 import { ChatPrompts } from './chatPrompts';
 import { ContextBuilder, ANTI_FILLER_BLOCK, formatUserProfileBlock, type CoreContextSections } from './context';
 import {
@@ -29,7 +29,12 @@ import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText, type OtherChatsBlock
 import { formatDateUserInput, spokenPartOfDateInput } from './dateUserInput';
 import { getVoicePromptOverride } from './ttsProvider';
 import { resolveCharTimeZone } from './timezone';
-import { resolveCharCalendar } from './worldCalendar';
+import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
+import type { StoryTimeMap } from './storyTimeMap';
+import {
+    MEETING_APART_SCENE_LINES, MEETING_APART_SPECTATE_SCENE_LINES, meetingActorMemoryTime, meetingApartBlock, meetingApartTurnNote,
+    meetingClockTz, meetingLocalTimes, meetingPlaceOf, youPlaceOf, type MeetingLocalTime,
+} from './meetingPlace';
 import { formatWorldbookSection, injectWorldbookDepthEntries, resolveWorldbookDepthEntries, resolveWorldbookEntries, splitWorldbookSections, type WorldbookScanMessage } from './worldbook';
 import { withGlobalWorldbooks } from './globalWorldbooks';
 import { dedupeTheaterWorldbooks } from './storyTheater';
@@ -74,8 +79,11 @@ const flattenContent = (content: unknown): string => {
 export interface MeetingMultiDeps {
     /** 這位（照線的角色卡）最近的私下往來：這場以外、已整理過見面訊息；還沒截條數 */
     loadRecent: (view: CharacterProfile, story: DateStory) => Promise<Message[]>;
-    /** 記憶召回：結果寫在 view 上（memoryPalaceInjection／roomPlatesInjection） */
-    recall: (view: CharacterProfile, query: Message[], userName: string, clock: DateClock | null, inspect: boolean) => Promise<void>;
+    /**
+     * 記憶召回：結果寫在 view 上（memoryPalaceInjection／roomPlatesInjection）。
+     * storyTime：記憶日期照哪把尺（gatherMeeting 照這場大家在哪算好，utils/meetingPlace.ts 的 meetingActorMemoryTime；沒設地方跟以前一樣）
+     */
+    recall: (view: CharacterProfile, query: Message[], userName: string, clock: DateClock | null, inspect: boolean, storyTime?: { value: StoryTimeMap | undefined }) => Promise<void>;
     /** 這位在別處聊過的：角色私聊、近期群聊（utils/otherChatsContext.ts；跟私聊同一份，不然見面時會不記得角色私聊裡交代的事） */
     loadOtherChats: (view: CharacterProfile, profile: UserProfile) => Promise<OtherChatsBlocks>;
 }
@@ -89,9 +97,9 @@ export const defaultMeetingDeps: MeetingMultiDeps = {
         const msgs = (await loadCharacterContextMessages(view)).filter(m => meetingStoryIdOf(m) !== story.id);
         return prepareMeetingHistory(msgs, view, undefined);
     },
-    recall: async (view, query, userName, clock, inspect) => {
+    recall: async (view, query, userName, clock, inspect, storyTime) => {
         if (inspect) await prepareInspectRecall(view, userName);
-        else await injectMemoryPalace(view, query, undefined, userName, { storyTime: memoryTimeOf(clock, resolveCharTimeZone(view)) });
+        else await injectMemoryPalace(view, query, undefined, userName, { storyTime: storyTime ? storyTime.value : memoryTimeOf(clock, resolveCharTimeZone(view)) });
     },
     loadOtherChats: (view, profile) => loadOtherChats(view, profile, { scene: 'date' }),
 };
@@ -189,6 +197,12 @@ export interface MeetingGathered {
     joinRule: string;
     clock: DateClock | null;
     timeOn: boolean;
+    /** 大家在哪（utils/meetingPlace.ts）：沒設＝同一個地方、照主角那邊（跟以前一樣） */
+    place?: MeetingPlace;
+    /** 這場的鐘照哪個時區讀（同一個地方設了時區照它，其餘照主角那邊） */
+    clockTz?: string;
+    /** 各在各的地方：每位在場的人那邊現在幾點（角色照在場順序，你這一方在後面） */
+    localTimes?: MeetingLocalTime[];
     /** 設過在場的你才有：這場在場的你（空的是旁觀） */
     present?: StoryPresent[];
     /** 給寫法函式看的在場的你（沒設過＝undefined，照舊） */
@@ -268,6 +282,11 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
     const hostId = host.id;
     const userName = userProfile?.name || '';
     const timeOn = isDateTimeAwarenessOn(host, rawClock);
+    // 大家在哪（utils/meetingPlace.ts）：沒設＝同一個地方、照主角那邊，下面每一處都跟以前一字不差
+    const place = meetingPlaceOf(story);
+    const apart = place?.mode === 'apart';
+    const clockTz = meetingClockTz(story, host);
+    const placeTz = place?.mode === 'together' && clockTz !== resolveCharTimeZone(host) ? clockTz : undefined;
 
     // 名單：主角第一位；拿不到角色卡的人不寫
     const guestById = new Map(input.guests.filter(g => g.id !== hostId).map(g => [g.id, g]));
@@ -311,7 +330,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         ? [...rows, { id: Number.MAX_SAFE_INTEGER, charId: hostId, role: 'user', type: 'text', content: '', timestamp: Date.now(), metadata: { source: 'date', dateStoryId: story.id } } as Message]
         : rows;
     const history = historyRows.length > (opts.opening ? 1 : 0)
-        ? buildDateHistory(historyRows, host, userProfile, input.emojis, input.useVisionDescriptions === true, rawClock, decorate)
+        ? buildDateHistory(historyRows, host, userProfile, input.emojis, input.useVisionDescriptions === true, rawClock, decorate, placeTz ? { tz: placeTz } : undefined)
         : [];
     const scan: WorldbookScanMessage[] = [...history, ...(userText ? [{ role: 'user', content: userText }] : [])];
 
@@ -366,7 +385,8 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
     const recents = await Promise.all(actorsRaw.map(async actor => {
         if (!carry) return [] as Message[];
         const recent = cut(await deps.loadRecent(actor.view, story).catch(() => [] as Message[]));
-        await deps.recall(actor.view, rows.length ? rows : recent, actor.profile.name, rawClock, input.inspect === true).catch(() => {});
+        await deps.recall(actor.view, rows.length ? rows : recent, actor.profile.name, rawClock, input.inspect === true,
+            place ? { value: meetingActorMemoryTime(rawClock, story, host, actor.view) } : undefined).catch(() => {});
         return recent;
     }));
     // 它也認識、也在場的其他卡：那條線最近的私下往來（召回只有一份，跨線本來就在裡面）
@@ -399,11 +419,13 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             skipWorldbookIds: allBookIds,
             headerOverride: `### 【${view.name}】\n${intro}`,
         }, {
-            // 時間只算主角那份（放在共用的地方）；其他人不重複
-            skipTimeAwareness: actor.isHost ? (!timeOn || !!clock) : true,
+            // 時間只算主角那份（放在共用的地方）；其他人不重複。各在各的地方：共用的是「大家在哪」那段，主角這份也不要
+            skipTimeAwareness: actor.isHost ? (!timeOn || !!clock || apart) : true,
             conversational: actor.isHost,
             emotionTime: emotionTimeOf(rawClock),
-            memoryTime: memoryTimeOf(rawClock, resolveCharTimeZone(view)),
+            memoryTime: place ? meetingActorMemoryTime(rawClock, story, host, view) : memoryTimeOf(rawClock, resolveCharTimeZone(view)),
+            // 同一個地方設了時區：照那邊報時，你也在那裡（不寫時差）
+            ...(placeTz ? { tzOverride: placeTz, userTz: placeTz } : {}),
         });
         const links = actor.knowsUser ? formatPersonaLinksBlock(view, profile) : '';
         if (actor.isHost) {
@@ -417,7 +439,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
             const lineProfile = resolveUserProfileForChar(profileBase, lineActor);
             const lineSections = ContextBuilder.buildCoreSections(lineActor, lineProfile, true, undefined, {
                 skipUserProfile: true, skipWorldview: true, skipWorldbookIds: allBookIds,
-            }, { skipTimeAwareness: true, conversational: false, emotionTime: emotionTimeOf(rawClock), memoryTime: memoryTimeOf(rawClock, resolveCharTimeZone(lineActor)) });
+            }, { skipTimeAwareness: true, conversational: false, emotionTime: emotionTimeOf(rawClock), memoryTime: place ? meetingActorMemoryTime(rawClock, story, host, lineActor) : memoryTimeOf(rawClock, resolveCharTimeZone(lineActor)) });
             // 這條線沒有記憶時那段只是一句佔位，不放
             const about = [lineSections.impression, lineSections.bond, lineSections.affinity, lineSections.memoryBank.includes('暫無特定記憶') ? '' : lineSections.memoryBank]
                 .join('').trim().split('\n').filter(Boolean).map(line => `  ${line}`).join('\n');
@@ -501,21 +523,53 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
         [...castIds, ...played],
     );
     const playFrame = fiction ? meetingPlayFrame({ actors: onStageNames, you: present?.map(p => p.name), carry }) : '';
+
+    // 各在各的地方：共用的時間換成「大家在哪」那段（每位在場的人那邊幾點）
+    let localTimes: MeetingLocalTime[] | undefined;
+    if (apart) {
+        const youPlaces = !present
+            ? [youPlaceOf(userProfile, identityName)]
+            : present.map(p => (p.personaKey ? youPlaceOf(profileForPersonaKey(profileBase, p.personaKey), p.name) : { name: p.name }));
+        localTimes = meetingLocalTimes({ now: clock ? clock.now : Date.now(), host, actors: stageChars, you: youPlaces, timeOn });
+        hostTime = `${meetingApartBlock({
+            rows: localTimes, hostName: host.name,
+            clockNote: timeOn && clock ? describeClockNote(clock) : '',
+            jumpRule: timeOn, castTags: !!castNote && meetingCastAuto(story) && castIds.length > 1,
+            spectate: !!present && present.length === 0,
+        })}\n\n`;
+    }
     return {
         hostId, castRefs, onStage, onStageNames, rows, history, scan, worldbookBooks, worldbook, userBlock, hostTime,
         castNote, knownPeopleNote, joinPool, joinRule: buildMeetingJoinRule(joinPool), clock: rawClock, timeOn,
+        ...(place ? { place, clockTz } : {}), ...(localTimes ? { localTimes } : {}),
         ...(present ? { present, you } : {}), identityName, presenceNote, playFrame,
     };
 }
 
 // ── 內建規則 ──
 
-const meetingTimeLine = (host: CharacterProfile, rawClock: DateClock | null): string => {
+/** 這場的「現在」寫成字：沒設地方照主角那邊（getRealTimeStr，一字不差）；設了照這場的鐘（utils/meetingPlace.ts） */
+const meetingNowText = (host: CharacterProfile, g: Pick<MeetingGathered, 'place' | 'clockTz'>, at?: number): string =>
+    g.place ? formatCalendarClock(at ?? Date.now(), g.clockTz, resolveCharCalendar(host)) : getRealTimeStr(host, at);
+
+const meetingTimeLine = (host: CharacterProfile, g: MeetingGathered): string => {
+    const rawClock = g.clock;
     if (!isDateTimeAwarenessOn(host, rawClock)) return '';
     const clock = storyClock(rawClock);
+    // 各在各的地方：每個人那邊幾點在共用的「大家在哪」那段
+    if (g.place?.mode === 'apart') return `1. **Time**: 大家各在各的地方，每個人那邊現在幾點見「大家在哪」那段。\n   ${TIME_JUMP_RULE}\n`;
     return clock
-        ? `1. **Time**: 當前時間 ${getRealTimeStr(host, clock.now)}。${describeClockNote(clock)}\n   ${TIME_JUMP_RULE}\n`
-        : `1. **Time**: 當前時間 ${getRealTimeStr(host)}。\n   ${TIME_JUMP_RULE}\n`;
+        ? `1. **Time**: 當前時間 ${meetingNowText(host, g, clock.now)}。${describeClockNote(clock)}\n   ${TIME_JUMP_RULE}\n`
+        : `1. **Time**: 當前時間 ${meetingNowText(host, g)}。\n   ${TIME_JUMP_RULE}\n`;
+};
+
+/** 每輪最後那句的時間：沒設地方照 buildDateTurnTimeLine（一字不差）；各在各的列各自那邊，同一個地方照那邊 */
+const meetingTurnTimeLine = (host: CharacterProfile, g: MeetingGathered): string => {
+    if (!g.place) return buildDateTurnTimeLine(host, g.clock);
+    if (!isDateTimeAwarenessOn(host, g.clock)) return '';
+    const sc = storyClock(g.clock);
+    if (g.place.mode === 'apart') return meetingApartTurnNote(g.localTimes || [], !!sc);
+    return sc ? clockTurnNote(sc, g.clockTz, resolveCharCalendar(host)) : `現在是 ${meetingNowText(host, g)}。`;
 };
 
 const MEETING_SCENE_LINES = `- **Location**: 大家現在**面對面**，在同一個地方。
@@ -533,7 +587,12 @@ function buildMultiProseBlock(host: CharacterProfile, g: MeetingGathered, userNa
     const language = languages.length ? `\n${languages.join('\n\n')}\n` : '';
     const voice = host.dateVoiceEnabled ? `\n${meetingVoiceGuide(getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE)}\n` : '';
     const dig = isDigDeeperOn(styleConfig) ? `${DIG_DEEPER_BLOCK}\n` : '';
-    return `${meetingProseIntro(g.onStageNames, userName, g.you)}
+    const apart = g.place?.mode === 'apart';
+    const spectate = !!g.you && g.you.names.length === 0;
+    const sceneLines = apart
+        ? (spectate ? MEETING_APART_SPECTATE_SCENE_LINES : MEETING_APART_SCENE_LINES)
+        : (spectate ? MEETING_SPECTATE_SCENE_LINES : MEETING_SCENE_LINES);
+    return `${meetingProseIntro(g.onStageNames, userName, g.you, apart || undefined)}
 
 ${DATE_FORMAT_RULES}
 
@@ -543,7 +602,7 @@ ${preset.block}
 
 ${dig}${meetingPovBlock(styleConfig, g.onStageNames, userName, g.you)}${buildExtraStyleBlock(styleConfig)}${meetingPerceptionRule(userName, g.you)}
 ${buildScenarioBlock(host, userName)}${recap}${buildLengthLine(host)}### 場景上下文
-${meetingTimeLine(host, g.clock)}${g.you && g.you.names.length === 0 ? MEETING_SPECTATE_SCENE_LINES : MEETING_SCENE_LINES}
+${meetingTimeLine(host, g)}${sceneLines}
 ${isObserveOn(host) ? buildMeetingObserveBlock(host, g.onStageNames) : ''}`;
 }
 
@@ -589,7 +648,7 @@ export async function buildMultiSessionPayload(input: MeetingMultiBase & {
     const sar = ContextBuilder.buildSARModuleContext(host, input.userProfile, 'date');
     const systemPrompt = `${shared}${actors}\n\n${tail}\n\n${prose}\n${rules}\n${sar}`;
 
-    const note = buildMeetingTurnNote(input.variant, !!host.dateVoiceEnabled, isDigDeeperOn(host.dateStyleConfig) ? pickFocusHint() : '', g.onStageNames, buildDateTurnTimeLine(host, g.clock), g.you);
+    const note = buildMeetingTurnNote(input.variant, !!host.dateVoiceEnabled, isDigDeeperOn(host.dateStyleConfig) ? pickFocusHint() : '', g.onStageNames, meetingTurnTimeLine(host, g), g.you);
     const fixed = fixedLinesFor(g, input.userText, userName);
     const writer = g.you ? currentWriterMarker(g) : '';
     const turn = `${writer ? `${writer}\n` : ''}${formatDateUserInput(input.userText)}\n\n${note}${fixed ? `\n${fixed}` : ''}${input.arrival ? `\n${input.arrival}` : ''}${g.presenceNote ? `\n\n${g.presenceNote}` : ''}`;
@@ -616,7 +675,8 @@ export async function buildMultiPeekPayload(input: MeetingMultiBase & {
     const spectate = !!g.you && g.you.names.length === 0;
     const invite = input.openingMode === 'invite';
     const clock = storyClock(g.clock);
-    const timeStr = getRealTimeStr(host, clock?.now);
+    const apart = g.place?.mode === 'apart';
+    const timeStr = meetingNowText(host, g, clock?.now);
     const preset = getStylePreset(host.dateStyleConfig);
     const extra = buildExtraStyleBlock(host.dateStyleConfig);
     const shared = [g.worldbook.before, `[System: Roleplay Configuration · 好幾個人的見面]\n\n`, g.playFrame ? `${g.playFrame}\n\n` : '', g.hostTime, g.worldbook.after, g.worldbook.beforeExamples, g.worldbook.afterExamples, g.userBlock].join('');
@@ -628,9 +688,9 @@ export async function buildMultiPeekPayload(input: MeetingMultiBase & {
     const blockedNotes = g.onStage.map(a => a.parts.blocked).filter(Boolean).join('\n');
     const instructions = `
 ### 場景：感知 (Sense Presence)
-${g.timeOn ? `當前時間: ${timeStr}${clock ? `（${describeClockNote(clock) || '故事裡的時間'}）` : ''}\n` : ''}
+${g.timeOn ? (apart ? '大家各在各的地方，每個人那邊現在幾點見「大家在哪」那段。\n' : `當前時間: ${timeStr}${clock ? `（${describeClockNote(clock) || '故事裡的時間'}）` : ''}\n`) : ''}
 ### 任務
-${meetingOpeningTask(input.openingMode, g.onStageNames, userName, g.you)}
+${meetingOpeningTask(input.openingMode, g.onStageNames, userName, g.you, apart || undefined)}
 請用**第三人稱**描寫一段話，在場的角色有${quote(g.onStageNames)}，每個人照自己的檔案，有自己的樣子和心思；台詞要看得出是誰說的。${meetup ? `\n${meetup}` : ''}${scenario ? `\n${scenario}` : ''}
 
 ### 邏輯檢查
@@ -684,6 +744,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
     const userName = g.you ? g.identityName : (input.userProfile?.name || '');
     const clock = storyClock(g.clock);
     const timeOn = isDateTimeOn(g.clock) && host.dateTimeAwarenessEnabled !== false;
+    const apart = g.place?.mode === 'apart';
     const names = meetingNamesLabel(g.onStageNames);
     const lengthGlobals = presetLengthGlobals(preset.globalVars, host);
     const fixed = fixedLinesFor(g, userText, userName);
@@ -696,14 +757,16 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         charPersonality: perActor(g, a => a.sections.selfInsights),
         worldInfoAfter: join(perActor(g, a => a.sections.worldview), g.worldbook.after, g.worldbook.notesTop, g.worldbook.notesBottom),
         dialogueExamples: join(g.worldbook.beforeExamples, perActor(g, a => join(a.sections.dialogueExamples, a.sections.signatureLines)), g.worldbook.afterExamples),
-        scenario: join(g.playFrame, scenarioBase, `這場見面在場的角色：${quote(g.onStageNames)}。`),
+        scenario: join(g.playFrame, scenarioBase, `這場見面在場的角色：${quote(g.onStageNames)}。${apart ? '大家各在各的地方，在線上見（視訊、通話、線上會議）。' : ''}`, apart && !timeOn ? g.hostTime : ''),
         personaDescription: join(g.userBlock, perActor(g, a => join(a.parts.links, a.parts.presence))),
         memory: perActor(g, a => join(a.sections.roomPlates, a.sections.memoryBank, a.sections.memoryPalace, a.parts.recent, a.parts.others, a.parts.offstage)),
         recap: input.recap || '',
         emotion: perActor(g, a => a.sections.emotionBuff),
         time: !timeOn ? ''
+            // 各在各的地方：「大家在哪」那段（每個人那邊幾點）
+            : apart ? g.hostTime
             : clock
-            ? `當前時間（故事裡）：${formatStoryClock(clock, resolveCharTimeZone(host), resolveCharCalendar(host))}。${describeClockNote(clock)}`
+            ? `當前時間（故事裡）：${formatStoryClock(clock, g.place ? g.clockTz : resolveCharTimeZone(host), resolveCharCalendar(host))}。${describeClockNote(clock)}`
             : g.hostTime,
         length: lengthGlobals.mapped ? '' : buildLengthLine(host),
         voice: host.dateVoiceEnabled ? meetingVoiceGuide(getVoicePromptOverride('dateVoice') ?? DATE_VOICE_GUIDE) : '',
@@ -718,7 +781,9 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
         ),
     };
 
-    const turnTime = clock && timeOn ? `\n\n(${clockTurnNote(clock, resolveCharTimeZone(host), resolveCharCalendar(host))})` : '';
+    const apartTurn = apart && timeOn ? meetingApartTurnNote(g.localTimes || [], !!clock) : '';
+    const turnTime = apartTurn ? `\n\n(${apartTurn})`
+        : clock && timeOn ? `\n\n(${clockTurnNote(clock, g.place ? g.clockTz : resolveCharTimeZone(host), resolveCharCalendar(host))})` : '';
     const writer = g.you && !input.opening ? currentWriterMarker(g) : '';
     const withDepth = injectWorldbookDepthEntries(
         [...g.history, { role: 'user', content: `${writer ? `${writer}\n` : ''}${userText}${turnTime}${input.arrival ? `\n\n${input.arrival}` : ''}${g.presenceNote ? `\n\n${g.presenceNote}` : ''}` }],
@@ -752,7 +817,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
             lastCharMessage: last('assistant'),
             input: userText,
             model: input.model,
-            timeZone: resolveCharTimeZone(host),
+            timeZone: g.place ? g.clockTz : resolveCharTimeZone(host),
             ...(clock ? { now: new Date(clock.now) } : {}),
             ...(affinity ? { affinity } : {}),
         },

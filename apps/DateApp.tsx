@@ -32,7 +32,7 @@ import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
 import { deleteBlobRefIfUnreferenced, getBlobForRef, isBlobRef, migrateDataUrlToRef } from '../utils/blobRef';
 import { getLocalDateKey } from '../utils/localDate';
-import { resolveCharTimeZone } from '../utils/timezone';
+import { meetingClockTz } from '../utils/meetingPlace';
 import { isOnlinePaused, pauseAmsgForStory, resumeAmsgAfterStory } from '../utils/dateOffline';
 import { finishDateStoryWithSummary, markDateFinalInPalace, queueDateFinalForPalace, sendDateFinalToPalace, writeDateFinalSummary, type DatePalaceOutcome } from '../utils/dateStoryFinish';
 import { deleteDateRow, deleteDateRows, editDateRowContent, loadJoinedMeetings, loadPlayThreadRows, mirrorIdsOnLine, saveDateRow } from '../utils/meetingMirrorRun';
@@ -1504,7 +1504,7 @@ const DateApp: React.FC = () => {
             });
             if (!done) return;
             trackEvent('时间跳转', { 场景: '见面', 来源: 'AI', 私聊一起跳: done.host === 'chat' || done.chatJump ? '是' : '否', 其他人跟着跳: done.followed?.length ? '是' : '否' });
-            addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, resolveCharTimeZone(char), resolveCharCalendar(char))}${done.followed?.length ? `，${done.followed.join('、')}的私聊也跟著跳` : ''}（右上「時間」能撤回）`, 'info');
+            addToast(`故事時間跳到 ${formatStoryClock({ now: done.jump.to }, meetingClockTz(activeStoryRef.current, char), resolveCharCalendar(char))}${done.followed?.length ? `，${done.followed.join('、')}的私聊也跟著跳` : ''}（右上「時間」能撤回）`, 'info');
         } catch (e) {
             console.warn('[時間跳轉] 見面落地失敗', e);
         }
@@ -2022,7 +2022,7 @@ const DateApp: React.FC = () => {
                 char, user: dateUserProfile, story, messages: msgs,
                 // 拍照寫畫面也用這一場的模型
                 chatApi: (await meetingApiView(char)).api, imageConfig,
-                timeText: clock ? formatStoryClock(clock, resolveCharTimeZone(char), resolveCharCalendar(char)) : undefined,
+                timeText: clock ? formatStoryClock(clock, meetingClockTz(story, char), resolveCharCalendar(char)) : undefined,
                 people,
                 castNames: groupShot && story ? Object.fromEntries(momentPeople(meetingCast(story)).map(c => [c.id, c.name])) : undefined,
                 ...(yous ? { yous } : {}),
@@ -2839,6 +2839,7 @@ const DateApp: React.FC = () => {
                         onDeleteMessages={readerDeleteMessages}
                         onSettings={() => {}}
                         timeJumps={readerJumps}
+                        {...(readerItem.story && (readerHost || char) ? { clockTz: meetingClockTz(readerItem.story, (readerHost || char)!) } : {})}
                         onCollectToBond={collect}
                         reader={{
                             title: readerItem.title,
@@ -3122,6 +3123,7 @@ const DateApp: React.FC = () => {
                     onDeleteMessage={handleDeleteMessage}
                     onDeleteMessages={handleDeleteMessages}
                     timeJumps={sessionTimeJumps}
+                    {...(activeStory ? { clockTz: meetingClockTz(activeStory, char) } : {})}
                     onSettings={() => {}} // Removed parent state change, DateSession handles it internally now
                     onLoadMoreHistory={handleLoadMoreDateHistory}
                     historyLoadLimit={dateLoadLimit}

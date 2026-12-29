@@ -10,6 +10,9 @@ import { MeetingPresencePickerPage, PresenceFace } from './MeetingPresencePicker
 import { useMeetingMasks } from './meetingMasks';
 import MeetingPlayNotesPanel from './MeetingPlayNotesPanel';
 import { meetingPlayNotesAutoOn } from '../../utils/meetingPlayMemory';
+import { COMMON_TIMEZONES, resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
+import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { MeetingLocalTimesList, useMeetingLocalRows } from './MeetingLocalTimes';
 
 /**
  * 見面設定「這場見面」（plans/meeting-merge.md 第 6 節）：跟著進行中的這場走，存在 DateStory 上。
@@ -24,6 +27,9 @@ const RECENT_OPTIONS: { value: number | undefined; label: string }[] = [
     { value: 80, label: '80 則' },
 ];
 
+/** 「同一個地方」能選的時區：常用清單再補台北、香港（清單裡只有北京 / 上海） */
+const PLACE_ZONES = [{ id: 'Asia/Taipei', label: '台北 (UTC+8)' }, { id: 'Asia/Hong_Kong', label: '香港 (UTC+8)' }, ...COMMON_TIMEZONES];
+
 const DateMeetingSettings: React.FC<{
     /** 這場的主角（這條線的那張角色卡） */
     char: CharacterProfile;
@@ -34,6 +40,7 @@ const DateMeetingSettings: React.FC<{
     const { characters, userProfileBase } = useOS();
     const [picking, setPicking] = useState(false);
     const masks = useMeetingMasks();
+    const localRows = useMeetingLocalRows(char, story);
     if (!story) return null;
     const multi = isMultiMeeting(story);
     // 這場是演的（plans/meeting-merge.md 7.3）：開始之後不能改；演員帶不帶記憶可以改
@@ -63,7 +70,18 @@ const DateMeetingSettings: React.FC<{
     const knowledge = story.returnKnowledge === 'gist' ? 'gist' : 'told';
     const recent = typeof story.actorRecentLimit === 'number' && story.actorRecentLimit >= 0 ? Math.floor(story.actorRecentLimit) : undefined;
 
-    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊' | '演员记忆' | '演后笔记自动') => {
+    // 大家在哪（utils/meetingPlace.ts）：沒設＝同一個地方、照主角那邊
+    const placeMode = story.place?.mode === 'apart' ? 'apart' : 'together';
+    const placeTz = story.place?.mode === 'together' ? story.place.tz : undefined;
+    const hostTz = resolveCharTimeZone(char);
+    const hasCalendar = !!resolveCharCalendar(char);
+    const hostTzLabel = hostTz ? tzShortLabel(hostTz) : '跟設備';
+    const savePlace = (mode: 'together' | 'apart', tz?: string) => {
+        const place: DateStory['place'] = mode === 'apart' ? { mode: 'apart' } : tz && tz !== hostTz ? { mode: 'together', tz } : undefined;
+        void save({ place }, '大家在哪');
+    };
+
+    const save = async (patch: Partial<DateStory>, setting: '人来去' | '回来知道多少' | '最近私聊' | '演员记忆' | '演后笔记自动' | '大家在哪') => {
         try {
             await patchDateStory(story.id, patch);
             trackEvent('见面这场设定', { 设定: setting, 人数: multi ? '多人' : '一对一' });
@@ -130,6 +148,37 @@ const DateMeetingSettings: React.FC<{
                         <CaretRight size={14} className="text-slate-300" />
                     </div>
                 </button>
+
+                <div data-testid="date-meeting-place">
+                    <div className="text-sm text-slate-700 font-bold">大家在哪</div>
+                    <p className="text-[10px] text-slate-400 mt-0.5 mb-2 leading-relaxed">
+                        同一個地方：大家在同一處見面，時間照{placeTz ? tzShortLabel(placeTz) : `${char.name}那邊`}。各在各的地方：在線上見（視訊、通話、線上會議），每個人照自己那邊的時間，記憶的日期也照自己那邊；這場設的時間是{char.name}那邊的。{multi ? '' : '一對一時照' + char.name + '那邊；之後加人就照這份。'}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                        <button type="button" data-testid="date-meeting-place-together" className={chip(placeMode === 'together')}
+                            onClick={() => placeMode !== 'together' && savePlace('together')}>同一個地方</button>
+                        <button type="button" data-testid="date-meeting-place-apart" className={chip(placeMode === 'apart')}
+                            onClick={() => placeMode !== 'apart' && savePlace('apart')}>各在各的地方（線上）</button>
+                    </div>
+                    {placeMode === 'together' && !hasCalendar && (
+                        <div className="mt-3">
+                            <label className="text-[10px] font-bold text-slate-400 mb-1 block" htmlFor="date-meeting-place-tz">在哪裡（時區）</label>
+                            <select id="date-meeting-place-tz" data-testid="date-meeting-place-tz" value={placeTz || ''}
+                                onChange={e => savePlace('together', e.target.value || undefined)}
+                                className="w-full bg-slate-50 border border-slate-100 focus:border-primary/30 rounded-xl px-3 py-2 text-sm text-slate-700 outline-none appearance-none">
+                                <option value="">照{char.name}那邊（{hostTzLabel}）</option>
+                                {PLACE_ZONES.filter(z => z.id !== hostTz).map(z => <option key={z.id} value={z.id}>{z.label}</option>)}
+                            </select>
+                            <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">例如大家一起飛去巴黎：時間頁照巴黎的時間填、角色看到的也是巴黎的時間。</p>
+                        </div>
+                    )}
+                    {placeMode === 'apart' && localRows.length > 0 && (
+                        <div className="mt-3 space-y-1">
+                            <div className="text-[10px] font-bold text-slate-400">現在各自那邊是</div>
+                            <MeetingLocalTimesList rows={localRows} hostId={char.id} />
+                        </div>
+                    )}
+                </div>
 
                 <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">

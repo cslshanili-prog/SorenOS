@@ -268,6 +268,8 @@ export const ContextBuilder = {
             emotionTime?: EmotionTime;
             /** 月度總結、詳細回憶的日期照哪個時鐘寫（utils/storyTimeMap.ts）：不傳照現實日期，一字不差 */
             memoryTime?: StoryTimeMap;
+            /** 「現在是」照哪個時區寫（好幾個人的見面在同一個地方、設了那個地方的時區，utils/meetingPlace.ts）；不傳照角色那邊 */
+            tzOverride?: string;
         },
         layout?: {
             /**
@@ -681,6 +683,8 @@ export const ContextBuilder = {
              * 手冊 / 小劇場這些生成器同樣走 buildCoreContext，但那邊並沒有人在對話。
              */
             conversational?: boolean;
+            /** 「現在是」照哪個時區寫（好幾個人的見面在同一個地方、設了那個地方的時區）；不傳照角色那邊 */
+            tzOverride?: string;
         },
     ): string => {
         // skipTimeAwareness：見面純架空時由調用方傳入，徹底抑制時間注入（修「線下時間感知」關掉後仍漏時間）。
@@ -691,7 +695,7 @@ export const ContextBuilder = {
         // 架空曆法（utils/worldCalendar.ts）：日期照世界的時間線寫，時分照設備。
         // 寫法本體在 utils/timeBlockCore.ts（worker 也用，私下找人交給雲端時到點現寫）。
         return renderTimeBlock({
-            level, tz: resolveCharTimeZone(char), timeline: resolveCharCalendar(char),
+            level, tz: timeOptions?.tzOverride || resolveCharTimeZone(char), timeline: resolveCharCalendar(char),
             clockNote: timeOptions?.clockNote, conversational: timeOptions?.conversational,
             userTz: timeOptions?.userTz, lastInteractionTs: timeOptions?.lastInteractionTs,
         }, timeOptions?.now ?? Date.now());

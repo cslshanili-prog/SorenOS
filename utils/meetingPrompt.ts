@@ -146,20 +146,23 @@ export function buildMeetingCastNote(input: {
 
 // ── 好幾個人同場的寫法（內建規則） ──
 
-export const meetingProseIntro = (names: string[], userName: string, you?: MeetingYou): string => {
+/** apart：各在各的地方、在線上見（utils/meetingPlace.ts）；不給＝面對面，跟以前一字不差 */
+export const meetingProseIntro = (names: string[], userName: string, you?: MeetingYou, apart?: boolean): string => {
     const uname = userName || '用戶';
+    const kind = apart ? '線上見面' : '面對面見面';
+    const how = apart ? '**線上**的見面（大家各在各的地方，隔著螢幕）' : '**面對面**的見面';
     if (!you) {
-        return `### [面對面見面 · 好幾個人同場 · 散文敘事]
-這是一場**面對面**的見面，在場的角色不只一位：${quote(names)}，全部由你來寫；${uname}由用戶自己寫。用小說式的散文寫，旁白、動作和台詞交織。`;
+        return `### [${kind} · 好幾個人同場 · 散文敘事]
+這是一場${how}，在場的角色不只一位：${quote(names)}，全部由你來寫；${uname}由用戶自己寫。用小說式的散文寫，旁白、動作和台詞交織。`;
     }
     const actors = names.length > 1 ? `在場的角色不只一位：${quote(names)}，全部由你來寫` : `在場的角色是${quote(names)}，由你來寫`;
     if (isSpectate(you)) {
-        return `### [見面 · 旁觀 · 散文敘事]
-這一場用戶這一方沒有人在場：${actors}，用戶只當作者，給的是旁白與導演指示。用小說式的散文寫，旁白、動作和台詞交織。`;
+        return `### [${apart ? '線上見面' : '見面'} · 旁觀 · 散文敘事]
+這一場用戶這一方沒有人在場：${actors}${apart ? '（各在各的地方，在線上見）' : ''}，用戶只當作者，給的是旁白與導演指示。用小說式的散文寫，旁白、動作和台詞交織。`;
     }
     const many = isManyYou(you);
-    return `### [面對面見面 · ${many || names.length > 1 ? '好幾個人同場' : '一對一'} · 散文敘事]
-這是一場**面對面**的見面，${actors}；${many ? `用戶這一方在場的有${quote(youNames(you))}（是不同的人），都由用戶自己寫` : `${uname}由用戶自己寫`}。用小說式的散文寫，旁白、動作和台詞交織。`;
+    return `### [${kind} · ${many || names.length > 1 ? '好幾個人同場' : '一對一'} · 散文敘事]
+這是一場${how}，${actors}；${many ? `用戶這一方在場的有${quote(youNames(you))}（是不同的人），都由用戶自己寫` : `${uname}由用戶自己寫`}。用小說式的散文寫，旁白、動作和台詞交織。`;
 };
 
 export const meetingMultiRules = (userName: string, you?: MeetingYou): string => {
@@ -530,9 +533,16 @@ export function meetingAffinityStatusLine(mentionsAffinity: boolean, entries: Me
 export type MeetingOpeningMode = 'approach' | 'invite';
 
 /** 多人的開場任務（感知頁、自訂預設的開場都用）：你走近他們／他們一起來找你 */
-export function meetingOpeningTask(mode: MeetingOpeningMode | undefined, names: string[], userName: string, you?: MeetingYou): string {
+export function meetingOpeningTask(mode: MeetingOpeningMode | undefined, names: string[], userName: string, you?: MeetingYou, apart?: boolean): string {
     const uname = userName || '對方';
     const who = quote(names);
+    if (apart) {
+        // 各在各的地方（utils/meetingPlace.ts）：不是走過去、來到面前，是連上線
+        if (isSpectate(you)) return `寫${who}此刻各自在哪、在做什麼、怎麼連上線、彼此之間的樣子：大家各在各的地方，在線上見（視訊、通話、線上會議）；用戶這一方沒有人在場，不要寫出一個「你」或「用戶」來。停在一個可以往下發展的地方。`;
+        return mode === 'invite'
+            ? `由${who}找上${uname}，在線上見（視訊、通話、線上會議）：寫 TA 們各自在哪、怎麼連上線、彼此之間的樣子、誰先開口說什麼，停在留給${uname}回應的地方。${uname}怎麼反應、說什麼，都不要替${uname}寫。`
+            : `${uname}正要連上線，跟各在各地的${who}在線上見：寫 TA 們此刻各自在哪、在做什麼、彼此之間的狀態和身邊的環境，停在${uname}連上線之前或剛連上的時候，不要替${uname}說話或做決定。`;
+    }
     if (isSpectate(you)) {
         return `寫${who}此刻在做什麼、彼此之間的樣子和周圍的環境：用戶這一方沒有人在場，不要寫出一個「你」或「用戶」來。停在一個可以往下發展的地方。`;
     }
@@ -563,11 +573,13 @@ export function buildMeetingOpeningInstruction(input: {
     openingMode?: MeetingOpeningMode;
     meetup?: { place?: string; plan?: string };
     you?: MeetingYou;
+    /** 各在各的地方、在線上見（utils/meetingPlace.ts） */
+    apart?: boolean;
 }): string {
     const invite = input.openingMode === 'invite';
     return [
         '（這一則是這場見面的開場，不是回覆。）',
-        meetingOpeningTask(input.openingMode, input.names, input.userName, input.you),
+        meetingOpeningTask(input.openingMode, input.names, input.userName, input.you, input.apart),
         isSpectate(input.you) ? '' : meetingMeetupLine(input.meetup, input.hostName, input.names, input.userName, invite),
         '在場的每位角色都由你來寫，台詞要看得出是誰說的。照預設要求的格式和結構輸出。',
     ].filter(Boolean).join('\n');

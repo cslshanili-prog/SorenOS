@@ -43,7 +43,16 @@ export interface TimeEditContext {
     keepJumpIds?: readonly string[];
     /** 下一場見面的範本：沒有以前的訊息，直接改起點 */
     template?: boolean;
+    /**
+     * 「現在是」那格照哪個時區填、照哪個時區顯示（好幾個人的見面在同一個地方、設了那邊的時區，utils/meetingPlace.ts）。
+     * 存的設定照舊照 tz（主角那條線）解讀；沒給＝照 tz。範本不看
+     */
+    fieldTz?: string;
 }
+
+/** 欄位照哪個時區：範本的起點照主角那邊存，不換 */
+export const fieldTzOf = (ctx: Pick<TimeEditContext, 'tz' | 'fieldTz' | 'template'>): string | undefined =>
+    ctx.template ? ctx.tz : (ctx.fieldTz ?? ctx.tz);
 
 /** 在時間設定那幾格改出來的段（不是跳轉） */
 export const isSettingSegment = (j: Pick<StoryTimeJump, 'kind'>): boolean => j.kind === 'setting' || j.kind === 'real';
@@ -103,7 +112,7 @@ const appendSegment = (value: DateStoryTime | undefined, target: Target, ctx: Ti
     const base = withoutDraftSegments(value, ctx.keepJumpIds);
     const prev = timeModeView(base, ctx);
     // 跟原樣一樣（照欄位顯示到分鐘比：流動了幾秒又切回靜止，不留一筆）
-    const sameMinute = nowFieldText(prev.now, ctx.tz, ctx.timeline) === nowFieldText(target.to, ctx.tz, ctx.timeline);
+    const sameMinute = nowFieldText(prev.now, fieldTzOf(ctx), ctx.timeline) === nowFieldText(target.to, fieldTzOf(ctx), ctx.timeline);
     if (prev.source === target.source && prev.flow === target.flow && sameMinute) return base;
     const jump: StoryTimeJump = {
         id: newJumpId(), at: ctx.realNow, from: prev.now, to: target.to,
@@ -149,8 +158,8 @@ export const editTimeFlow = (value: DateStoryTime | undefined, flow: TimeModeFlo
 export const editTimeNow = (value: DateStoryTime | undefined, typed: string, ctx: TimeEditContext): DateStoryTime | undefined | null => {
     const text = typed.trim();
     const view = timeModeView(value, ctx);
-    if (!text || text === nowFieldText(view.now, ctx.tz, ctx.timeline)) return null;
-    const to = worldWallClockToTimestamp(text, ctx.tz, ctx.timeline);
+    if (!text || text === nowFieldText(view.now, fieldTzOf(ctx), ctx.timeline)) return null;
+    const to = worldWallClockToTimestamp(text, fieldTzOf(ctx), ctx.timeline);
     if (!Number.isFinite(to)) return null;
     const time = value ?? REAL_FLOWING;
     if (ctx.template) {

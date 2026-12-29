@@ -421,6 +421,8 @@ export const buildDateHistory = (
     clock: DateClock | null = null,
     /** 好幾個人的見面（utils/meetingMultiPayload.ts）：格式化之後再改一則（插名單那一句）；一對一不給 */
     decorate?: (message: Message) => Message,
+    /** 好幾個人的見面在同一個地方、設了那個地方的時區（utils/meetingPlace.ts）：時間戳照那邊標；一對一不給 */
+    timeZone?: { tz: string | undefined },
 ): ApiMessage[] => {
     const timed = applyClockToHistory(allMsgs, char, clock);
     allMsgs = timed.messages;
@@ -441,7 +443,7 @@ export const buildDateHistory = (
         userProfile || ({} as UserProfile),
         emojis,
         undefined,
-        { useVisionDescriptions, ...historyTimeOptions(char, clock) },
+        { useVisionDescriptions, ...historyTimeOptions(char, clock), ...(timeZone ? { timeZone } : {}) },
     );
     return apiMessages;
 };

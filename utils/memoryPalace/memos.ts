@@ -509,6 +509,8 @@ export interface MemoParseContext {
     people?: ReadonlyArray<MemoPerson>;
     /** 故事的時鐘（記 storyDateKey） */
     timeOf?: (m: Message) => number;
+    /** storyDateKey 照誰那邊的鐘（好幾個人的見面各在各的地方：每個人照自己那邊）；不給照 timeOf */
+    dayOf?: (m: Message) => number;
     /** 這次附上的已有記事（K 編號照這個排） */
     known?: ReadonlyArray<KnownMemoRef>;
     now?: number;
@@ -655,7 +657,8 @@ export function parseMemoItems(items: ReadonlyArray<any>, ctx: MemoParseContext)
         };
         if (aboutIds.length) memo.aboutIds = aboutIds;
         if (aboutNames.length) memo.aboutNames = aboutNames;
-        if (anchor && ctx.timeOf) memo.storyDateKey = getLocalDateKey(new Date(ctx.timeOf(anchor)));
+        const dayOf = ctx.dayOf ?? ctx.timeOf;
+        if (anchor && dayOf) memo.storyDateKey = getLocalDateKey(new Date(dayOf(anchor)));
         const source = sourceOf(scene, fromMsg);
         if (source) memo.source = source;
         if (kind === 'promise') {

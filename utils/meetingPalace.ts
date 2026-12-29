@@ -34,6 +34,7 @@ import { meetingCast } from './meetingCast';
 import { charAliases, charNameLine, charOneLiner } from './charIdentity';
 import { trackEvent } from './analytics';
 import { meetingWriteClock } from './lineStoryTimeLoad';
+import { meetingApartPalaceNote } from './meetingPlace';
 
 /** 這一段誰看到了：正本記的名單；沒有名單＝只有主角 */
 export const meetingWitnesses = (message: Pick<Message, 'metadata'>, story: Pick<DateStory, 'charId'>): string[] =>
@@ -122,12 +123,14 @@ const PALACE_TEXT_RULE = '「見面正文」是這場的旁白與台詞，裡面
 const PALACE_STAGE_RULE = '行首標了〔這段在場：…〕的那幾段，名單外的人不在場，沒看到也沒聽到，不要替他寫那幾段的事；之後有人告訴他、他回來時被提起的，照他聽到的寫。';
 
 /** 開頭交代的那段（純邏輯）；you 給了照在場的你寫（好幾個你、旁觀），沒給一字不差 */
-export function meetingPalaceIntro(input: { title: string; names: string[]; userName: string; you?: MeetingPalaceYou }): string {
+export function meetingPalaceIntro(input: { title: string; names: string[]; userName: string; you?: MeetingPalaceYou; apartNote?: string }): string {
     const where = input.title ? `見面《${input.title}》` : '一場見面';
+    // 各在各的地方（utils/meetingPlace.ts 的 meetingApartPalaceNote）：接在最後；沒有就一字不差
+    const apart = input.apartNote ? `\n${input.apartNote}` : '';
     if (!input.you) {
         return `下面是${where}的經過：好幾個角色同場，${input.userName || '用戶'}（用戶）也在。在場過的角色：${input.names.join('、')}。
 ${PALACE_TEXT_RULE}
-${PALACE_STAGE_RULE}`;
+${PALACE_STAGE_RULE}${apart}`;
     }
     const { names: yous, spectate } = input.you;
     const cast = input.names.length > 1 ? `好幾個角色同場，在場過的角色：${input.names.join('、')}` : `角色是${input.names[0] || '主角'}`;
@@ -142,7 +145,7 @@ ${PALACE_STAGE_RULE}`;
         : '';
     return `下面是${where}的經過：${cast}；${youLine}。
 ${PALACE_TEXT_RULE}
-${PALACE_STAGE_RULE}${spectateLine}`;
+${PALACE_STAGE_RULE}${spectateLine}${apart}`;
 }
 
 /** 一個人的記憶標上他那條線（主角照正本的線；其他人照主看那份副本的線） */
@@ -284,14 +287,17 @@ async function writeMeetingPass(
         ? (you.names.includes(ctx.userName) ? ctx.userName : you.names[0])
         : ctx.userName;
     const lineOf = meetingPalaceLineOf({ story, hostName: ctx.host.name, userName: userLabel || '作者', ownerIds, nameOf });
+    const hostChar = ctx.characters.find(c => c.id === story.charId);
+    const apartNote = hostChar
+        ? meetingApartPalaceNote(story, hostChar, meetingCast(story).map(id => ctx.characters.find(x => x.id === id)).filter((c): c is CharacterProfile => !!c))
+        : '';
     const intro = meetingPalaceIntro({ title, names: meetingCast(story).map(id => {
         const c = ctx.characters.find(x => x.id === id);
         return c ? charNameLine(c) : (nameOf(id) || '');
-    }).filter(Boolean), userName: ctx.userName, ...(you ? { you } : {}) });
+    }).filter(Boolean), userName: ctx.userName, ...(you ? { you } : {}), ...(apartNote ? { apartNote } : {}) });
     const llm = owners[0].config.llm;
     const sizeLabel = owners.length >= 3 ? '3+' : String(owners.length);
     // 這場的時鐘（見面設了時間就照它，沒設跟著主角那條線的私聊）：行首、日期、「今天」照故事裡的時刻寫
-    const hostChar = ctx.characters.find(c => c.id === story.charId);
     const writeClock = hostChar ? meetingWriteClock(hostChar, story) : undefined;
 
     const { extractPerspectives } = await import('./memoryPalace/perspectiveExtraction');
@@ -332,6 +338,7 @@ async function writeMeetingPass(
             llm,
             meta: { appName: '記憶宮殿', purpose: `見面記憶整理 · ${title || '好幾個人的見面'}${chunks.length > 1 ? `（${i + 1}/${chunks.length}）` : ''}`, charId: ctx.host.id, charName: ctx.host.name },
             ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
+            ...(writeClock?.timeOfFor ? { dayOfFor: writeClock.timeOfFor } : {}),
             ...(knownByOwner ? { memos: { knownByOwner, dateOf: memoStoryDate } } : {}),
         });
         if (!result.failed) anyOk = true;

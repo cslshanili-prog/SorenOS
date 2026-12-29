@@ -3292,6 +3292,11 @@ export interface DateStory {
   /** 好幾個人的見面：每位角色的檔案裡帶幾則自己最近的私下往來（這場以外）；沒設＝照那個角色自己的上下文範圍 */
   actorRecentLimit?: number;
   /**
+   * 大家在哪（2026-12-29 Liora：八個角色在不同國家開線上會議，時間以誰為準；純邏輯 utils/meetingPlace.ts）：
+   * 沒有＝同一個地方、時間照主角那邊（跟以前一字不差）。只有照好幾個人寫法的那場（isGroupMeeting）才看。
+   */
+  place?: MeetingPlace;
+  /**
    * 你剛改了名單、還沒寫到的（加人頁、點頭像請走／請回來、加入小卡按了「讓 TA 加入」）：下一輪那段交代誰來了、
    * 誰走了，寫完就清掉、記在那則回覆的 metadata.dateArrival（重新生成照它）。純邏輯 utils/meetingCast.ts。
    */
@@ -3364,6 +3369,17 @@ export interface DateStoryTime {
    * 之後的照跳過去的時間往下算。算法只在 utils/timeJump.ts。
    */
   jumps?: StoryTimeJump[];
+}
+
+/**
+ * 好幾個人的見面大家在哪（utils/meetingPlace.ts）：
+ * - together：同一個地方。tz＝那個地方的時區（設了才有；沒設照主角那邊）
+ * - apart：各在各的地方（線上：視訊、通話、線上會議）。時間是同一刻，每個人照自己那邊的當地時間
+ */
+export interface MeetingPlace {
+  mode: 'together' | 'apart';
+  /** 同一個地方時那個地方的時區（IANA id）；各在各的不看 */
+  tz?: string;
 }
 
 /** 一次時間跳轉（utils/timeJump.ts） */

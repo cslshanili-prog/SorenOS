@@ -152,6 +152,8 @@ interface DateSessionProps {
     externalTyping?: boolean;
     /** 這場見面的時間跳轉（utils/timeJumpRun.ts 的 meetingJumps）：閱讀視圖畫分隔線 */
     timeJumps?: TimeJumpRecord[];
+    /** 時間跳轉那條線照哪個時區寫（好幾個人的見面在同一個地方設了時區，utils/meetingPlace.ts 的 meetingClockTz）；沒給照主角那邊 */
+    clockTz?: string;
     /** 給了就是見面記錄的閱讀頁（只讀） */
     reader?: DateReaderOptions;
     /** 加人（plans/meeting-merge.md 第 6 節，取代以前的「轉成劇情」）：選單那顆、頂端演員列的「＋」 */
@@ -321,6 +323,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     onQuickLeave,
     externalTyping,
     timeJumps,
+    clockTz,
     reader,
     onAddPeople,
     onAcceptJoin,
@@ -1049,7 +1052,7 @@ const DateSession: React.FC<DateSessionProps> = ({
         }
         return map;
     }, [timeJumps, visibleSessionMessages]);
-    const jumpTz = resolveCharTimeZone(char);
+    const jumpTz = clockTz ?? resolveCharTimeZone(char);
     const jumpTimeline = resolveCharCalendar(char);
     const chapters = reader?.chapters;
     const messageListNodes = useMemo(() => visibleSessionMessages.map((msg) => (

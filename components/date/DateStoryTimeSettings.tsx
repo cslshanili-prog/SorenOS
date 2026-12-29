@@ -3,7 +3,8 @@ import type { CharacterProfile, DateStory, DateStoryTime } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
 import { formatStoryClock, isDefaultStoryTime, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { templateFromTime, timeModeView } from '../../utils/timeModeEdit';
-import { resolveCharTimeZone } from '../../utils/timezone';
+import { resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
+import { isApartMeeting, meetingClockTz } from '../../utils/meetingPlace';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
 import TimeModeFields from '../common/TimeModeFields';
 
@@ -38,7 +39,12 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
     const [, tick] = useState(0);
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
     const view = timeModeView(saved, { tz, timeline, realNow, template });
-    const nowText = formatStoryClock({ now: view.now }, tz, timeline);
+    // 好幾個人的見面在同一個地方、設了那邊的時區（utils/meetingPlace.ts）：「現在是」照那邊填、照那邊顯示
+    const clockTz = story ? meetingClockTz(story, char) : tz;
+    const placeTz = clockTz !== tz ? clockTz : undefined;
+    const apart = isApartMeeting(story);
+    const nowText = formatStoryClock({ now: view.now }, clockTz, timeline);
+    const whose = placeTz ? `${tzShortLabel(placeTz)}的時間` : `${char.name}那邊的時間`;
 
     const save = (next: DateStoryTime | undefined) => {
         // 跳過的、在時間設定裡改過的（jumps）不算預設：要留著那串，之前的訊息才照原本的時間
@@ -56,12 +62,13 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
 
     return (
         <Section title="時間 (Time)">
-            <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">{story ? '這場故事' : '下一場故事'}裡是幾點。自定義的時間是{char.name}那邊的時間。{story ? '完結後開新的故事也沿用這個設定，改了才變。' : ''}</p>
+            <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">{story ? '這場故事' : '下一場故事'}裡是幾點。自定義的時間是{whose}。{apart ? '大家各在各的地方，其他人當地幾點照這個換。' : ''}{story ? '完結後開新的故事也沿用這個設定，改了才變。' : ''}</p>
             <div className="space-y-3">
                 {followingChat && (
                     <p className="text-[10px] text-slate-400 leading-relaxed">沒另外設，跟著私聊的時間走；在這裡改了就不跟。</p>
                 )}
                 <TimeModeFields value={saved} onChange={save} tz={tz} timeline={timeline} allowOff template={template}
+                    {...(placeTz ? { fieldTz: placeTz, fieldNote: `照${tzShortLabel(placeTz)}的時間填。` } : {})}
                     nowLabel={story ? '故事裡現在是' : followingChat ? '跟著私聊，現在是' : '下一場從'}
                     onNowCommitted={() => addToast('故事時間已更新', 'success')} />
                 {!off && (
