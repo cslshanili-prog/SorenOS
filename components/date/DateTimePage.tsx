@@ -9,6 +9,8 @@ import { applyMeetingJump, meetingFollowerLines, meetingJumpHost, meetingJumps, 
 import { trackEvent } from '../../utils/analytics';
 import TimeJumpPanel from '../common/TimeJumpPanel';
 import DateStoryTimeSettings from './DateStoryTimeSettings';
+import { isApartMeeting, meetingClockTz, meetingPlaceLabel } from '../../utils/meetingPlace';
+import { MeetingLocalTimesList, useMeetingLocalRows } from './MeetingLocalTimes';
 
 /**
  * 見面的「時間」頁（plans/time-jump.md）：右上選單「見面設定」下面那顆、見面設定裡的「時間」都開這頁。
@@ -38,8 +40,11 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [char.id, char.activeDateStoryId]);
 
-    const tz = resolveCharTimeZone(char);
+    // 大家在哪（utils/meetingPlace.ts）：跳轉照這場的鐘讀（同一個地方設了時區照那邊，其餘照主角那邊）
+    const tz = story ? meetingClockTz(story, char) : resolveCharTimeZone(char);
     const timeline = resolveCharCalendar(char);
+    const apart = isApartMeeting(story);
+    const localRows = useMeetingLocalRows(char, story);
     // 好幾個人的見面：其他人的私聊也跟著這場的時間走（utils/timeJumpRun.ts 的 meetingFollowerLines）
     const followerLines = meetingFollowerLines(story, characters, userProfileBase);
     const followers: MeetingFollowers | undefined = followerLines.length ? { lines: followerLines, updateLine } : undefined;
@@ -60,7 +65,9 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
     const followNote = host !== 'none' && story?.fiction !== true && followerChatNames.length
         ? `${followerChatNames.join('、')}的私聊也是故事時間，會一起往前跳、見面結束時接上。`
         : '';
-    const fullScopeNote = [scopeNote, followNote].filter(Boolean).join('') || undefined;
+    const placeNote = story && tz !== resolveCharTimeZone(char) ? `這場在${meetingPlaceLabel(story, char).replace(/^同一個地方：/, '')}，時間照那邊。` : '';
+    const apartNote = apart ? `大家各在各的地方：跳轉照${char.name}那邊的時間，其他人那邊一起往前。` : '';
+    const fullScopeNote = [placeNote, apartNote, scopeNote, followNote].filter(Boolean).join('') || undefined;
 
     return (
         <div className="h-full w-full bg-slate-50 flex flex-col" data-date-time-page>
@@ -93,6 +100,12 @@ const DateTimePage: React.FC<{ char: CharacterProfile; onBack: () => void }> = (
                         }}
                     />
                 </Card>
+                {apart && localRows.length > 0 && (
+                    <Card title="大家那邊現在幾點">
+                        <p className="text-[10px] text-slate-400 mb-2 leading-relaxed">各在各的地方（線上）：這場的時間是{char.name}那邊的，其他人照各自的時區換。</p>
+                        <MeetingLocalTimesList rows={localRows} hostId={char.id} />
+                    </Card>
+                )}
                 <DateStoryTimeSettings char={char} story={story} updateCharacter={updateCharacter} addToast={addToast} Section={Card} />
             </div>
         </div>

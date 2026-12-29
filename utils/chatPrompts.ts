@@ -1318,6 +1318,8 @@ ${voiceActingGuide()}`);
             mapMessageTime?: (m: Message) => number;
             /** 不算「距離上一條消息多久」（見面的故事時鐘：兩把尺混著算是亂的） */
             skipTimeGapHint?: boolean;
+            /** 時間戳照哪個時區標（好幾個人的見面在同一個地方、設了那個地方的時區，utils/meetingPlace.ts）；不給照角色那邊 */
+            timeZone?: { tz: string | undefined };
         },
     ) => {
         // Filter Logic
@@ -1329,7 +1331,7 @@ ${voiceActingGuide()}`);
             effectiveHistory = effectiveHistory.filter(m => !processedExcludeIds.has(m.id));
         }
         let historySlice = effectiveHistory.slice(-limit);
-        const charTz = resolveCharTimeZone(char);
+        const charTz = options?.timeZone ? options.timeZone.tz : resolveCharTimeZone(char);
         // 角色拉黑用戶期間用戶送出的訊息：角色當時沒收到，現在才看到（見 utils/chatBlock.ts）
         const blockPeriods = charBlockPeriods(char);
 

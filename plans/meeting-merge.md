@@ -324,6 +324,18 @@
 - **沒存成的照人排**：正忙或沒送成的那一位排進待存記憶（`date-summary`，`dateSummary.guest: true`、charId 是那一位，鍵 `date:<故事>:<總結|final>:<角色>`），重試照那位重送（`attemptGuestDateSummary`）；已經存了或總結刪了就銷帳。
 - 測試：`utils/meetingSummaryPalace.test.ts`（誰收得到、每位的狀態、好幾個人一起問的提示詞與讀回覆、走真庫的一次存兩位）、`utils/meetingPalace.catchUp.test.ts`（晚開的人補寫、補寫失敗下次再補、舊故事怎麼算）。埋點「总结送进记忆宫殿」多方式「其他人」，「见面多人记忆」多結果「补写」。
 
+### 大家在哪：同一個地方／各在各的地方（2026-12-29）
+
+Liora：「線下多人見面，例如他們要開線上會議，八個角色來自不同國家，又是指定時間的狀況下，以哪個為主？（例如選擇 Lily 進入，她在 LA，時間設定 12/12 晚上六點，其他角色在上海就是 12/13 10:00、在日本就是 12/13 11:00？）」→「好的」。
+
+- **資料**：`DateStory.place`（`MeetingPlace`：`mode` 是 `'together'`／`'apart'`，同一個地方可以帶 `tz`）。沒有＝同一個地方、照主角那邊。只有 `isGroupMeeting` 才看，一對一一字不差。不從大綱文字猜。
+- **照誰的時鐘**：一律問 `utils/meetingPlace.ts`。這場的鐘照哪個時區讀是 `meetingClockTz`（同一個地方設了時區照那邊，其餘照主角那邊；架空曆法不看時區）。每位角色照哪個時區是 `meetingActorTz`（各在各的照自己那邊）。存的時間設定（`customStart`、跳轉）照舊照主角那條線解讀，只有填寫和顯示換時區。
+- **同一個地方設了時區**（例如大家一起飛去巴黎）：給模型看的「現在」、時間跳轉、AI 寫的 `[[時間|…]]`、時間頁的「現在是」（`TimeEditContext.fieldTz`／`TimeModeFields` 的 `fieldTz`）、見面畫面「時間跳到…」那條線（`DateSession` 的 `clockTz`）、拍照、評估、故事名、總結提示詞的時間都照那邊。歷史時間戳照那邊（`buildDateHistory` 的 `timeZone`）。主角的核心上下文帶 `tzOverride`。
+- **各在各的地方（線上）**：共用的時間照主角那邊（記錄的時間戳、跳轉都是主角那邊的），提示詞多一段「大家在哪」（`meetingApartBlock`）。這段列每位在場的人和你這一方那邊現在幾點：角色照自己的時間感知三檔，你這一方照主角的那份；時間關著就只寫在哪。場景寫成線上見（`MEETING_APART_SCENE_LINES`）。開場任務是「正要連上線」。離席、入場在線上是下線、關鏡頭與回來。每輪那句是「故事裡現在各自那邊是：…」（`meetingApartTurnNote`）。內建、感知開場、自訂預設都接了。
+- **記憶**：每位的召回與檔案裡的記憶日期照自己那邊（`meetingActorMemoryTime`）。完結時照場景整理（`extractMeetingToPalace`）的記錄照主角那邊，每個人的「今天、昨天」與記事的故事日照自己那邊（`meetingWriteClock` 各在各的時回 `timeOfFor`，`atFor(node)` 照 `node.charId` 挑那個人的鐘）。整理開頭多一句（`meetingApartPalaceNote`）說記錄是誰那邊的、每個人差幾小時。總結送其他人（`importDateStorySummaryForOwners`）、待存記憶也走同一把。同一個地方設了時區，大家都照那邊。
+- **畫面**：見面設定「這場見面」多一列「大家在哪」（`DateMeetingSettings`：兩個選項，同一個地方可以選時區，各在各的列出每個人那邊現在幾點）。時間頁各在各的多一張「大家那邊現在幾點」（`components/date/MeetingLocalTimes.tsx`，給你看的一律寫到分鐘），同一個地方設了時區時說「時間照那邊」。
+- 測試：`utils/meetingPlace.test.ts`、`utils/meetingMultiPayload.test.ts`「大家在哪」（沒設一字不差、各在各的會話與感知、巴黎、召回、自訂預設）、`utils/memoryStoryTimeZone.test.ts`「好幾個人的見面：大家在哪」（寫入照每個人那邊）、`utils/timeModeEdit.test.ts`「現在是照這場的地方填」。埋點「见面这场设定」多設定「大家在哪」。
+
 每一批都要：
 
 - **埋點**：事件名用簡體，屬性只用固定選項，寫進 `docs/analytics.md`。

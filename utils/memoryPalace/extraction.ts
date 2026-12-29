@@ -184,6 +184,11 @@ export interface ParseContext {
     people?: ReadonlyArray<ExtractionPerson>;
     /** 故事的時鐘：行首寫的是故事裡的時刻，模型回的 date 照它對回現實；錨點另記故事裡的那天 */
     timeOf?: MessageTimeOf;
+    /**
+     * 錨點的故事日照誰那邊的鐘（好幾個人的見面各在各的地方，utils/meetingPlace.ts：記錄照主角那邊、每個人的「今天」是自己那邊）；
+     * 不給照 timeOf
+     */
+    dayOf?: MessageTimeOf;
 }
 
 /** 這一場的來源欄位（時間、範圍都照本機原文，不信模型） */
@@ -349,7 +354,7 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
                     memory.relativeTimeAnchor = {
                         dateKey: getLocalDateKey(new Date(source.timestamp)), source: 'message', messageId: source.id,
                         // 故事的時鐘：「昨天」是故事裡那句話的前一天
-                        ...(ctx.timeOf ? { storyDateKey: getLocalDateKey(new Date(ctx.timeOf(source))) } : {}),
+                        ...((ctx.dayOf ?? ctx.timeOf) ? { storyDateKey: getLocalDateKey(new Date((ctx.dayOf ?? ctx.timeOf)!(source))) } : {}),
                     };
                 }
             }

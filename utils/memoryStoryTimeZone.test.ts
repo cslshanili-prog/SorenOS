@@ -22,6 +22,8 @@ import { nodeStoryAt } from './storyTimeMap';
 import { dateStoryLabel } from './dateStory';
 import { extractionLineText } from './memoryPalace/extraction';
 import { getLocalDateKey } from './localDate';
+import { setCharNameRegistry } from './charNameRegistry';
+import { parsePerspectiveReply, planPerspectiveWindows } from './memoryPalace/perspectiveExtraction';
 
 const H = 3_600_000;
 // 現實：台北 12/13 中午（＝舊金山 12/12 晚上八點）
@@ -146,5 +148,68 @@ describe('照現實的角色在舊金山、手機在台北', () => {
         const nodeTime = await loadMemoryNodeTime(real(), R);
         expect(nodeTime).toBeDefined();
         expect(dayOf(nodeStoryAt(nodeTime, {}, R - H))).toBe('2026-12-12');
+    });
+});
+
+/**
+ * 好幾個人的見面「大家在哪」（2026-12-29，Liora：Lily 在 LA 開線上會議，上海那位是 12/13 10:00、日本那位 11:00）：
+ * 各在各的地方時記錄照主角那邊、每個人的日期照自己那邊；同一個地方設了時區照那邊；沒設一字不差。
+ */
+describe('好幾個人的見面：大家在哪', () => {
+    const SH = 'Asia/Shanghai';
+    const TOKYO = 'Asia/Tokyo';
+    const chen = char({ id: 'c2', name: '阿澈', customTimezone: SH, chatTime: undefined });
+    const ken = char({ id: 'c3', name: '小雨', customTimezone: TOKYO, chatTime: undefined });
+    const group = (place?: DateStory['place']) => meeting({ cast: ['c1', 'c2', 'c3'], ...(place ? { place } : {}) });
+    const m = msg(3, R, { source: 'date', dateStoryId: 'd1' });
+    const hourOf = (ms: number) => new Date(ms).getHours();
+    it('沒設地方：跟一對一同一把（照主角那邊）', () => {
+        setCharNameRegistry([chen, ken]);
+        const write = meetingWriteClock(char(), group(), R)!;
+        expect(write.timeOfFor).toBeUndefined();
+        expect(dayOf(write.timeOf(m))).toBe('2026-12-12');
+        expect(dayOf(write.atFor({ charId: 'c2' })(R))).toBe('2026-12-12');
+    });
+    it('各在各的地方：記錄照主角那邊，每個人的日期照自己那邊', () => {
+        setCharNameRegistry([chen, ken]);
+        const write = meetingWriteClock(char(), group({ mode: 'apart' }), R)!;
+        expect(dayOf(write.timeOf(m))).toBe('2026-12-12');
+        expect(hourOf(write.timeOf(m))).toBe(20);
+        expect(dayOf(write.atFor({ charId: 'c1' })(R))).toBe('2026-12-12');
+        expect(dayOf(write.atFor(null)(R))).toBe('2026-12-12');
+        expect(dayOf(write.atFor({ charId: 'c2' })(R))).toBe('2026-12-13');
+        expect(hourOf(write.atFor({ charId: 'c2' })(R))).toBe(12);
+        expect(hourOf(write.atFor({ charId: 'c3' })(R))).toBe(13);
+        expect(dayOf(write.timeOfFor!('c3')!(m))).toBe('2026-12-13');
+        // 不認得的人照主角那邊
+        expect(dayOf(write.atFor({ charId: 'cx' })(R))).toBe('2026-12-12');
+    });
+    it('同一個地方在巴黎：大家都照巴黎', () => {
+        setCharNameRegistry([chen, ken]);
+        const write = meetingWriteClock(char(), group({ mode: 'together', tz: 'Europe/Paris' }), R)!;
+        expect(dayOf(write.timeOf(m))).toBe('2026-12-13');
+        expect(hourOf(write.timeOf(m))).toBe(5);
+        expect(hourOf(write.atFor({ charId: 'c2' })(R))).toBe(5);
+        expect(write.timeOfFor).toBeUndefined();
+    });
+    it('各在各的地方、照現實、大家都在台北：照現實一字不差', () => {
+        const local = (id: string) => char({ id, chatTime: undefined, customTimezoneEnabled: false, customTimezone: undefined });
+        setCharNameRegistry([local('c2'), local('c3')]);
+        expect(meetingWriteClock(local('c1'), { ...group({ mode: 'apart' }), time: undefined }, R)).toBeUndefined();
+    });
+    it('整理時「昨天」照每個人自己那邊的那天換', () => {
+        setCharNameRegistry([chen, ken]);
+        const write = meetingWriteClock(char(), group({ mode: 'apart' }), R)!;
+        const said = { ...m, content: '我昨天去看了海', role: 'user' } as Message;
+        const scenes = planPerspectiveWindows({
+            messages: [said], lineOf: x => x.content, setting: { kind: 'date', label: '線上會議', refId: 'd1' }, timeOf: write.timeOf,
+        })[0];
+        const owners = [{ id: 'c1', name: '凱恩' }, { id: 'c2', name: '阿澈' }];
+        const out = parsePerspectiveReply([
+            { who: '凱恩', scene: 'S1', content: '她說昨天去看了海。', room: 'user_room', relativeTimeSource: 'M0' },
+            { who: '阿澈', scene: 'S1', content: '她說昨天去看了海。', room: 'user_room', relativeTimeSource: 'M0' },
+        ], scenes, { owners, userLabel: '我', people: owners, timeOf: write.timeOf, dayOfFor: write.timeOfFor });
+        expect(out.byOwner.c1[0].relativeTimeAnchor?.storyDateKey).toBe('2026-12-12');
+        expect(out.byOwner.c2[0].relativeTimeAnchor?.storyDateKey).toBe('2026-12-13');
     });
 });

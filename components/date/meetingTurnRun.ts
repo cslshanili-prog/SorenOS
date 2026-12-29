@@ -19,6 +19,7 @@ import {
     type MeetingGathered, type MeetingMultiBase,
 } from '../../utils/meetingMultiPayload';
 import { buildMeetingOpeningInstruction, meetingNamesLabel } from '../../utils/meetingPrompt';
+import { isApartMeeting } from '../../utils/meetingPlace';
 import { personaKeyForChar } from '../../utils/userPersona';
 import { loadOtherChats, otherChatsText } from '../../utils/otherChatsContext';
 
@@ -191,6 +192,7 @@ export async function buildMeetingPresetOpeningPayload(env: MeetingTurnEnv, inpu
         const instruction = buildMeetingOpeningInstruction({
             names, hostName: host.name, userName: present ? meetingIdentityName(present) : (userProfile.name || ''),
             openingMode: input.openingMode, meetup: input.meetup, ...(present ? { you: { names: present.map(p => p.name) } } : {}),
+            ...(isApartMeeting(story) ? { apart: true } : {}),
         });
         const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: instruction, model: input.model, opening: true });
         return { messages: built.messages, generation: built.generation, multi: multiTurn(env, story, host, userProfile, built.gathered) };

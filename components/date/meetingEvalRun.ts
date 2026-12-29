@@ -17,7 +17,7 @@ import {
     splitForEmotionEval,
 } from '../../utils/dateEmotion';
 import { buffsForEvaluation, dateEmotionTime, emotionSkipNote } from '../../utils/emotionDecay';
-import { resolveCharTimeZone } from '../../utils/timezone';
+import { meetingClockTz } from '../../utils/meetingPlace';
 import { formatCalendarClock, resolveCharCalendar } from '../../utils/worldCalendar';
 import { isEmotionEvalSkipped } from '../../utils/devDebug';
 import { affinitySectionInput, landAffinityFromEval } from '../../utils/affinity/evalRun';
@@ -55,8 +55,8 @@ export function planMeetingEval(input: {
     stage?: string[];
 }): PlannedMember[] {
     const time = dateEmotionTime(input.host, input.story);
-    // 時鐘是主角這場的：寫成字也照主角的時區與曆法
-    const fmt = (ms: number) => formatCalendarClock(ms, resolveCharTimeZone(input.host), resolveCharCalendar(input.host));
+    // 時鐘是主角這場的：寫成字照這場的時區（同一個地方設了照那邊，utils/meetingPlace.ts）與主角的曆法
+    const fmt = (ms: number) => formatCalendarClock(ms, meetingClockTz(input.story, input.host), resolveCharCalendar(input.host));
     const skipEmotion = isEmotionEvalSkipped();
     const stage = input.stage ? new Set(input.stage) : null;
     const actors = input.gathered.onStage.filter(a => !stage || stage.has(a.view.id));

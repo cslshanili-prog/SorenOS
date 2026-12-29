@@ -116,9 +116,19 @@ export const tzLabel = (tz: string): string =>
  * 時區 id → 一個詞的地名，給界面上空間緊張的地方用（如日程卡的時鐘角標）。
  * 「紐約 / 多倫多 (UTC-5/-4)」→「紐約」；不在清單裡就取 IANA id 的末段。
  */
+/** 不在 COMMON_TIMEZONES 清單裡、但常被選到的時區（身份卡所在地、見面的地方），畫面上寫中文地名 */
+const EXTRA_TZ_NAMES: Record<string, string> = {
+    'Asia/Taipei': '台北',
+    'Asia/Hong_Kong': '香港',
+    'Asia/Macau': '澳門',
+    'Asia/Singapore': '新加坡',
+    'Asia/Seoul': '首爾',
+};
+
 export const tzShortLabel = (tz: string): string => {
     const label = COMMON_TIMEZONES.find(t => t.id === tz)?.label;
     if (label) return label.split('/')[0].replace(/\s*\(.*$/, '').trim();
+    if (EXTRA_TZ_NAMES[tz]) return EXTRA_TZ_NAMES[tz];
     return tz.split('/').pop()?.replace(/_/g, ' ') || tz;
 };
 

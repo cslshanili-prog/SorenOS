@@ -12,8 +12,8 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import { lineViewPersonaKey } from './userPersona';
 import { DB } from './db';
 import { makeDateClock, memoryWallMap, startStoryTime, type DateClock } from './dateStoryTime';
-import { resolveCharTimeZone } from './timezone';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
+import { meetingClockFor, meetingClockTz } from './meetingPlace';
 import { lineFor, lineView } from './chatLine';
 import { normalizeDateApiChoice } from './dateStoryApi';
 
@@ -146,7 +146,10 @@ export function storyStartedAt(host: CharacterProfile, story: DateStory, realNow
     const clock = storyClockFor(host, story, realNow);
     // 名字照設備讀出月日：照那把鐘的時區換（2026-12-28 角色在舊金山，名字多一天，見 dateStoryTime.ts 的 clockWall）；
     // 時間沒設照角色那邊的日子（memoryWallMap：跟設備同一個時區就是原樣）
-    const wall = memoryWallMap(clock, resolveCharTimeZone(storyLineChar(host, story), new Date(realNow)));
+    const lineChar = storyLineChar(host, story);
+    // 好幾個人的見面在同一個地方、設了那邊的時區（utils/meetingPlace.ts）：日子照那邊；沒設一字不差
+    const tz = meetingClockTz(story, lineChar, new Date(realNow));
+    const wall = memoryWallMap(meetingClockFor(clock, story, lineChar, new Date(realNow)), tz);
     return wall ? wall(story.createdAt) : story.createdAt;
 }
 
@@ -168,7 +171,8 @@ export function storySpanText(host: CharacterProfile, story: DateStory, fromMs: 
     const clock = storyClockFor(host, story, realNow);
     if (!clock) return undefined;
     const lineChar = storyLineChar(host, story);
-    const tz = resolveCharTimeZone(lineChar);
+    // 同一個地方設了時區照那邊（utils/meetingPlace.ts）；各在各的照主角那邊（共用的基準）
+    const tz = meetingClockTz(story, lineChar);
     const timeline = resolveCharCalendar(lineChar);
     const from = formatCalendarClock(clock.map(fromMs), tz, timeline);
     const to = formatCalendarClock(clock.map(toMs), tz, timeline);

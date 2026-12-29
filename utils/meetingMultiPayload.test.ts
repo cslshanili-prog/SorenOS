@@ -281,3 +281,86 @@ describe('自訂預設', () => {
         expect(all).toContain('（這一則是這場見面的開場）');
     });
 });
+
+// 大家在哪（2026-12-29 Liora：八個角色在不同國家開線上會議，時間照誰；utils/meetingPlace.ts）
+describe('大家在哪', () => {
+    // 主角在台北，阿澈在洛杉磯；NOW＝台北 12/18 21:00＝洛杉磯 12/18 05:00
+    const laGuest = (): CharacterProfile => ({ ...guest(), customTimezoneEnabled: true, customTimezone: 'America/Los_Angeles' } as CharacterProfile);
+    const apartBase = (over: Partial<MeetingMultiBase> = {}) => base({ story: story({ place: { mode: 'apart' } }), guests: [laGuest()], userProfile: { ...user, timezone: 'Asia/Tokyo' } as UserProfile, ...over });
+    const clock = { now: NOW, frozen: false, custom: true, map: (ms: number) => ms, storyId: 's1', tz: 'Asia/Taipei' };
+
+    it('沒設：跟以前一字不差（同一個地方、照主角那邊）', async () => {
+        const plain = await buildMultiSessionPayload({ ...base(), userText: '「晚安」', variant: 'send' });
+        const together = await buildMultiSessionPayload({ ...base({ story: story({ place: { mode: 'together' } }) }), userText: '「晚安」', variant: 'send' });
+        expect(together.messages.map(m => text(m.content))).toEqual(plain.messages.map(m => text(m.content)));
+        expect(text(plain.messages[0].content)).toContain('**面對面**');
+    });
+
+    it('各在各的地方：列每位那邊幾點、線上見、每輪最後那句也是各自那邊', async () => {
+        const built = await buildMultiSessionPayload({ ...apartBase({ clock }), userText: '「晚安」', variant: 'send' });
+        const system = text(built.messages[0].content);
+        expect(system).toContain('### 大家在哪（各在各的地方）');
+        // 台北不在時區選單裡：地名照 IANA 的末段
+        expect(system).toContain('- 【凱恩】在台北，當地 2026-12-18 21:00');
+        expect(system).toContain('- 【阿澈】在洛杉磯，當地 2026-12-18 05:00');
+        expect(system).toContain('- 小雨（用戶這一方）在東京，當地 2026-12-18 22:00');
+        expect(system).toContain('都照【凱恩】那邊的時間');
+        expect(system).toContain('[[離席|名字]]');
+        expect(system).toContain('**線上**的見面');
+        expect(system).not.toContain('**面對面**');
+        expect(system).toContain('大家**各在各的地方**');
+        expect(system).toContain('1. **Time**: 大家各在各的地方');
+        expect(system).not.toContain('當前時間 ');
+        const turn = text(built.messages[built.messages.length - 1].content);
+        expect(turn).toMatch(/故事裡現在各自那邊是：凱恩 2026-12-18 21:00.*、阿澈 2026-12-18 05:00.*、小雨 2026-12-18 22:00/);
+    });
+
+    it('各在各的地方的開場：連上線，不是走過去', async () => {
+        const built = await buildMultiPeekPayload({ ...apartBase({ clock }), openingMode: 'approach' });
+        const all = built.messages.map(m => text(m.content)).join('\n');
+        expect(all).toContain('正要連上線');
+        expect(all).toContain('大家各在各的地方，每個人那邊現在幾點見「大家在哪」那段。');
+        expect(all).toContain('### 大家在哪（各在各的地方）');
+    });
+
+    it('同一個地方＋巴黎：大家都照巴黎報時（不寫時差）', async () => {
+        const paris = base({ story: story({ place: { mode: 'together', tz: 'Europe/Paris' } }), userProfile: { ...user, timezone: 'Asia/Tokyo' } as UserProfile });
+        const real = await buildMultiSessionPayload({ ...paris, userText: '「晚安」', variant: 'send' });
+        const system = text(real.messages[0].content);
+        // 真實時鐘：主角那份「當前時間」照巴黎（12/18 14:00）
+        expect(system).toContain('現在是 2026年12月18日 週五 下午 14:00');
+        expect(system).not.toContain('21:00');
+        expect(system).not.toContain('東京');
+        const custom = await buildMultiSessionPayload({ ...paris, clock, userText: '「晚安」', variant: 'send' });
+        expect(text(custom.messages[0].content)).toContain('1. **Time**: 當前時間 2026-12-18 14:00');
+        expect(text(custom.messages[custom.messages.length - 1].content)).toContain('故事裡現在是 2026-12-18 14:00');
+    });
+
+    it('記憶召回的日期：各在各的照每位那邊', async () => {
+        const seen: Record<string, number | undefined> = {};
+        const input = apartBase({ clock });
+        input.deps = { ...input.deps!, recall: async (view, _q, _u, _c, _i, storyTime) => { seen[view.id] = storyTime?.value?.now; } };
+        await gatherMeeting(input, '');
+        // 牆上時間（用設備的時區讀出來就是那邊的鐘）：台北那位 12/18 21 點、洛杉磯那位 12/18 5 點
+        const wall = (ms?: number) => { const d = new Date(ms!); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}`; };
+        expect(wall(seen.c1)).toBe('12/18 21');
+        expect(wall(seen.c2)).toBe('12/18 5');
+    });
+
+    it('自訂預設：時間那格放「大家在哪」、最後一則照各自那邊', async () => {
+        const preset = {
+            schema: 'soren.meeting-preset', version: 1, name: 't', generation: {}, regexScripts: [], groups: [], globalVars: {},
+            prompts: [
+                { id: 'main', name: 'main', enabled: true, role: 'system', content: '主提示：{{char}}' },
+                { id: 'time', name: 't', enabled: true, role: 'system', content: '', slot: 'time' },
+                { id: 'scenario', name: 'sc', enabled: true, role: 'system', content: '', slot: 'scenario' },
+                { id: 'chatHistory', name: 'h', enabled: true, role: 'system', content: '', slot: 'chatHistory' },
+            ],
+        } as unknown as MeetingPresetDoc;
+        const built = await buildMultiMeetingPresetPayload({ ...apartBase({ clock }), preset, userText: '「晚安」' });
+        const all = built.messages.map(m => text(m.content)).join('\n');
+        expect(all).toContain('### 大家在哪（各在各的地方）');
+        expect(all).toContain('大家各在各的地方，在線上見（視訊、通話、線上會議）。');
+        expect(all).toContain('(故事裡現在各自那邊是：凱恩 2026-12-18 21:00');
+    });
+});

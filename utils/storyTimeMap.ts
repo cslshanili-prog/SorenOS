@@ -58,10 +58,17 @@ export interface MemoryWriteClock {
     timeOf: (m: { timestamp: number; metadata?: unknown }) => number;
     /** 一條記憶（照它的線與來源）的現實時刻 → 故事時刻；寫的時候不夾「現在」，那是召回的事 */
     atFor: (node?: MemoryNodeTimeKey | null) => (realMs: number) => number;
+    /**
+     * 好幾個人的見面各在各的地方（utils/meetingPlace.ts）：這個人的「今天」照 TA 自己那邊的鐘（錨點、記事的故事日）。
+     * timeOf 照舊是記錄那把（主角那邊）；沒有＝每個人都照 timeOf
+     */
+    timeOfFor?: (charId: string) => ((m: { timestamp: number; metadata?: unknown }) => number) | undefined;
 }
 
 /** 一條記憶是哪條線、哪場見面來的（挑尺用） */
 export interface MemoryNodeTimeKey {
+    /** 誰的記憶（好幾個人的見面各在各的地方時照這個人那邊的鐘） */
+    charId?: string;
     personaKey?: string;
     source?: { kind?: string; refId?: string } | null;
 }

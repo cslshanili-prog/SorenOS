@@ -3,7 +3,7 @@ import type { DateStoryTime, WorldTimeline } from '../../types';
 import { nowInTimeZone } from '../../utils/timezone';
 import { formatEpochYear } from '../../utils/worldCalendar';
 import { jumpsOf } from '../../utils/timeJump';
-import { editTimeFlow, editTimeNow, editTimeSource, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
+import { editTimeFlow, editTimeNow, editTimeSource, fieldTzOf, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
 
 /**
  * 「時間模式」那幾格（plans/time-system.md 第 2b 節）：來源 真實／自定義（見面多一檔 關閉）× 流動／靜止 × 現在幾點。
@@ -52,16 +52,20 @@ const TimeModeFields: React.FC<{
     keepJumpIds?: readonly string[];
     /** 「現在是」那格的名字 */
     nowLabel?: string;
-}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel }) => {
+    /** 「現在是」照哪個時區填、顯示（好幾個人的見面在同一個地方，utils/meetingPlace.ts）；沒給照 tz */
+    fieldTz?: string;
+    /** 「現在是」底下多一行（例如「照巴黎的時間」） */
+    fieldNote?: string;
+}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel, fieldTz, fieldNote }) => {
     // 打開這頁時就有的紀錄：之後在這裡改出來的段再改就併成一筆（來回切不會留一串）
     const [mountKeep] = useState(() => jumpsOf(value).map(j => j.id));
     const keep = keepJumpIds ?? mountKeep;
     // 流動的時間每 30 秒走一格
     const [, tick] = useState(0);
     useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
-    const ctx = (): TimeEditContext => ({ tz, timeline, realNow: Date.now(), keepJumpIds: keep, template });
+    const ctx = (): TimeEditContext => ({ tz, timeline, realNow: Date.now(), keepJumpIds: keep, template, ...(fieldTz ? { fieldTz } : {}) });
     const view = timeModeView(value, ctx());
-    const shown = nowFieldText(view.now, tz, timeline);
+    const shown = nowFieldText(view.now, fieldTzOf(ctx()), timeline);
     // 正在改「現在是」：改完（失焦）才存，改到一半不被走動的時間蓋掉
     const [typing, setTyping] = useState<string | null>(null);
 
@@ -101,6 +105,7 @@ const TimeModeFields: React.FC<{
                     <p className="text-[10px] text-slate-400 leading-relaxed">
                         {template ? '這場見面開始時從這個時間起。' : '改這裡＝從現在起變成填的時間；之前的訊息照原本的時間。'}
                         {timeline && `照這個世界的曆法填，年份寫成「${year}」。`}
+                        {fieldNote && !template && fieldNote}
                     </p>
                 </div>
             )}

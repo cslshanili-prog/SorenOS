@@ -31,7 +31,7 @@ import { meetingLinePersonaKey, meetingPresentPersonaKeys, resolveMeetingPresenc
 import { chatHasStoryTime, isDefaultStoryTime, isStoryTimeOff, makeChatClock, makeDateClock } from './dateStoryTime';
 export { chatHasStoryTime };
 import { aiJumpTarget, jumpsForMessages, jumpsOf, newJumpId, withJump, withoutJump } from './timeJump';
-import { resolveCharTimeZone } from './timezone';
+import { meetingClockTz } from './meetingPlace';
 import { resolveCharCalendar } from './worldCalendar';
 
 export type MeetingJumpHost = 'story' | 'chat' | 'none';
@@ -405,7 +405,8 @@ export const applyAiMeetingJump = async (args: {
 }): Promise<MeetingJumpResult | null> => {
     const { char, story, raws, replyId, storyNow, updateCharacter, saveMeta } = args;
     if (!raws.length || !story) return null;
-    const to = aiJumpTarget(raws, storyNow, resolveCharTimeZone(char), resolveCharCalendar(char));
+    // AI 寫的時刻照這場的鐘讀（同一個地方設了時區照那邊；各在各的照主角那邊，utils/meetingPlace.ts）
+    const to = aiJumpTarget(raws, storyNow, meetingClockTz(story, char), resolveCharCalendar(char));
     if (to === null) return null;
     const done = await applyMeetingJump({ char, story, to, by: 'ai', messageId: replyId, updateCharacter, followers: args.followers });
     if (!done) return null;
