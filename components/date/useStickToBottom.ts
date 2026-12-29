@@ -24,6 +24,8 @@ export function useStickToBottom(
     const followRef = useRef(startFollowing);
     const touchingRef = useRef(false);
     const autoAtRef = useRef(0);
+    /** 跳轉鈕往上跳的那一段平滑捲動：剛起步時還在底部附近，別又判成「在底部、接著跟」 */
+    const holdRef = useRef(0);
     const [detached, setDetached] = useState(!startFollowing);
     const enabledRef = useRef(enabled);
     enabledRef.current = enabled;
@@ -46,12 +48,14 @@ export function useStickToBottom(
         const atBottom = () => el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
         const onScroll = () => {
             if (touchingRef.current) return;
-            // 自己剛捲到底引起的那一下不算
-            if (Date.now() - autoAtRef.current < 120 && atBottom()) return;
+            // 自己剛捲到底引起的那一下不算——在不在底部都不算（2026-12-29）：捲動事件晚一格才到，
+            // 那時新的一則可能已經把內容撐高，算下去會誤判成「往上翻了」、不再跟著（自己捲的手勢由觸控／滾輪另外判斷）
+            if (Date.now() - autoAtRef.current < 120) return;
             const bottom = atBottom();
+            if (bottom && Date.now() < holdRef.current) return;
             if (bottom !== followRef.current) setFollow(bottom);
         };
-        const onTouchStart = () => { touchingRef.current = true; };
+        const onTouchStart = () => { touchingRef.current = true; holdRef.current = 0; };
         const onTouchEnd = () => {
             touchingRef.current = false;
             setFollow(atBottom());
@@ -83,9 +87,19 @@ export function useStickToBottom(
 
     /** 「回到最新」：捲到底、接著跟 */
     const jumpToLatest = useCallback(() => {
+        holdRef.current = 0;
         setFollow(true);
         toBottom();
     }, [setFollow, toBottom]);
 
-    return { followingRef: followRef, detached: enabled && detached, jumpToLatest, toBottom };
+    /**
+     * 不跟了：見面的跳轉鈕往上跳之前叫（components/date/DateScrollNav.tsx）。
+     * 平滑捲動剛起步那幾格還在底部附近，`holdMs` 內不因此又接著跟；生成中內容長高也就不會把畫面拉回底部。
+     */
+    const detach = useCallback((holdMs = 1000) => {
+        holdRef.current = Date.now() + holdMs;
+        setFollow(false);
+    }, [setFollow]);
+
+    return { followingRef: followRef, detached: enabled && detached, jumpToLatest, toBottom, detach };
 }

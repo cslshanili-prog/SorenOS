@@ -6,6 +6,7 @@ import {
     buildDateAppearanceCss, DATE_CSS_HOOKS, DATE_CUSTOM_CSS_MAX, DATE_DEFAULT_DIM, DATE_FONT_SIZE,
     DATE_NATIVE_COLORS, resolveDateBackdrop, resolveDateColors, resolveDateFontSize, scopeDateCss,
 } from '../../utils/dateAppearance';
+import { resolveScrollNavMode, SCROLL_NAV_MODES } from '../../utils/dateScrollNav';
 import AskSoreButton from '../assistant/AskSoreButton';
 
 // 見面設定的「畫面美化」：底圖＋遮罩、字級、字色（深淺各一套）、裝飾卡片底色、自訂 CSS。
@@ -150,6 +151,21 @@ const DateAppearanceSettings: React.FC<Props> = ({ char, updateCharacter, addToa
                         <Switch on={appearance.decorationDarkCard === true} label="裝飾卡片墊深色底" onChange={on => patch({ decorationDarkCard: on || undefined })} />
                     </Row>
                 )}
+
+                <Row label="跳轉鈕" hint="右側那排「最頂端／上一則／下一則／最底部」。上一則、下一則停在每一則的開頭，你說的和角色說的都算。">
+                    <div className="flex rounded-full bg-slate-100 p-0.5" role="radiogroup" aria-label="跳轉鈕">
+                        {SCROLL_NAV_MODES.map(opt => {
+                            const on = resolveScrollNavMode(appearance) === opt.id;
+                            return (
+                                <button key={opt.id} type="button" role="radio" aria-checked={on} data-scroll-nav-mode={opt.id}
+                                    onClick={() => patch({ scrollNav: opt.id === 'auto' ? undefined : opt.id })}
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${on ? 'bg-white text-slate-700 shadow-sm' : 'text-slate-400'}`}>
+                                    {opt.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </Row>
 
                 <div className="pt-3">
                     <div className="flex items-center justify-between mb-2">

@@ -15,6 +15,7 @@
 | 字色 | `colors.light` / `colors.dark`，各有 `dialogue`、`narration` | 深淺兩套各記各的，設定頁改的是目前這套。只收 `#rgb`／`#rrggbb` |
 | 裝飾卡片墊深色底 | `decorationDarkCard` | 只在淺色模式生效：裝飾 iframe 外面包一塊深色圓角底，iframe 裡也照深色模式的預設字色 |
 | 自訂 CSS | `customCss` | 過 `scopeDateCss` 後注入，見下 |
+| 跳轉鈕 | `scrollNav`：沒設＝捲動時出現、`always` 一直顯示、`off` 不要 | 見下「跳轉鈕」 |
 
 字級、字色產生的 CSS 掛在 `.date-root` 底下（兩個 class 的權重），蓋得過 Tailwind 的單一 class；用戶自訂 CSS 排在它後面，同權重時用戶的贏。
 
@@ -49,6 +50,7 @@
 | `.date-observe-card` | 觀測協議開著時每則回覆上方的觀測卡片（只在內建規則下出現，見 `docs/date-observe.md`） |
 | `.date-live-reply` | 開了串流時，生成中那一塊；裡面還在寫的裝飾卡片外框多一個 `.date-decoration-live` |
 | `.date-jump-latest` | 生成中往上捲時底下那顆「回到最新 ↓」 |
+| `.date-scroll-nav` / `.date-scroll-nav-btn` | 右側跳轉鈕那排／其中一顆，`data-dir` 是 `top`／`prev`／`next`／`bottom`（例：`.date-scroll-nav-btn[data-dir="top"]`） |
 | `.date-input-bar` / `.date-input` | 輸入框外殼／輸入框 |
 | `.date-reply-drafts-button` / `.date-reply-drafts` / `.date-reply-draft` | 「幫我回覆」：輸入框左邊的燈泡／輸入框上方的草稿條／條裡的一個草稿 |
 | `.date-direct-empty` | 直接見面、還沒人開口時閱讀區那段「TA 就在你面前」 |
@@ -56,6 +58,17 @@
 原本的底色、遮罩是 Tailwind class 或 inline style，要蓋得加 `!important`。
 
 選見面方式的票券頁（`DateEntryPage`，class 前綴 `date-entry`）在進見面畫面之前，不在 `.date-root` 裡，自訂 CSS 管不到；它的底圖跟著見面的底圖走，沒設就用內建的雨窗。
+
+## 跳轉鈕
+
+閱讀區右側一排四顆：最頂端、上一則、下一則、最底部（2026-12-29，Liora）。算法在 `utils/dateScrollNav.ts`（純邏輯，`dateScrollNav.test.ts`），畫面在 `components/date/DateScrollNav.tsx`，見面畫面和見面記錄的閱讀頁都有。
+
+- 一則＝閱讀區裡的 `[data-date-msg-id]`，你說的、角色說的都算；生成中那塊（`date-live-reply`）也算一則。
+- 「讀到哪」是閱讀區頂端往下 `padding-top` 那條線（選單鍵、演員列蓋住的那段不算），跳到一則＝把那則的開頭對齊這條線。
+- 上一則：線上方最近的一則；正在讀一則長回覆的中間，先回到這則的開頭。下一則：線下方最近的一則；後面沒有了就到底。
+- 最頂端是已經載入的最上面，再早的照舊按「加載更早見面記錄」。
+- 最底部（或下一則到底）在見面畫面走「回到最新」那套：捲到底、接著跟著生成中的字；往上跳之前先叫 `useStickToBottom` 的 `detach`（平滑捲動剛起步還在底部附近，一秒內不因此又跟上去）。
+- 捲動時出現：手指或滾輪捲了才冒出來，停 2.5 秒收起；跟著生成中的字自動捲不算。內容沒比畫面高就不出現；選單打開時收起。「一直顯示」時閱讀區右邊的內距從 2rem 加到 3rem，按鈕不壓字。
 
 ## 預覽
 

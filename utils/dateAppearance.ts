@@ -41,6 +41,7 @@ export const DATE_CSS_HOOKS: { selector: string; label: string }[] = [
     { selector: '.date-live-reply', label: '生成中那一塊（開了串流才有）' },
     { selector: '.date-decoration-live', label: '生成中還在寫的裝飾卡片外框' },
     { selector: '.date-jump-latest', label: '生成中往上捲時的「回到最新 ↓」' },
+    { selector: '.date-scroll-nav / .date-scroll-nav-btn', label: '右側跳轉鈕那排／其中一顆（data-dir 是 top、prev、next、bottom）' },
     { selector: '.date-input-bar / .date-input', label: '輸入框外殼／輸入框' },
     { selector: '.date-reply-drafts-button / .date-reply-drafts / .date-reply-draft', label: '「幫我回覆」的燈泡／草稿條／一個草稿' },
     { selector: '.date-direct-empty', label: '直接見面還沒人開口時那段「TA 就在你面前」' },
