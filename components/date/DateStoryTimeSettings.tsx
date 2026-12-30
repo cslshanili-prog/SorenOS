@@ -69,13 +69,14 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
                 )}
                 <TimeModeFields value={saved} onChange={save} tz={tz} timeline={timeline} allowOff template={template}
                     {...(placeTz ? { fieldTz: placeTz, fieldNote: `照${tzShortLabel(placeTz)}的時間填。` } : {})}
+                    {...(template && followingChat && char.chatTime ? { liveValue: char.chatTime } : {})}
                     nowLabel={story ? '故事裡現在是' : followingChat ? '跟著私聊，現在是' : '下一場從'}
                     onNowCommitted={() => addToast('故事時間已更新', 'success')} />
                 {!off && (
                     <p className="text-[10px] text-slate-400 leading-relaxed" data-story-clock>
                         {view.source === 'real' && view.flow === 'flowing' && (isDefaultStoryTime(saved) ? '跟著現實時間走（原本的樣子）。' : '跟著現實時間走。')}
                         {view.source === 'real' && view.flow === 'frozen' && (story ? <>停在 <span className="font-bold text-slate-500">{nowText}</span>。</> : '停在故事開始那一刻。')}
-                        {view.source === 'custom' && view.flow === 'flowing' && (story ? '從上面的時間起跟著現實往前走。' : '故事開始時從上面的時間起，跟著現實往前走。')}
+                        {view.source === 'custom' && view.flow === 'flowing' && (story ? '上面的時間跟著現實往前走。' : followingChat ? '私聊的時間正跟著現實往前走，下一場從那時候接著。' : '故事開始時從上面的時間起，跟著現實往前走。')}
                         {view.source === 'custom' && view.flow === 'frozen' && (story ? '時間停著不走。' : '故事開始時停在上面的時間。')}
                     </p>
                 )}

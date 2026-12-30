@@ -54,7 +54,7 @@ const ChatTimeSettings: React.FC<{
                 <p className="text-[10px] text-slate-400 leading-relaxed" data-chat-clock>
                     {realFlowing && (isDefault ? '跟著現實時間走（原本的樣子）。' : '從切回真實的那一刻起跟著現實時間走。')}
                     {view.source === 'real' && view.flow === 'frozen' && <>停在 <span className="font-bold text-slate-500">{nowText}</span>；記錄不再標時間。</>}
-                    {view.source === 'custom' && view.flow === 'flowing' && '從「現在是」的時間起跟著現實往前走，記錄上的時間也換算過去。'}
+                    {view.source === 'custom' && view.flow === 'flowing' && '「現在是」那格跟著現實往前走，記錄上的時間也換算過去。'}
                     {view.source === 'custom' && view.flow === 'frozen' && '時間停著不走；記錄不再標時間。'}
                     {dirty && <span className="font-bold text-slate-500"> 按「完成」才存。</span>}
                 </p>

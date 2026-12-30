@@ -78,7 +78,7 @@ const GroupTimeSection: React.FC<{
                 {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間${gc?.clock.frozen ? '（停著）' : ''}：`}
                 {src.mode === 'own' && !gc && '跟著現實時間走。'}
                 {src.mode === 'own' && gc && !gc.clock.custom && (gc.clock.frozen ? '時間停著不走：' : '跟著現實時間走。')}
-                {src.mode === 'own' && gc?.clock.custom && (gc.clock.frozen ? '時間停著不走。' : '從上面的時間起跟著現實往前走。')}
+                {src.mode === 'own' && gc?.clock.custom && (gc.clock.frozen ? '時間停著不走。' : '上面的時間跟著現實往前走。')}
                 {gc && !(src.mode === 'own' && (gc.clock.custom || !gc.clock.frozen)) && <span className="font-bold text-slate-500"> 群裡現在是 {formatStoryClock(gc.clock, tz, timeline)}</span>}
             </p>
             <button type="button" onClick={() => setShowJump(true)} data-group-time-jump

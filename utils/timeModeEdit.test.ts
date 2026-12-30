@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DateStoryTime } from '../types';
 import { chatHasStoryTime, clockFromTime, formatStoryClock, isDefaultStoryTime, nextStoryTimeAfter } from './dateStoryTime';
 import { jumpsOf, withJump, withoutJump } from './timeJump';
-import { editTimeFlow, editTimeNow, editTimeSource, jumpCount, nowFieldText, timeModeView, type TimeEditContext } from './timeModeEdit';
+import { editTimeFlow, editTimeNow, editTimeSource, flowElapsedText, flowSince, jumpCount, nowFieldText, timeModeView, type TimeEditContext } from './timeModeEdit';
 
 const tz = 'Asia/Taipei';
 const MIN = 60_000;
@@ -198,5 +198,37 @@ describe('「現在是」照這場的地方填', () => {
     it('下一場的範本照主角那邊存', () => {
         const next = editTimeNow(undefined, '2026-12-13T09:00', { tz: LA, realNow: t0, template: true, fieldTz: PARIS });
         expect(next).toEqual({ source: 'custom', flow: 'flowing', customStart: '2026-12-13T09:00' });
+    });
+});
+
+describe('流動中：從幾點起走了多久', () => {
+    const DAY = 24 * 60 * MIN;
+    it('沒跳過：從填的時間、存下的那刻起算，欄位＝起點＋走了的時間', () => {
+        const time: DateStoryTime = { source: 'custom', flow: 'flowing', customStart: '2026-12-15T20:08', anchorAt: t0 };
+        const now = t0 + 14 * DAY + 11 * 60 * MIN + 30_000;
+        const since = flowSince(time, ctx(now))!;
+        expect(since.since).toBe(t0);
+        expect(nowFieldText(since.from, tz)).toBe('2026-12-15T20:08');
+        expect(nowFieldText(timeModeView(time, ctx(now)).now, tz)).toBe('2026-12-30T07:08');
+        expect(flowElapsedText(now - since.since)).toBe('14 天 11 小時');
+    });
+    it('跳過或改過：從最後那一段開始算', () => {
+        const flowing = editTimeFlow(screenshot, 'flowing', ctx(editAt))!;
+        const since = flowSince(flowing, ctx(editAt + 90 * MIN))!;
+        expect(since.since).toBe(editAt);
+        expect(nowFieldText(since.from, tz)).toBe('2026-12-07T20:10');
+        expect(flowElapsedText(editAt + 90 * MIN - since.since)).toBe('1 小時 30 分');
+    });
+    it('靜止、照現實、還沒開始的下一場都沒有這行', () => {
+        expect(flowSince(screenshot, ctx(editAt))).toBeNull();
+        expect(flowSince(undefined, ctx(editAt))).toBeNull();
+        expect(flowSince({ source: 'real', flow: 'flowing' }, ctx(editAt))).toBeNull();
+        expect(flowSince({ source: 'custom', flow: 'flowing', customStart: '2026-12-15T20:08' }, ctx(editAt, { template: true }))).toBeNull();
+    });
+    it('走了多久的寫法', () => {
+        expect(flowElapsedText(30_000)).toBe('');
+        expect(flowElapsedText(12 * MIN)).toBe('12 分鐘');
+        expect(flowElapsedText(3 * 60 * MIN)).toBe('3 小時');
+        expect(flowElapsedText(2 * DAY)).toBe('2 天');
     });
 });
