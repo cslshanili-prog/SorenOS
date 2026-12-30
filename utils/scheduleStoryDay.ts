@@ -13,8 +13,9 @@
  * 拿那天跟現在同一個時刻照時鐘換過去，看落在故事裡哪天，差幾天就是 shift。現在只剩雲端標日子、舊資料搬家用它。
  */
 import type { CharacterProfile } from '../types';
-import { isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
-import { lineChatTime } from './worldTime';
+import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
+import { lineChatTime, lineChatTimeInTz } from './worldTime';
+import { resolveCharCalendar } from './worldCalendar';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
 import { getRegisteredCharacter } from './charNameRegistry';
@@ -88,6 +89,33 @@ export const scheduleStoryAt = (char: ScheduleClockChar | null | undefined, real
 /** 角色那邊的牆上時間，照日程的時鐘（utils/scheduleTime.ts 的 getScheduleWallClock 走這裡） */
 export const scheduleWallAt = (char: ScheduleClockChar | null | undefined, base: Date = new Date()): Date =>
     nowInTimeZone(resolveCharTimeZone(char as CharacterProfile), new Date(scheduleStoryAt(char, base.getTime())));
+
+/**
+ * 判斷「這天在不在旅行」用的日子（2026-12-30，Liora：世界設成 12/17，角色卻照現實 12/30 算成已經在杭州旅行，
+ * 時區變成北京）：主線私聊設了時間（跟著世界也算）＝故事裡的那天，跟日程、行事曆「TA 的」排旅行的日子同一個；
+ * 沒設照現實。照原本那邊的時區（不看旅行）讀，不會繞回來問 resolveCharTimeZone。
+ * utils/timezone.ts 的 activeCharTrip（時區）和 utils/location.ts（天氣的城市）都走這裡。
+ */
+export const charTripDayKey = (
+    char: ScheduleClockChar | null | undefined,
+    baseTz: string | undefined,
+    at: Date = new Date(),
+): string => {
+    const real = at.getTime();
+    let t = real;
+    if (char) {
+        const main = mainLineOf(char);
+        const time = lineChatTimeInTz(main, baseTz);
+        if (!isDefaultStoryTime(time)) {
+            const clock = clockFromTime(time, baseTz, real, undefined, resolveCharCalendar(main as CharacterProfile));
+            if (clock && !clock.off) {
+                const story = clock.map(real);
+                if (Number.isFinite(story)) t = story;
+            }
+        }
+    }
+    return getLocalDateKey(nowInTimeZone(baseTz, new Date(t)));
+};
 
 /** 日程的「今天」（'YYYY-MM-DD'）：私聊設了時間就是故事裡的今天 */
 export const scheduleTodayKey = (char: ScheduleClockChar | null | undefined, realAt = Date.now()): string =>

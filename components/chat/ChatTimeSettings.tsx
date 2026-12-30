@@ -7,7 +7,7 @@ import { chatTimeWithJump } from '../../utils/timeJumpRun';
 import { jumpCount, timeModeView } from '../../utils/timeModeEdit';
 import { trackEvent } from '../../utils/analytics';
 import TimeJumpPanel from '../common/TimeJumpPanel';
-import { resolveCharTimeZone } from '../../utils/timezone';
+import { charTimeZoneLabel, deviceTimeZone, resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
 import { formatCalendarText, isEraCalendar, resolveCharCalendar } from '../../utils/worldCalendar';
 import TimeModeFields, { Segment } from '../common/TimeModeFields';
 import SettingsGroup from './SettingsGroup';
@@ -45,10 +45,18 @@ const ChatTimeSettings: React.FC<{
     // 照草稿算：改了馬上看得到（以前草稿沒有起算點，要按「完成」才變）
     const view = timeModeView(effective, { tz, timeline, realNow: Date.now() });
     // 年份寫成民國、年號的世界照那個寫（記錄上的時間戳照舊是公元）
-    const nowText = isEraCalendar(timeline) ? formatCalendarText(view.now, tz, timeline, { time: true }) : formatStoryClock({ now: view.now }, tz, timeline);
+    const clockText = (at: number, zone: string | undefined) =>
+        isEraCalendar(timeline) ? formatCalendarText(at, zone, timeline, { time: true }) : formatStoryClock({ now: at }, zone, timeline);
+    const nowText = clockText(view.now, tz);
+    // 角色那邊是哪個時區（2026-12-30，Liora：跟著世界時也標出來；旅行中寫目的地）
+    const tzNote = charTimeZoneLabel(char);
+    const dev = deviceTimeZone();
+    // 世界的「現在是」照世界的時區填；角色在別的時區時把世界那邊的時間也寫出來，看得出換算過
+    const worldDiffers = !!world && !!tzNote && (tz || dev) !== (world.tz || dev) && clockText(view.now, tz) !== clockText(view.now, world.tz || undefined);
+    const worldWhere = world?.tz ? `${tzShortLabel(world.tz)}的時間` : '你手機的時區';
     const realFlowing = view.source === 'real' && view.flow === 'flowing';
     const dirty = JSON.stringify(value ?? null) !== JSON.stringify(char.chatTime ?? null);
-    const summary = following ? `跟著世界「${world!.name}」：現在是 ${nowText}` : realFlowing ? '跟著現實時間'
+    const summary = following ? `跟著世界「${world!.name}」：${tzNote?.place && tzNote.source !== 'device' ? tzNote.place : ''}現在是 ${nowText}` : realFlowing ? '跟著現實時間'
         : view.source === 'real' ? `現實時間，停在 ${nowText}`
         : `自定義${view.flow === 'frozen' ? '，停住' : '，往前走'}：現在是 ${nowText}`;
     // 跳轉馬上寫進角色：照這頁現在的樣子跳（還沒按「完成」的改動一起存）
@@ -63,7 +71,7 @@ const ChatTimeSettings: React.FC<{
     return (
         <SettingsGroup id="chat-time" title="時間" summary={summary}>
             <div className="bg-white rounded-[1.75rem] border border-slate-100 shadow-[0_10px_30px_-18px_rgba(80,70,120,0.25)] px-4 py-4 space-y-3">
-                <p className="text-[11px] text-slate-400 leading-relaxed">這條聊天裡現在幾點。自定義的時間是{char.name}那邊的時間；見面沒另外設就跟著這裡。角色要完全沒時間概念，去神經鏈接把「時間感知」調成「不知道」。</p>
+                <p className="text-[11px] text-slate-400 leading-relaxed">這條聊天裡現在幾點。自定義的時間是{char.name}那邊{tzNote ? `（${tzNote.label}）` : ''}的時間；見面沒另外設就跟著這裡。角色要完全沒時間概念，去神經鏈接把「時間感知」調成「不知道」。</p>
                 {world && (
                     <div className="space-y-1.5" data-chat-world-time>
                         <div className="flex items-center justify-between gap-3">
@@ -79,8 +87,10 @@ const ChatTimeSettings: React.FC<{
                         </div>
                         {following && (
                             <p className="text-[10px] text-slate-400 leading-relaxed">
-                                跟著世界「{world.name}」：現在是 <span className="font-bold text-slate-500">{nowText}</span>{view.flow === 'frozen' ? '，停著不走' : '，跟著現實往前走'}。
-                                改世界的時間去神經鏈接的「世界與分組」；在這裡跳時間的話，這條聊天就自己往前走、不再跟著世界。
+                                跟著世界「{world.name}」：{char.name}那邊{tzNote ? `（${tzNote.label}）` : ''}現在是 <span className="font-bold text-slate-500" data-chat-world-now>{nowText}</span>{view.flow === 'frozen' ? '，停著不走' : '，跟著現實往前走'}。
+                                {worldDiffers && <>世界的「現在是」照{worldWhere}填，那邊是 <span className="font-bold text-slate-500">{clockText(view.now, world.tz || undefined)}</span>，這裡換算成{char.name}那邊的時間。</>}
+                                {tzNote?.source === 'trip' && <>{char.name}這幾天在旅行，照{tzNote.place}的時間；旅行在行事曆改。</>}
+                                改世界的時間去神經鏈接的「世界與分組」；{char.name}的時區在角色頁改。在這裡跳時間的話，這條聊天就自己往前走、不再跟著世界。
                             </p>
                         )}
                     </div>

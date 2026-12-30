@@ -13,9 +13,8 @@
  * 設置裡那個城市本來的意思就是「你所在的城市」，所以它是你這邊的退路，不是角色那邊的。
  */
 import type { CharacterProfile } from '../types';
-import { getActiveTrip, getWorld } from './charNameRegistry';
-import { getLocalDateKey } from './localDate';
-import { nowInTimeZone, resolveCharBaseTimeZone } from './timezone';
+import { getWorld } from './charNameRegistry';
+import { activeCharTrip } from './timezone';
 import { sameWeatherPlace, weatherPlaceOf, weatherPlacesFrom, type WeatherPlace, type WeatherPlaces } from './realtimeWorldCore';
 
 /** 一個地方（型別和判斷在零依賴的 realtimeWorldCore，worker 也用同一份） */
@@ -38,11 +37,9 @@ export const resolveCharPlaceWithSource = (
     char: (LocationFields & Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { id?: string; groupId?: string }) | null | undefined,
     at: Date = new Date(),
 ): { place: Place | null; source: CharPlaceSource } => {
-    if (char?.id) {
-        const trip = getActiveTrip({ kind: 'char', id: char.id }, getLocalDateKey(nowInTimeZone(resolveCharBaseTimeZone(char), at)));
-        const there = placeOf(trip?.destination);
-        if (there) return { place: there, source: 'trip' };
-    }
+    const trip = activeCharTrip(char, at);
+    const there = placeOf(trip?.destination);
+    if (there) return { place: there, source: 'trip' };
     const own = placeOf(char?.locationCity, char?.locationName);
     if (own) return { place: own, source: 'own' };
     const world = getWorld(char?.groupId);

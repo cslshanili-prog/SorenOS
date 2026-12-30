@@ -71,7 +71,7 @@ interface Trip {
 - 聊天標籤 `[[TODO|標題|YYYY-MM-DD]]`（截止日可省）加待辦、`[[TODO_DONE|標題]]` 勾掉（對標題模糊比對，對不上就不動）：解析放 `utils/todoTagParse.ts`（零依賴，worker 共用，同 `scheduleChangeParse.ts`），落庫在 `utils/todoTag.ts`；角色和配角都能用，落在自己名下。
 - 角色卡加 `schedulePrompt?: string`（行程提示詞）、`scheduleAuto?: { enabled: boolean; every: 'day' | 'week'; ahead: 0 | 1 }`。身份卡（`UserPersona`／`UserProfile`）同樣兩個欄位。
 - 存法：`calendar_events`、`trips` 兩張新表；時光契約的 `tasks` 搬成 `kind: 'todo'`、`anniversaries` 搬成 `kind: 'anniversary'`（`charRemembers`、`repeatAnnually` 照搬），搬完舊表留著不讀。`Anniversary` 的注入（`utils/anniversary.ts`）改讀 `CalendarEvent`。
-- 旅行期間的時區：`resolveCharTimeZone`（`utils/timezone.ts`）多一層，先看這個人今天有沒有旅行（登記表跟世界一樣放 `charNameRegistry.ts`）；身份卡的所在地同理（`utils/userPersona.ts` 套用時看）。
+- 旅行期間的時區：`resolveCharTimeZone`（`utils/timezone.ts`）多一層，先看這個人今天有沒有旅行（登記表跟世界一樣放 `charNameRegistry.ts`）；身份卡的所在地同理（`utils/userPersona.ts` 套用時看）。「今天」照角色的故事日子（2026-12-30：主線私聊設了時間、跟著世界的自定義時間都算，`activeCharTrip`＋`charTripDayKey`，見 plans/time-system.md 第 8 節），沒設照現實；身份卡照現實。
 
 ## 4. 介面
 

@@ -7644,6 +7644,82 @@ var AMSG_JOB_ID_KEY = "amsgJobId";
 // utils/timeFramingNote.ts
 var TIME_FRAMING_CONVERSATIONAL = "\u6642\u9593\u662F\u4F60\u6B64\u523B\u6240\u8655\u7684\u80CC\u666F\uFF1A\u5B83\u6703\u6EF2\u9032\u4F60\u7684\u8A9E\u6C23\u3001\u4F60\u7684\u72C0\u614B\u3001\u4F60\u9806\u53E3\u63D0\u8D77\u7684\u4E8B\u3002\u81F3\u65BC\u9019\u6BB5\u8A71\u804A\u5230\u54EA\u5152\u3001\u8981\u4E0D\u8981\u7E7C\u7E8C\uFF0C\u8DDF\u8457\u4F60\u5011\u6B63\u5728\u8AAA\u7684\u4E8B\u60C5\u8D70\u2014\u2014\u8A71\u984C\u81EA\u5DF1\u6703\u8D70\u5230\u8A72\u7D50\u675F\u7684\u5730\u65B9\u3002\u5C0D\u65B9\u5728\u9019\u500B\u9EDE\u9084\u5728\u8DDF\u4F60\u8AAA\u8A71\uFF0C\u672C\u8EAB\u5C31\u662F ta \u7684\u9078\u64C7\u3002";
 
+// utils/worldCalendar.ts
+var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
+var ROC_ERA_LABEL = "\u6C11\u570B {\u5E74} \u5E74";
+var ROC_ERA_START = 1912;
+var eraCalendar = (era) => {
+  if (!era) return void 0;
+  const label = era.style === "roc" ? ROC_ERA_LABEL : (era.label || "").trim();
+  const start = era.style === "roc" ? ROC_ERA_START : Math.trunc(Number(era.start));
+  if (!label || !Number.isFinite(start)) return void 0;
+  return { kind: "era", epochLabel: label.includes("{\u5E74}") ? label : `${label} {\u5E74} \u5E74`, eraStart: start, anchorReal: "", anchorWorld: "", showWeekday: true };
+};
+var isEraCalendar = (timeline) => timeline?.kind === "era";
+var DAY_MS2 = 864e5;
+var pad = (n) => String(n).padStart(2, "0");
+var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
+var dayNumber = (ymd) => {
+  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})$/.exec(ymd.trim());
+  if (!m) return NaN;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
+};
+var timelineDeltaDays = (timeline) => {
+  if (timeline.kind === "era") return 0;
+  const a = dayNumber(timeline.anchorReal || "");
+  const b = dayNumber(timeline.anchorWorld || "");
+  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
+};
+var formatEpochYear = (timeline, year) => {
+  if (timeline.kind === "era") {
+    const start = Number(timeline.eraStart);
+    if (!Number.isFinite(start) || year < start) return `${year} \u5E74`;
+    year = year - start + 1;
+  }
+  const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
+  return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
+};
+var calendarParts = (ms, tz, timeline) => {
+  const d = nowInTimeZone(tz, new Date(ms));
+  if (!timeline) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: d.getDay() };
+  const shifted = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) + timelineDeltaDays(timeline) * DAY_MS2);
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: shifted.getUTCDay() };
+};
+var formatCalendarText = (ms, tz, timeline, opts = {}) => {
+  const p = calendarParts(ms, tz, timeline);
+  const weekday = timeline ? timeline.showWeekday ? ` ${WEEKDAYS[p.weekday]}` : "" : ` ${WEEKDAYS[p.weekday]}`;
+  const datePart = timeline ? `${formatEpochYear(timeline, p.year)} ${p.month} \u6708 ${p.day} \u65E5` : `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5`;
+  const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
+  const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
+  return `${datePart}${weekday}${timeOfDay}${time}`;
+};
+var eraYearNote = (ms, tz, timeline) => {
+  if (!timeline || timeline.kind !== "era") return "";
+  const year = calendarParts(ms, tz, timeline).year;
+  if (!Number.isFinite(Number(timeline.eraStart)) || year < Number(timeline.eraStart)) return "";
+  return `\u9019\u500B\u4E16\u754C\u7684\u5E74\u4EFD\u7167\u300C${formatEpochYear(timeline, year)}\u300D\u9019\u6A23\u5BEB\uFF08\u5C31\u662F\u516C\u5143 ${year} \u5E74\uFF09\uFF0C\u8AAA\u5230\u65E5\u671F\u4E00\u5F8B\u7167\u9019\u500B\u5BEB\u6CD5\u3002`;
+};
+var calendarFromCloud = (timeline, era) => timeline || (era ? eraCalendar({ style: "custom", label: era.label, start: era.start }) : void 0);
+
+// utils/timeJump.ts
+var MINUTE = 6e4;
+var DAY = 24 * 60 * MINUTE;
+var AI_JUMP_MAX_MS = 3 * 365 * DAY;
+var UNIT_MINUTES = [
+  [/^(分鐘|分钟|分|min|mins|minutes?|m)$/i, 1],
+  [/^(小時|小时|個小時|个小时|鐘頭|钟头|時|h|hrs?|hours?)$/i, 60],
+  [/^(天|日|d|days?)$/i, 24 * 60],
+  [/^(週|周|星期|禮拜|礼拜|w|weeks?)$/i, 7 * 24 * 60]
+];
+var QUICK_JUMPS = [
+  { label: "+30 \u5206\u9418", spec: { kind: "add", minutes: 30 } },
+  { label: "+1 \u5C0F\u6642", spec: { kind: "add", minutes: 60 } },
+  { label: "+3 \u5C0F\u6642", spec: { kind: "add", minutes: 180 } },
+  { label: "\u9694\u5929\u65E9\u4E0A", spec: { kind: "nextDay", hour: 8, minute: 0 } },
+  { label: "+1 \u5929", spec: { kind: "add", minutes: 24 * 60 } },
+  { label: "+1 \u9031", spec: { kind: "add", minutes: 7 * 24 * 60 } }
+];
+
 // utils/localDate.ts
 function getLocalDateKey(date = /* @__PURE__ */ new Date()) {
   const year = date.getFullYear();
@@ -7651,6 +7727,60 @@ function getLocalDateKey(date = /* @__PURE__ */ new Date()) {
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+// utils/charIdentity.ts
+var ALIAS_MAX_COUNT = 8;
+var ALIAS_MAX_LENGTH = 20;
+var nameKey = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").toLowerCase();
+var cleanAlias = (raw) => String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim().replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").trim().slice(0, ALIAS_MAX_LENGTH).trim();
+function normalizeAliases(list, name = "") {
+  const seen = /* @__PURE__ */ new Set([nameKey(name)]);
+  const out = [];
+  for (const raw of list || []) {
+    if (typeof raw !== "string") continue;
+    const alias = cleanAlias(raw);
+    const key = nameKey(alias);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(alias);
+    if (out.length >= ALIAS_MAX_COUNT) break;
+  }
+  return out;
+}
+
+// utils/devDebug.ts
+var DEV_DEBUG_CAPTURE_CATEGORIES = [
+  {
+    key: "api",
+    title: "API",
+    detail: "\u666E\u901A\u804A\u5929\u76F4\u767C\u6A21\u578B\u7684 chat completions \u8ACB\u6C42\u8207\u97FF\u61C9\u3002"
+  },
+  {
+    key: "amsg",
+    title: "\u4E3B\u52D5\u6D88\u606F",
+    detail: "\u4E3B\u52D5\u6D88\u606F 2.0 \u7684\u6536\u767C\u93C8\u8DEF\uFF1A\u6536\u4EF6\u7BB1\u6C96\u5237\u3001\u63A8\u9001\u843D\u5EAB\u3001\u5373\u6642\u5C0D\u8A71\u56DE\u5408\u7684 trace\u3002"
+  },
+  {
+    key: "lifecycle",
+    title: "\u524D\u5F8C\u53F0",
+    detail: "\u9801\u9762\u524D\u5F8C\u53F0 / \u7126\u9EDE / \u7DB2\u7D61\u72C0\u614B\u8B8A\u5316\uFF08visibilitychange\u3001focus/blur\u3001pagehide/pageshow\u3001online/offline\u3001freeze/resume\uFF09\uFF0C\u7528\u4F86\u8DDF api \u985E\u5C0D\u6642\u9593\u7DDA\uFF0C\u5224\u65B7\u8ACB\u6C42\u5931\u6557\u662F\u4E0D\u662F\u5207\u5F8C\u53F0\u5C0E\u81F4\u7684\u3002"
+  },
+  {
+    key: "memory-palace",
+    title: "\u8A18\u61B6",
+    detail: "\u8A18\u61B6\u53EC\u56DE\u7BA1\u7DDA Trace\uFF1A\u5165\u53E3\u3001\u7248\u672C\u3001\u958B\u95DC\u5FEB\u7167\u3001\u8017\u6642\u8207\u7D50\u679C\uFF1B\u4E0D\u8A18\u9304\u804A\u5929\u539F\u6587\u548C API Key\u3002"
+  },
+  {
+    key: "delayed-reply",
+    title: "\u5EF6\u9072\u56DE\u8986",
+    detail: "\u5EF6\u9072\u81EA\u52D5\u56DE\u8986\u6BCF\u6B21\u6392\u7A0B\uFF1A\u65E5\u7A0B\u6642\u6BB5\u3001\u5224\u6210\u7761\u89BA\uFF0F\u5728\u5FD9\uFF0F\u7A7A\u9592\u3001\u662F\u4E0D\u662F\u6B63\u804A\u8457\u3001\u843D\u5728\u7BC4\u570D\u54EA\u4E00\u6BB5\u3001\u6392\u5728\u5E7E\u5206\u9418\u5F8C\uFF1B\u5230\u9EDE\u7531\u8AB0\u56DE\u3002\u4E0D\u8A18\u9304\u804A\u5929\u5167\u5BB9\u3002"
+  }
+];
+var CAPTURE_CATEGORY_KEYS = DEV_DEBUG_CAPTURE_CATEGORIES.map((c) => c.key);
+
+// utils/userPersona.ts
+var REAL_IDENTITY_FACE = Symbol("realIdentityFace");
+var LINE_VIEW_PERSONA = Symbol("chatLinePersona");
 
 // utils/timezone.ts
 var COMMON_TIMEZONES = [
@@ -7753,63 +7883,6 @@ var interactionGapNote = (lastTs, nowTs = Date.now(), coarse = false) => {
   return `\u231B \u8DDD\u96E2\u4F60\u548C\u5C0D\u65B9\u4E0A\u6B21\u806F\u7E6B\uFF0C\u5DF2\u7D93\u904E\u53BB ${span}\uFF08${feel}\uFF09\u2014\u2014\u8ACB\u628A\u9019\u7A2E\u9AD4\u611F\u81EA\u7136\u5E36\u5165\u7576\u4E0B\u7684\u72C0\u614B\u8207\u5FC3\u60C5\u3002
 `;
 };
-
-// utils/worldCalendar.ts
-var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
-var ROC_ERA_LABEL = "\u6C11\u570B {\u5E74} \u5E74";
-var ROC_ERA_START = 1912;
-var eraCalendar = (era) => {
-  if (!era) return void 0;
-  const label = era.style === "roc" ? ROC_ERA_LABEL : (era.label || "").trim();
-  const start = era.style === "roc" ? ROC_ERA_START : Math.trunc(Number(era.start));
-  if (!label || !Number.isFinite(start)) return void 0;
-  return { kind: "era", epochLabel: label.includes("{\u5E74}") ? label : `${label} {\u5E74} \u5E74`, eraStart: start, anchorReal: "", anchorWorld: "", showWeekday: true };
-};
-var isEraCalendar = (timeline) => timeline?.kind === "era";
-var DAY_MS2 = 864e5;
-var pad = (n) => String(n).padStart(2, "0");
-var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
-var dayNumber = (ymd) => {
-  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})$/.exec(ymd.trim());
-  if (!m) return NaN;
-  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
-};
-var timelineDeltaDays = (timeline) => {
-  if (timeline.kind === "era") return 0;
-  const a = dayNumber(timeline.anchorReal || "");
-  const b = dayNumber(timeline.anchorWorld || "");
-  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
-};
-var formatEpochYear = (timeline, year) => {
-  if (timeline.kind === "era") {
-    const start = Number(timeline.eraStart);
-    if (!Number.isFinite(start) || year < start) return `${year} \u5E74`;
-    year = year - start + 1;
-  }
-  const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
-  return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
-};
-var calendarParts = (ms, tz, timeline) => {
-  const d = nowInTimeZone(tz, new Date(ms));
-  if (!timeline) return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: d.getDay() };
-  const shifted = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) + timelineDeltaDays(timeline) * DAY_MS2);
-  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(), hour: d.getHours(), minute: d.getMinutes(), weekday: shifted.getUTCDay() };
-};
-var formatCalendarText = (ms, tz, timeline, opts = {}) => {
-  const p = calendarParts(ms, tz, timeline);
-  const weekday = timeline ? timeline.showWeekday ? ` ${WEEKDAYS[p.weekday]}` : "" : ` ${WEEKDAYS[p.weekday]}`;
-  const datePart = timeline ? `${formatEpochYear(timeline, p.year)} ${p.month} \u6708 ${p.day} \u65E5` : `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5`;
-  const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
-  const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
-  return `${datePart}${weekday}${timeOfDay}${time}`;
-};
-var eraYearNote = (ms, tz, timeline) => {
-  if (!timeline || timeline.kind !== "era") return "";
-  const year = calendarParts(ms, tz, timeline).year;
-  if (!Number.isFinite(Number(timeline.eraStart)) || year < Number(timeline.eraStart)) return "";
-  return `\u9019\u500B\u4E16\u754C\u7684\u5E74\u4EFD\u7167\u300C${formatEpochYear(timeline, year)}\u300D\u9019\u6A23\u5BEB\uFF08\u5C31\u662F\u516C\u5143 ${year} \u5E74\uFF09\uFF0C\u8AAA\u5230\u65E5\u671F\u4E00\u5F8B\u7167\u9019\u500B\u5BEB\u6CD5\u3002`;
-};
-var calendarFromCloud = (timeline, era) => timeline || (era ? eraCalendar({ style: "custom", label: era.label, start: era.start }) : void 0);
 
 // utils/timeAwareness.ts
 var timeOfDayWord = (hour) => hour < 5 ? "\u51CC\u6668" : hour < 9 ? "\u65E9\u6668" : hour < 12 ? "\u4E0A\u5348" : hour < 14 ? "\u4E2D\u5348" : hour < 17 ? "\u4E0B\u5348" : hour < 19 ? "\u508D\u665A" : hour < 22 ? "\u665A\u4E0A" : "\u6DF1\u591C";
@@ -8293,79 +8366,6 @@ ${scopeNote}`;
   out += "\n";
   return out;
 };
-
-// utils/timeJump.ts
-var MINUTE = 6e4;
-var DAY = 24 * 60 * MINUTE;
-var AI_JUMP_MAX_MS = 3 * 365 * DAY;
-var UNIT_MINUTES = [
-  [/^(分鐘|分钟|分|min|mins|minutes?|m)$/i, 1],
-  [/^(小時|小时|個小時|个小时|鐘頭|钟头|時|h|hrs?|hours?)$/i, 60],
-  [/^(天|日|d|days?)$/i, 24 * 60],
-  [/^(週|周|星期|禮拜|礼拜|w|weeks?)$/i, 7 * 24 * 60]
-];
-var QUICK_JUMPS = [
-  { label: "+30 \u5206\u9418", spec: { kind: "add", minutes: 30 } },
-  { label: "+1 \u5C0F\u6642", spec: { kind: "add", minutes: 60 } },
-  { label: "+3 \u5C0F\u6642", spec: { kind: "add", minutes: 180 } },
-  { label: "\u9694\u5929\u65E9\u4E0A", spec: { kind: "nextDay", hour: 8, minute: 0 } },
-  { label: "+1 \u5929", spec: { kind: "add", minutes: 24 * 60 } },
-  { label: "+1 \u9031", spec: { kind: "add", minutes: 7 * 24 * 60 } }
-];
-
-// utils/charIdentity.ts
-var ALIAS_MAX_COUNT = 8;
-var ALIAS_MAX_LENGTH = 20;
-var nameKey = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").toLowerCase();
-var cleanAlias = (raw) => String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim().replace(/^[「『"“'‘]+|[」』"”'’]+$/g, "").trim().slice(0, ALIAS_MAX_LENGTH).trim();
-function normalizeAliases(list, name = "") {
-  const seen = /* @__PURE__ */ new Set([nameKey(name)]);
-  const out = [];
-  for (const raw of list || []) {
-    if (typeof raw !== "string") continue;
-    const alias = cleanAlias(raw);
-    const key = nameKey(alias);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(alias);
-    if (out.length >= ALIAS_MAX_COUNT) break;
-  }
-  return out;
-}
-
-// utils/devDebug.ts
-var DEV_DEBUG_CAPTURE_CATEGORIES = [
-  {
-    key: "api",
-    title: "API",
-    detail: "\u666E\u901A\u804A\u5929\u76F4\u767C\u6A21\u578B\u7684 chat completions \u8ACB\u6C42\u8207\u97FF\u61C9\u3002"
-  },
-  {
-    key: "amsg",
-    title: "\u4E3B\u52D5\u6D88\u606F",
-    detail: "\u4E3B\u52D5\u6D88\u606F 2.0 \u7684\u6536\u767C\u93C8\u8DEF\uFF1A\u6536\u4EF6\u7BB1\u6C96\u5237\u3001\u63A8\u9001\u843D\u5EAB\u3001\u5373\u6642\u5C0D\u8A71\u56DE\u5408\u7684 trace\u3002"
-  },
-  {
-    key: "lifecycle",
-    title: "\u524D\u5F8C\u53F0",
-    detail: "\u9801\u9762\u524D\u5F8C\u53F0 / \u7126\u9EDE / \u7DB2\u7D61\u72C0\u614B\u8B8A\u5316\uFF08visibilitychange\u3001focus/blur\u3001pagehide/pageshow\u3001online/offline\u3001freeze/resume\uFF09\uFF0C\u7528\u4F86\u8DDF api \u985E\u5C0D\u6642\u9593\u7DDA\uFF0C\u5224\u65B7\u8ACB\u6C42\u5931\u6557\u662F\u4E0D\u662F\u5207\u5F8C\u53F0\u5C0E\u81F4\u7684\u3002"
-  },
-  {
-    key: "memory-palace",
-    title: "\u8A18\u61B6",
-    detail: "\u8A18\u61B6\u53EC\u56DE\u7BA1\u7DDA Trace\uFF1A\u5165\u53E3\u3001\u7248\u672C\u3001\u958B\u95DC\u5FEB\u7167\u3001\u8017\u6642\u8207\u7D50\u679C\uFF1B\u4E0D\u8A18\u9304\u804A\u5929\u539F\u6587\u548C API Key\u3002"
-  },
-  {
-    key: "delayed-reply",
-    title: "\u5EF6\u9072\u56DE\u8986",
-    detail: "\u5EF6\u9072\u81EA\u52D5\u56DE\u8986\u6BCF\u6B21\u6392\u7A0B\uFF1A\u65E5\u7A0B\u6642\u6BB5\u3001\u5224\u6210\u7761\u89BA\uFF0F\u5728\u5FD9\uFF0F\u7A7A\u9592\u3001\u662F\u4E0D\u662F\u6B63\u804A\u8457\u3001\u843D\u5728\u7BC4\u570D\u54EA\u4E00\u6BB5\u3001\u6392\u5728\u5E7E\u5206\u9418\u5F8C\uFF1B\u5230\u9EDE\u7531\u8AB0\u56DE\u3002\u4E0D\u8A18\u9304\u804A\u5929\u5167\u5BB9\u3002"
-  }
-];
-var CAPTURE_CATEGORY_KEYS = DEV_DEBUG_CAPTURE_CATEGORIES.map((c) => c.key);
-
-// utils/userPersona.ts
-var REAL_IDENTITY_FACE = Symbol("realIdentityFace");
-var LINE_VIEW_PERSONA = Symbol("chatLinePersona");
 
 // utils/charMusicSchedule.ts
 var LISTENING_KEYWORDS = [

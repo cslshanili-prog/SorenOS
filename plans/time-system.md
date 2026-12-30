@@ -209,5 +209,7 @@
 - **年份寫法**（只在自定義底下）：公元／民國／自己寫（寫法帶 `{年}`、元年是公元哪一年，例「昭和 {年} 年」＋1926）。`utils/worldCalendar.ts` 的 `eraCalendar` 把它變成一份只換年份的時間線（`kind: 'era'`，不平移日子、寫星期），`worldCalendar`／`resolveCharCalendar` 不是架空時回它；元年以前照公元寫「1911 年」。給模型看的日期（`formatCalendarText`）寫「民國 20 年 3 月 25 日」，「現在是」那段多一句 `eraYearNote`（就是公元幾年、說到日期照這個寫）；**記錄上的時間戳照舊是公元**（`calendarStamp`）。是不是架空一律 `isFictionalCalendar(t)`，別再拿「有沒有時間線」判斷（節日、假日、見面時區、電話的特別日子、行事曆的標籤都換了）。
 - **雲端**：年份寫法另外放 `era`（fire_pack 的 `era`、私下找人名片時間段的 `era`），交出去一律 `cloudCalendarFields(t)`，worker 讀 `firePackCalendar(pack)`／`calendarFromCloud`；放進 `timeline` 的話舊 Worker 會寫成「民國 1931 年」，分開放舊的就照公元寫（對，只是沒有民國）。`AMSG_BUNDLE_VERSION` 2026-12-30。世界的自定義時間本來就是本機算好時鐘再上雲，不用更新 Worker 也跟得上；改世界的時間或年份時同世界的人一起打髒。
 - **副作用**（已跟 Liora 說過）：日程的「今天」變成世界裡的日子，之前照現實日子排的日程要重新生成。
+- **旅行照故事的日子**（2026-12-30 第二件，Liora：世界設 12/17，在舊金山的 Julian 時區卻變成北京、日程照北京時間）：行事曆排了 12/22 起去杭州，`resolveCharTimeZone` 卻拿**現實**的 12/30 判斷在不在旅行。現在「這天在不在旅行」一律 `utils/timezone.ts` 的 `activeCharTrip`：主線私聊設了時間（跟著世界也算）照故事裡的那天（`utils/scheduleStoryDay.ts` 的 `charTripDayKey`，跟日程、行事曆排旅行的日子同一個），沒設照現實；照原本那邊的時區（不看旅行）讀，所以不會繞回 `resolveCharTimeZone`（跟著世界的換算用 `lineChatTimeInTz`）。天氣的城市（`utils/location.ts`）同一份；沒排旅行的角色不用算（`hasTripsFor`）。身份卡的旅行照舊照現實（身份卡的日程照現實）。
+- **標出角色那邊的時區**（同一天，Liora：跟著世界時看不出角色在哪個時區、換算了沒）：`charTimeZoneLabel`（`utils/timezone.ts`，地名用 `tzPlaceLabel`「洛杉磯 / 舊金山」、旅行中寫「旅行中・杭州」、沒設寫「跟你手機一樣，台北」）。聊天設定的時間寫「X 那邊（…）現在是…」，跟世界的時區不同時多一句世界那邊幾點；世界頁自定義那塊多「成員那邊現在幾點」（跟著世界的人照各自的時區分組、同一刻寫成各地的時間）；日程卡角上旅行中寫目的地。
 - **介面**：`components/character/WorldTimeEditor.tsx`（世界卡片的曆法三選、自定義那塊 `WorldCustomTime`、年份寫法 `EraField`）；`TimeModeFields` 多 `hideSource`（世界只有自定義）。聊天設定、見面設定（「私聊跟著世界」那句）、群聊與角色私聊的「跟著某位跟你私聊的時間」都會說那條私聊跟著世界。
-- 測試：`utils/worldTime.test.ts`。
+- 測試：`utils/worldTime.test.ts`、`utils/tripStoryDay.test.ts`。

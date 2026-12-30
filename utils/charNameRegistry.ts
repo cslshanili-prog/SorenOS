@@ -70,6 +70,9 @@ export interface TripRegistryEntry { id: string; owner: { kind: string; id: stri
 let __trips: TripRegistryEntry[] = [];
 export const setTripRegistry = (trips: TripRegistryEntry[]): void => { __trips = trips.filter(t => t?.id && t.owner && t.from && t.to); };
 export const getTripRegistry = (): ReadonlyArray<TripRegistryEntry> => __trips;
+/** 這個人有沒有排過任何旅行（沒有就不用算哪天，resolveCharTimeZone 每次都會問） */
+export const hasTripsFor = (owner: { kind: string; id: string } | null | undefined): boolean =>
+    !!owner && __trips.some(t => t.owner.kind === owner.kind && t.owner.id === owner.id);
 /** 這個人這天在旅行嗎（含頭尾；好幾趟重疊取清單最後一筆） */
 export const getActiveTrip = (owner: { kind: string; id: string } | null | undefined, dayKey: string): TripRegistryEntry | undefined => {
     if (!owner) return undefined;
