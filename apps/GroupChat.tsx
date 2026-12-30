@@ -1617,7 +1617,7 @@ const GroupChat: React.FC = () => {
     const privateHandler = async (charId: string, target: { key?: string; label?: string }, content: string) => {
         const c = charactersRef.current.find(ch => ch.id === charId);
         if (!c || !target.key) return;
-        await deliverSidePrivate({ speaker: c, personaKey: target.key, toName: target.label || userProfileBase.name, content, from: { groupId: activeGroup?.id } });
+        await deliverSidePrivate({ speaker: c, personaKey: target.key, toName: target.label || userProfileBase.name, content, from: { groupId: activeGroup?.id }, apiConfig });
     };
 
     /** 群公共話題盒：每群只調用一次總結 API，不再按開啟記憶宮殿的成員分別複製。 */

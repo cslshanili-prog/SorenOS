@@ -360,7 +360,7 @@ export async function applySideThinkCloudResult(payload: unknown, context?: Amsg
                 for (const [i, content] of ev.messages.entries()) {
                     await deliverSidePrivate({
                         speaker, personaKey: ev.personaKey, toName: ev.toName, content,
-                        from: { ...fromOf(ev), ...(ev.why ? { why: ev.why } : {}) }, at: ev.at + i, cloud: true,
+                        from: { ...fromOf(ev), ...(ev.why ? { why: ev.why } : {}) }, at: ev.at + i, cloud: true, apiConfig: d.apiConfig(),
                     });
                 }
                 continue;

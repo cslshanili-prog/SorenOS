@@ -20,6 +20,8 @@ import {
     topicText, summarizeConversation, applyRealConversationToPhoneState, cleanTranscriptLeaks,
 } from '../utils/relationshipChat';
 import { archivePairIfNeeded, loadPairMessages, PAIR_ARCHIVE_EVERY, runPairRound } from '../utils/pairChatRun';
+import { translateFreshPairLines } from '../utils/pairTranslate';
+import { pairLineId } from '../utils/pairLine';
 import { pairAffinityBuilt } from '../utils/affinity/promptBlock';
 import { affinityForPair } from '../utils/affinity/registry';
 import { STAGE_MARK, STAGE_NAMES } from '../utils/affinity/engine';
@@ -1994,6 +1996,9 @@ ${olderText}
             await commitConversationSide(targetChar, contact.name, b.id, aFull, pairAffinityBuilt(targetChar, b.id) ? 0 : result.aDelta, contact.note, result.aLearnedNew, contact.identity);
             await commitConversationSide(b, targetChar.name, targetChar.id, bFull, pairAffinityBuilt(b, targetChar.id) ? 0 : result.bDelta, bToA?.note, result.bLearnedNew, contact.identity);
             void settlePairRound({ a: targetChar, b, messageIds: round.savedIds, apiConfig, updateCharacter });
+            // 照說話那位的「翻譯成」補譯文（plans/chat-language.md 第 10 節；譯文存 metadata，原文不動）
+            void translateFreshPairLines({ pairId: pairLineId(targetChar.id, b.id), ids: round.savedIds, speakers: [targetChar, b], apiConfig })
+                .catch(e => console.warn('[角色私聊] 譯文沒補成', e));
             // 聊滿 100 條 → 各自第一人稱總結歸檔進話題盒
             // 聊完一輪也想一想（plans/side-messages-lively.md 第 2 批）：照這一對自己的私下找人設定
             {

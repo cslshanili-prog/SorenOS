@@ -193,7 +193,15 @@ export async function applyPairEdit(args: {
     updateCharacter: Updater;
 }): Promise<Message[]> {
     const { a, b, plan } = args;
-    for (const u of plan.updates) await DB.updateMessage(u.id, u.content);
+    for (const u of plan.updates) {
+        await DB.updateMessage(u.id, u.content);
+        // 原文改了，舊譯文（utils/pairTranslate.ts）和「沒翻成」一起拿掉
+        await DB.updateMessageMetadata(u.id, prev => {
+            if (!prev || (!('pairTranslation' in prev) && !('translationFailed' in prev))) return prev;
+            const { pairTranslation: _t, translationFailed: _f, ...rest } = prev;
+            return rest;
+        });
+    }
     if (plan.deleteIds.length) {
         // 好感度（plans/affinity.md 13.3）：刪掉的那幾則記過的事一起撤回（兩個方向都掃）；失敗不擋刪除
         await rollbackAffinityForMessages(null, plan.deleteIds, 'message').catch(e => console.warn('💞 [Affinity] pair rollback failed', e));

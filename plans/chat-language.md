@@ -235,7 +235,7 @@
 - **不翻**：整則只有一段括號動作的，`needsPostTranslation` 回 false，先寫再翻、雲端收件補譯都跳過。
 - **不畫氣泡**：`components/chat/MessageItem.tsx` 對角色的文字訊息，整則是動作（`actionDisplayText`，模型還是包了翻譯的就顯示讀得懂那半）就畫成置中、斜體、淡色的一行，長按、多選照舊；白框 CSS 的鉤子是 `.sully-chat-action`／`.sully-chat-action-text`。
 - **黏在台詞前面的拆開**：存訊息前把「（揉眼睛）剛睡醒」拆成兩則（`splitActionChunks`；本機後處理、串流預覽、worker 的 `sanitizeIntoSegments` 同一個規則，氣泡數才對得上）；舊訊息或舊 Worker 送來的，畫的時候把開頭那段拆出來放在氣泡上方（`splitLeadingAction`，只認全形括號、條列記號不拆）。
-- **角色私聊**：沒有聊天語言設定，動作不指定語言；對話頁一則好幾行的照 `actionSegments` 把動作行畫成斜體淡色、台詞照樣是氣泡。
+- **角色私聊**：對話頁一則好幾行的照 `actionSegments` 把動作行畫成斜體淡色、台詞照樣是氣泡；說話那位設了聊天語言時，動作照 TA 的「翻譯成」寫（`pairSettings.ts` 的 `pairActionsNote`，見第 10 節，2026-12-30 以前不指定語言）。
 - 純邏輯都在 `utils/chatAction.ts`，測試 `utils/chatAction.test.ts`。
 
 ## 9. 語音條的譯文（2026-12-02 修）
@@ -264,3 +264,26 @@
 - 雲端（即時對話、主動消息）收件後補譯文走同一個 `translateMessagesInPlace`，一起修好，Worker 不用更新。
 - 沒實測真的翻譯 API 和真的語音合成；畫面用假的翻譯端點跑過八種存法。
 
+## 10. 角色私聊（2026-12-30，Liora 轉網友回報）
+
+網友回報：角色私聊沒有第二語言的翻譯。查下來是角色私聊整條路都沒讀 `chatLanguage`——說話語言、夾雜、翻譯都只在跟你的私聊、群聊、電話、見面生效，兩個角色之間說話一律照人設的語言，也沒有譯文。
+
+- **說話照各自的設定**：每一位照自己的說話語言、夾雜（`chatLanguage.ts` 的 `speakingLanguageBlock`＝`buildSpeakingRulesPrompt` 那段，群聊成員檔案的語言段也改用它、輸出一字不差）。接在說話核心後面、羈絆段前面：
+  - 本機：`relationshipChat.ts` 的 `buildSpeakerContext`（帶 `otherId` 的那條，也就是角色私聊、私訊回一句、查手機雙向對話）。
+  - 雲端：名片的 `speakerCore`（`speakerCloudBase`，`sideCloudParity.test.ts` 鎖著跟本機一樣）。
+  - 想一想：你的私聊那段（`prepareSideThink`）、雲端模板（`thinkCoreTemplate`）、群聊一輪結束挑一位的每位成員檔案，私訊出去的那幾句照說話那位的語言寫（`sideThinkClock.test.ts` 鎖著本機跟雲端一樣）。
+  - 動作描寫照說話那位的「翻譯成」（`pairActionsNote`，本機兩位各自的、雲端每條邊照開口那位）。
+  - 沒設聊天語言的角色提示詞一字不差。
+- **先寫再翻、原文不動**：角色私聊不用 `%%BILINGUAL%%`（記憶、查手機抄本、羈絆、雲端名片都直接讀 `content`），譯文存 `metadata.pairTranslation`（`{ to, sig, speech }`：只翻台詞段、動作不送，`sig` 是原文簽名，原文改了就當沒有）。純邏輯與跑法在 `utils/pairTranslate.ts`：
+  - 一批裡同一個目標語言併成一次翻譯請求（`translatePairMessages`），翻不成標 `translationFailed`。
+  - 落地就翻（`translateFreshPairLines`，只翻剛存的那幾則、你代說的不翻）：角色私聊頁聊一輪、查手機雙向對話、私訊來回（本機 `deliverSideDm`、雲端 `landCloudSideDm`）。翻譯走系統設置的翻譯 API（`translateTexts`，沒設就用主 API 的 LLM 翻）。
+  - 改一則（`applyPairEdit`）順手清掉那則的譯文與失敗標記。
+- **私下找你**（PRIVATE 落進你的私聊）：照說話那位的「翻譯成」補譯，存法跟一般私聊一樣（`translateMessagesInPlace`，`deliverSidePrivate` 帶 `apiConfig`；群聊、角色私聊、想一想、雲端落地四條都帶了），翻好發 `active-msg-progress` 讓聊天頁重讀、不重複跳提示。
+- **畫面**（`components/chat/PairChatPage.tsx`）：
+  - 有譯文的那則底下一顆「翻譯／原文」切換（`data-pair-translate-toggle`）；說話那位開了「原文與譯文同時展開」就直接在氣泡裡畫一條線、底下譯文（`data-pair-translation`）。
+  - 翻譯中顯示「翻譯中…」，沒翻成是「沒翻成，點一下再翻」（`data-pair-retry-translation`）。
+  - 長按選單多一顆「翻譯」（說話那位設了翻譯、這則還沒有譯文時才有：舊的、你代說的）。
+  - 複製照畫面上看到的（`pairCopyText`：原文／譯文／展開時兩個都要）。
+  - 顯示切段一律 `pairDisplaySegments`（動作段照舊斜體淡色）。
+- **Worker 不用更新**：雲端用的提示詞都是本機組好放在名片上的，`pairSpeakerCore`／`sideCloudChain` 沒動（打包出來的 Worker 一字不差）。
+- 測試：`utils/pairTranslate.test.ts`（簽名、顯示、複製、併成一次請求、代說的不翻、失敗標記、沒人設翻譯不碰資料庫）、`sideCloudParity.test.ts`、`sideThinkClock.test.ts` 的說英文那幾格。畫面用假的翻譯端點在瀏覽器跑過切換、展開、再翻、長按翻譯。

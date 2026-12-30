@@ -1,4 +1,3 @@
-import { actionSegments } from '../../utils/chatAction';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretLeft, ChatsCircle, GearSix } from '@phosphor-icons/react';
@@ -28,6 +27,7 @@ import { resolveCharCalendar } from '../../utils/worldCalendar';
 import { charWorldTime, followsWorldTime } from '../../utils/worldTime';
 import { useStickToBottom } from '../date/useStickToBottom';
 import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
+import { canTranslatePairLine, PAIR_TRANSLATED_EVENT, pairCopyText, pairDisplaySegments, pairTranslationOf, translateFreshPairLines, translatePairMessages, type PairTranslatedDetail } from '../../utils/pairTranslate';
 
 const LONG_PRESS_MS = 480;
 
@@ -66,6 +66,9 @@ const PairChatPage: React.FC<{
     const [picks, setPicks] = useState<Set<number>>(new Set());
     /** 上帝視角：點開看那則私訊為什麼找（plans/side-messages-lively.md 第 2 批） */
     const [openMotive, setOpenMotive] = useState<Set<number>>(new Set());
+    /** 聊天語言的譯文（plans/chat-language.md 第 10 節）：切到譯文看的那幾則、正在翻的那幾則 */
+    const [showTr, setShowTr] = useState<Set<number>>(new Set());
+    const [trBusy, setTrBusy] = useState<Set<number>>(new Set());
     const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => Promise<void> } | null>(null);
     const press = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
 
@@ -94,8 +97,19 @@ const PairChatPage: React.FC<{
         const onUnread = (e: Event) => {
             if ((e as CustomEvent<PairUnreadDetail>).detail?.pairId === pairId) void reload();
         };
+        // 譯文補好（或沒補成）也重讀，「翻譯中…」跟著收掉
+        const onTranslated = (e: Event) => {
+            if ((e as CustomEvent<PairTranslatedDetail>).detail?.pairId !== pairId) return;
+            setTrBusy(new Set());
+            void reload();
+        };
         window.addEventListener(PAIR_UNREAD_EVENT, onUnread);
-        return () => { setViewingPair(null); window.removeEventListener(PAIR_UNREAD_EVENT, onUnread); };
+        window.addEventListener(PAIR_TRANSLATED_EVENT, onTranslated);
+        return () => {
+            setViewingPair(null);
+            window.removeEventListener(PAIR_UNREAD_EVENT, onUnread);
+            window.removeEventListener(PAIR_TRANSLATED_EVENT, onTranslated);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- clearUnread 穩定
     }, [pairId, reload]);
     // 跳回某一則：訊息載好後捲過去、閃一下
@@ -153,6 +167,11 @@ const PairChatPage: React.FC<{
             commitPairToPhones({ a, b, round, updateCharacter });
             // 好感度（plans/affinity.md 13.3）：兩個方向各結算一次，你代說的那幾句算在這一輪
             void settlePairRound({ a, b, messageIds: [...(replyTo ? trailingImpersonatedIds(msgs) : []), ...round.savedIds], apiConfig, updateCharacter });
+            // 照說話那位的「翻譯成」補譯文（寫完再翻；翻好發 PAIR_TRANSLATED_EVENT，這頁重讀）
+            setTrBusy(new Set(round.savedIds));
+            void translateFreshPairLines({ pairId: pairLineId(a.id, b.id), ids: round.savedIds, speakers: [a, b], apiConfig })
+                .catch(e => console.warn('[角色私聊] 譯文沒補成', e))
+                .finally(() => setTrBusy(new Set()));
             const budget = newSideBudget();
             const common = { budget, characters, profileBase: userProfileBase, multiPersona: true, apiConfig, updateCharacter, from: { pairId: pairLineId(a.id, b.id) } };
             // 關掉的那種就算模型自己寫了也不送
@@ -180,6 +199,21 @@ const PairChatPage: React.FC<{
             addToast(e?.message || '沒聊成，再試一次', 'error');
         } finally {
             setBusy(false);
+        }
+    };
+
+    /** 翻這一則（長按的「翻譯」、沒翻成再點一下）：你代說的也翻，翻好直接切到譯文 */
+    const translateOne = async (m: Message) => {
+        if (!pairId || !left || !right || trBusy.has(m.id)) return;
+        setTrBusy(prev => new Set(prev).add(m.id));
+        try {
+            const r = await translatePairMessages({ pairId, messages: [m], speakers: [left, right], apiConfig, withImpersonated: true });
+            if (r.failed) addToast('沒翻成，看一下翻譯 API 的設定', 'error');
+            else if (r.done && !(charOf(pairSpeakerOf(m) || '')?.chatLanguage?.expanded)) setShowTr(prev => new Set(prev).add(m.id));
+            trackEvent('角色私聊翻译', { 方式: m.metadata?.translationFailed ? '重翻' : '手动' });
+        } finally {
+            setTrBusy(prev => { const next = new Set(prev); next.delete(m.id); return next; });
+            await reload();
         }
     };
 
@@ -332,6 +366,14 @@ const PairChatPage: React.FC<{
                     const motive = sideMotiveOf(m.metadata);
                     const motiveOpen = openMotive.has(m.id);
                     const target = who.id === left.id ? right : left;
+                    // 聊天語言的譯文：展開顯示的直接接在原文底下，沒展開的點「翻譯」切換（plans/chat-language.md 第 10 節）
+                    const segs = pairDisplaySegments(m);
+                    const hasTr = segs.some(s => s.translated);
+                    const expanded = !!who.chatLanguage?.expanded;
+                    const showing = hasTr && !expanded && showTr.has(m.id);
+                    const trFailed = !hasTr && !!m.metadata?.translationFailed;
+                    const trRunning = !hasTr && trBusy.has(m.id) && canTranslatePairLine(m, [left, right]);
+                    const lineColor = isLeft ? 'rgba(127,127,127,0.16)' : 'rgba(255,255,255,0.32)';
                     return (
                         <div key={m.id} id={`pair-msg-${m.id}`}
                             {...pressHandlers(m)}
@@ -360,9 +402,31 @@ const PairChatPage: React.FC<{
                                 )}
                                 {/* 動作描寫不畫氣泡：斜體淡色，跟說出口的話分開（utils/chatAction.ts） */}
                                 <div className={`flex flex-col gap-1 ${isLeft ? 'items-start' : 'items-end'}`}>
-                                    {actionSegments(String(m.content || '')).map((seg, i) => seg.kind === 'action'
+                                    {segs.map((seg, i) => seg.kind === 'action'
                                         ? <div key={i} className="sully-chat-action-text px-1 text-[12px] italic leading-relaxed tracking-wide text-slate-400 whitespace-pre-wrap">{seg.text}</div>
-                                        : <div key={i} className={`inline-block text-left px-3 py-2 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${isLeft ? 'bg-white text-slate-700 rounded-bl-md' : 'bg-violet-500 text-white rounded-br-md'}`}>{seg.text}</div>)}
+                                        : (
+                                            <div key={i} className={`inline-block text-left px-3 py-2 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${isLeft ? 'bg-white text-slate-700 rounded-bl-md' : 'bg-violet-500 text-white rounded-br-md'}`}>
+                                                {showing && seg.translated ? seg.translated : seg.text}
+                                                {expanded && seg.translated && (
+                                                    <div data-pair-translation className="mt-1.5 pt-1.5 text-[13px] opacity-75" style={{ borderTop: `1px solid ${lineColor}` }}>{seg.translated}</div>
+                                                )}
+                                            </div>
+                                        ))}
+                                    {!collecting && !selecting && (hasTr && !expanded || trFailed || trRunning) && (
+                                        <div className="px-1">
+                                            {hasTr && !expanded ? (
+                                                <button type="button" data-pair-translate-toggle
+                                                    onClick={e => { e.stopPropagation(); setShowTr(prev => { const next = new Set(prev); if (next.has(m.id)) next.delete(m.id); else next.add(m.id); return next; }); }}
+                                                    className="text-[10px] font-bold text-slate-400 active:opacity-60">{showing ? '原文' : '翻譯'}</button>
+                                            ) : trRunning ? (
+                                                <span className="text-[10px] text-slate-400">翻譯中…</span>
+                                            ) : (
+                                                <button type="button" data-pair-retry-translation title={String(m.metadata?.translationFailed)}
+                                                    onClick={e => { e.stopPropagation(); void translateOne(m); }}
+                                                    className="text-[10px] font-bold text-slate-400 active:opacity-60">沒翻成，點一下再翻</button>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -449,10 +513,14 @@ const PairChatPage: React.FC<{
                     preview={String(menuFor.content || '')}
                     onClose={() => setMenuFor(null)}
                     onCopy={() => {
-                        const text = String(menuFor.content || '');
+                        // 照畫面上看到的複製：切到譯文就是譯文、展開顯示就是原文接譯文
+                        const who = charOf(pairSpeakerOf(menuFor) || '');
+                        const view = !pairTranslationOf(menuFor) ? 'original' : who?.chatLanguage?.expanded ? 'both' : showTr.has(menuFor.id) ? 'translated' : 'original';
+                        const text = pairCopyText(menuFor, view);
                         setMenuFor(null);
                         void copyText(text).then(ok => addToast(ok ? '複製好了' : '沒複製成功，長按文字自己選看看', ok ? 'success' : 'error'));
                     }}
+                    onTranslate={canTranslatePairLine(menuFor, [left, right]) ? () => { const m = menuFor; setMenuFor(null); void translateOne(m); } : undefined}
                     onEdit={() => { setEditing({ id: menuFor.id, text: String(menuFor.content || '') }); setMenuFor(null); }}
                     onSelect={() => { setPicks(new Set([menuFor.id])); setSelecting(true); setCollecting(false); setMenuFor(null); }}
                     onDelete={() => {

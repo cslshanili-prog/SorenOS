@@ -183,6 +183,15 @@ export const buildChatLanguagePrompt = (r: ResolvedChatLanguage, opts: { sarEnve
 /** 只有說話語言與夾雜的指令（雲端主動消息 fire_pack 用：雲端一律不帶雙語標籤，收件後在本機補譯文）。 */
 export const buildSpeakingRulesPrompt = (r: ResolvedChatLanguage): string => speakingRules(r).trim();
 
+/**
+ * 接在角色檔案後面的說話語言那段（群聊成員檔案、角色私聊、私下找人的私訊與想一想都用這一份；
+ * 都不帶雙語標籤，譯文寫完再補）。沒設說話語言也沒夾雜是空字串＝提示詞一字不差。
+ */
+export const speakingLanguageBlock = (cfg: ChatLanguageConfig | undefined): string => {
+    const rules = buildSpeakingRulesPrompt(resolveChatLanguage(cfg));
+    return rules ? `\n\n${rules}` : '';
+};
+
 /** 雲端即時對話用的設定：有翻譯就改成「先寫再翻」，提示詞不帶標籤，譯文收件後在本機補。 */
 export const chatLanguageForCloud = (cfg: ChatLanguageConfig | undefined): ChatLanguageConfig | undefined =>
     cfg && resolveChatLanguage(cfg).translating ? { ...cfg, translator: 'api' } : cfg;

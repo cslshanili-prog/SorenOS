@@ -130,6 +130,9 @@ describe('跟你私聊之後想一想：照那條線的私聊時鐘', () => {
         ['自定義停住', { chatTime: frozen }],
         ['粗略', { chatTime: flowing, timeAwareness: 'coarse' } as any],
         ['不知道', { chatTime: flowing, timeAwareness: 'none' } as any],
+        // 說話語言（plans/chat-language.md 第 10 節）：想一想寫出去的私訊照它寫，雲端同一份
+        ['說英文、翻成繁中', { chatLanguage: { speak: '英文', translateTo: '繁體中文' } }],
+        ['說英文＋自定義流動', { chatTime: flowing, chatLanguage: { speak: '英文', translateTo: '繁體中文' } }],
     ];
     for (const [name, patch] of cases) {
         it(`雲端跟本機逐字一樣（${name}，交出去 3 分鐘後到點）`, async () => {
@@ -138,6 +141,7 @@ describe('跟你私聊之後想一想：照那條線的私聊時鐘', () => {
             const got = await cloud(chars, chatLine, NOW, LATER);
             expect(got[0].content).toBe(want[0].content);
             expect(got[1].content).toBe(want[1].content);
+            expect(want[0].content.includes('[語言設定]')).toBe(!!patch.chatLanguage);
         });
     }
 });
