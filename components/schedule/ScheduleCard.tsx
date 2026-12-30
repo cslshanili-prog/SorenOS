@@ -2,7 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { DailySchedule, ScheduleSlot, CharacterProfile } from '../../types';
 import { getCurrentScheduleSlotIndex, getScheduleWallClock } from '../../utils/scheduleTime';
-import { resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
+import { charTimeZoneLabel, resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
 import { useOS } from '../../context/OSContext';
 import { resolveScheduleCardPalette } from '../../utils/scheduleAppearance';
 import ScheduleAppearanceButton, { ScheduleCustomCssStyle } from './ScheduleAppearanceButton';
@@ -99,9 +99,12 @@ const ScheduleCard: React.FC<ScheduleCardProps> = ({
     const currentIdx = schedule ? getCurrentScheduleSlotIndex(schedule.slots, character, tickingNow) : -1;
     // 角色設了自己的時區時，上面那個鍾走的是 ta 那邊的時間——標出地名，
     // 免得用戶拿它當自己的手機時間讀。
+    // 旅行中寫目的地（2026-12-30：以前只寫時區的地名，在杭州出差顯示「北京」看不出是旅行）
     const charTzName = (() => {
         const tz = resolveCharTimeZone(character);
-        return tz ? tzShortLabel(tz) : '';
+        if (!tz) return '';
+        const note = charTimeZoneLabel(character);
+        return note?.source === 'trip' ? note.place : tzShortLabel(tz);
     })();
     const charAvatar = character?.avatar;
     const charName = character?.name || '角色';

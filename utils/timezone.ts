@@ -4,8 +4,8 @@
 // 夜間判斷」都按這個時區折算，讓 ta 真的活在自己的本地時間裡。兩者可任意組合。
 
 import { CharacterProfile } from '../types';
-import { getActiveTrip, getWorld } from './charNameRegistry';
-import { getLocalDateKey } from './localDate';
+import { getActiveTrip, getWorld, hasTripsFor, type TripRegistryEntry } from './charNameRegistry';
+import { charTripDayKey } from './scheduleStoryDay';
 
 /** 常用時區清單（友好中文標籤）。用 IANA id，自動處理夏令時。 */
 export const COMMON_TIMEZONES: { id: string; label: string }[] = [
@@ -41,11 +41,25 @@ export const resolveCharTimeZone = (
 ): string | undefined => {
     const base = resolveCharBaseTimeZone(char);
     // 0. 旅行中（plans/calendar.md 第 4 批）：期間換成目的地的時區；「今天」照原本那邊的日曆日算
-    if (char?.id) {
-        const trip = getActiveTrip({ kind: 'char', id: char.id }, getLocalDateKey(nowInTimeZone(base, at)));
-        if (trip?.timezone) return trip.timezone;
-    }
+    const trip = activeCharTrip(char, at, base);
+    if (trip?.timezone) return trip.timezone;
     return base;
+};
+
+/**
+ * 角色這一刻在不在旅行。「這天」照原本那邊（不看旅行）的日曆：主線私聊設了時間（跟著世界也算）照故事裡的那天，
+ * 跟日程、行事曆排旅行的日子同一個（utils/scheduleStoryDay.ts 的 charTripDayKey）；沒設照現實。
+ * 天氣的城市（utils/location.ts）也走這裡。
+ */
+export const activeCharTrip = (
+    char: Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & { id?: string; groupId?: string; chatTime?: CharacterProfile['chatTime'] } | null | undefined,
+    at: Date = new Date(),
+    base: string | undefined = resolveCharBaseTimeZone(char),
+): TripRegistryEntry | undefined => {
+    if (!char?.id) return undefined;
+    const owner = { kind: 'char', id: char.id };
+    if (!hasTripsFor(owner)) return undefined;
+    return getActiveTrip(owner, charTripDayKey(char, base, at));
 };
 
 /** 不看旅行的那層（架空曆法 > 角色自己的 > 世界的） */
@@ -89,6 +103,34 @@ export const charsWithOwnTzUnderWorldTz = <C extends Pick<CharacterProfile, 'cus
     });
 };
 
+/** 設備的時區（讀不出來回 undefined） */
+export const deviceTimeZone = (): string | undefined => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; }
+};
+
+/**
+ * 角色這一刻照哪個時區、畫面上怎麼寫（2026-12-30，Liora：跟著世界時標出角色那邊的時區）。
+ * `place`：地名一個詞（舊金山／旅行中是目的地），`label`：放在「X 那邊（…）」括號裡的說法。
+ * 架空曆法的世界不看時區，回 null。
+ */
+export const charTimeZoneLabel = (
+    char: Parameters<typeof activeCharTrip>[0],
+    at: Date = new Date(),
+): { tz?: string; place: string; label: string; source: 'trip' | 'own' | 'world' | 'device'; destination?: string } | null => {
+    const src = charTimeZoneSource(char);
+    if (src === 'fictional') return null;
+    const base = resolveCharBaseTimeZone(char);
+    const trip = activeCharTrip(char, at, base);
+    if (trip?.timezone) {
+        const place = trip.destination?.trim() || tzShortLabel(trip.timezone);
+        return { tz: trip.timezone, place, label: `旅行中・${place}`, source: 'trip', destination: trip.destination };
+    }
+    if (base) return { tz: base, place: tzShortLabel(base), label: tzPlaceLabel(base), source: src === 'own' ? 'own' : 'world' };
+    const dev = deviceTimeZone();
+    const place = dev ? tzShortLabel(dev) : '';
+    return { place, label: place ? `跟你手機一樣，${place}` : '跟你手機一樣', source: 'device' };
+};
+
 /** 這個時區此刻比 UTC 快幾分鐘（讀不出來回 NaN） */
 const tzOffsetMinutes = (tz: string, at: Date): number => {
     try {
@@ -123,6 +165,12 @@ const EXTRA_TZ_NAMES: Record<string, string> = {
     'Asia/Macau': '澳門',
     'Asia/Singapore': '新加坡',
     'Asia/Seoul': '首爾',
+};
+
+/** 時區 id → 地名（不帶 UTC 那段）：「洛杉磯 / 舊金山」；不在清單裡同 tzShortLabel */
+export const tzPlaceLabel = (tz: string): string => {
+    const label = COMMON_TIMEZONES.find(t => t.id === tz)?.label;
+    return label ? label.replace(/\s*\(.*$/, '').trim() : tzShortLabel(tz);
 };
 
 export const tzShortLabel = (tz: string): string => {

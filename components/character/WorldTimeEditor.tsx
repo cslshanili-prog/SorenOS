@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CharacterGroup, CharacterProfile, DateStoryTime, WorldEra, WorldTimeline } from '../../types';
 import { useOS } from '../../context/OSContext';
-import { COMMON_TIMEZONES, tzShortLabel } from '../../utils/timezone';
+import { COMMON_TIMEZONES, charTimeZoneLabel, deviceTimeZone, resolveCharTimeZone, tzPlaceLabel, tzShortLabel } from '../../utils/timezone';
 import LocationFields from '../common/LocationFields';
 import TimeModeFields from '../common/TimeModeFields';
 import TimeJumpPanel from '../common/TimeJumpPanel';
@@ -10,7 +10,7 @@ import { DEFAULT_EPOCH_LABEL, calendarWallNow, eraCalendar, formatCalendarText, 
 import { clockFromTime, formatStoryClock } from '../../utils/dateStoryTime';
 import { jumpCount } from '../../utils/timeModeEdit';
 import { jumpsOf, newJumpId, withJump, withoutJump } from '../../utils/timeJump';
-import { linesWithOwnTime } from '../../utils/worldTime';
+import { hasOwnChatTime, linesWithOwnTime } from '../../utils/worldTime';
 import { knownPersonaKeysOf, lineFor, lineView } from '../../utils/chatLine';
 import { personaNameForKey } from '../../utils/userPersona';
 import { isAltChar } from '../../utils/charAlt';
@@ -170,6 +170,30 @@ const WorldCustomTime: React.FC<{ world: CharacterGroup; time: DateStoryTime; on
     }, [characters, world.id, userProfileBase]);
     const own = linesWithOwnTime(lines.map(l => l.view));
     const ownLabels = lines.filter(l => own.includes(l.view)).map(l => l.label);
+
+    // 成員那邊現在幾點（2026-12-30，Liora：在國外的角色看不出換算了沒）：跟著世界的人照各自的時區分組，
+    // 同一刻寫成各地的牆上時間；旅行中的照目的地（旅行照故事的日子判斷，utils/timezone.ts 的 activeCharTrip）
+    const dev = deviceTimeZone();
+    const memberTimes = (() => {
+        if (storyNow == null) return [];
+        const groups = new Map<string, { key: string; tz?: string; label: string; names: string[] }>();
+        for (const c of characters) {
+            if (c.groupId !== world.id || isAltChar(c)) continue;
+            const mine = lines.filter(l => l.view.id === c.id);
+            if (mine.length && mine.every(l => hasOwnChatTime(l.view.chatTime))) continue;
+            const zone = resolveCharTimeZone(c);
+            const note = charTimeZoneLabel(c);
+            const key = zone || dev || 'device';
+            const label = zone ? tzPlaceLabel(zone) : `${dev ? tzShortLabel(dev) : '你手機的時區'}（跟手機）`;
+            const g = groups.get(key) || { key, tz: zone, label, names: [] };
+            g.names.push(note?.source === 'trip' ? `${c.name}（旅行中・${note.place}）` : c.name);
+            groups.set(key, g);
+        }
+        const worldKey = tz || dev || 'device';
+        return [...groups.values()]
+            .sort((a, b) => (a.key === worldKey ? -1 : b.key === worldKey ? 1 : a.label.localeCompare(b.label)))
+            .map(g => ({ ...g, time: era ? formatCalendarText(storyNow, g.tz, era, { time: true }) : formatStoryClock({ now: storyNow }, g.tz) }));
+    })();
     const [confirmReset, setConfirmReset] = useState(false);
     const resetAll = () => {
         for (const view of own) updateLine(view, { chatTime: undefined });
@@ -193,6 +217,21 @@ const WorldCustomTime: React.FC<{ world: CharacterGroup; time: DateStoryTime; on
                 世界裡沒自己設時間的聊天都跟著這裡（私聊、見面、群聊、角色私聊、電話、主動消息）。在某條聊天裡跳時間，只有那條聊天自己往前走，世界和其他人不動。
                 日程的「今天」也是這裡的日子，換了年份要重新生成。
             </p>
+            {memberTimes.length > 0 && (
+                <div className="rounded-xl bg-white border border-slate-200/70 px-3 py-2.5 space-y-2" data-world-member-times>
+                    <p className="text-[11px] font-bold text-slate-600">成員那邊現在幾點</p>
+                    {memberTimes.map(g => (
+                        <div key={g.key} className="space-y-0.5">
+                            <div className="flex items-baseline justify-between gap-3 text-[11px]">
+                                <span className="font-bold text-slate-500 shrink-0">{g.label}</span>
+                                <span className="text-slate-700 tabular-nums text-right">{g.time}</span>
+                            </div>
+                            <p className="text-[10px] text-slate-400 leading-relaxed">{g.names.join('、')}</p>
+                        </div>
+                    ))}
+                    <p className="text-[10px] text-slate-400 leading-relaxed">同一刻在各地的時間。時區在角色頁改；旅行中照目的地，旅行照故事裡的日子算。</p>
+                </div>
+            )}
             {ownLabels.length > 0 && (
                 <div className="rounded-xl bg-white border border-slate-200/70 px-3 py-2.5 space-y-1.5" data-world-own-lines>
                     <p className="text-[11px] text-slate-600 leading-relaxed">

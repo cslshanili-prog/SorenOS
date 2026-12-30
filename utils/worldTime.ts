@@ -80,6 +80,18 @@ export const lineChatTime = (char: LineTimeChar): DateStoryTime | undefined => {
     return worldChatTimeFor(char) ?? own;
 };
 
+/**
+ * 同 `lineChatTime`，成員那邊的時區自己給。判斷「這天在不在旅行」要用原本那邊的時區
+ * （utils/scheduleStoryDay.ts 的 charTripDayKey），不能再問 resolveCharTimeZone，不然會繞回自己。
+ */
+export const lineChatTimeInTz = (char: LineTimeChar, memberTz: string | undefined): DateStoryTime | undefined => {
+    const own = char.chatTime ?? undefined;
+    if (hasOwnChatTime(own)) return own;
+    const world = getWorld(char.groupId);
+    const time = worldTimeOf(world);
+    return time ? worldTimeForTz(time, worldTimeTz(world), memberTz) : own;
+};
+
 /** 這條聊天現在跟著世界的時間走 */
 export const followsWorldTime = (char: LineTimeChar): boolean =>
     !hasOwnChatTime(char.chatTime) && !!worldTimeOf(getWorld(char.groupId));
