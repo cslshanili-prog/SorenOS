@@ -20,7 +20,7 @@
 
 import type { DateStoryTime, StoryTimeJump, WorldTimeline } from '../types';
 import { clockFromTime } from './dateStoryTime';
-import { jumpsOf, newJumpId, withJump } from './timeJump';
+import { activeJump, jumpsOf, newJumpId, withJump } from './timeJump';
 import { calendarWallNow, worldWallClockToTimestamp } from './worldCalendar';
 
 export type TimeModeSource = DateStoryTime['source'];
@@ -80,6 +80,35 @@ export const timeModeView = (value: DateStoryTime | null | undefined, ctx: TimeE
     const clock = clockFromTime(time, ctx.tz, ctx.realNow, undefined, ctx.timeline);
     if (!clock) return { source: 'real', flow: 'flowing', now: ctx.realNow };
     return { source: clock.custom ? 'custom' : 'real', flow: clock.frozen ? 'frozen' : 'flowing', now: clock.now };
+};
+
+/**
+ * 流動中的那一段從哪裡開始（2026-12-30，Liora：自定義掛流動，過了幾天看不出現在走到幾點）：
+ * 「現在是」那格本來就跟著走，但看起來像當初填的值；底下多一行「從 X 起已經走了多久」。
+ * 自定義＋流動才有；範本（還沒開始）、靜止、照現實回 null。
+ * `since`＝這一段開始的現實時刻（上次在設定裡改、或跳轉的那一刻），`from`＝那一刻故事裡的時間。
+ */
+export interface FlowSince { from: number; since: number }
+export const flowSince = (value: DateStoryTime | null | undefined, ctx: TimeEditContext): FlowSince | null => {
+    if (ctx.template || !value) return null;
+    const view = timeModeView(value, ctx);
+    if (view.source !== 'custom' || view.flow !== 'flowing') return null;
+    const seg = activeJump(value, ctx.realNow);
+    const since = Math.min(ctx.realNow, seg ? seg.at : (value.anchorAt ?? ctx.realNow));
+    // 流動的那段故事時間跟現實一起走：照欄位現在的時間往回推，兩邊一定對得上
+    return { from: view.now - (ctx.realNow - since), since };
+};
+
+/** 走了多久（給人看）：不到一分鐘回空字串 */
+export const flowElapsedText = (ms: number): string => {
+    const min = Math.floor(ms / 60_000);
+    if (min < 1) return '';
+    const d = Math.floor(min / 1440);
+    const h = Math.floor((min % 1440) / 60);
+    const m = min % 60;
+    if (d) return h ? `${d} 天 ${h} 小時` : `${d} 天`;
+    if (h) return m ? `${h} 小時 ${m} 分` : `${h} 小時`;
+    return `${m} 分鐘`;
 };
 
 /**

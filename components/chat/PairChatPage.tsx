@@ -582,7 +582,7 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
                 {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間：`}
                 {src.mode === 'own' && !clock && '跟著現實時間走。'}
                 {src.mode === 'own' && clock && !clock.custom && (clock.frozen ? '時間停著不走：' : '跟著現實時間走：')}
-                {src.mode === 'own' && clock?.custom && (clock.frozen ? '時間停著不走：' : '從填的時間起跟著現實往前走：')}
+                {src.mode === 'own' && clock?.custom && (clock.frozen ? '時間停著不走：' : '跟著現實往前走：')}
                 {clock && <span className="font-bold text-slate-500"> {owner.name} 那邊現在是 {formatStoryClock(clock, tz, timeline)}{!sameClock ? `，${other.name} 那邊是 ${formatStoryClock(clock, otherTz, otherTimeline)}` : ''}</span>}
             </p>
             <p className="text-[10px] leading-relaxed text-slate-400">查手機裡讓他們聊、群聊裡私訊過去回的那句也照這裡。訊息旁邊顯示的時間照現實。</p>

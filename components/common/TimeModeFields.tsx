@@ -3,7 +3,8 @@ import type { DateStoryTime, WorldTimeline } from '../../types';
 import { nowInTimeZone } from '../../utils/timezone';
 import { formatEpochYear } from '../../utils/worldCalendar';
 import { jumpsOf } from '../../utils/timeJump';
-import { editTimeFlow, editTimeNow, editTimeSource, fieldTzOf, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
+import { editTimeFlow, editTimeNow, editTimeSource, fieldTzOf, flowElapsedText, flowSince, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
+import { formatCalendarClock } from '../../utils/worldCalendar';
 
 /**
  * 「時間模式」那幾格（plans/time-system.md 第 2b 節）：來源 真實／自定義（見面多一檔 關閉）× 流動／靜止 × 現在幾點。
@@ -11,6 +12,9 @@ import { editTimeFlow, editTimeNow, editTimeSource, fieldTzOf, nowFieldText, tim
  *
  * 只有一個時間（2026-12-27，網友回報上面一個起點、下面一個「現在是」看不懂）：那一格就是「故事裡現在幾點」，
  * 改它、切流動靜止、切來源都是從現在起，之前的訊息照原本的時間（怎麼改在 utils/timeModeEdit.ts）。
+ *
+ * 流動中那一行（2026-12-30，Liora：掛流動過了幾天，那格看起來像當初填的值、看不出走到幾點）：
+ * 那格本來就跟著走（每 10 秒重算），底下再寫「流動中：從 X 起，已經走了多久」，一看就知道是活的。
  */
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -56,16 +60,22 @@ const TimeModeFields: React.FC<{
     fieldTz?: string;
     /** 「現在是」底下多一行（例如「照巴黎的時間」） */
     fieldNote?: string;
-}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel, fieldTz, fieldNote }) => {
+    /** 流動中那一行照哪份設定算（見面的下一場跟著私聊：私聊那份；沒給照 value） */
+    liveValue?: DateStoryTime;
+}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel, fieldTz, fieldNote, liveValue }) => {
     // 打開這頁時就有的紀錄：之後在這裡改出來的段再改就併成一筆（來回切不會留一串）
     const [mountKeep] = useState(() => jumpsOf(value).map(j => j.id));
     const keep = keepJumpIds ?? mountKeep;
-    // 流動的時間每 30 秒走一格
+    // 流動的時間每 10 秒重算（顯示到分鐘，故事裡的整分不一定對在現實的整分上）
     const [, tick] = useState(0);
-    useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
+    useEffect(() => { const t = setInterval(() => tick(n => n + 1), 10_000); return () => clearInterval(t); }, []);
     const ctx = (): TimeEditContext => ({ tz, timeline, realNow: Date.now(), keepJumpIds: keep, template, ...(fieldTz ? { fieldTz } : {}) });
     const view = timeModeView(value, ctx());
     const shown = nowFieldText(view.now, fieldTzOf(ctx()), timeline);
+    // 流動中：從哪裡起、走了多久（範本照 liveValue：下一場跟著私聊時看私聊那份）
+    const live = liveValue !== undefined ? flowSince(liveValue, { ...ctx(), template: false }) : flowSince(value, ctx());
+    const liveTz = liveValue !== undefined ? tz : fieldTzOf(ctx());
+    const liveElapsed = live ? flowElapsedText(Date.now() - live.since) : '';
     // 正在改「現在是」：改完（失焦）才存，改到一半不被走動的時間蓋掉
     const [typing, setTyping] = useState<string | null>(null);
 
@@ -102,6 +112,16 @@ const TimeModeFields: React.FC<{
                             aria-label={nowLabel ?? (template ? '從幾點開始' : '現在是')}
                             className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 tabular-nums focus:outline-none focus:ring-1 focus:ring-primary/30" />
                     </div>
+                    {live && (
+                        <p className="flex items-start gap-1.5 text-[11px] text-slate-500 leading-relaxed" data-time-flow-status>
+                            <span className="animate-pulse shrink-0" aria-hidden style={{ width: 6, height: 6, borderRadius: 9999, background: '#10b981', marginTop: 6 }} />
+                            <span>
+                                流動中：{liveElapsed
+                                    ? <>從 <span className="font-bold text-slate-600 tabular-nums">{formatCalendarClock(live.from, liveTz, timeline)}</span> 起，已經走了 <span className="font-bold text-slate-600">{liveElapsed}</span>，上面這格跟著走。</>
+                                    : <>從上面這個時間開始跟著現實往前走。</>}
+                            </span>
+                        </p>
+                    )}
                     <p className="text-[10px] text-slate-400 leading-relaxed">
                         {template ? '這場見面開始時從這個時間起。' : '改這裡＝從現在起變成填的時間；之前的訊息照原本的時間。'}
                         {timeline && `照這個世界的曆法填，年份寫成「${year}」。`}
