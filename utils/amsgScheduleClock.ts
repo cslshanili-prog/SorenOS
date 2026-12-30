@@ -11,8 +11,10 @@
  */
 
 import type { CharacterProfile } from '../types';
+import { formatTaskTime, formatTaskTimeFor } from './amsg2Tasks';
 import { type AmsgScheduleClock, scheduleClockShifts, scheduleRealMs, scheduleStoryMs } from './amsgFirePack';
 import { makeChatClock } from './dateStoryTime';
+import { flowElapsedText } from './timeModeEdit';
 import { resolveCharTimeZone, wallClockToTimestamp } from './timezone';
 import { calendarWallNow, isFictionalCalendar, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
 
@@ -125,3 +127,52 @@ export const switchPanelBasis = (
 
 /** 手機的時區（面板照現實排的重複任務照它推進） */
 export const deviceTimeZone = deviceTz;
+
+/**
+ * 面板時間框底下那幾句（2026-12-31 第二版）。Liora 問「現實裡是 07:39」是不是送出的時間——
+ * 舊寫法「故事裡現在是 X。現實裡是 Y（你手機的時間）。」兩句並排，讀起來像兩邊各報一個「現在」，
+ * 其實 Y 是送出那一刻。改成分開寫：
+ * - 照故事填：故事裡誰那邊現在幾點（哪裡）；照這格的時間，現實裡哪一刻送出（手機的時間，還有多久）
+ * - 照現實填：這格照手機的時間填、還有多久送出；送到的時候故事裡是幾點
+ *
+ * 「還有多久」照那把鐘上看到的整分算：故事跟現實的差帶著零頭秒數，直接相減會跟眼睛算的差一分鐘。
+ * `place` 是角色那邊的地方（架空曆法沒有）。
+ */
+export const panelTimeHint = (opts: {
+  value: string;
+  basis: ScheduleTimeBasis;
+  clock: AmsgScheduleClock;
+  now: number;
+  name: string;
+  place?: string;
+}): string[] => {
+  const { value, basis, clock: c, now } = opts;
+  // 英文名前後留空格（故事裡 Julian 那邊），中文名直接接（故事裡段司宴那邊）
+  const name = opts.name.trim();
+  const who = `${/^[A-Za-z0-9]/.test(name) ? ' ' : ''}${name}${/[A-Za-z0-9.]$/.test(name) ? ' ' : ''}那邊`;
+  const lines: string[] = [];
+  if (basis === 'story') {
+    lines.push(`故事裡${who}現在是 ${formatTaskTimeFor(now, c)}${opts.place ? `（${opts.place}）` : ''}。`);
+  }
+  const realMs = panelInputToRealMs(value, basis, c);
+  if (Number.isFinite(realMs)) {
+    const target = roundToBasisMinute(realMs, basis, c);
+    const shownNow = basis === 'story' ? scheduleStoryMs(now, c) : now;
+    const nowMinute = now - (shownNow - Math.floor(shownNow / 60_000) * 60_000);
+    const diff = target - nowMinute;
+    const until = diff > 0 ? (flowElapsedText(diff) || '不到 1 分鐘') : '';
+    if (basis === 'story') {
+      const realText = formatTaskTime(roundToBasisMinute(realMs, 'real', c));
+      lines.push(until
+        ? `照這格的時間，會在現實的 ${realText} 送出（你手機的時間，${until}後）。`
+        : `這個時間已經過了（現實的 ${realText}）。`);
+    } else {
+      const storyText = formatTaskTimeFor(roundToBasisMinute(realMs, 'story', c), c);
+      lines.push(until
+        ? `這格照你手機的時間填，${until}後送出。送到的時候，故事裡${who}是 ${storyText}。`
+        : '這個時間已經過了。');
+    }
+  }
+  if (basis === 'story' && c.storyFrozen) lines.push('故事的時間停著，照「從現在起過多久」排。');
+  return lines;
+};

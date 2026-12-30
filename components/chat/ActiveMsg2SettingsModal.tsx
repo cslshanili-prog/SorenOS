@@ -65,9 +65,10 @@ import {
 } from '../../utils/amsg2Tasks';
 import { scheduleClockShifts } from '../../utils/amsgFirePack';
 import {
-  charScheduleClock, defaultPanelBasis, deviceTimeZone, panelInputToRealMs, panelInputValue,
-  roundToBasisMinute, scheduleInputToRealIso, switchPanelBasis, type ScheduleTimeBasis,
+  charScheduleClock, defaultPanelBasis, deviceTimeZone, panelInputValue, panelTimeHint,
+  scheduleInputToRealIso, switchPanelBasis, type ScheduleTimeBasis,
 } from '../../utils/amsgScheduleClock';
+import { charTimeZoneLabel } from '../../utils/timezone';
 
 interface ActiveMsg2SettingsModalProps {
   isOpen: boolean;
@@ -1039,20 +1040,15 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                 className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 text-sm"
               />
               {storyClockOn ? (() => {
-                const realMs = panelInputToRealMs(firstSendTime, timeBasis, scheduleClock);
-                const nowLine = timeBasis === 'story'
-                  ? `故事裡現在是 ${formatTaskTimeFor(now, scheduleClock)}。`
-                  : '';
-                const other = !Number.isFinite(realMs) ? ''
-                  : timeBasis === 'story'
-                    ? `現實裡是 ${formatTaskTime(roundToBasisMinute(realMs, 'real', scheduleClock))}（你手機的時間）。`
-                    : `故事裡是 ${formatTaskTimeFor(roundToBasisMinute(realMs, 'story', scheduleClock), scheduleClock)}。`;
-                const frozenLine = timeBasis === 'story' && scheduleClock.storyFrozen
-                  ? '故事的時間停著，照「從現在起過多久」排。'
-                  : '';
+                const zone = charTimeZoneLabel(char, new Date(now));
+                const lines = panelTimeHint({
+                  value: firstSendTime, basis: timeBasis, clock: scheduleClock, now,
+                  name: char.name,
+                  place: zone ? (zone.source === 'device' ? zone.place : zone.label) : undefined,
+                });
                 return (
                   <div className="text-[11px] text-slate-400 mt-2 pl-1 leading-relaxed">
-                    {nowLine}{other}{frozenLine}
+                    {lines.map((line) => <div key={line}>{line}</div>)}
                   </div>
                 );
               })() : null}
