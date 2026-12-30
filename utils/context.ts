@@ -1,6 +1,7 @@
 
 import { charAliases, charIdentityLines, normalizeAliases } from './charIdentity';
 import { buildEmotionInjection, chatEmotionTime, type EmotionTime } from './emotionDecay';
+import { emotionLineNote, withEmotionLineNote } from './emotionLine';
 import { CharacterProfile, UserProfile, DailySchedule, MountedWorldbook } from '../types';
 import { normalizeUserImpression } from './impression';
 import { lineViewPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from './userPersona';
@@ -495,7 +496,8 @@ export const ContextBuilder = {
         // deferVolatile：buff 每輪情緒評估後都可能變 → 移交 buildVolatileCoreState。
         // 情緒會褪色：總結後面補一行此刻還剩什麼；全部淡掉就不帶（utils/emotionDecay.ts）
         // 褪了多少照這條線的故事時鐘（私聊照私聊的，見面傳那場的；沒設時間照現實）
-        const emotionInjection = buildEmotionInjection(char, timeOptions?.emotionTime ?? chatEmotionTime(char));
+        // 總結是跟別張身份卡聊完寫的：標題下面說一聲（utils/emotionLine.ts；只認識一張卡、就是這張卡寫的一字不差）
+        const emotionInjection = withEmotionLineNote(buildEmotionInjection(char, timeOptions?.emotionTime ?? chatEmotionTime(char)), emotionLineNote(char, user));
         if (!layout?.deferVolatile && isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection) {
             sections.emotionBuff = `${emotionInjection}\n\n`;
             console.log(`🎭 [Context] Buff injected for ${char.name}:\n`, char.buffInjection);
@@ -712,6 +714,8 @@ export const ContextBuilder = {
             includeDetailedMemories?: boolean;
             memoryPalaceContext?: string;
             timeOptions?: { lastInteractionTs?: number; skipTimeAwareness?: boolean; conversational?: boolean; now?: number; clockNote?: string; userTz?: string; emotionTime?: EmotionTime };
+            /** 這條線上的你（套好身份卡的）：情緒總結是別張卡那邊寫的時說一聲（utils/emotionLine.ts） */
+            profile?: UserProfile | null;
         },
     ): string => {
         let context = ContextBuilder.buildTimeAwarenessBlock(char, options?.timeOptions);
@@ -724,7 +728,7 @@ export const ContextBuilder = {
             }
         }
 
-        const emotionInjection = buildEmotionInjection(char, options?.timeOptions?.emotionTime ?? chatEmotionTime(char));
+        const emotionInjection = withEmotionLineNote(buildEmotionInjection(char, options?.timeOptions?.emotionTime ?? chatEmotionTime(char)), emotionLineNote(char, options?.profile));
         if (isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection) {
             context += `${emotionInjection}\n\n`;
             console.log(`🎭 [Context] Buff injected for ${char.name}:\n`, char.buffInjection);

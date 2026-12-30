@@ -17,6 +17,7 @@
  */
 
 import { buildEmotionInjection, chatEmotionTime } from './emotionDecay';
+import { emotionAboutNote, withEmotionLineNote } from './emotionLine';
 import { CharacterProfile, UserProfile, DailySchedule, ScheduleSlot, SlotTheater, TheaterLine } from '../types';
 import { ContextBuilder } from './context';
 import { DB } from './db';
@@ -61,7 +62,8 @@ function buildTheaterPrompt(
     const backdropBlock = backdrop
         ? `\n\n這個時段，「${char.name}」心裡盤旋的念頭大致是這樣（作為情緒底色，別照抄，要化進行為裡）：\n${backdrop}`
         : '';
-    const emotionInjection = buildEmotionInjection(char, chatEmotionTime(char));
+    // 認識好幾張卡時說一聲這段情緒是跟誰聊完寫的（utils/emotionLine.ts；只認識一張一字不差）
+    const emotionInjection = withEmotionLineNote(buildEmotionInjection(char, chatEmotionTime(char)), emotionAboutNote(char, user));
     const buffBlock = (isScheduleFeatureOn(char) && char.emotionConfig?.enabled && emotionInjection)
         ? `\n\n${emotionInjection}`
         : '';

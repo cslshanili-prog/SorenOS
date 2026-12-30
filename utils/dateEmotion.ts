@@ -25,14 +25,23 @@ import { resolveCharacterMeterApi } from './characterApi';
 import type { ApiLike } from './apiCenter';
 import { landAffinityFromEval, runAffinityOnlyEval } from './affinity/evalRun';
 import { dateEmotionTime } from './emotionDecay';
+import { emotionLineKey } from './emotionLine';
+
+/** 這一份總結寫的時候在跟哪幾張卡說話（utils/emotionLine.ts）：給了照給的，沒給照角色那條線 */
+const writtenKeysFor = (char: CharacterProfile, keys?: string[]): string[] => {
+    if (keys) return keys;
+    const key = emotionLineKey(char);
+    return key ? [key] : [];
+};
 
 export const isDateEmotionIndependent = (char: Pick<CharacterProfile, 'dateEmotionIndependent'>): boolean =>
     char.dateEmotionIndependent === true;
 
-export const chatEmotionState = (char: Pick<CharacterProfile, 'activeBuffs' | 'buffInjection' | 'buffInjectionAt'>): EmotionState => ({
+export const chatEmotionState = (char: Pick<CharacterProfile, 'activeBuffs' | 'buffInjection' | 'buffInjectionAt' | 'buffInjectionFrom'>): EmotionState => ({
     activeBuffs: char.activeBuffs || [],
     buffInjection: char.buffInjection || '',
     buffInjectionAt: char.buffInjectionAt,
+    ...(char.buffInjectionFrom ? { buffInjectionFrom: char.buffInjectionFrom } : {}),
 });
 
 /** 見面這一刻用的情緒；沒開獨立（或沒有故事）回 null＝照私聊那份 */
@@ -86,7 +95,7 @@ export const splitForEmotionEval = (messages: ApiMessage[], reply: string): { sy
 };
 
 /** 評估結果落進故事；故事還沒有自己那份就以 seed（私聊當時那份）為底 */
-export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, storyId: string): Promise<null> => {
+export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, storyId: string, keys?: string[]): Promise<null> => {
     const result = parseEmotionEvalOutput(raw);
     if (!result) {
         announceEmotionFailed(char, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
@@ -95,7 +104,7 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
     const seed = chatEmotionState(char);
     await patchDateStory(storyId, prev => {
         // 哪些已淡掉照這場見面的時鐘判斷（utils/emotionDecay.ts）
-        const next = settleEmotionEval(result, prev.emotion ?? seed, dateEmotionTime(char, prev));
+        const next = settleEmotionEval(result, prev.emotion ?? seed, dateEmotionTime(char, prev), writtenKeysFor(char, keys));
         return next ? { emotion: next } : {};
     });
     return null;
@@ -105,7 +114,11 @@ export const applyDateEmotionRaw = async (raw: string, char: CharacterProfile, s
  * 沒開獨立：評估結果寫回角色身上那一份（跟私聊共用）。
  * 跟私聊的 applyEmotionEvalRaw 差在：不出小屋動態（那會落進私聊）、不結算親近與信任、心聲不記到私聊訊息上。
  */
-export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProfile, story?: DateStory | null, timeChar: CharacterProfile = char): Promise<null> => {
+export const applySharedDateEmotionRaw = async (
+    raw: string, char: CharacterProfile, story?: DateStory | null, timeChar: CharacterProfile = char,
+    /** 寫的時候在跟哪幾張卡說話（好幾個你同場的見面給在場、它認識的那幾張）；沒給照 char 那條線 */
+    keys?: string[],
+): Promise<null> => {
     const result = parseEmotionEvalOutput(raw);
     if (!result) {
         announceEmotionFailed(char, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
@@ -120,7 +133,7 @@ export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProf
     try {
         // 見面裡寫回共用那份，淡掉沒有照這場見面的時鐘判斷
         // 好幾個人的見面：時鐘照主角（這場掛在 TA 的線上），timeChar 給主角
-        await landEmotionOnCharacter(result, char, dateEmotionTime(timeChar, story));
+        await landEmotionOnCharacter(result, char, dateEmotionTime(timeChar, story), keys);
     } catch (e: any) {
         announceEmotionFailed(char, `見面的情緒評估結果落庫失敗：${e?.message || '未知錯誤'}`);
     }
@@ -131,7 +144,7 @@ export const applySharedDateEmotionRaw = async (raw: string, char: CharacterProf
  * 好幾個人的見面：主角以外的人開了「線下情緒獨立」，評估結果寫進 story.emotions[自己]（還沒有就從私聊那份起）。
  * 時鐘照主角（host）。
  */
-export const applyMeetingGuestEmotionRaw = async (raw: string, guest: CharacterProfile, host: CharacterProfile, storyId: string): Promise<null> => {
+export const applyMeetingGuestEmotionRaw = async (raw: string, guest: CharacterProfile, host: CharacterProfile, storyId: string, keys?: string[]): Promise<null> => {
     const result = parseEmotionEvalOutput(raw);
     if (!result) {
         announceEmotionFailed(guest, '見面的情緒評估輸出不是可解析的 JSON（模型掉格式，可換個評估模型試試）');
@@ -139,7 +152,7 @@ export const applyMeetingGuestEmotionRaw = async (raw: string, guest: CharacterP
     }
     const seed = chatEmotionState(guest);
     await patchDateStory(storyId, prev => {
-        const next = settleEmotionEval(result, prev.emotions?.[guest.id] ?? seed, dateEmotionTime(host, prev));
+        const next = settleEmotionEval(result, prev.emotions?.[guest.id] ?? seed, dateEmotionTime(host, prev), writtenKeysFor(guest, keys));
         return next ? { emotions: { ...(prev.emotions || {}), [guest.id]: next } } : {};
     });
     return null;

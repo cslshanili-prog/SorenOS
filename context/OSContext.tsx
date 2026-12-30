@@ -3016,7 +3016,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       // 更糟: 之後任一 updateCharacter 會拿舊內存合併寫回 DB, 把後台剛生成的 buff 抹掉.
       // 這裡無條件按事件 charId 更新內存 (DB 已由 applyEmotionEvalRaw 寫好), 順帶堵住反向覆蓋.
       const buffSyncHandler = (e: Event) => {
-          const detail = (e as CustomEvent).detail as { charId?: string; buffs?: unknown; buffInjection?: unknown; buffInjectionAt?: unknown };
+          const detail = (e as CustomEvent).detail as { charId?: string; buffs?: unknown; buffInjection?: unknown; buffInjectionAt?: unknown; buffInjectionFrom?: unknown };
           const charId = detail?.charId;
           if (!charId) return;
           // 內存同步 + 雲端快照打髒合成一步。打髒放這裡的理由:
@@ -3030,11 +3030,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               nextBuffs: CharacterProfile['activeBuffs'],
               nextInjection: string | undefined,
               nextInjectionAt?: number,
+              /** 總結是跟哪幾張卡聊完寫的（utils/emotionLine.ts）；沒帶這個欄位就照記憶體裡原本的 */
+              nextFrom?: { value: CharacterProfile['buffInjectionFrom'] },
           ) => {
               setCharacters(prev => prev.map(c => {
                   if (c.id !== charId) return c;
                   // buffInjectionAt 也要跟上：記憶體裡少了它，下一次 updateCharacter 存回去就把「總結寫於多久前」弄丟了
-                  const next = normalizeCharacterImpression({ ...c, activeBuffs: nextBuffs, buffInjection: nextInjection, buffInjectionAt: nextInjectionAt ?? c.buffInjectionAt });
+                  const next = normalizeCharacterImpression({
+                      ...c, activeBuffs: nextBuffs, buffInjection: nextInjection, buffInjectionAt: nextInjectionAt ?? c.buffInjectionAt,
+                      buffInjectionFrom: nextFrom ? nextFrom.value : c.buffInjectionFrom,
+                  });
                   markAmsgStateDirty({
                       char: next,
                       userProfile: userForChar(next),
@@ -3049,6 +3054,9 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   detail.buffs as CharacterProfile['activeBuffs'],
                   typeof detail.buffInjection === 'string' ? detail.buffInjection : '',
                   typeof detail.buffInjectionAt === 'number' ? detail.buffInjectionAt : undefined,
+                  'buffInjectionFrom' in detail
+                      ? { value: (detail.buffInjectionFrom && typeof detail.buffInjectionFrom === 'object' ? detail.buffInjectionFrom as CharacterProfile['buffInjectionFrom'] : undefined) }
+                      : undefined,
               );
               return;
           }
@@ -3056,7 +3064,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           DB.getAllCharacters().then(all => {
               const updated = all.find(c => c.id === charId);
               if (!updated) return;
-              syncBuffIntoMemory(updated.activeBuffs, updated.buffInjection, updated.buffInjectionAt);
+              syncBuffIntoMemory(updated.activeBuffs, updated.buffInjection, updated.buffInjectionAt, { value: updated.buffInjectionFrom });
           }).catch(() => {});
       };
 

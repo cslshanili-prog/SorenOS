@@ -5,6 +5,7 @@ import { CharacterProfile, CharacterBuff } from '../../types';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { useOS } from '../../context/OSContext';
 import { buffAge, buffRemaining, buffStrength, buffStrengthDots, chatEmotionTime, editBuff, liveBuffs, type BuffEdit, type EmotionTime } from '../../utils/emotionDecay';
+import { emotionFromAfterEdit, emotionWrittenLabel } from '../../utils/emotionLine';
 
 interface EmotionStatusPanelProps {
     char: CharacterProfile;
@@ -63,7 +64,9 @@ const BuffEditor: React.FC<{ buff: CharacterBuff; currentLevel: 1 | 2 | 3; onSav
     );
 };
 const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBuffs, alwaysShow, onUpdate, timeAt }) => {
-    const { updateCharacter, addToast } = useOS();
+    const { updateCharacter, addToast, userProfileBase } = useOS();
+    // 認識好幾張身份卡時標出總結是跟誰聊完寫的（utils/emotionLine.ts；只認識一張、不知道的不標）
+    const writtenLabel = emotionWrittenLabel(char, userProfileBase);
     const apply = onUpdate ?? ((patch: Partial<CharacterProfile>) => updateCharacter(char.id, patch));
     // 每分鐘重算一次強度條
     const [now, setNow] = useState(() => Date.now());
@@ -80,7 +83,8 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
     const saveSummary = (value: string = summaryDraft) => {
         const next = value.trim();
         if (next === (char.buffInjection || '').trim()) return;
-        apply({ buffInjection: next, buffInjectionAt: Date.now() });
+        // 手改的照舊記著是跟誰聊完寫的（換上新的簽名）；清空就不記
+        apply({ buffInjection: next, buffInjectionAt: Date.now(), buffInjectionFrom: emotionFromAfterEdit(char, next) });
         addToast(next ? '當下情緒總結已修改' : '當下情緒總結已清空', 'success');
     };
     const removeBuff = (id: string) => {
@@ -147,7 +151,10 @@ const EmotionStatusPanel: React.FC<EmotionStatusPanelProps> = ({ char, onClearBu
 
             {(char.buffInjection || stored.length > 0) && (
                 <div className="mt-3">
-                    <label className="text-[10px] font-bold text-slate-400 pl-1">當下情緒總結</label>
+                    <div className="flex items-baseline gap-2 pl-1">
+                        <label className="text-[10px] font-bold text-slate-400">當下情緒總結</label>
+                        {writtenLabel && <span className="text-[10px] text-slate-300 truncate">{writtenLabel}</span>}
+                    </div>
                     <ExpandableTextarea title="當下情緒總結" onCommit={v => saveSummary(v)} value={summaryDraft} onChange={v => setSummaryDraft(v)} onBlur={() => saveSummary()} rows={4}
                         className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/30 resize-y" />
                     <p className="text-[10px] text-slate-300 mt-0.5">情緒評估寫的，會帶進提示詞；可以直接改，點別處就保存。下一次評估有變化時會重寫。</p>

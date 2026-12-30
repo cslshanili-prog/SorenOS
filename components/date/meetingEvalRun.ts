@@ -29,6 +29,7 @@ import { announceChatGen, CHAT_GEN_EVENTS } from '../../utils/chatGenEvents';
 import { trackEvent } from '../../utils/analytics';
 import { buildMeetingEvalPrompt, meetingEvalNeeded, parseMeetingEval, type MeetingEvalMember } from '../../utils/meetingEval';
 import { mirrorPairContact } from '../affinity/pairSettleRun';
+import { emotionEvalFromNote, emotionLineKey, emotionNamesPeople } from '../../utils/emotionLine';
 
 type FnUpdater = (id: string, updates: (prev: CharacterProfile) => Partial<CharacterProfile>) => void;
 
@@ -42,6 +43,8 @@ interface PlannedMember extends MeetingEvalMember {
     /** 原樣的角色卡（情緒、手機聯絡人） */
     raw: CharacterProfile;
     isHost: boolean;
+    /** 這一段它在跟哪幾張卡說話（情緒總結記下來，utils/emotionLine.ts）：設過在場的你是它認識、在場的那幾張，不然是它那條線 */
+    writtenKeys: string[];
 }
 
 /** 這一輪誰要評什麼（沒開、沒建檔的不評；角色之間沒建檔的方向會發建檔請求，這次先不評） */
@@ -63,12 +66,20 @@ export function planMeetingEval(input: {
     return actors.map(actor => {
         const view = actor.view;
         const raw = actor.isHost ? input.host : input.characters.find(c => c.id === view.id) || view;
+        const lineKey = emotionLineKey(view, actor.profile);
+        const writtenKeys = input.gathered.present ? [...(actor.knownKeys || [])] : (actor.knowsUser && lineKey ? [lineKey] : []);
         const emotion = !skipEmotion && shouldEvaluateDateEmotion(view)
             ? (() => {
                 const buffs = buffsForEvaluation(view.activeBuffs, time);
                 const hasInjection = !!(view.buffInjection || '').trim();
                 const skipNote = buffs.length || hasInjection ? emotionSkipNote(time, view.buffInjectionAt, fmt) : '';
-                return { buffs, hasInjection, scheduleStyle: view.scheduleStyle, ...(skipNote ? { skipNote } : {}) };
+                // 總結是別張身份卡那邊寫的：說一聲（只認識一張卡、旁觀時沒有）
+                const fromNote = writtenKeys.length && hasInjection ? emotionEvalFromNote(view, actor.profile, writtenKeys) : '';
+                const namesPeople = emotionNamesPeople(view);
+                return {
+                    buffs, hasInjection, scheduleStyle: view.scheduleStyle,
+                    ...(skipNote ? { skipNote } : {}), ...(fromNote ? { fromNote } : {}), ...(namesPeople ? { namesPeople } : {}),
+                };
             })()
             : undefined;
         // 對在場的你：沒設過照它認識的那張卡；設過了每張它認識、這段在場的卡各一份（那條線的好感度），旁觀不評
@@ -95,7 +106,7 @@ export function planMeetingEval(input: {
             .map(other => ({ id: other.view.id, name: other.view.name, input: affinitySectionInput(view, other.view.name, pairTarget(view.id, other.view.id)) }))
             .filter((o): o is { id: string; name: string; input: NonNullable<typeof o.input> } => !!o.input);
         return {
-            id: view.id, name: view.name, view, raw, isHost: actor.isHost, userViews,
+            id: view.id, name: view.name, view, raw, isHost: actor.isHost, userViews, writtenKeys,
             ...(userKey ? { userKey } : {}),
             ...(emotion ? { emotion } : {}),
             ...(towardUser ? { towardUser } : {}),
@@ -171,13 +182,15 @@ export async function runMeetingEval(input: {
             if (!result) continue;
             if (member.emotion && result.emotion) {
                 try {
+                    // 記下這一段在跟誰說話（旁觀時是空的＝不知道，畫面不標）
+                    const keys = member.writtenKeys;
                     if (member.isHost) {
-                        if (isDateEmotionIndependent(host)) await applyDateEmotionRaw(result.emotion, host, story.id);
-                        else await applySharedDateEmotionRaw(result.emotion, host, story);
+                        if (isDateEmotionIndependent(host)) await applyDateEmotionRaw(result.emotion, host, story.id, keys);
+                        else await applySharedDateEmotionRaw(result.emotion, host, story, host, keys);
                     } else if (isDateEmotionIndependent(member.raw)) {
-                        await applyMeetingGuestEmotionRaw(result.emotion, member.raw, host, story.id);
+                        await applyMeetingGuestEmotionRaw(result.emotion, member.raw, host, story.id, keys);
                     } else {
-                        await applySharedDateEmotionRaw(result.emotion, member.raw, story, host);
+                        await applySharedDateEmotionRaw(result.emotion, member.raw, story, host, keys);
                     }
                 } catch (e: any) {
                     announceEmotionFailed(member.raw, `見面的情緒評估結果落庫失敗：${e?.message || '未知錯誤'}`);
