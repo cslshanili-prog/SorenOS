@@ -6,7 +6,7 @@
  * 由角色決定。標籤是召回當下才算的，之後規則變了（例如小號被認出來）不用回頭改記憶。
  */
 import { DB } from '../db';
-import { lineViewPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../userPersona';
+import { lineViewPersonaKey, personaAliasesForKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from '../userPersona';
 import type { CharacterProfile, UserProfile } from '../../types';
 import { sameIdentityKeys } from '../personaLinks';
 
@@ -19,7 +19,16 @@ export interface MemoryLineLabels {
     names: Record<string, string>;
     /** 角色知道跟現在這張是同一個人的那幾張卡（小號，plans/persona-line-batch4.md） */
     sameAs?: string[];
+    /** 現在這張卡的別名（召回找「別人那邊提到這張卡」用；沒填就沒有） */
+    currentAliases?: string[];
 }
+
+/** 現在這張卡的名字與別名（召回照它找別張卡那邊提到這張卡的，utils/memoryPalace/personRecall.ts） */
+export const currentPersonaNames = (labels: MemoryLineLabels | undefined): string[] => {
+    if (!labels) return [];
+    const name = labels.names[labels.currentKey];
+    return [...new Set([name, ...(labels.currentAliases || [])].filter((n): n is string => !!n && !!n.trim()))];
+};
 
 /** 這條記憶要不要標、標什麼；同一條線回空字串。 */
 export function memoryLineLabel(node: { personaKey?: string; withPersonaKeys?: string[] }, labels?: MemoryLineLabels): string {
@@ -49,7 +58,12 @@ export function memoryLineLabelsFor(
     const names: Record<string, string> = {};
     for (const key of new Set([...known, primaryKey, currentKey])) names[key] = personaNameForKey(profileBase, key);
     const sameAs = sameIdentityKeys(char, profileBase, currentKey);
-    return { currentKey, primaryKey, names, ...(sameAs.length ? { sameAs } : {}) };
+    const currentAliases = personaAliasesForKey(profileBase, currentKey);
+    return {
+        currentKey, primaryKey, names,
+        ...(sameAs.length ? { sameAs } : {}),
+        ...(currentAliases.length ? { currentAliases } : {}),
+    };
 }
 
 /** 從資料庫讀用戶檔案再算；讀不到就不標（等於只有一條線）。 */

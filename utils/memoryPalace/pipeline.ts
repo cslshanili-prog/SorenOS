@@ -2,7 +2,7 @@ import type { MemoryWriteClock, StoryTimeMap } from '../storyTimeMap';
 import { lineMemoryWriteClock } from '../lineStoryTimeLoad';
 import { lineFor, lineView } from '../chatLine';
 import { loadRangeMessageContents } from './rangeMessagePage';
-import { buildMemoryLineLabels, type MemoryLineLabels } from './lineLabels';
+import { buildMemoryLineLabels, currentPersonaNames, type MemoryLineLabels } from './lineLabels';
 import { isSecondaryStoryMirror, mirrorWithKeys } from '../storyMirrorMeta';
 import { dateMirrorWithKeys, handledByMeetingPalace, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy } from '../meetingCastMeta';
 import { loadCharacterContextMessages } from '../chatContextRange';
@@ -88,7 +88,7 @@ import { isRemoteSearchBroken } from './vectorSearch';
 import { spreadActivation } from './activation';
 import { applyPriming, checkRumination } from './priming';
 import { expandAndFormat } from './formatter';
-import { lookupPersonCandidates, mentionedPeople, peopleInMemories } from './personRecall';
+import { lookupPersonaMentionCandidates, lookupPersonCandidates, mentionedPeople, peopleInMemories } from './personRecall';
 import { getRegisteredCharacter } from '../charNameRegistry';
 import { runConsolidation } from './consolidation';
 import { rerankDocuments } from './rerank';
@@ -1010,6 +1010,30 @@ export async function retrieveMemories(
             }
         } catch (e: any) {
             console.warn(`🧑‍🤝‍🧑 [PersonRecall] 照人找失敗（普通召回不受影響）: ${e?.message || e}`);
+        }
+
+        // 2.56 別張身份卡那邊提到現在這張卡的（2026-12-30，Liora 回報：角色跟 A 卡聊到 B 卡的事，回頭跟 B 卡聊時完全不記得）。
+        //      只有認識好幾張卡的角色才有 lineLabels；幾條保底帶上，標籤照舊寫是跟誰的、現在這位不一定知道（lineLabels.ts）。
+        const personaNames = currentPersonaNames(recallOptions?.lineLabels);
+        if (recallOptions?.lineLabels && personaNames.length > 0) {
+            try {
+                if (!explicitNodesSnapshot || !explicitEventBoxesSnapshot) {
+                    [explicitNodesSnapshot, explicitEventBoxesSnapshot] = await Promise.all([
+                        MemoryNodeDB.getByCharId(charId),
+                        EventBoxDB.getByCharId(charId),
+                    ]);
+                }
+                const personaHits = lookupPersonaMentionCandidates(
+                    { currentKey: recallOptions.lineLabels.currentKey, primaryKey: recallOptions.lineLabels.primaryKey, names: personaNames },
+                    explicitNodesSnapshot, explicitEventBoxesSnapshot,
+                );
+                if (personaHits.length > 0) {
+                    results = mergeExplicitEntityCandidates(results, personaHits);
+                    console.log(`🪪 [PersonaRecall] 別張卡那邊提到「${personaNames[0]}」→ ${personaHits.length} 條保底`);
+                }
+            } catch (e: any) {
+                console.warn(`🪪 [PersonaRecall] 找別張卡那邊提到現在這張卡的失敗（普通召回不受影響）: ${e?.message || e}`);
+            }
         }
 
         // 2.6 日期引用路徑：從 user 意圖裡抽"去年12月""3月4號""上週"這類

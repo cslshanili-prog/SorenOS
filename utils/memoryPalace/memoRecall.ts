@@ -3,8 +3,8 @@
  * 挑出這次該記得的記事，接在記憶宮殿那段後面（`joinMemoBlock`）。
  *
  * 五條路（`selectMemosForRecall`）：釘起來的、這條線還沒做到的約定（第 4 批，快到、過了說好時間的先）、
- * 這一輪提到的人、跟這一輪有關的（向量＋關鍵字）、最近三天記下的（只看現在這條線）。向量用記憶宮殿召回那次已經算好的查詢向量（`onQueryVectors`），
- * 不另外叫向量化；沒有就只比關鍵字。只看不送（上下文統計）只走釘起來的、還沒做到的約定和最近記下的，純本機。
+ * 這一輪提到的人（2026-12-30 起也帶別張身份卡那邊提到現在這張卡的）、跟這一輪有關的（向量＋關鍵字）、最近三天記下的（只看現在這條線）。向量用記憶宮殿召回那次已經算好的查詢向量（`onQueryVectors`），
+ * 不另外叫向量化；沒有就只比關鍵字。只看不送（上下文統計）只走釘起來的、還沒做到的約定、最近記下的和別張卡那邊提到現在這張卡的，純本機。
  */
 import type { Message } from '../../types';
 import type { StoryTimeMap } from '../storyTimeMap';
@@ -13,7 +13,7 @@ import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { getRegisteredCharacter } from '../charNameRegistry';
 import { MemoDB, MemoVectorDB, memoWallEnabled, vectorsForModel } from './memoStore';
 import { formatMemoBlock, selectMemosForRecall, type MemoRecallPick, type MemoryMemo } from './memos';
-import { memoryLineLabel, type MemoryLineLabels } from './lineLabels';
+import { currentPersonaNames, memoryLineLabel, type MemoryLineLabels } from './lineLabels';
 import { mentionedPeople } from './personRecall';
 import { sanitizeQuerySourceMessages } from './querySanitizer';
 
@@ -33,7 +33,7 @@ export interface MemoRecallRequest {
     embedding?: { model: string; dimensions?: number };
     storyTime?: StoryTimeMap;
     lineLabels?: MemoryLineLabels;
-    /** 只看不送：只帶釘起來的、還沒做到的約定和最近記下的 */
+    /** 只看不送：只帶釘起來的、還沒做到的約定、最近記下的和別張卡那邊提到現在這張卡的 */
     inspect?: boolean;
     now?: number;
 }
@@ -84,6 +84,8 @@ export async function recallMemos(req: MemoRecallRequest): Promise<MemoRecallRes
 
     let queryTexts: string[] = [];
     let mentionedIds: string[] = [];
+    // 別張卡那邊提到現在這張卡的（只有認識好幾張卡、給了標籤的才有）；只看不送也算，純本機
+    const personaNames = currentPersonaNames(req.lineLabels);
     let vectors: Map<string, Float32Array> | undefined;
     if (!req.inspect) {
         queryTexts = queryTextsOf(req);
@@ -110,6 +112,7 @@ export async function recallMemos(req: MemoRecallRequest): Promise<MemoRecallRes
         names: [req.char.name, req.userName, ...(req.char.aliases || [])].filter((n): n is string => !!n),
         now: realNow,
         todayKey,
+        ...(personaNames.length ? { personaNames } : {}),
     });
     if (picks.length === 0) return EMPTY;
     const block = formatMemoBlock(picks, {

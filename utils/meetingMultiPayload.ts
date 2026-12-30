@@ -84,8 +84,11 @@ export interface MeetingMultiDeps {
      * storyTime：記憶日期照哪把尺（gatherMeeting 照這場大家在哪算好，utils/meetingPlace.ts 的 meetingActorMemoryTime；沒設地方跟以前一樣）
      */
     recall: (view: CharacterProfile, query: Message[], userName: string, clock: DateClock | null, inspect: boolean, storyTime?: { value: StoryTimeMap | undefined }) => Promise<void>;
-    /** 這位在別處聊過的：角色私聊、近期群聊（utils/otherChatsContext.ts；跟私聊同一份，不然見面時會不記得角色私聊裡交代的事） */
-    loadOtherChats: (view: CharacterProfile, profile: UserProfile) => Promise<OtherChatsBlocks>;
+    /**
+     * 這位在別處聊過的：角色私聊、近期群聊、別張卡那邊還沒整理的（utils/otherChatsContext.ts；跟私聊同一份，不然見面時會不記得角色私聊裡交代的事）。
+     * presentKeys：這場在場的你（那幾張卡那條線的最近往來另外帶，別張卡那段不重複）
+     */
+    loadOtherChats: (view: CharacterProfile, profile: UserProfile, presentKeys?: string[]) => Promise<OtherChatsBlocks>;
 }
 
 export const defaultMeetingDeps: MeetingMultiDeps = {
@@ -101,7 +104,7 @@ export const defaultMeetingDeps: MeetingMultiDeps = {
         if (inspect) await prepareInspectRecall(view, userName);
         else await injectMemoryPalace(view, query, undefined, userName, { storyTime: storyTime ? storyTime.value : memoryTimeOf(clock, resolveCharTimeZone(view)) });
     },
-    loadOtherChats: (view, profile) => loadOtherChats(view, profile, { scene: 'date' }),
+    loadOtherChats: (view, profile, presentKeys) => loadOtherChats(view, profile, { scene: 'date', ...(presentKeys?.length ? { presentKeys } : {}) }),
 };
 
 // ── 收集這一輪要用的東西 ──
@@ -396,7 +399,7 @@ export async function gatherMeeting(input: MeetingMultiBase, userText: string, o
     }))));
     // 每位在別處聊過的（近期群聊、角色私聊）：跟私聊同一份；演的那場不帶記憶就不給
     const otherChats = await Promise.all(actorsRaw.map(actor => carry
-        ? deps.loadOtherChats(actor.view, actor.profile).catch(() => EMPTY_OTHER_CHATS)
+        ? deps.loadOtherChats(actor.view, actor.profile, presentKeys).catch(() => EMPTY_OTHER_CHATS)
         : Promise.resolve(EMPTY_OTHER_CHATS)));
     const presentLabel = present && present.length ? present.map(p => `「${p.name}」`).join('') : null;
 
