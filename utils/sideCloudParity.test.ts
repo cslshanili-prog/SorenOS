@@ -87,5 +87,35 @@ describe('私訊回一句：雲端名片 ↔ 本機', () => {
             firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: speaker.name, messages: content.split('\n') }] }),
         });
         expect(cloud[0]).toBe(local);
+        expect(local).not.toContain('[語言設定]');
+    });
+
+    // 說話語言（plans/chat-language.md 第 10 節）：本機接在核心後面、羈絆段前面，名片的 speakerCore 同一個位置
+    it('說英文的那位回：本機和雲端都帶說話語言那段、逐字一樣', async () => {
+        const en = { ...a, chatLanguage: { speak: '英文', translateTo: '繁體中文' } };
+        const chars = [en, b];
+        await runPairRound({
+            a: en, b, api: { baseUrl: 'https://llm.test/v1', apiKey: 'k', model: 'm' },
+            userA: profileBase, userB: profileBase, samePersona: true, asB: '在嗎', asBImpersonated: false, endNote: true, brief: true, now: NOW,
+        });
+        const local = prompts[0];
+        expect(local).toContain('[語言設定]');
+        expect(local).toContain('你說話用英文');
+        const cards = {
+            a: await buildSideCard({ char: en, characters: chars, profileBase, now: NOW }),
+            b: await buildSideCard({ char: b, characters: chars, profileBase, now: NOW }),
+        };
+        const job: SideThinkJob = {
+            v: 1, jobId: 'j', charId: 'b', personaKey: '', lineKey: 'x', replyAt: NOW, credId: 'c', mainCredId: 'side', notify: true,
+            system: '', time: null, prompt: { speakerName: b.name, userName: '小月', history: [], targets: cards.b.targets, allowPrivate: true, allowDm: true },
+            dmLast: {}, names: {}, createdAt: NOW,
+        };
+        const cloud: string[] = [];
+        await runSideCloudChain({
+            job, cards, now: () => NOW, startedAt: NOW, newId: () => 'n',
+            llm: async (call) => { cloud.push(call.messages[0].content); return '[[Δ:0]][[完]]'; },
+            firstRaw: JSON.stringify({ thought: '', actions: [{ type: 'dm', to: en.name, messages: ['在嗎'] }] }),
+        });
+        expect(cloud[0]).toBe(local);
     });
 });

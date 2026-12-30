@@ -11,6 +11,7 @@
 import { sideRate, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX } from '../../utils/sideRate';
 import type { CharacterProfile, UserProfile } from '../../types';
 import { ContextBuilder } from '../../utils/context';
+import { speakingLanguageBlock } from '../../utils/chatLanguage';
 import { isOnStage } from '../../utils/castRole';
 import { isChatBlocked } from '../../utils/chatBlock';
 import { lineFor, lineView } from '../../utils/chatLine';
@@ -22,7 +23,7 @@ import { charCredId } from '../../utils/amsgLlmCredentials';
 import { pairLineId, pairSpeakerOf, pairTranscript } from '../../utils/pairLine';
 import { contactOf, loadPairMessages } from '../../utils/pairChatRun';
 import { crossPersonaNote } from '../../utils/pairSpeakerCore';
-import { PAIR_ONLINE_ACTIONS_NOTE, pairClockFor, pairSettingsFor } from '../../utils/pairSettings';
+import { pairActionsNote, pairClockFor, pairSettingsFor } from '../../utils/pairSettings';
 import { pairBondSuffix, parseTranscript, speakerCloudBase, speakerPalaceFor, topicText } from '../../utils/relationshipChat';
 import { sideTargets } from '../../utils/sideMessage';
 import { sideLogFor } from '../../utils/sideThink';
@@ -86,10 +87,12 @@ export function thinkCoreTemplate(
         if (!block || core.includes(block)) break;
     }
     const level = resolveTimeAwareness(view);
-    if (!block || level === 'none' || !core.includes(block)) return { template: core, time: null };
+    // 說話語言（想一想寫出去的私訊照它寫；跟 sideThinkRun 本機那份同一個位置）
+    const lang = speakingLanguageBlock(view.chatLanguage);
+    if (!block || level === 'none' || !core.includes(block)) return { template: `${core}${lang}`, time: null };
     const realNow = opts?.now ?? Date.now();
     return {
-        template: core.replace(block, () => SIDE_TIME_TOKEN),
+        template: `${core.replace(block, () => SIDE_TIME_TOKEN)}${lang}`,
         time: {
             // 年份寫法另外放 era（舊的 Worker 照公元寫，不會寫成「民國 1931 年」）
             level, tz: resolveCharTimeZone(view), ...cloudCalendarFields(resolveCharCalendar(view)), userTz: user.timezone,
@@ -163,7 +166,7 @@ export async function buildSideEdge(args: {
         ...(summary ? { summary } : {}),
         affinity: contact?.affinity ?? 0,
         ...(affinityLines.length ? { affinityLines } : {}),
-        ...(pairSettingsFor(a, b).onlineActions ? { actionsNote: PAIR_ONLINE_ACTIONS_NOTE } : {}),
+        ...(pairSettingsFor(a, b).onlineActions ? { actionsNote: pairActionsNote(a) } : {}),
         tail: aAll.slice(archived),
         history: recent.slice(-20).map(m => ({ isMe: pairSpeakerOf(m) === a.id, text: String(m.content) })),
     };

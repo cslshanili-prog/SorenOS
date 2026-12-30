@@ -11,6 +11,7 @@
  */
 import type { APIConfig, CharacterProfile, GroupProfile, Message, UserProfile } from '../../types';
 import { ContextBuilder } from '../../utils/context';
+import { speakingLanguageBlock } from '../../utils/chatLanguage';
 import { resolveCharacterAmsgApi } from '../../utils/characterApi';
 import { extractContent, safeFetchJson } from '../../utils/safeApi';
 import { lineFor, lineView } from '../../utils/chatLine';
@@ -245,7 +246,8 @@ export async function prepareSideThink(args: Parameters<typeof sideThinkInputs>[
     return {
         char, line, targets: inputs.targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm, api: inputs.api,
         messages: [
-            { role: 'system', content: ContextBuilder.buildCoreContext(sv.view, sv.user, true, undefined, undefined, sideCoreTimeOptions(sv)) },
+            // 說話語言接在核心後面：想一想寫出去的私訊照它寫（雲端 thinkCoreTemplate 同一個位置）
+            { role: 'system', content: `${ContextBuilder.buildCoreContext(sv.view, sv.user, true, undefined, undefined, sideCoreTimeOptions(sv))}${speakingLanguageBlock(sv.view.chatLanguage)}` },
             { role: 'user', content: prompt },
         ],
     };
@@ -289,7 +291,7 @@ export async function applySideThink(args: {
         if (sideActsLeft(Date.now()) <= 0) break;
         if (a.type === 'private') {
             for (const content of a.messages) {
-                await deliverSidePrivate({ speaker: char, personaKey: a.target, toName: a.toName, content, from: { ...from, why: a.why } });
+                await deliverSidePrivate({ speaker: char, personaKey: a.target, toName: a.toName, content, from: { ...from, why: a.why }, apiConfig: args.apiConfig });
             }
         } else {
             const to = args.characters.find(c => c.id === a.target);
@@ -377,7 +379,7 @@ export async function prepareGroupSideThink(args: {
         })),
     });
     const profiles = members.map((m, i) => `<<< 角色檔案 START: ${m.speaker.name} >>>
-${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` }, timeOptions)}
+${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` }, timeOptions)}${speakingLanguageBlock(m.speaker.chatLanguage)}
 <<< 角色檔案 END >>>`).join('\n\n');
     return {
         group, members, allowPrivate, allowDm, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },

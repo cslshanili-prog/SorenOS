@@ -19,7 +19,8 @@
  * 舊資料只有 `time`、沒有 `timeFrom` 的，照舊算自己設的。
  */
 import type { CharacterProfile, DateStoryTime } from '../types';
-import { buildActionNote } from './chatAction';
+import { actionLanguage, buildActionNote } from './chatAction';
+import { resolveChatLanguage } from './chatLanguage';
 import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
 import { lineChatTime, type LineTimeChar } from './worldTime';
 import { resolveCharTimeZone } from './timezone';
@@ -140,3 +141,12 @@ export function pairClockFor(a: CharacterProfile, b: CharacterProfile, realNow =
 
 /** 角色私聊的動作描寫那段（開了才有；跟私聊同一份寫法，utils/chatAction.ts，動作單獨一行） */
 export const PAIR_ONLINE_ACTIONS_NOTE = buildActionNote();
+
+/**
+ * 這位說話時的動作描寫那段：設了聊天語言（說話語言、夾雜或翻譯成）的，括號動作照私聊用你讀得懂的語言寫
+ * （翻譯成那個，沒設就繁體中文，`actionLanguage`），不跟著外語、也不送去翻；什麼都沒設的跟以前一字不差。
+ */
+export const pairActionsNote = (speaker: Pick<CharacterProfile, 'chatLanguage'>): string => {
+    const r = resolveChatLanguage(speaker.chatLanguage);
+    return r.speak || r.mix || r.translateTo ? buildActionNote(actionLanguage(speaker.chatLanguage)) : PAIR_ONLINE_ACTIONS_NOTE;
+};

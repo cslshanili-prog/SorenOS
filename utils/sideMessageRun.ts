@@ -22,6 +22,9 @@ import { personaKeyForChar, resolveUserProfileForChar } from './userPersona';
 import { commitPairToPhones, loadPairMessages, runPairRound, settlePairLine, type PairRoundResult } from './pairChatRun';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { pairLineId, pairMessage, pairTranscript } from './pairLine';
+import { translateFreshPairLines } from './pairTranslate';
+import { translateMessagesInPlace } from './chatTranslateRun';
+import { needsPostTranslation, resolveChatLanguage } from './chatLanguage';
 import { flipTranscript, parseTranscript, serializeTurns } from './relationshipChat';
 import { resolveDmTarget, resolvePrivateTarget, sideTargets, SIDE_MESSAGE_EVENT, type SideBudget, type SideMessageDetail, type SideMessages } from './sideMessage';
 
@@ -37,9 +40,11 @@ export async function deliverSidePrivate(args: {
     at?: number;
     /** 雲端跑的（埋點的「跑在」） */
     cloud?: boolean;
+    /** 有給才照說話那位的「翻譯成」補譯文（落在你的私聊，跟私聊其他訊息一樣寫成雙語格式） */
+    apiConfig?: APIConfig;
 }): Promise<void> {
     const line = lineFor(args.speaker, args.personaKey);
-    await DB.saveMessage({
+    const savedId = await DB.saveMessage({
         charId: line.charId,
         ...(line.personaKey ? { personaKey: line.personaKey } : {}),
         role: 'assistant', type: 'text', content: args.content,
@@ -48,6 +53,16 @@ export async function deliverSidePrivate(args: {
     } as Parameters<typeof DB.saveMessage>[0]);
     const after = isAfterThink(args.from);
     trackEvent('角色私下找人', { 方式: '私聊你', 场合: whereOf(args.from), 时机: after ? '聊完' : '当下', 跑在: args.cloud ? '云端' : '本机' });
+    // 私下找你那則跟私聊其他回覆一樣：說話那位設了翻譯就補譯文（一律先寫再翻，跟雲端收件一樣不管選的是哪種翻法）
+    const lang = resolveChatLanguage(args.speaker.chatLanguage);
+    if (args.apiConfig && typeof savedId === 'number' && lang.translating && lang.translateTo && needsPostTranslation(args.content)) {
+        const apiConfig = args.apiConfig;
+        void DB.getMessageById(savedId)
+            .then(row => (row ? translateMessagesInPlace([row], lang.translateTo as string, apiConfig) : 0))
+            // 翻好（或翻不成）只刷畫面，不再提示一次（跟雲端收件補譯文同一個事件）
+            .then(() => { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('active-msg-progress', { detail: { charId: line.charId } })); })
+            .catch(e => console.warn('[私下找人] 譯文沒補成', e));
+    }
     noteSideSent({ from: args.speaker.id, kind: 'private', toName: args.toName, gist: args.content, at: args.at ?? Date.now(), timing: after ? 'after' : 'now' });
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<SideMessageDetail>(SIDE_MESSAGE_EVENT, {
@@ -175,6 +190,9 @@ async function runSideDm(args: Parameters<typeof deliverSideDm>[0], pairId: stri
     if (added && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<PairUnreadDetail>(PAIR_UNREAD_EVENT, { detail: { pairId, count: added } }));
     }
+    // 整段來回照各自的「翻譯成」補譯文（同一個語言併成一次請求；plans/chat-language.md 第 10 節）
+    void translateFreshPairLines({ pairId, ids: roundIds, speakers: [from, to], apiConfig: args.apiConfig })
+        .catch(e => console.warn('[私下找人] 私訊的譯文沒補成', e));
     // 好感度（plans/affinity.md 13.3）：整段來回結束後兩個方向各結算一次
     void settlePairRound({ a: from, b: to, messageIds: roundIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
     // 整段來回落下來之後照線上現在的樣子看要不要整理：滿 100 行寫話題盒＋兩邊的記憶（以前只在「讓他們聊一輪」之後看，私訊再多也不整理）
@@ -241,6 +259,9 @@ export async function landCloudSideDm(args: {
     }
     if (args.apiConfig && savedIds.length) {
         void settlePairRound({ a: from, b: to, messageIds: savedIds, apiConfig: args.apiConfig, updateCharacter: args.updateCharacter });
+        // 雲端那串只照說話語言寫，譯文在本機補（跟雲端回覆收件一樣）
+        void translateFreshPairLines({ pairId, ids: savedIds, speakers: [from, to], apiConfig: args.apiConfig })
+            .catch(e => console.warn('[私下找人] 雲端私訊的譯文沒補成', e));
         // 跟本機那段一樣：落下來之後看要不要整理（滿 100 行）
         const apiConfig = args.apiConfig;
         void settlePairLine({
@@ -287,7 +308,7 @@ export async function deliverSideBatch(args: {
         const key = resolvePrivateTarget(speaker, { name: p.name, targets });
         if (!key) continue;
         budget.private -= 1;
-        await deliverSidePrivate({ speaker, personaKey: key, toName: targets.personas.find(x => x.key === key)?.name || args.profileBase.name, content: p.content, from: args.from });
+        await deliverSidePrivate({ speaker, personaKey: key, toName: targets.personas.find(x => x.key === key)?.name || args.profileBase.name, content: p.content, from: args.from, apiConfig: args.apiConfig });
     }
     for (const d of side.dms) {
         if (budget.dm <= 0 || sideActsLeft(Date.now()) <= 0) break;

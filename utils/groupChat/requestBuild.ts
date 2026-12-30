@@ -10,7 +10,7 @@ import { injectMemoryPalace } from '../memoryPalace/pipeline';
 import { prepareInspectRecall } from '../memoryPalace/inspectRecall';
 import { loadCharacterContextMessages } from '../chatContextRange';
 import { stickerNameFromUrl } from '../messageFormat';
-import { buildSpeakingRulesPrompt, resolveChatLanguage } from '../chatLanguage';
+import { speakingLanguageBlock } from '../chatLanguage';
 import { personaKeyForChar, personaNameForKey, profileForPersonaKey, resolveUserProfileForChar } from '../userPersona';
 import { knowsPersona, lineArgOf, lineFor, lineView } from '../chatLine';
 import { presentLinkLines } from '../personaLinks';
@@ -71,10 +71,7 @@ export interface GroupPromptEnv {
 export const isLurking = (env: Pick<GroupPromptEnv, 'presentKeys'>) => env.presentKeys.length === 0;
 
 /** 成員檔案裡的說話語言（聊天語言設定；沒設就是空字串）。 */
-export const memberLanguageBlock = (member: CharacterProfile): string => {
-    const rules = buildSpeakingRulesPrompt(resolveChatLanguage(member.chatLanguage));
-    return rules ? `\n\n${rules}` : '';
-};
+export const memberLanguageBlock = (member: CharacterProfile): string => speakingLanguageBlock(member.chatLanguage);
 
 /** 群裡上一則到現在多久（有故事時鐘時兩個時刻都是故事裡的，深夜照時鐘那個時區的鐘點判斷） */
 export const groupTimeGapHint = (lastMsgTimestamp: number, now = Date.now(), tz?: string): string => {

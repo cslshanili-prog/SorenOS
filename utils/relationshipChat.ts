@@ -1,4 +1,5 @@
-import { PAIR_ONLINE_ACTIONS_NOTE } from './pairSettings';
+import { pairActionsNote } from './pairSettings';
+import { speakingLanguageBlock } from './chatLanguage';
 import { matchPerson } from './personMatch';
 import { stripLeakedReasoning } from './reasoningLeak';
 import { type SideMessages } from './sideMessage';
@@ -321,7 +322,8 @@ async function buildSpeakerContext(
         : { lastInteractionTs: await lastUserInteractionTs(lineArgOf(speaker)) };
     const core = ContextBuilder.buildCoreContext(speaker, user, true, undefined, undefined, timeOptions);
     if (!otherId) return core;
-    return `${core}${pairBondSuffix(speaker, otherName, otherId)}`;
+    // 角色之間說話照自己的聊天語言（說話語言＋夾雜，plans/chat-language.md 第 10 節）；沒設一字不差
+    return `${core}${speakingLanguageBlock(speaker.chatLanguage)}${pairBondSuffix(speaker, otherName, otherId)}`;
 }
 
 /** 兩個角色之間的羈絆段與最後的底線（接在核心上下文後面；沒有空間是空字串） */
@@ -359,8 +361,10 @@ export async function speakerCloudBase(speaker: CharacterProfile, user: UserProf
     }
     const level = resolveTimeAwareness(speaker);
     const recentMsgs = speaker.memoryPalaceEnabled ? await loadCharacterContextMessages(speaker).catch(() => []) : [];
+    // 說話語言接在核心後面、羈絆段前面（跟 buildSpeakerContext 同一個位置，雲端那一份才一字不差）
+    const lang = speakingLanguageBlock(speaker.chatLanguage);
     return {
-        template: timeBlock && core.includes(timeBlock) ? core.replace(timeBlock, () => SIDE_TIME_TOKEN) : core,
+        template: `${timeBlock && core.includes(timeBlock) ? core.replace(timeBlock, () => SIDE_TIME_TOKEN) : core}${lang}`,
         time: level === 'none' || !timeBlock || !core.includes(timeBlock) ? null : {
             level, tz: resolveCharTimeZone(speaker), ...cloudCalendarFields(resolveCharCalendar(speaker)), userTz: user.timezone,
             ...(lastTs ? { lastInteractionTs: lastTs } : {}),
@@ -579,7 +583,7 @@ export async function runRealConversation(
             ctx: ctxA, recent: recentA, selfName: a.name, otherName: b.name, userName: user.name, crossNote: noteForA,
             otherNote: p.bNote, otherLearned: p.bLearned, selfSummary: p.aSummary, affinity: affinityA, affinityLines: p.affinityLinesA,
             labeled: labeled(), plotDirection: p.plotDirection, replyMode,
-            actionsNote: p.onlineActions ? PAIR_ONLINE_ACTIONS_NOTE : undefined,
+            actionsNote: p.onlineActions ? pairActionsNote(a) : undefined,
             sideNote: p.sideNoteA, altNote: p.altNoteA, endNote: p.endNote, brief: p.brief,
         });
         let aRaw = '';
@@ -635,7 +639,7 @@ ${pairPlotDirectionNote(p.plotDirection, a.name)}
 - 緊扣對方剛說的話回應，別跳戲、別認錯人。
 
 任務：以「${b.name}」的身份回覆「${a.name}」（${p.brief ? PAIR_BRIEF_TASK : '3-6 句、可連發幾條，IM 風格，信息量夠'}）。
-只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${PAIR_ONLINE_ACTIONS_NOTE}` : p.brief ? `\n${PAIR_BRIEF_PLAIN(userB.name)}` : ''}
+只輸出回覆正文，不要前綴，不要解釋、不要旁白。${p.onlineActions ? `\n${pairActionsNote(b)}` : p.brief ? `\n${PAIR_BRIEF_PLAIN(userB.name)}` : ''}
 ${pairDeltaAsk(p.affinityLinesB, '回完這段後')}如果這次交流讓你對「${a.name}」**有了新的認識**（TA 是誰、身份、在意什麼、透露了什麼——記住只是 TA 自己說的、**未必為真**，寫成你的判斷），再另起一行用 [[瞭解:一句話]] 記下來；沒有就別寫。${p.sideNoteB || ''}${p.altNoteB || ''}`;
         let bRaw = '';
         try {
