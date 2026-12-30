@@ -74,7 +74,7 @@ describe('譯文照台詞段存、原文改了就不算', () => {
     });
 
     it('誰要翻：只有設了翻譯成、而且說的不是那個語言', () => {
-        expect(pairTranslateTarget(b)).toBeNull();
+        expect(pairTranslateTarget(b as { chatLanguage?: undefined })).toBeNull();
         expect(pairTranslateTarget({ chatLanguage: { speak: '繁體中文', translateTo: '繁體中文' } })).toBeNull();
         expect(pairTranslateTarget(a)).toBe('繁體中文');
         expect(pairNeedsTranslation(msg(1, 'a', '（嘆氣）') as any)).toBe(false);

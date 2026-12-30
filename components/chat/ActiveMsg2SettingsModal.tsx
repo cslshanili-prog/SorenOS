@@ -49,6 +49,7 @@ import {
   describeTaskMode,
   describeTaskProgress,
   formatTaskTime,
+  formatTaskTimeFor,
   fromDatetimeLocalValue,
   isAmsg2EnabledForChar,
   isPendingTask,
@@ -62,6 +63,11 @@ import {
   shortTaskId,
   toDatetimeLocalValue,
 } from '../../utils/amsg2Tasks';
+import { scheduleClockShifts } from '../../utils/amsgFirePack';
+import {
+  charScheduleClock, defaultPanelBasis, deviceTimeZone, panelInputToRealMs, panelInputValue,
+  roundToBasisMinute, scheduleInputToRealIso, switchPanelBasis, type ScheduleTimeBasis,
+} from '../../utils/amsgScheduleClock';
 
 interface ActiveMsg2SettingsModalProps {
   isOpen: boolean;
@@ -134,6 +140,10 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
   const manualRef = useRef<HTMLDivElement | null>(null);
   // 任務列表的判定基準時刻：一次 render 只取一次，同屏卡片不會踩在不同的時刻上。
   const now = Date.now();
+  // 這條線排程照的鐘（2026-12-31）：聊天設了自己的時間、跟著世界的自定義時間、架空曆法時，
+  // 時間框可以照故事的時間填，清單也照故事寫（utils/amsgScheduleClock.ts）
+  const scheduleClock = charScheduleClock(char, now);
+  const storyClockOn = scheduleClockShifts(scheduleClock);
 
   // 開關初值走和工具注入門同一個判定：面板顯示「關」而角色其實還能排程，界面就在騙人。
   const [enabled, setEnabled] = useState(() => isAmsg2EnabledForChar(char));
@@ -143,6 +153,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
   const [globalInstantChatOn, setGlobalInstantChatOn] = useState(false);
   const [mode, setMode] = useState<ActiveMsg2Mode>('auto');
   const [firstSendTime, setFirstSendTime] = useState(getDefaultActiveMsgFirstSendTime());
+  // 時間框照故事的鐘還是照你手機的鐘填（只有這條線有故事的鐘時才能選）
+  const [timeBasis, setTimeBasis] = useState<ScheduleTimeBasis>('real');
   const [recurrenceType, setRecurrenceType] = useState<ActiveMsg2Recurrence>('none');
   const [userMessage, setUserMessage] = useState('');
   const [promptHint, setPromptHint] = useState('');
@@ -212,16 +224,28 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
     setTestConnectionResult(null);
 
     const editing = editingTaskUuid ? list.find((t) => t.taskUuid === editingTaskUuid) : undefined;
+    const clockNow = Date.now();
+    const sc = charScheduleClock(char, clockNow);
+    const shifts = scheduleClockShifts(sc);
     if (editing) {
       setMode(editing.mode);
-      setFirstSendTime(toDatetimeLocalValue(editing.firstSendTime));
+      const basis = defaultPanelBasis(shifts, editing);
+      const ms = new Date(editing.firstSendTime).getTime();
+      setTimeBasis(basis);
+      setFirstSendTime(basis === 'story' && Number.isFinite(ms)
+        ? panelInputValue(ms, basis, sc)
+        : toDatetimeLocalValue(editing.firstSendTime));
       setRecurrenceType(editing.recurrenceType);
       setUserMessage(editing.userMessage ?? '');
       setPromptHint(editing.promptHint ?? '');
       setExpirePolicy(resolveExpirePolicy(editing.mode, editing.expirePolicy));
     } else {
       setMode('auto');
-      setFirstSendTime(getDefaultActiveMsgFirstSendTime());
+      const basis = defaultPanelBasis(shifts);
+      setTimeBasis(basis);
+      setFirstSendTime(basis === 'story'
+        ? panelInputValue(clockNow + 30 * 60_000, basis, sc)
+        : getDefaultActiveMsgFirstSendTime());
       setRecurrenceType('none');
       setUserMessage('');
       setPromptHint('');
@@ -629,7 +653,11 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
       // 時間框裡的是用戶桌上的鐘，先折成絕對時刻再往下傳。裸牆鍾交出去的話，排程接口
       // 會按角色時區解釋它（那條規則是給角色自己排程用的），角色一開自定義時區就差一個
       // 時差。落盤也存這一份，面板顯示與遠端對帳因此認的是同一個時刻。
-      const firstSendAt = fromDatetimeLocalValue(firstSendTime);
+      // 照故事時間填的：照這條線此刻的故事時鐘換回現實的絕對時刻（以後再跳時間不會跟著挪）。
+      const storyBasis = timeBasis === 'story' && storyClockOn;
+      const firstSendAt = storyBasis
+        ? scheduleInputToRealIso(firstSendTime, charScheduleClock(char, Date.now()))
+        : fromDatetimeLocalValue(firstSendTime);
 
       // 傳給排程接口的這份只用來讀角色級設置（封頂校驗 / 副 API），不參與落盤。
       const config = buildConfig(saved, () => tasks);
@@ -640,6 +668,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
           promptHint: promptHint.trim() || undefined,
           userMessage: userMessage.trim() || undefined,
           expirePolicy,
+          // 照你手機的鐘排的：每天／每週照手機的時區推進（不然角色在別的時區時跨夏令時會偏一小時）
+          ...(storyBasis ? {} : { recurrenceTzId: deviceTimeZone() }),
         },
         replaceTaskUuid: editingTaskUuid ?? undefined,
         userProfile, groups, realtimeConfig, apiConfig,
@@ -655,6 +685,7 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
         source: 'user',
         status: 'scheduled',
         createdAt: Date.now(),
+        ...(storyBasis ? { timeBasis: 'story' as const } : {}),
       };
       onSave((prev) => buildConfig(
         prev,
@@ -842,7 +873,21 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                   {/* 按鈕只跟時間共用第一行，下面的標籤和內容佔滿整寬、不截斷。卡片不顯示短編號：
                       用戶靠時間和內容認任務，編號只在給角色看的清單裡有用。 */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-bold text-slate-700 text-[13px] min-w-0">{formatTaskTime(occurrenceMs ?? t.firstSendTime)}</div>
+                    <div className="min-w-0">
+                      {/* 照故事排的照故事寫，底下小字是現實（你手機）的時間；照現實排的反過來 */}
+                      <div className="font-bold text-slate-700 text-[13px]">
+                        {t.timeBasis === 'story' && storyClockOn
+                          ? formatTaskTimeFor(occurrenceMs ?? t.firstSendTime, scheduleClock)
+                          : formatTaskTime(occurrenceMs ?? t.firstSendTime)}
+                      </div>
+                      {storyClockOn ? (
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {t.timeBasis === 'story'
+                            ? `現實 ${formatTaskTime(occurrenceMs ?? t.firstSendTime)}`
+                            : `故事裡 ${formatTaskTimeFor(occurrenceMs ?? t.firstSendTime, scheduleClock)}`}
+                        </div>
+                      ) : null}
+                    </div>
                     <div className="flex gap-2 shrink-0">
                       {enabled ? (
                         <button onClick={() => { setEditingTaskUuid(t.taskUuid); manualRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 font-bold">編輯</button>
@@ -966,12 +1011,51 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
 
             <div>
               <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 block pl-1">首次發送時間</label>
+              {/* 這條線有故事的鐘（聊天自己設了時間、跟著世界的自定義時間、架空曆法）：選照哪把鐘填 */}
+              {storyClockOn ? (
+                <div className="grid grid-cols-2 gap-2 mb-2">
+                  {([
+                    { id: 'story' as const, label: '照故事時間' },
+                    { id: 'real' as const, label: '照現實時間' },
+                  ]).map((option) => (
+                    <button
+                      key={option.id}
+                      onClick={() => {
+                        if (option.id === timeBasis) return;
+                        setFirstSendTime(switchPanelBasis(firstSendTime, timeBasis, option.id, charScheduleClock(char, Date.now())));
+                        setTimeBasis(option.id);
+                      }}
+                      className={`py-2.5 rounded-xl text-xs font-bold border transition-all ${timeBasis === option.id ? 'bg-fuchsia-500 text-white border-fuchsia-500' : 'bg-white border-slate-200 text-slate-600'}`}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <input
                 type="datetime-local"
                 value={firstSendTime}
                 onChange={(event) => setFirstSendTime(event.target.value)}
                 className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 text-sm"
               />
+              {storyClockOn ? (() => {
+                const realMs = panelInputToRealMs(firstSendTime, timeBasis, scheduleClock);
+                const nowLine = timeBasis === 'story'
+                  ? `故事裡現在是 ${formatTaskTimeFor(now, scheduleClock)}。`
+                  : '';
+                const other = !Number.isFinite(realMs) ? ''
+                  : timeBasis === 'story'
+                    ? `現實裡是 ${formatTaskTime(roundToBasisMinute(realMs, 'real', scheduleClock))}（你手機的時間）。`
+                    : `故事裡是 ${formatTaskTimeFor(roundToBasisMinute(realMs, 'story', scheduleClock), scheduleClock)}。`;
+                const frozenLine = timeBasis === 'story' && scheduleClock.storyFrozen
+                  ? '故事的時間停著，照「從現在起過多久」排。'
+                  : '';
+                return (
+                  <div className="text-[11px] text-slate-400 mt-2 pl-1 leading-relaxed">
+                    {nowLine}{other}{frozenLine}
+                  </div>
+                );
+              })() : null}
             </div>
 
             <div>

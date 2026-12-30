@@ -80,6 +80,8 @@
 
 主動消息 2.0 那條鏈（`utils/activeMsgClient.ts` 的 `buildFirePack`）已經接好了：模板帶一個 `tzId`，worker 到點渲染的每個時間都以它為參照系（`utils/amsgFirePack.ts`）。凡是「打包這一刻」的狀態都不烤進模板，改由 `AMSG_SLOT_*` 槽位到點現算 —— 當前時間、日程當前時段、此刻在聽的歌、今日節日 / 天氣 / 熱搜都走這條路，見 `ChatPrompts.PromptBuildOptions` 上那張表。
 
+**排程的時間照故事的鐘（2026-12-31）**：聊天設了自己的時間（自定義、靜止、跳轉）、跟著世界的自定義時間、或世界是架空曆法時，角色看到的「現在是」是故事的時間，排主動消息時寫的 `send_at` 也就照故事寫。換算只在一處：零依賴的 `AmsgScheduleClock`（`utils/amsgFirePack.ts`，`tzId`＋故事跟現實的差 `storyOffsetMs`＋`storyFrozen`＋架空的 `timeline`；年份寫法不算差），瀏覽器那頭 `utils/amsgScheduleClock.ts` 的 `charScheduleClock(char)`（讀 `makeChatClock`，所以世界的時間也算），worker 那頭 `fireScheduleClock(pack)`（照 `pack.clock`＋`firePackCalendar`）。`resolveSendAtMs`、示例、打回文案、任務清單、「你上次排的」都吃它；時間停著時照「從現在起過多久」排。交給排程接口的永遠是換好的現實時刻，以後再跳時間不會跟著挪。面板「首次發送時間」有故事的鐘時能選照故事填或照現實填（記錄帶 `timeBasis: 'story'`），照現實填的每天／每週照手機的時區推進（`scheduleCharacterTask` 的 `recurrenceTzId`）。沒有故事的鐘時每一行輸出一字不差（`utils/amsgScheduleStory.test.ts` 鎖著）。
+
 其中今日節日按角色時區判「今天幾號」，並且跟著角色的「時間感知」開關走（關掉的角色到點也不會知道今天是聖誕節）——這個開關隨 `tool_pack` 上雲，見 `worker/amsg/src/realtimeWorld.ts`。熱搜的時段劃分則固定按 `Asia/Shanghai`：榜單本身就是國內的作息，worker 跑在 UTC 上，不指定的話「今日上午」會差好幾個時段。
 
 ### 一組角色共同排日程（feature request）

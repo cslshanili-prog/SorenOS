@@ -26,12 +26,15 @@ import { buildDuplicateToolMessage, toolCallFingerprint, type ToolCallRecord } f
 import { trackEvent } from './analytics';
 import {
   applyScheduledTask, currentOccurrenceMs, describeExpirePolicy, describeRecurrence,
-  describeTaskMode, describeTaskProgress, findTaskByShortId, formatTaskTime,
+  describeTaskMode, describeTaskProgress, findTaskByShortId, formatTaskTimeFor,
   getPendingTasks, isPendingTask, pruneStaleTasks, resolveExpirePolicy, shortTaskId,
 } from './amsg2Tasks';
 import { type AmsgLimits, checkSelfScheduleRules, resolveAmsgLimits } from './amsgLimits';
-import { buildScheduleParameters, MIN_SCHEDULE_LEAD_MS, resolveSendAtMs } from './amsgFireSchedule';
-import { resolveCharTimeZone } from './timezone';
+import {
+  buildScheduleParameters, buildSendAtExample, MIN_SCHEDULE_LEAD_MS, resolveSendAtMs, scheduleClockNote,
+} from './amsgFireSchedule';
+import { type AmsgScheduleClock, formatScheduleShort, scheduleClockShifts } from './amsgFirePack';
+import { charScheduleClock, charScheduleTz } from './amsgScheduleClock';
 
 // ─── OpenAI tools schema ───
 
@@ -41,11 +44,28 @@ interface OpenAITool {
 }
 
 /**
+ * send_at 的寫法說明。聊天設了故事的時間、世界是架空曆法時（scheduleClock，見 amsgScheduleClock），
+ * 示例照那把鐘現算、後面接一句「照故事裡的時間寫」；跟現實一樣時是原本那句，一字不差。
+ */
+const sendAtText = (
+  plain: string,
+  shifted: (example: string) => string,
+  sc: { clock: AmsgScheduleClock; nowMs: number } | undefined,
+): string => {
+  if (!sc || !scheduleClockShifts(sc.clock)) return plain;
+  return `${shifted(buildSendAtExample(sc.nowMs, sc.clock))}${scheduleClockNote(sc.clock, sc.nowMs)}`;
+};
+
+/**
  * 前台聊天裡給角色的四個工具。排程那個的簽名跟著用戶的設置走：沒放開「每天/每週重複」
  * 就不給 recurrence 參數，沒放開「到點必發」就不給 expire_policy——擺在那兒等於邀請模型
  * 去選，選了再被打回白費一輪。任務名額也是用戶定的，描述裡寫實數。
+ * scheduleClock：這條線排程照的鐘（`charScheduleClock(char)`），沒帶＝照現實寫。
  */
-export const buildAmsg2Tools = (limits: AmsgLimits): OpenAITool[] => [
+export const buildAmsg2Tools = (
+  limits: AmsgLimits,
+  scheduleClock?: { clock: AmsgScheduleClock; nowMs: number },
+): OpenAITool[] => [
   {
     type: 'function',
     function: {
@@ -63,7 +83,11 @@ export const buildAmsg2Tools = (limits: AmsgLimits): OpenAITool[] => [
         // 只教裸牆鍾：角色照著自己那邊的鐘寫，系統按角色時區還原成絕對時刻
         // （跟 worker 到點解析 send_at 同一份規則）。教它寫 +08:00 這種偏移的話，
         // 紐約角色會照抄示例裡的東八區，說出來的「明早九點」實際差一個時差。
-        sendAtDescription: '開始生成消息的時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss（如 2026-07-20T20:00:00），不要帶時區後綴。必須晚於當前時間。',
+        sendAtDescription: sendAtText(
+          '開始生成消息的時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss（如 2026-07-20T20:00:00），不要帶時區後綴。必須晚於當前時間。',
+          (example) => `開始生成消息的時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss（如 ${example}），不要帶時區後綴。必須晚於當前時間。`,
+          scheduleClock,
+        ),
         modeDescription: '生成模式。auto=根據最新聊天自動生成（推薦）；prompted=圍繞 prompt_hint 方向生成。默認 auto。',
         promptHintDescription: '僅 mode=prompted 時有效。給角色的提示方向，如"問問對方晚飯吃了沒"。',
         recurrenceDescription: '重複類型。none=一次性（默認）；daily=每天同一時間；weekly=每週同一天同一時間。',
@@ -96,7 +120,14 @@ export const buildAmsg2Tools = (limits: AmsgLimits): OpenAITool[] => [
       parameters: {
         type: 'object',
         properties: {
-          send_at: { type: 'string', description: '新的觸發時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss，不帶時區後綴。必須晚於當前時間。' },
+          send_at: {
+            type: 'string',
+            description: sendAtText(
+              '新的觸發時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss，不帶時區後綴。必須晚於當前時間。',
+              (example) => `新的觸發時間，寫你本地的牆鍾時間，格式 YYYY-MM-DDTHH:mm:ss（如 ${example}），不帶時區後綴。必須晚於當前時間。`,
+              scheduleClock,
+            ),
+          },
           task_id: { type: 'string', description: '要續期的任務短 id（8 位）。只有一個任務時可省略。' },
         },
         required: ['send_at'],
@@ -276,7 +307,12 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
   }
   // 回話裡的時間按角色的鐘寫：到點 worker 渲染排程清單用的也是角色時區，兩邊對不上的話
   // 紐約角色剛排的那條，在下一輪的排程現狀裡會顯示成差一個時差的另一個時刻。
-  const charTz = resolveCharTimeZone(char);
+  // 聊天設了故事的時間、世界是架空曆法時，角色寫的、讀到的都是那把鐘上的時刻（amsgScheduleClock），
+  // 交給排程接口之前換回現實。
+  const clockNow = Date.now();
+  const scheduleClock = charScheduleClock(char, clockNow);
+  const shifted = scheduleClockShifts(scheduleClock);
+  const charTz = charScheduleTz(char, clockNow);
   const mode = (args.mode === 'prompted' ? 'prompted' : 'auto') as 'auto' | 'prompted';
   const recurrence = (['daily', 'weekly'].includes(args.recurrence) ? args.recurrence : 'none') as 'none' | 'daily' | 'weekly';
   let expirePolicy = resolveExpirePolicy(mode, args.expire_policy === 'force' ? 'force' : 'expire');
@@ -285,8 +321,12 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
   // 隔夠沒有、「到點必發」放沒放開。用戶剛在聊天，所以只跟排著的任務比間隔，不拿「上一條
   // 主動消息」卡它。時間解析不出來的交給下面的排程接口報錯，那邊的說法更準。
   const sendAtMs = typeof args.send_at === 'string'
-    ? resolveSendAtMs(args.send_at, { tzId: charTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone })
+    ? resolveSendAtMs(args.send_at, scheduleClock)
     : Number.NaN;
+  // 故事的鐘：寫成故事裡已經過去的時刻，當場照故事的「現在」打回（交出去才會被排程接口拒成一句沒頭沒尾的「晚於當前時間」）
+  if (shifted && Number.isFinite(sendAtMs) && sendAtMs < clockNow + MIN_SCHEDULE_LEAD_MS) {
+    return `send_at 至少要比現在晚 1 分鐘（你那邊現在是 ${formatScheduleShort(clockNow, scheduleClock)}，照你們故事裡的時間寫）。想馬上說的話直接寫進這條消息裡，不用排。`;
+  }
   if (Number.isFinite(sendAtMs)) {
     const now = Date.now();
     const busy = getPendingTasks(config, now)
@@ -300,14 +340,16 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
       expirePolicy,
       busy,
       earliestMs: now + MIN_SCHEDULE_LEAD_MS,
-      formatTime: (ms) => formatTaskTime(ms, charTz),
+      formatTime: (ms) => formatTaskTimeFor(ms, charTz),
     });
     if (!rules.ok) return rules.message;
     // 改期沿用原任務的策略：用戶自己排的「到點必發」被角色挪個時間，不該順手降級。
     if (!args.__replaceTaskUuid) expirePolicy = rules.expirePolicy;
   }
   const taskInput = {
-    mode, firstSendTime: args.send_at, recurrenceType: recurrence,
+    // 故事的鐘：送出去的是換好的現實時刻（帶 Z，排程接口照標註解析）；照現實時原串交給接口照角色時區讀
+    mode, firstSendTime: shifted && Number.isFinite(sendAtMs) ? new Date(sendAtMs).toISOString() : args.send_at,
+    recurrenceType: recurrence,
     promptHint: args.prompt_hint || undefined,
     expirePolicy,
   };
@@ -339,6 +381,8 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
     source: selfScheduled ? 'character' : (replaced?.source ?? 'user'),
     status: 'scheduled',
     createdAt: Date.now(),
+    // 照故事的鐘排的：面板照故事時間顯示、編輯時時間框照故事填
+    ...(shifted ? { timeBasis: 'story' as const } : {}),
   };
   // 並清單的規則（替換成功才移除舊記錄；遠端取消失敗則保留舊記錄並標錯，短 id 還在、
   // 角色和用戶都還能再取消一次）與設置面板共用 applyScheduledTask。
@@ -374,7 +418,7 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
         : `原任務 [${oldShortId}] 已換成 [${shortTaskId(result.uuid)}]（改期是重建，編號會變）。`;
   // 回話裡的時間用摺好的絕對時刻按角色時區渲染。拿 args.send_at 原串渲染會折兩次
   // （先被 new Date 按設備解析，再換算到角色時區），角色剛排完就把時間說錯。
-  return `${head}將在 ${formatTaskTime(result.firstSendAt, charTz)} 開始生成${recurrenceDesc}。`
+  return `${head}將在 ${formatTaskTimeFor(result.firstSendAt, charTz)} 開始生成${recurrenceDesc}。`
     + `模式：${describeTaskMode(record)}，策略：${describeExpirePolicy(expirePolicy)}。`;
 }
 
@@ -440,7 +484,7 @@ async function handleRenew(args: Record<string, any>, deps: Amsg2ToolDeps): Prom
 
 async function handleList(deps: Amsg2ToolDeps): Promise<string> {
   const config = readConfig(deps);
-  const charTz = resolveCharTimeZone(deps.char);
+  const charTz = charScheduleTz(deps.char);
   const tasks = config.tasks;
   if (!tasks.length) return '當前角色沒有任何定時主動消息任務。';
   const now = Date.now();
@@ -448,7 +492,7 @@ async function handleList(deps: Amsg2ToolDeps): Promise<string> {
     // 工具側沒有遠端底帳，進度只能給中性的那檔；時間按週期推到「下一次」，
     // 否則角色查到一條每天的任務顯示的是好幾天前，會當成已經過去的。
     const state = describeTaskProgress(t, null, now);
-    return `- [${shortTaskId(t.taskUuid)}] ${formatTaskTime(currentOccurrenceMs(t, now) ?? t.firstSendTime, charTz)} ${describeRecurrence(t.recurrenceType)}`
+    return `- [${shortTaskId(t.taskUuid)}] ${formatTaskTimeFor(currentOccurrenceMs(t, now) ?? t.firstSendTime, charTz)} ${describeRecurrence(t.recurrenceType)}`
       + ` · ${describeTaskMode(t)} · ${describeExpirePolicy(t.expirePolicy)} · ${state}`
       + `${t.lastError ? ` · ⚠ ${t.lastError}` : ''}`;
   });

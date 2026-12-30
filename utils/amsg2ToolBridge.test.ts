@@ -16,6 +16,7 @@ import { buildAmsg2Tools, createAmsg2ToolSession, executeAmsg2Tool } from './ams
 import { resolveAmsgLimits } from './amsgLimits';
 import { isAmsg2EnabledForChar } from './amsg2Tasks';
 import { ActiveMsgClient } from './activeMsgClient';
+import { charScheduleClock } from './amsgScheduleClock';
 
 const UUIDS = [
   'aaaaaaaa-0000-0000-0000-000000000000',
@@ -468,5 +469,61 @@ describe('連發上限·本地排程閘', () => {
     const reply = await executeAmsg2Tool('schedule_active_message', { send_at: future(1) }, deps);
     expect(reply).toContain('連發上限是 1 條');
     expect(ActiveMsgClient.scheduleCharacterTask).not.toHaveBeenCalled();
+  });
+});
+
+// ─── 排程照故事的時鐘（2026-12-31） ───
+// 聊天設了自定義時間（1931 年）的角色：說「明早九點」寫的是故事裡的 1931-12-05 09:00，
+// 交給排程接口的是換好的現實時刻，回話照故事寫，記錄標 timeBasis。
+describe('故事的時鐘', () => {
+  const NOW_ISO = '2026-08-03T05:00:00.000Z'; // 跟最上面的假時鐘同一刻（台北 13:00）
+  const storyChar = {
+    customTimezoneEnabled: true, customTimezone: 'Asia/Taipei',
+    chatTime: { source: 'custom', flow: 'flowing', customStart: '1931-12-04T21:00', anchorAt: Date.parse(NOW_ISO) },
+  };
+  const realIn = (hours: number) => new Date(Date.parse(NOW_ISO) + hours * 3600_000).toISOString();
+
+  beforeEach(() => {
+    (ActiveMsgClient.scheduleCharacterTask as any).mockReset();
+    (ActiveMsgClient.scheduleCharacterTask as any).mockImplementation(async (p: any) => ({
+      uuid: UUIDS[0], clientTaskId: 'cid', anchorMs: 0, replacedCancelFailed: false,
+      firstSendAt: p.task.firstSendTime,
+    }));
+  });
+
+  it('故事裡的明早九點 → 現實 12 小時後；回話照故事寫；記錄標照故事排', async () => {
+    const { deps, persisted } = makeSession(storyChar);
+    const reply = await executeAmsg2Tool('schedule_active_message', { send_at: '1931-12-05T09:00:00' }, deps);
+    const call = (ActiveMsgClient.scheduleCharacterTask as any).mock.calls[0][0];
+    expect(call.task.firstSendTime).toBe(realIn(12));
+    expect(reply).toContain('1931/12/5 09:00');
+    expect(lastTasks(persisted)[0].timeBasis).toBe('story');
+  });
+
+  it('寫故事裡已經過去的時刻 → 照故事的「現在」打回，不發請求', async () => {
+    const { deps } = makeSession(storyChar);
+    const reply = await executeAmsg2Tool('schedule_active_message', { send_at: '1931-12-04T20:00:00' }, deps);
+    expect(ActiveMsgClient.scheduleCharacterTask).not.toHaveBeenCalled();
+    expect(reply).toContain('12月4日 21:00');
+    expect(reply).toContain('故事裡的時間');
+  });
+
+  it('list 照故事寫', async () => {
+    const { deps } = makeSession(storyChar);
+    await executeAmsg2Tool('schedule_active_message', { send_at: '1931-12-05T09:00:00' }, deps);
+    const list = await executeAmsg2Tool('list_active_messages', {}, deps);
+    expect(list).toContain('1931/12/5 09:00');
+  });
+
+  it('工具說明的示例照故事寫、多一句照故事時間；沒有時鐘時跟以前一樣', () => {
+    const now = Date.parse(NOW_ISO);
+    const { char } = makeSession(storyChar);
+    const shifted = buildAmsg2Tools(resolveAmsgLimits(undefined), { clock: charScheduleClock(char, now), nowMs: now })[0].function;
+    expect(shifted.parameters.properties.send_at.description).toContain('1931-12-05T21:00:00');
+    expect(shifted.parameters.properties.send_at.description).toContain('故事裡的時間');
+    const plain = buildAmsg2Tools(resolveAmsgLimits(undefined))[0].function;
+    const plainWithClock = buildAmsg2Tools(resolveAmsgLimits(undefined), { clock: { tzId: 'Asia/Taipei' }, nowMs: now })[0].function;
+    expect(plainWithClock).toEqual(plain);
+    expect(plain.parameters.properties.send_at.description).toContain('2026-07-20T20:00:00');
   });
 });

@@ -64,7 +64,9 @@ import {
   bumpRecurringSend,
   countRecurringSends,
   countUnansweredSends,
-  formatFireTimeShort,
+  formatScheduleShort,
+  fireScheduleClock,
+  type AmsgScheduleClock,
   describeFirePackVersion,
   parseFirePack,
   parseSelfLog,
@@ -454,7 +456,7 @@ interface FireStash {
    * 角色的時間參照系（fire_pack 的 tzId）。worker 裡一切「給角色看的時間」
    * ——當前時間槽、self_log 時間戳、排程清單、send_at 解析與打回文案——都從這一份出。
    */
-  tz: AmsgTzRef;
+  tz: AmsgScheduleClock;
   /** 任務行 uuid（skip 留痕要對上是哪一條；拿不到為 null）。 */
   taskUuid: string | null;
   /** 任務行 id（字符串化）；日誌與自排任務的 metadata 用。 */
@@ -1355,7 +1357,7 @@ export const runFireScheduleTool = async (
     expirePolicy: parsed.expirePolicy,
     busy: selfScheduleBusyTimes(stash, nowMs),
     earliestMs: nowMs + MIN_SCHEDULE_LEAD_MS,
-    formatTime: (ms) => formatFireTimeShort(ms, stash.tz),
+    formatTime: (ms) => formatScheduleShort(ms, stash.tz),
   });
   if (!rules.ok) return rules as unknown as Record<string, unknown>;
   parsed.expirePolicy = rules.expirePolicy;
@@ -2055,6 +2057,9 @@ export const amsgHooks = {
 
     // 角色的時間參照系：fire_pack 的 tzId（parseFirePack 保證非空，Intl 管夏令時）。
     const tz: AmsgTzRef = { tzId: pack.tzId };
+    // 排程那幾塊（清單、示例、send_at 解析與打回、self_log）照的鐘：聊天設了故事的時間、世界是架空曆法時
+    // 照角色看到的「現在是」那把（2026-12-31），交給排程接口之前換回現實；跟現實一樣時就是 tz。
+    const scheduleTz: AmsgScheduleClock = fireScheduleClock(pack, ctx.now.getTime());
 
     const { toolCtx, proxyWorkerUrl, xhsCookie } = buildToolCtx(toolPack, toolConfig);
     // 連發額度裡「先前排了還沒響」那一份的快照：條數進 plannedSelfSends，uuid 留一份
@@ -2097,7 +2102,7 @@ export const amsgHooks = {
       plannedSelfSends: plannedSelfSendTasks.length,
       plannedSelfSendUuids: plannedSelfSendTasks.map((t) => t.taskUuid),
       charId,
-      tz,
+      tz: scheduleTz,
       taskUuid: typeof ctx.task.uuid === 'string' ? ctx.task.uuid : null,
       taskRowId: ctx.task.id != null ? String(ctx.task.id) : null,
       clientTaskId,
@@ -2133,6 +2138,7 @@ export const amsgHooks = {
         nowMs: ctx.now.getTime(),
         tzId: pack.tzId,
         excludeClientTaskId: clientTaskId || undefined,
+        clock: scheduleTz,
       })
       : '';
     // 清單非空且工具在位時補一句「這些歸你管」——工具聲明模型看得到，但不點一句的話，
@@ -2180,8 +2186,8 @@ export const amsgHooks = {
         committedSends: countCommittedSelfSends(stash),
         activeTasks: otherLiveTasks.length,
         earliestText: limits.minSendGapMs > 0
-          ? formatFireTimeShort(earliestSlotAfter(
-            nowMs + MIN_SCHEDULE_LEAD_MS, limits.minSendGapMs, selfScheduleBusyTimes(stash, nowMs)), tz)
+          ? formatScheduleShort(earliestSlotAfter(
+            nowMs + MIN_SCHEDULE_LEAD_MS, limits.minSendGapMs, selfScheduleBusyTimes(stash, nowMs)), scheduleTz)
           : undefined,
         // 正在發的這一條（定時觸發）發完就佔掉今天的一個名額。
         dailyRemaining: Number.isFinite(limits.dailySendCap)
@@ -2190,17 +2196,17 @@ export const amsgHooks = {
       })
       : '';
     const scheduleBlock = canSelfSchedule
-      ? buildFireScheduleBlock(mcpNative ? 'native' : 'text', { nowMs: ctx.now.getTime(), tz, limitsBrief })
+      ? buildFireScheduleBlock(mcpNative ? 'native' : 'text', { nowMs: ctx.now.getTime(), tz: scheduleTz, limitsBrief })
       : '';
     const abilities = { allowRecurring: limits.allowSelfRecurring, allowForce: limits.allowSelfForce };
 
     const fireTools = [
       ...(mcpResolve && mcpNative ? buildMcpFireTools(mcpResolve) : []),
       ...(canSelfSchedule && mcpNative
-        ? [buildFireScheduleTool({ nowMs: ctx.now.getTime(), tz, abilities })]
+        ? [buildFireScheduleTool({ nowMs: ctx.now.getTime(), tz: scheduleTz, abilities })]
         : []),
       ...(canManageTasks
-        ? [buildFireCancelTool(), buildFireRenewTool({ nowMs: ctx.now.getTime(), tz })]
+        ? [buildFireCancelTool(), buildFireRenewTool({ nowMs: ctx.now.getTime(), tz: scheduleTz })]
         : []),
     ];
     // 非 MCP 的聲明名單獨留一份給 onLLMOutput 認領 native 調用用（見 FireStash.fireToolNames）。
@@ -2221,7 +2227,7 @@ export const amsgHooks = {
       // 到點才知道的那些事（現在幾點、外面在下雨、還掛著哪些排程…）。一件都沒有時是空串，
       // 那就一條都不追加——空的系統消息掛在對話末尾只會讓模型以為話沒說完。
       const timelyBlock = buildInstantTimelyBlock({
-        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
+        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊也照它（scheduleTz，換回現實才排）
         nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
         clockNote: pack.clock?.note,
         timeline: firePackCalendar(pack),
@@ -2232,7 +2238,7 @@ export const amsgHooks = {
         timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
         blocks: [
           realtimeWorldBlock,
-          renderSelfLogBlock(selfLog, ctx.now.getTime(), tz, maxUnansweredSends),
+          renderSelfLogBlock(selfLog, ctx.now.getTime(), scheduleTz, maxUnansweredSends),
           taskListBlock, mcpBlock, scheduleBlock,
         ],
       });

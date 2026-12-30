@@ -55,7 +55,7 @@ import { markAmsgStateDirty, startAmsgChatPresence, stopAmsgChatPresence } from 
 import { getLastRealUserMessageAt } from '../utils/amsg2ExpireGuard';
 import { getPendingTasks, hasActiveAiTask, isAmsg2EnabledForChar } from '../utils/amsg2Tasks';
 import { buildAmsg2NoticesText, buildAmsg2TaskContextText, collectAmsg2TaskContext, insertAmsg2TaskContextBlock } from '../utils/amsg2TaskContext';
-import { resolveCharTimeZone } from '../utils/timezone';
+import { charScheduleClock, charScheduleTz } from '../utils/amsgScheduleClock';
 import { announceInstantChatRoute, getInstantChatPending, resolveInstantChatReadiness, sendInstantChatTurn, stageInstantChatExpiredNotices } from '../utils/amsgInstantChat';
 // worker 模塊的常量葉子（零運行時依賴，前端引它不帶進 worker 環境）：
 // 雲端 fire 的總時長上限，安全網超時從它推導，worker 調預算時前端自動跟上。
@@ -921,7 +921,12 @@ export const useChatAI = ({
             let amsg2ExpiredIds: string[] = [];
             let amsg2Notices: Amsg2ExpiredNoticeRecord[] = [];
             if (amsg2ToolsInjected) {
-                baseReqBody.tools = [...(baseReqBody.tools || []), ...buildAmsg2Tools(resolveAmsgLimits(char.activeMsg2Config))];
+                // 聊天設了故事的時間、世界是架空曆法時，send_at 照那把鐘寫（示例與說明現算）
+                const scheduleNow = Date.now();
+                baseReqBody.tools = [...(baseReqBody.tools || []), ...buildAmsg2Tools(
+                    resolveAmsgLimits(char.activeMsg2Config),
+                    { clock: charScheduleClock(char, scheduleNow), nowMs: scheduleNow },
+                )];
                 if (!baseReqBody.tool_choice) baseReqBody.tool_choice = 'auto';
                 try {
                     // 回執這半邊是「檢出 + 落台帳」的結果，帶副作用，一輪只算一次；
@@ -959,7 +964,7 @@ export const useChatAI = ({
                     pending,
                     amsg2Notices,
                     now,
-                    resolveCharTimeZone(char),
+                    charScheduleTz(char, now),
                     amsg2CreatedThisTurn,
                     userProfile.name,
                     limitsBrief,
@@ -1004,7 +1009,7 @@ export const useChatAI = ({
                 // 簡介到點由 worker 的 instant timely block 現算現渲，唯獨回執雲端沒有——
                 // 只把這一樣單獨成塊貼上，不帶清單不帶簡介，別和到點渲染的那份撞車。
                 const amsg2NoticesBlock = amsg2ToolsInjected && amsg2Notices.length
-                    ? buildAmsg2NoticesText(amsg2Notices, resolveCharTimeZone(char), userProfile.name)
+                    ? buildAmsg2NoticesText(amsg2Notices, charScheduleTz(char), userProfile.name)
                     : null;
                 const instantChatResult = await sendInstantChatTurn({
                     char,

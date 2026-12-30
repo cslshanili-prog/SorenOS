@@ -17,7 +17,7 @@
 
 import type { ActiveMsg2TaskRecord, WorldTimeline } from '../types';
 import { renderFireSceneBlock, type AmsgFireScene } from './amsgFireScene';
-import { calendarFromCloud, formatCalendarText } from './worldCalendar';
+import { calendarFromCloud, calendarParts, formatCalendarText, isFictionalCalendar } from './worldCalendar';
 import { DEFAULT_MAX_UNANSWERED_SENDS } from './amsgLimits';
 import type { WeatherPlace } from './realtimeWorldCore';
 
@@ -594,6 +594,72 @@ export const formatFireTimeShort = (nowMs: number, tz: AmsgTzRef): string => {
   return `${p.month}月${p.day}日 ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
 
+// ─── 排程那幾塊照哪把鐘 ───
+
+/**
+ * 排程給角色看的鐘（2026-12-31，Liora：「不然玩過去式時間角色卡的人，2.0 基本是不能用的吧」）。
+ *
+ * 角色在提示詞裡看到的「現在是」是聊天的時鐘（自定義、靜止、跳轉過）和世界的曆法，排程工具卻一直
+ * 教它照現實寫：1931 年的角色說「明早九點」寫成 1931-12-05，不是被當成過去打回、就是排到天曉得哪裡。
+ * 這裡把排程那幾塊（示例、清單、打回、回話、角色寫的 send_at）對齊到同一把鐘：
+ *
+ * - `storyOffsetMs`＝故事的現在 − 現實的現在。往後的時刻照這個差換算（以後還沒發生的跳轉不算）；
+ * - `storyFrozen`：故事的時間停著。照樣用這個差，等於「從現在起過多久」——寫三小時後，現實三小時後響，
+ *   只是到點故事的鐘不會自己走到那一刻；
+ * - `timeline`：世界的曆法。架空的日子照世界寫、照世界讀；年份寫法（民國、年號）日期本來就是公元，不用換。
+ *
+ * 三樣都沒有時就是 AmsgTzRef，排程輸出一字不差。
+ */
+export interface AmsgScheduleClock extends AmsgTzRef {
+  storyOffsetMs?: number;
+  storyFrozen?: boolean;
+  timeline?: WorldTimeline;
+}
+
+/** 這把鐘跟現實不一樣（故事的時間、或架空曆法的日子）：排程那幾塊要說明一句 */
+export const scheduleClockShifts = (c: AmsgScheduleClock | null | undefined): boolean =>
+  !!c && (!!c.storyFrozen || !!c.storyOffsetMs || isFictionalCalendar(c.timeline));
+
+/** 現實時刻 → 這把鐘上的時刻 */
+export const scheduleStoryMs = (realMs: number, c: AmsgScheduleClock | null | undefined): number =>
+  realMs + (c?.storyOffsetMs ?? 0);
+
+/** 這把鐘上的時刻 → 現實時刻 */
+export const scheduleRealMs = (storyMs: number, c: AmsgScheduleClock | null | undefined): number =>
+  storyMs - (c?.storyOffsetMs ?? 0);
+
+/** 現實時刻在這把鐘上的牆上讀數（架空曆法的日子照世界平移；沒有故事、曆法時就是 wallClockPartsInZone） */
+export const scheduleWallParts = (realMs: number, c: AmsgScheduleClock): WallClockParts => {
+  const ms = scheduleStoryMs(realMs, c);
+  if (!isFictionalCalendar(c.timeline)) return wallClockPartsInZone(ms, c);
+  const p = calendarParts(ms, c.tzId, c.timeline);
+  return { year: p.year, month: p.month, day: p.day, weekday: p.weekday, hour: p.hour, minute: p.minute };
+};
+
+/** 排程那幾塊的短寫法 `8月1日 08:00`，照這把鐘；沒有故事、曆法時跟 formatFireTimeShort 一字不差 */
+export const formatScheduleShort = (realMs: number, c: AmsgScheduleClock): string => {
+  const p = scheduleWallParts(realMs, c);
+  return `${p.month}月${p.day}日 ${pad2(p.hour)}:${pad2(p.minute)}`;
+};
+
+/**
+ * 這份包到點時排程照哪把鐘（worker 用）：聊天的時鐘照 fire_pack.clock 算出這一刻的差，世界的曆法照 timeline／era。
+ * 時鐘停著時差會隨現實時間變大（故事不走、現實在走），所以每次到點現算。
+ */
+export const fireScheduleClock = (
+  pack: Pick<AmsgFirePack, 'tzId' | 'clock' | 'timeline' | 'era'>,
+  realNow: number,
+): AmsgScheduleClock => {
+  const timeline = firePackCalendar(pack);
+  const offset = pack.clock ? fireStoryNow(pack.clock, realNow) - realNow : 0;
+  return {
+    tzId: pack.tzId,
+    ...(offset ? { storyOffsetMs: offset } : {}),
+    ...(pack.clock?.frozen ? { storyFrozen: true } : {}),
+    ...(timeline ? { timeline } : {}),
+  };
+};
+
 /** 給角色看的「對方那邊」是哪個時區：身份卡的所在地（有帶的話）＞手機的時區。 */
 export const fireUserClockTzId = (pack: Pick<AmsgFirePack, 'userTzId' | 'userClockTzId'>): string =>
   pack.userClockTzId || pack.userTzId;
@@ -856,12 +922,13 @@ export const parseSelfLog = (value: string): AmsgSelfLog | null => {
  * 「多久之前」的自然寫法。一天之內用相對口徑——「3分鐘前」比「13:05」更能讓模型
  * 看見發送頻率本身（連發提醒的主要信息量就在這）；更久的退回按角色時區的絕對時刻。
  */
-const formatAgo = (atMs: number, nowMs: number, tz: AmsgTzRef): string => {
+const formatAgo = (atMs: number, nowMs: number, tz: AmsgScheduleClock): string => {
   const diff = nowMs - atMs;
   if (diff < 60_000) return '剛剛';
   if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)}分鐘前`;
   if (diff < 24 * 60 * 60_000) return `${Math.floor(diff / (60 * 60_000))}小時前`;
-  return formatFireTimeShort(atMs, tz);
+  // 故事的時間：照角色看到的那把鐘寫（沒有故事、曆法時就是 formatFireTimeShort）
+  return formatScheduleShort(atMs, tz);
 };
 
 /**
@@ -875,7 +942,7 @@ const formatAgo = (atMs: number, nowMs: number, tz: AmsgTzRef): string => {
 export const renderSelfLogBlock = (
   log: AmsgSelfLog | null,
   nowMs: number,
-  tz: AmsgTzRef,
+  tz: AmsgScheduleClock,
   maxUnanswered: number = DEFAULT_MAX_UNANSWERED_SENDS,
 ): string => {
   if (!log || log.entries.length === 0) return '';
@@ -957,8 +1024,9 @@ export const renderFirePack = (
   out = fillSlot(out, AMSG_SLOT_TIME_SINCE_USER, timeSinceUser);
   out = fillSlot(out, AMSG_SLOT_AWAY_HINT, awayHint);
   out = fillSlot(out, AMSG_SLOT_TASK_INSTRUCTION, taskInstruction);
+  // 一天以前的那幾條寫絕對時刻，照角色看到的鐘（故事的時間、世界的曆法）
   out = fillSlot(out, AMSG_SLOT_SELF_LOG, renderSelfLogBlock(
-    extras?.selfLog ?? null, nowMs, tz, extras?.maxUnansweredSends ?? DEFAULT_MAX_UNANSWERED_SENDS,
+    extras?.selfLog ?? null, nowMs, fireScheduleClock(pack, nowMs), extras?.maxUnansweredSends ?? DEFAULT_MAX_UNANSWERED_SENDS,
   ));
   out = fillSlot(out, AMSG_SLOT_TASK_LIST, extras?.taskListBlock ?? '');
   out = fillSlot(out, AMSG_SLOT_SCENE, renderFireSceneBlock(pack.scene, nowMs, tz, {

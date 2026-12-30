@@ -609,6 +609,12 @@ export interface ActiveMsg2TaskRecord {
   status: ActiveMsg2TaskStatus;
   createdAt: number;
   lastError?: string;
+  /**
+   * 時間照故事的時鐘排的（2026-12-31，utils/amsgScheduleClock.ts）：聊天設了自己的時間或跟著世界的
+   * 自定義時間、架空曆法時，角色排的、你在面板選「照故事時間」排的。firstSendTime 照舊存現實的絕對時刻，
+   * 這個只決定面板怎麼顯示、編輯時時間框照哪把鐘填。沒有＝照現實
+   */
+  timeBasis?: 'story';
 }
 
 export interface ActiveMsg2CharacterConfig {

@@ -21,7 +21,9 @@ import {
   CharacterProfile,
 } from '../types';
 import { FIRE_GRACE_MS, recurrencePeriodMs } from './amsg2ExpireGuard';
-import { AMSG_INSTANT_CHAT_SUBTYPE, type AmsgTzRef, formatFireTimeShort } from './amsgFirePack';
+import {
+  AMSG_INSTANT_CHAT_SUBTYPE, type AmsgScheduleClock, formatScheduleShort, scheduleClockShifts, scheduleWallParts,
+} from './amsgFirePack';
 import { AMSG_BACKGROUND_JOB_SUBTYPE, AMSG_DELAYED_REPLY_SUBTYPE } from './amsgTaskKinds';
 
 /**
@@ -114,6 +116,20 @@ export const formatTaskTime = (value: number | string, tz?: string): string =>
     hour: '2-digit', minute: '2-digit',
     ...(tz ? { timeZone: tz } : {}),
   });
+
+/**
+ * 給角色看的任務時間，照排程那把鐘（2026-12-31，見 amsgFirePack 的 AmsgScheduleClock）：聊天設了故事的時間、
+ * 世界是架空曆法時，寫成那把鐘上的時刻（`1931/12/5 09:00`），跟角色看到的「現在是」對得上。
+ * 傳的是時區字串、或那把鐘跟現實一樣時就是 formatTaskTime，一字不差。
+ */
+export const formatTaskTimeFor = (value: number | string, tz: string | undefined | AmsgScheduleClock): string => {
+  if (typeof tz !== 'object' || !tz) return formatTaskTime(value, tz);
+  const ms = new Date(value).getTime();
+  if (!scheduleClockShifts(tz) || !Number.isFinite(ms)) return formatTaskTime(value, tz.tzId);
+  const p = scheduleWallParts(ms, tz);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${p.year}/${p.month}/${p.day} ${two(p.hour)}:${two(p.minute)}`;
+};
 
 /**
  * 把任意可解析的時間折成 datetime-local 輸入框認的本地牆鍾 'YYYY-MM-DDTHH:mm'。
@@ -243,9 +259,13 @@ export const hasActiveAiTask = (
  */
 export const buildFireTaskListBlock = (
   tasks: ActiveMsg2TaskRecord[],
-  opts: { nowMs: number; tzId: string; excludeClientTaskId?: string },
+  opts: {
+    nowMs: number; tzId: string; excludeClientTaskId?: string;
+    /** 故事的時鐘、世界的曆法（fireScheduleClock）：清單的時間照角色看到的那把鐘寫 */
+    clock?: AmsgScheduleClock;
+  },
 ): string => {
-  const tz: AmsgTzRef = { tzId: opts.tzId };
+  const tz: AmsgScheduleClock = opts.clock ?? { tzId: opts.tzId };
   const listed = tasks
     .filter((t) => isPendingTask(t, opts.nowMs))
     .filter((t) => !opts.excludeClientTaskId || t.clientTaskId !== opts.excludeClientTaskId);
@@ -257,7 +277,7 @@ export const buildFireTaskListBlock = (
     '【你還掛著這些排程·僅你可見】',
     ...listed.map((t) => {
       const occurrenceMs = currentOccurrenceMs(t, opts.nowMs);
-      const when = formatFireTimeShort(
+      const when = formatScheduleShort(
         occurrenceMs ?? new Date(t.firstSendTime).getTime(),
         tz,
       );
