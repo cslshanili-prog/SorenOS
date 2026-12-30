@@ -18,6 +18,7 @@ import type { MemoryScene } from './scenes';
 import { matchPerson, personKey } from '../personMatch';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { formatMemoryDateWithDistance } from './memoryDate';
+import { mentionsPersona } from './personRecall';
 
 // ─── 型別 ──────────────────────────────────────────────
 
@@ -893,6 +894,8 @@ export const MEMO_RECALL_RECENT_DAYS = 3;
 export const MEMO_RECALL_MAX = 16;
 /** 這條線還沒做到的約定最多帶幾條（快到、過了說好時間的先） */
 export const MEMO_RECALL_PROMISE_MAX = 6;
+/** 別張身份卡那邊記下、提到現在這張卡的最多帶幾條（2026-12-30，跟記憶的 PERSONA_MENTION_MAX 同一個意思） */
+export const MEMO_RECALL_PERSONA_MAX = 3;
 /** 向量相似度到這裡才算跟這一輪有關 */
 export const MEMO_MATCH_MIN_COS = 0.5;
 
@@ -913,6 +916,8 @@ export interface MemoRecallInput {
     now: number;
     /** 故事裡的今天（約定照它排快到、過了；沒給照現實的今天） */
     todayKey?: string;
+    /** 現在這張身份卡的名字與別名：別張卡那邊記下、提到這張卡的保底帶幾條（角色只認識一張卡時不給） */
+    personaNames?: ReadonlyArray<string>;
 }
 
 export interface MemoRecallPick {
@@ -964,6 +969,14 @@ export function selectMemosForRecall(input: MemoRecallInput): MemoRecallPick[] {
             add(m, 'person');
             if (picked.size > before) personCount++;
         }
+    }
+
+    // 3b. 別張卡那邊記下、提到現在這張卡的（角色跟 A 卡聊到 B 卡的事，跟 B 卡聊時要記得是 A 說的；標籤照舊寫是跟誰的）
+    if (input.personaNames?.length) {
+        const names = [...input.personaNames];
+        newestFirst(active.filter(m => !sameMemoLine(m, input.personaKey) && mentionsPersona(m.text, m.aboutNames, names)))
+            .slice(0, MEMO_RECALL_PERSONA_MAX)
+            .forEach(m => add(m, 'person'));
     }
 
     // 4. 跟這一輪有關的

@@ -24,6 +24,7 @@ import { memberVisibleGroupMessages, presentPersonaKeys } from './groupChat/pres
 import { knowsPersona } from './chatLine';
 import { sameIdentityKeys } from './personaLinks';
 import { loadPairContextText } from './pairContext';
+import { loadCrossLineContextText } from './crossLineContext';
 import { isMediaValue, loadRecentGroupContext } from './recentGroupContext';
 import { loadAltBridgeText } from './charAlt';
 import { strangerMotiveNote } from './strangerFriend';
@@ -524,6 +525,10 @@ export const ChatPrompts = {
         // 時間照每一對自己的時鐘、架空曆法、時間感知三檔（見面、電話、群聊也讀同一份）
         const pairContextPromise: Promise<string> = loadPairContextText(char, { charTz, forFirePack });
 
+        // 3b'. 跟別張身份卡最近聊的（utils/crossLineContext.ts，2026-12-30）：還沒整理進記憶的那段原文，
+        // 時間照那條線的時鐘；小號照角色認不認得出來標。只認識一張卡就是空字串（見面、電話也讀同一份）
+        const crossLinePromise: Promise<string> = loadCrossLineContextText(char, { charTz, forFirePack });
+
         // 3c. 小號互通（關係線第 7 批，utils/charAlt.ts）：小號知道本人跟你聊的、本人知道小號跟你聊的
         const altBridgePromise: Promise<string> = loadAltBridgeText({
             char, personaKey: lineViewPersonaKey(char) || char.primaryPersonaKey, userName: userProfile.name,
@@ -629,7 +634,7 @@ export const ChatPrompts = {
                 return '';
             });
 
-        const [realtimeText, schedule, groupContextText, notionDiaryText, feishuDiaryText, notionNotesText, lifeRecordText, anniversaryText, todoText, momentsText, mallPicksText, pairContextText, altBridgeText] =
+        const [realtimeText, schedule, groupContextText, notionDiaryText, feishuDiaryText, notionNotesText, lifeRecordText, anniversaryText, todoText, momentsText, mallPicksText, pairContextText, altBridgeText, crossLineText] =
             await Promise.all([
                 timed('realtime', realtimePromise),
                 timed('schedule', schedulePromise),
@@ -644,6 +649,7 @@ export const ChatPrompts = {
                 timed('mallPicks', mallPromise),
                 timed('pairCtx', pairContextPromise),
                 timed('altBridge', altBridgePromise),
+                timed('crossLine', crossLinePromise),
             ]);
 
         // ── 拼接：易變的進 volatileState，穩定的進 baseSystemPrompt ──
@@ -739,6 +745,7 @@ export const ChatPrompts = {
         // 紀念日每天都在變（今天／明天／幾天後），放易變段，別弄髒穩定段的快取。
         volatileState += groupContextText;
         volatileState += pairContextText;
+        volatileState += crossLineText;
         volatileState += altBridgeText;
         // 陌生人通過之後記得自己為什麼來（plans/side-messages-lively.md 2.5）：沒有就是空字串
         volatileState += strangerMotiveNote(char, lineViewPersonaKey(char) || char.primaryPersonaKey, userProfile.name, Date.now());

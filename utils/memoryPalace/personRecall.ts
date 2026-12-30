@@ -47,20 +47,11 @@ export function peopleInMemories(nodes: MemoryNode[]): Set<string> {
     return ids;
 }
 
-/**
- * 跟這幾個人有關的記憶：照重要性、再照新舊挑；封存的換成它所在事件盒的代表（摘要或活節點）。
- */
-export function lookupPersonCandidates(
-    personIds: string[],
-    nodes: MemoryNode[],
-    eventBoxes: EventBox[],
-    perPerson: number = PERSON_RECALL_PER_PERSON,
-    max: number = PERSON_RECALL_MAX,
-): ExplicitEntityCandidate[] {
-    if (personIds.length === 0) return [];
+/** 封存的記憶換成它所在事件盒的代表（摘要或活節點）；沒封存的就是自己 */
+function representativeOf(nodes: MemoryNode[], eventBoxes: EventBox[]): (node: MemoryNode) => MemoryNode | undefined {
     const nodeMap = new Map(nodes.map(node => [node.id, node]));
     const boxMap = new Map(eventBoxes.map(box => [box.id, box]));
-    const representative = (node: MemoryNode): MemoryNode | undefined => {
+    return (node: MemoryNode): MemoryNode | undefined => {
         if (!node.archived) return node;
         const box = node.eventBoxId ? boxMap.get(node.eventBoxId) : undefined;
         if (!box) return undefined;
@@ -72,6 +63,20 @@ export function lookupPersonCandidates(
         }
         return undefined;
     };
+}
+
+/**
+ * 跟這幾個人有關的記憶：照重要性、再照新舊挑；封存的換成它所在事件盒的代表（摘要或活節點）。
+ */
+export function lookupPersonCandidates(
+    personIds: string[],
+    nodes: MemoryNode[],
+    eventBoxes: EventBox[],
+    perPerson: number = PERSON_RECALL_PER_PERSON,
+    max: number = PERSON_RECALL_MAX,
+): ExplicitEntityCandidate[] {
+    if (personIds.length === 0) return [];
+    const representative = representativeOf(nodes, eventBoxes);
     const picked = new Map<string, ExplicitEntityCandidate>();
     for (const personId of personIds) {
         const about = nodes
@@ -87,4 +92,62 @@ export function lookupPersonCandidates(
         }
     }
     return [...picked.values()].slice(0, Math.max(0, max));
+}
+
+// ─── 別張卡那邊提到現在這張卡（2026-12-30） ───────────────────────────
+
+/**
+ * 別張身份卡那條線的記憶裡，提到「現在跟你說話的這張卡」的最多帶幾條。
+ * Liora 回報：角色跟 A 卡聊到 B 卡的事，回頭跟 B 卡聊時完全不記得。整理好的記憶只有一份，
+ * 但向量召回照 B 這一輪說的話找，A 那邊講 B 的事常常排不上；這幾條保底帶上（標籤照舊寫是跟誰的、B 不一定知道）。
+ */
+export const PERSONA_MENTION_MAX = 3;
+
+export interface PersonaMentionTarget {
+    /** 現在這條線的身份鍵 */
+    currentKey: string;
+    /** 主線的身份鍵（沒標身份的記憶算這條） */
+    primaryKey: string;
+    /** 現在這張卡的名字與別名 */
+    names: string[];
+}
+
+/** 這段文字（或提到的人）有沒有說到這張卡 */
+export function mentionsPersona(text: string, aboutNames: string[] | undefined, names: string[]): boolean {
+    const keys = names.map(usableName).filter(Boolean);
+    if (keys.length === 0) return false;
+    if ((aboutNames || []).some(n => keys.includes(usableName(n)))) return true;
+    const hay = normalizeEntityKey(text || '');
+    return !!hay && keys.some(key => hay.includes(key));
+}
+
+/**
+ * 別條線（不是現在這張卡）的記憶裡提到現在這張卡的：越新越先、同一天照重要性；封存的換成事件盒的代表。
+ * 現在這張卡當時也在場的（`withPersonaKeys`）不算，那是一起經歷的事，向量召回本來就找得到。
+ */
+export function lookupPersonaMentionCandidates(
+    target: PersonaMentionTarget,
+    nodes: MemoryNode[],
+    eventBoxes: EventBox[],
+    max: number = PERSONA_MENTION_MAX,
+): ExplicitEntityCandidate[] {
+    if (!target.currentKey || target.names.length === 0 || max <= 0) return [];
+    const representative = representativeOf(nodes, eventBoxes);
+    const day = (ts: number) => Math.floor(ts / 86_400_000);
+    const hits = nodes
+        .filter(node => !node.mergedInto
+            && (node.personaKey || target.primaryKey) !== target.currentKey
+            && !(node.withPersonaKeys || []).includes(target.currentKey)
+            && mentionsPersona(node.content, node.aboutNames, target.names))
+        .sort((a, b) => (day(b.createdAt) - day(a.createdAt)) || (b.importance - a.importance) || (b.createdAt - a.createdAt));
+    const picked = new Map<string, ExplicitEntityCandidate>();
+    for (const node of hits) {
+        if (picked.size >= max) break;
+        const rep = representative(node);
+        if (!rep || picked.has(rep.id)) continue;
+        // 封存的換成事件盒代表後，代表要是現在這條線的，就不算「別人那邊說的」
+        if ((rep.personaKey || target.primaryKey) === target.currentKey) continue;
+        picked.set(rep.id, { node: rep, matchSource: 'about_person', matchStrength: 0.9 });
+    }
+    return [...picked.values()];
 }

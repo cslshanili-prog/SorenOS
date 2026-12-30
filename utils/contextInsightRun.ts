@@ -164,7 +164,7 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
                 .map(a => ({ group: 'members' as const, key: `date.member.${a.view.id}`, label: a.view.name, text: '', chars: a.block.length })),
             // 主角在別處聊過的（近期群聊＋角色私聊）；其他人的算在各自的檔案裡
             ...g.onStage.filter(a => a.isHost && a.parts.others)
-                .map(a => ({ group: 'memory' as const, key: 'date.otherChats', label: '親歷的近期群聊、私下跟別人聊的（角色私聊）', text: a.parts.others })),
+                .map(a => ({ group: 'memory' as const, key: 'date.otherChats', label: '親歷的近期群聊、私下跟別人聊的（角色私聊）、別張身份卡那邊最近聊的', text: a.parts.others })),
         ];
         if (preset) {
             const payload = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: '', model: dateModel });
@@ -206,6 +206,7 @@ export async function inspectDateContext(char: CharacterProfile, userProfile: Us
     const otherParts: RawPart[] = [
         { group: 'memory', key: 'date.groupContext', label: '你親歷的近期群聊', text: others.group.trim() },
         { group: 'memory', key: 'date.pairContext', label: '你私下跟別人聊的（角色私聊）', text: others.pair.trim() },
+        { group: 'memory', key: 'date.crossLine', label: '你最近跟別張身份卡聊的（還沒整理進記憶）', text: (others.lines || '').trim() },
     ];
     if (preset) {
         const payload = await buildMeetingPresetPayload({
@@ -275,6 +276,7 @@ export async function inspectCallContext(char: CharacterProfile, userProfile: Us
         { group: 'you', key: 'call.bondLock', label: '羈絆的關係底線', text: ins.bondLock },
         { group: 'memory', key: 'call.groupContext', label: '你親歷的近期群聊', text: ins.others.group.trim() },
         { group: 'memory', key: 'call.pairContext', label: '你私下跟別人聊的（角色私聊）', text: ins.others.pair.trim() },
+        { group: 'memory', key: 'call.crossLine', label: '你最近跟別張身份卡聊的（還沒整理進記憶）', text: (ins.others.lines || '').trim() },
     ];
     const worldbook = inspectWorldbookRows(withGlobalWorldbooks(c.mountedWorldbooks), ins.history, c.name, userProfile.name, globalIds());
     return summarizeSceneInsight({
