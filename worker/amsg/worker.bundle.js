@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-30";
+var AMSG_BUNDLE_VERSION = "2026-12-31";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -7656,6 +7656,7 @@ var eraCalendar = (era) => {
   return { kind: "era", epochLabel: label.includes("{\u5E74}") ? label : `${label} {\u5E74} \u5E74`, eraStart: start, anchorReal: "", anchorWorld: "", showWeekday: true };
 };
 var isEraCalendar = (timeline) => timeline?.kind === "era";
+var isFictionalCalendar = (timeline) => !!timeline && timeline.kind !== "era";
 var DAY_MS2 = 864e5;
 var pad = (n) => String(n).padStart(2, "0");
 var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
@@ -7692,6 +7693,14 @@ var formatCalendarText = (ms, tz, timeline, opts = {}) => {
   const timeOfDay = opts.timeOfDay ? ` ${opts.timeOfDay}` : "";
   const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
   return `${datePart}${weekday}${timeOfDay}${time}`;
+};
+var worldWallClockToTimestamp = (text, tz, timeline) => {
+  if (!timeline) return wallClockToTimestamp(text, tz);
+  const m = /^(-?\d{1,6})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})/.exec(text.trim());
+  if (!m) return NaN;
+  const realDay = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - timelineDeltaDays(timeline) * DAY_MS2);
+  const realText = `${realDay.getUTCFullYear()}-${pad(realDay.getUTCMonth() + 1)}-${pad(realDay.getUTCDate())}T${m[4].padStart(2, "0")}:${m[5]}`;
+  return wallClockToTimestamp(realText, tz);
 };
 var eraYearNote = (ms, tz, timeline) => {
   if (!timeline || timeline.kind !== "era") return "";
@@ -8688,9 +8697,28 @@ var fireClockNoteSuffix = (clock) => {
   const note = clock?.note?.trim().replace(/。$/, "");
   return note ? `\u3002${note}` : "";
 };
-var formatFireTimeShort = (nowMs, tz) => {
-  const p = wallClockPartsInZone(nowMs, tz);
+var scheduleClockShifts = (c) => !!c && (!!c.storyFrozen || !!c.storyOffsetMs || isFictionalCalendar(c.timeline));
+var scheduleStoryMs = (realMs, c) => realMs + (c?.storyOffsetMs ?? 0);
+var scheduleRealMs = (storyMs, c) => storyMs - (c?.storyOffsetMs ?? 0);
+var scheduleWallParts = (realMs, c) => {
+  const ms = scheduleStoryMs(realMs, c);
+  if (!isFictionalCalendar(c.timeline)) return wallClockPartsInZone(ms, c);
+  const p = calendarParts(ms, c.tzId, c.timeline);
+  return { year: p.year, month: p.month, day: p.day, weekday: p.weekday, hour: p.hour, minute: p.minute };
+};
+var formatScheduleShort = (realMs, c) => {
+  const p = scheduleWallParts(realMs, c);
   return `${p.month}\u6708${p.day}\u65E5 ${pad2(p.hour)}:${pad2(p.minute)}`;
+};
+var fireScheduleClock = (pack, realNow) => {
+  const timeline = firePackCalendar(pack);
+  const offset = pack.clock ? fireStoryNow(pack.clock, realNow) - realNow : 0;
+  return {
+    tzId: pack.tzId,
+    ...offset ? { storyOffsetMs: offset } : {},
+    ...pack.clock?.frozen ? { storyFrozen: true } : {},
+    ...timeline ? { timeline } : {}
+  };
 };
 var fireUserClockTzId = (pack) => pack.userClockTzId || pack.userTzId;
 var buildUserClockHint = (nowMs, charTz, userTz, targetName) => {
@@ -8793,7 +8821,7 @@ var formatAgo = (atMs, nowMs, tz) => {
   if (diff < 6e4) return "\u525B\u525B";
   if (diff < 60 * 6e4) return `${Math.floor(diff / 6e4)}\u5206\u9418\u524D`;
   if (diff < 24 * 60 * 6e4) return `${Math.floor(diff / (60 * 6e4))}\u5C0F\u6642\u524D`;
-  return formatFireTimeShort(atMs, tz);
+  return formatScheduleShort(atMs, tz);
 };
 var renderSelfLogBlock = (log, nowMs, tz, maxUnanswered = DEFAULT_MAX_UNANSWERED_SENDS) => {
   if (!log || log.entries.length === 0) return "";
@@ -8832,7 +8860,7 @@ var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   out = fillSlot(out, AMSG_SLOT_SELF_LOG, renderSelfLogBlock(
     extras?.selfLog ?? null,
     nowMs,
-    tz,
+    fireScheduleClock(pack, nowMs),
     extras?.maxUnansweredSends ?? DEFAULT_MAX_UNANSWERED_SENDS
   ));
   out = fillSlot(out, AMSG_SLOT_TASK_LIST, extras?.taskListBlock ?? "");
@@ -11040,7 +11068,7 @@ var currentOccurrenceMs = (task, nowMs) => {
   return first + k * periodMs;
 };
 var buildFireTaskListBlock = (tasks, opts) => {
-  const tz = { tzId: opts.tzId };
+  const tz = opts.clock ?? { tzId: opts.tzId };
   const listed = tasks.filter((t) => isPendingTask(t, opts.nowMs)).filter((t) => !opts.excludeClientTaskId || t.clientTaskId !== opts.excludeClientTaskId);
   if (listed.length === 0) return "";
   return [
@@ -11049,7 +11077,7 @@ var buildFireTaskListBlock = (tasks, opts) => {
     "\u3010\u4F60\u9084\u639B\u8457\u9019\u4E9B\u6392\u7A0B\xB7\u50C5\u4F60\u53EF\u898B\u3011",
     ...listed.map((t) => {
       const occurrenceMs = currentOccurrenceMs(t, opts.nowMs);
-      const when = formatFireTimeShort(
+      const when = formatScheduleShort(
         occurrenceMs ?? new Date(t.firstSendTime).getTime(),
         tz
       );
@@ -11109,8 +11137,8 @@ var buildScheduleParameters = (opts) => ({
   },
   required: ["send_at"]
 });
-var buildParameters = (example, abilities) => buildScheduleParameters({
-  sendAtDescription: `\u958B\u59CB\u751F\u6210\u7684\u6642\u9593\uFF0C\u5BEB\u4F60\u672C\u5730\u7684\u7246\u937E\u6642\u9593\u3001\u4E0D\u5E36\u6642\u5340\u5F8C\u7DB4\uFF08\u5982 ${example}\uFF09\uFF0C\u7CFB\u7D71\u6309\u4F60\u6240\u5728\u7684\u6642\u5340\u7406\u89E3\u3002\u81F3\u5C11\u6BD4\u7576\u524D\u6642\u9593\u665A 1 \u5206\u9418\u3002\u6392\u4E4B\u524D\u5148\u60F3\u60F3\u5C0D\u65B9\u90A3\u908A\u662F\u5E7E\u9EDE\u2014\u2014\u4F60\u5011\u4E4B\u9593\u53EF\u80FD\u6709\u6642\u5DEE\uFF0C\u5225\u628A\u6D88\u606F\u6392\u5230\u5C0D\u65B9\u7684\u6DF1\u591C\u3002`,
+var buildParameters = (example, abilities, clockNote = "") => buildScheduleParameters({
+  sendAtDescription: `\u958B\u59CB\u751F\u6210\u7684\u6642\u9593\uFF0C\u5BEB\u4F60\u672C\u5730\u7684\u7246\u937E\u6642\u9593\u3001\u4E0D\u5E36\u6642\u5340\u5F8C\u7DB4\uFF08\u5982 ${example}\uFF09\uFF0C\u7CFB\u7D71\u6309\u4F60\u6240\u5728\u7684\u6642\u5340\u7406\u89E3\u3002\u81F3\u5C11\u6BD4\u7576\u524D\u6642\u9593\u665A 1 \u5206\u9418\u3002\u6392\u4E4B\u524D\u5148\u60F3\u60F3\u5C0D\u65B9\u90A3\u908A\u662F\u5E7E\u9EDE\u2014\u2014\u4F60\u5011\u4E4B\u9593\u53EF\u80FD\u6709\u6642\u5DEE\uFF0C\u5225\u628A\u6D88\u606F\u6392\u5230\u5C0D\u65B9\u7684\u6DF1\u591C\u3002${clockNote}`,
   modeDescription: "\u751F\u6210\u6A21\u5F0F\u3002auto=\u5230\u9EDE\u6839\u64DA\u90A3\u6642\u7684\u4E0A\u4E0B\u6587\u81EA\u7531\u767C\u63EE\uFF1Bprompted=\u570D\u7E5E prompt_hint \u7684\u65B9\u5411\u8AAA\u3002\u9ED8\u8A8D auto\u3002",
   promptHintDescription: '\u7D66\u672A\u4F86\u90A3\u689D\u6D88\u606F\u7684\u65B9\u5411\uFF0C\u5982"\u63A5\u8457\u525B\u624D\u90A3\u96BB\u8C93\u7684\u8A71\u5F80\u4E0B\u8AAA""\u544A\u8A34\u4ED6\u6E6F\u71C9\u597D\u4E86"\u3002mode=prompted \u6642\u5FC5\u586B\u3002',
   recurrenceDescription: "\u91CD\u8907\u985E\u578B\u3002none=\u4E00\u6B21\u6027\uFF08\u9ED8\u8A8D\uFF09\uFF1Bdaily/weekly=\u6BCF\u5929/\u6BCF\u9031\u540C\u4E00\u6642\u9593\u3002",
@@ -11123,7 +11151,8 @@ var buildFireScheduleTool = (opts) => ({
     description: FIRE_TOOL_DESCRIPTION,
     parameters: buildParameters(
       buildSendAtExample(opts.nowMs, opts.tz),
-      opts.abilities
+      opts.abilities,
+      scheduleClockNote(opts.tz, opts.nowMs)
     )
   }
 });
@@ -11152,7 +11181,8 @@ var buildFireRenewTool = (opts) => ({
       "\u7D66\u4F60\u639B\u8457\u7684\u4E00\u500B\u4EFB\u52D9\u6539\u89F8\u767C\u6642\u9593\uFF1A\u53EA\u63DB\u6642\u9593\uFF0C\u6CBF\u7528\u539F\u6709\u6A21\u5F0F\u8207\u63D0\u793A\u65B9\u5411\u3002",
       "\u4E00\u6B21\u6027\u4EFB\u52D9 = \u6574\u689D\u6539\u5230\u65B0\u6642\u9593\uFF08\u7DE8\u865F\u4E0D\u8B8A\uFF09\uFF1B\u5FAA\u74B0\u4EFB\u52D9 = \u53EA\u7D66\u9019\u4E00\u6B21\u88DC\u767C\u4E00\u689D\u4E00\u6B21\u6027\u4EFB\u52D9\uFF0C\u539F\u4F86\u7684\u6BCF\u5929/\u6BCF\u9031\u7BC0\u594F\u4E0D\u52D5\u3002",
       "\u60F3\u6539\u7684\u662F\u5FAA\u74B0\u4EFB\u52D9\u672C\u8EAB\u7684\u6642\u9593\u3001\u6216\u8005\u60F3\u8AAA\u7684\u5167\u5BB9\u65B9\u5411\u5DF2\u7D93\u8B8A\u4E86\uFF0C\u6539\u7528 cancel_active_message + schedule_active_message \u91CD\u65B0\u5275\u5EFA\u3002",
-      `send_at \u81F3\u5C11\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u5BEB\u4F60\u672C\u5730\u7684\u7246\u937E\u6642\u9593\uFF0C\u5982 ${buildSendAtExample(opts.nowMs, opts.tz)}\uFF0C\u4E0D\u5E36\u6642\u5340\u5F8C\u7DB4\uFF09\u3002`
+      `send_at \u81F3\u5C11\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u5BEB\u4F60\u672C\u5730\u7684\u7246\u937E\u6642\u9593\uFF0C\u5982 ${buildSendAtExample(opts.nowMs, opts.tz)}\uFF0C\u4E0D\u5E36\u6642\u5340\u5F8C\u7DB4\uFF09\u3002`,
+      ...scheduleClockShifts(opts.tz) ? [scheduleClockNote(opts.tz, opts.nowMs)] : []
     ].join("\n"),
     parameters: {
       type: "object",
@@ -11176,6 +11206,7 @@ var buildFireScheduleBlock = (mode, opts) => {
     // 角色在 prompt 裡只看得到自己那邊的鐘，很容易把「晚上聊兩句」排到對方的凌晨三點。
     // 對方那邊此刻幾點寫在【當前時刻補充】裡（有時差時才有那一行）。
     "\u5B9A\u6642\u9593\u4E4B\u524D\u5148\u60F3\u60F3\u5C0D\u65B9\u90A3\u908A\u662F\u5E7E\u9EDE\uFF1A\u4F60\u5011\u4E4B\u9593\u53EF\u80FD\u6709\u6642\u5DEE\uFF0C\u5225\u628A\u6D88\u606F\u6392\u5230\u5C0D\u65B9\u7684\u6DF1\u591C\u3002",
+    ...scheduleClockShifts(opts.tz) ? [scheduleClockNote(opts.tz, opts.nowMs)] : [],
     "\u6C92\u5FC5\u8981\u5C31\u5225\u6392\u3002\u70BA\u4E86\u6392\u800C\u6392\u51FA\u4F86\u7684\u5F8C\u7E8C\uFF0C\u8B80\u8D77\u4F86\u5C31\u662F\u6C92\u8A71\u627E\u8A71\u3002",
     ...opts.limitsBrief ? [opts.limitsBrief] : []
   ].join("\n");
@@ -11197,14 +11228,22 @@ var buildTaskInstruction = (mode, promptHint) => {
 var pad22 = (n) => n.toString().padStart(2, "0");
 var hasExplicitOffset = (s) => /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s.trim());
 var wallClockIso = (ms, tz) => {
-  const p = wallClockPartsInZone(ms, tz);
+  const p = scheduleWallParts(ms, tz);
   return `${p.year}-${pad22(p.month)}-${pad22(p.day)}T${pad22(p.hour)}:${pad22(p.minute)}:00`;
 };
 var buildSendAtExample = (nowMs, tz) => wallClockIso(nowMs + 24 * 36e5, tz);
 var resolveSendAtMs = (raw, tz) => {
   const text = raw.trim();
-  if (hasExplicitOffset(text)) return new Date(text).getTime();
-  return wallClockToTimestamp(text, tz.tzId);
+  const storyMs = hasExplicitOffset(text) ? new Date(text).getTime() : isFictionalCalendar(tz.timeline) ? worldWallClockToTimestamp(text, tz.tzId, tz.timeline) : wallClockToTimestamp(text, tz.tzId);
+  return scheduleRealMs(storyMs, tz);
+};
+var scheduleClockNote = (tz, nowMs) => {
+  if (!scheduleClockShifts(tz)) return "";
+  const now = wallClockIso(nowMs, tz).slice(0, 16).replace("T", " ");
+  if (tz.storyFrozen) {
+    return `\u6392\u7A0B\u7684\u6642\u9593\u7167\u4F60\u5011\u6545\u4E8B\u88E1\u7684\u6642\u9593\u5BEB\uFF08\u73FE\u5728\u505C\u5728 ${now}\uFF09\uFF0C\u4E0D\u8981\u5BEB\u73FE\u5BE6\u7684\u65E5\u671F\uFF1A\u6545\u4E8B\u7684\u6642\u9593\u505C\u8457\u4E0D\u6703\u8D70\uFF0C\u7CFB\u7D71\u7167\u300C\u5F9E\u73FE\u5728\u8D77\u904E\u591A\u4E45\u300D\u6392\u2014\u2014\u5BEB\u4E09\u5C0F\u6642\u5F8C\uFF0C\u5C31\u662F\u73FE\u5BE6\u88E1\u4E09\u5C0F\u6642\u5F8C\u97FF\u3002`;
+  }
+  return `\u6392\u7A0B\u7684\u6642\u9593\u7167\u4F60\u5011\u6545\u4E8B\u88E1\u7684\u6642\u9593\u5BEB\uFF08\u8DDF\u4F60\u770B\u5230\u7684\u300C\u73FE\u5728\u662F\u300D\u540C\u4E00\u628A\u9418\uFF0C\u73FE\u5728\u662F ${now}\uFF09\uFF0C\u4E0D\u8981\u5BEB\u73FE\u5BE6\u7684\u65E5\u671F\uFF0C\u7CFB\u7D71\u6703\u81EA\u5DF1\u63DB\u7B97\u3002`;
 };
 var MIN_SCHEDULE_LEAD_MS2 = 6e4;
 var MODES = ["auto", "prompted"];
@@ -11223,7 +11262,7 @@ var parseFireScheduleArgs = (args, nowMs, tz) => {
     return {
       ok: false,
       reason: "send_at_too_soon",
-      message: `send_at \u81F3\u5C11\u8981\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u4F60\u90A3\u908A\u73FE\u5728\u662F ${formatFireTimeShort(nowMs, tz)}\uFF09\u3002\u60F3\u99AC\u4E0A\u8AAA\u7684\u8A71\u76F4\u63A5\u5BEB\u9032\u9019\u689D\u6D88\u606F\u88E1\uFF0C\u4E0D\u7528\u6392\u3002`
+      message: `send_at \u81F3\u5C11\u8981\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u4F60\u90A3\u908A\u73FE\u5728\u662F ${formatScheduleShort(nowMs, tz)}\uFF09\u3002\u60F3\u99AC\u4E0A\u8AAA\u7684\u8A71\u76F4\u63A5\u5BEB\u9032\u9019\u689D\u6D88\u606F\u88E1\uFF0C\u4E0D\u7528\u6392\u3002`
     };
   }
   const mode = args?.mode == null ? "auto" : args.mode;
@@ -11265,7 +11304,7 @@ var matchTasksByTaskId = (tasks, taskId) => {
   if (exact) return [exact];
   return tasks.filter((t) => shortTaskId(t.taskUuid) === taskId);
 };
-var describeTaskWhen = (task, nowMs, tz) => formatFireTimeShort(
+var describeTaskWhen = (task, nowMs, tz) => formatScheduleShort(
   currentOccurrenceMs(task, nowMs) ?? new Date(task.firstSendTime).getTime(),
   tz
 );
@@ -11305,7 +11344,7 @@ var parseFireRenewSendAt = (raw, nowMs, tz) => {
     return {
       ok: false,
       reason: "send_at_too_soon",
-      message: `send_at \u81F3\u5C11\u8981\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u4F60\u90A3\u908A\u73FE\u5728\u662F ${formatFireTimeShort(nowMs, tz)}\uFF09\u3002\u60F3\u99AC\u4E0A\u8AAA\u7684\u8A71\u76F4\u63A5\u5BEB\u9032\u9019\u689D\u6D88\u606F\u88E1\u3002`
+      message: `send_at \u81F3\u5C11\u8981\u6BD4\u73FE\u5728\u665A 1 \u5206\u9418\uFF08\u4F60\u90A3\u908A\u73FE\u5728\u662F ${formatScheduleShort(nowMs, tz)}\uFF09\u3002\u60F3\u99AC\u4E0A\u8AAA\u7684\u8A71\u76F4\u63A5\u5BEB\u9032\u9019\u689D\u6D88\u606F\u88E1\u3002`
     };
   }
   return { sendAt: new Date(sendAtMs).toISOString() };
@@ -17462,7 +17501,7 @@ var runFireScheduleTool = async (stash, scheduleTask, args, nowMs) => {
     expirePolicy: parsed.expirePolicy,
     busy: selfScheduleBusyTimes(stash, nowMs),
     earliestMs: nowMs + MIN_SCHEDULE_LEAD_MS2,
-    formatTime: (ms) => formatFireTimeShort(ms, stash.tz)
+    formatTime: (ms) => formatScheduleShort(ms, stash.tz)
   });
   if (!rules.ok) return rules;
   parsed.expirePolicy = rules.expirePolicy;
@@ -17867,6 +17906,7 @@ var amsgHooks = {
     const selfScheduleAllowed = !scheduleOff;
     const canSelfSchedule = typeof ctx.scheduleTask === "function" && selfScheduleAllowed;
     const tz = { tzId: pack.tzId };
+    const scheduleTz = fireScheduleClock(pack, ctx.now.getTime());
     const { toolCtx, proxyWorkerUrl, xhsCookie } = buildToolCtx(toolPack, toolConfig);
     const plannedSelfSendTasks = otherLiveTasks.filter((t) => t.source === "character" && isPendingTask(t, ctx.now.getTime()) && t.taskUuid !== ctx.task.uuid);
     const stash = {
@@ -17901,7 +17941,7 @@ var amsgHooks = {
       plannedSelfSends: plannedSelfSendTasks.length,
       plannedSelfSendUuids: plannedSelfSendTasks.map((t) => t.taskUuid),
       charId,
-      tz,
+      tz: scheduleTz,
       taskUuid: typeof ctx.task.uuid === "string" ? ctx.task.uuid : null,
       taskRowId: ctx.task.id != null ? String(ctx.task.id) : null,
       clientTaskId,
@@ -17922,7 +17962,8 @@ var amsgHooks = {
     const baseTaskListBlock = selfScheduleAllowed ? buildFireTaskListBlock(livePendingTasks, {
       nowMs: ctx.now.getTime(),
       tzId: pack.tzId,
-      excludeClientTaskId: clientTaskId || void 0
+      excludeClientTaskId: clientTaskId || void 0,
+      clock: scheduleTz
     }) : "";
     const taskListBlock = baseTaskListBlock && canManageTasks ? `${baseTaskListBlock}
 \uFF08\u6E05\u55AE\u88E1\u7684\u4EFB\u52D9\u6B78\u4F60\u7BA1\uFF1A\u60C5\u6CC1\u8B8A\u4E86\u4E0D\u8A72\u97FF\u7684\u53EF\u4EE5\u7528 cancel_active_message \u53D6\u6D88\uFF0C\u53EA\u662F\u8981\u63DB\u6642\u9593\u7684\u7528 renew_active_message \u6539\u671F\uFF0Ctask_id \u5C31\u662F\u6E05\u55AE\u88E1\u7684\u77ED id\u3002\uFF09` : baseTaskListBlock;
@@ -17947,20 +17988,20 @@ var amsgHooks = {
       limits,
       committedSends: countCommittedSelfSends(stash),
       activeTasks: otherLiveTasks.length,
-      earliestText: limits.minSendGapMs > 0 ? formatFireTimeShort(earliestSlotAfter(
+      earliestText: limits.minSendGapMs > 0 ? formatScheduleShort(earliestSlotAfter(
         nowMs + MIN_SCHEDULE_LEAD_MS2,
         limits.minSendGapMs,
         selfScheduleBusyTimes(stash, nowMs)
-      ), tz) : void 0,
+      ), scheduleTz) : void 0,
       // 正在發的這一條（定時觸發）發完就佔掉今天的一個名額。
       dailyRemaining: Number.isFinite(limits.dailySendCap) ? Math.max(0, limits.dailySendCap - sentToday - (replyLike ? 0 : 1)) : void 0
     }) : "";
-    const scheduleBlock = canSelfSchedule ? buildFireScheduleBlock(mcpNative ? "native" : "text", { nowMs: ctx.now.getTime(), tz, limitsBrief }) : "";
+    const scheduleBlock = canSelfSchedule ? buildFireScheduleBlock(mcpNative ? "native" : "text", { nowMs: ctx.now.getTime(), tz: scheduleTz, limitsBrief }) : "";
     const abilities = { allowRecurring: limits.allowSelfRecurring, allowForce: limits.allowSelfForce };
     const fireTools = [
       ...mcpResolve && mcpNative ? buildMcpFireTools(mcpResolve) : [],
-      ...canSelfSchedule && mcpNative ? [buildFireScheduleTool({ nowMs: ctx.now.getTime(), tz, abilities })] : [],
-      ...canManageTasks ? [buildFireCancelTool(), buildFireRenewTool({ nowMs: ctx.now.getTime(), tz })] : []
+      ...canSelfSchedule && mcpNative ? [buildFireScheduleTool({ nowMs: ctx.now.getTime(), tz: scheduleTz, abilities })] : [],
+      ...canManageTasks ? [buildFireCancelTool(), buildFireRenewTool({ nowMs: ctx.now.getTime(), tz: scheduleTz })] : []
     ];
     stash.fireToolNames = new Set(fireTools.map((t) => t?.function?.name).filter((n) => typeof n === "string" && !n.startsWith(MCP_FIRE_NAME_PREFIX)));
     const common = {
@@ -17969,7 +18010,7 @@ var amsgHooks = {
     };
     if (instant) {
       const timelyBlock = buildInstantTimelyBlock({
-        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
+        // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊也照它（scheduleTz，換回現實才排）
         nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
         clockNote: pack.clock?.note,
         timeline: firePackCalendar(pack),
@@ -17980,7 +18021,7 @@ var amsgHooks = {
         timeAwarenessEnabled: toolPack.timeAwarenessEnabled,
         blocks: [
           realtimeWorldBlock,
-          renderSelfLogBlock(selfLog, ctx.now.getTime(), tz, maxUnansweredSends),
+          renderSelfLogBlock(selfLog, ctx.now.getTime(), scheduleTz, maxUnansweredSends),
           taskListBlock,
           mcpBlock,
           scheduleBlock

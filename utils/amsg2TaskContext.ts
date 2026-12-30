@@ -16,13 +16,20 @@ import { lineArgOf } from './chatLine';
 import { cloudCharId } from './amsgCloudLine';
 import { ActiveMsgStore } from './activeMsgStore';
 import { DB } from './db';
-import { resolveCharTimeZone } from './timezone';
+import { charScheduleTz } from './amsgScheduleClock';
+import type { AmsgScheduleClock } from './amsgFirePack';
 import { detectExpiredOccurrences, hasDeliveredProactiveNear } from './amsg2ExpireGuard';
 import {
   AMSG2_SCHEDULE_NOT_YET_NOTE, AMSG2_SCHEDULE_SECRECY_NOTE, canExpire, currentOccurrenceMs, describeExpirePolicy,
-  describeRecurrence, describeTaskMode, formatTaskTime, getPendingTasks, isPendingTask,
+  describeRecurrence, describeTaskMode, formatTaskTimeFor, getPendingTasks, isPendingTask,
   shortTaskId,
 } from './amsg2Tasks';
+
+/**
+ * 給角色看的時間照哪把鐘：角色的時區字串（沒有＝設備），或聊天設了故事的時間、世界是架空曆法時
+ * 那把鐘（amsgScheduleClock 的 charScheduleTz，照故事裡的時刻寫）。
+ */
+type ScheduleTz = string | undefined | AmsgScheduleClock;
 
 /**
  * 排程現狀塊回看多久內的觸發時刻。
@@ -113,10 +120,10 @@ const buildAmsg2ChatScheduleBrief = (targetName?: string): string => {
 };
 
 /** 回執條目那一行（自動作廢和手動取消長一個樣，只是所在的段落不同）。 */
-const describeNoticeLine = (r: Amsg2ExpiredNoticeRecord, charTz: string | undefined): string => {
+const describeNoticeLine = (r: Amsg2ExpiredNoticeRecord, charTz: ScheduleTz): string => {
   const recurrence = r.recurrenceType === 'daily' ? '（每日循環的當次）'
     : r.recurrenceType === 'weekly' ? '（每週循環的當次）' : '';
-  return `- [${shortTaskId(r.id)}] 原定 ${formatTaskTime(r.occurrenceMs, charTz)}，${describeTaskMode(r)}${recurrence}`;
+  return `- [${shortTaskId(r.id)}] 原定 ${formatTaskTimeFor(r.occurrenceMs, charTz)}，${describeTaskMode(r)}${recurrence}`;
 };
 
 /**
@@ -126,7 +133,7 @@ const describeNoticeLine = (r: Amsg2ExpiredNoticeRecord, charTz: string | undefi
  */
 const buildNoticeSections = (
   expired: Amsg2ExpiredNoticeRecord[],
-  charTz: string | undefined,
+  charTz: ScheduleTz,
 ): string[] => {
   const parts: string[] = [];
   const autoExpired = expired.filter((r) => r.kind !== 'user-cancelled');
@@ -165,7 +172,7 @@ const buildNoticeSections = (
  */
 export function buildAmsg2NoticesText(
   expired: Amsg2ExpiredNoticeRecord[],
-  charTz: string | undefined,
+  charTz: ScheduleTz,
   targetName?: string,
 ): string | null {
   if (!expired.length) return null;
@@ -183,10 +190,10 @@ export function buildAmsg2TaskContextText(
   expired: Amsg2ExpiredNoticeRecord[],
   nowMs: number = Date.now(),
   /**
-   * 角色的時間參照系（沒開自定義時區時為 undefined，跟著設備走）。
+   * 角色的時間參照系（沒開自定義時區時為 undefined，跟著設備走；聊天設了故事的時間時是那把鐘）。
    * 位置參數不設默認值：這一段是給角色看的，調用方必須顯式想過時間該按誰的鐘寫。
    */
-  charTz: string | undefined,
+  charTz: ScheduleTz,
   /**
    * 本輪工具循環裡剛排出來的任務 uuid。
    *
@@ -212,7 +219,7 @@ export function buildAmsg2TaskContextText(
       // 循環任務寫「下一次」的時間。寫 firstSendTime 的話，一條每天的任務在角色眼裡
       // 是個好幾天前的時刻，它會當成已經過去的排程，然後在對話裡說漏嘴或重複排一條。
       const occurrenceMs = currentOccurrenceMs(t, nowMs);
-      parts.push(`- [${shortTaskId(t.taskUuid)}] ${formatTaskTime(occurrenceMs ?? t.firstSendTime, charTz)} ${describeRecurrence(t.recurrenceType)}`
+      parts.push(`- [${shortTaskId(t.taskUuid)}] ${formatTaskTimeFor(occurrenceMs ?? t.firstSendTime, charTz)} ${describeRecurrence(t.recurrenceType)}`
         + ` · ${describeTaskMode(t)} · ${describeExpirePolicy(t.expirePolicy)}`
         + (isNewThisTurn(t.taskUuid) ? ' · 本輪剛排的' : ''));
     }
@@ -306,8 +313,9 @@ export async function collectAmsg2TaskContext(
   return {
     // 時間按角色的鐘寫：這一段是給角色看的，到點 worker 渲染的那份也是角色時區，
     // 兩邊對不上的話，紐約角色會在同一輪裡讀到差一個時差的兩個「同一條任務」。
+    // 聊天設了故事的時間就照故事的鐘（跟角色看到的「現在是」同一把，到點那份照 fire_pack.clock）。
     text: buildAmsg2TaskContextText(
-      pending, unnotified, now, resolveCharTimeZone(char), undefined, targetName,
+      pending, unnotified, now, charScheduleTz(char, now), undefined, targetName,
     ),
     expiredIds: unnotified.map((r) => r.id),
     notices: unnotified,

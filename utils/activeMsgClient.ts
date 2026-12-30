@@ -2495,6 +2495,12 @@ export const ActiveMsgClient = {
       instruction?: string;
       /** 額外寫進任務 metadata 的標記（例如延遲回覆的 amsgDelayedReply）。 */
       extraMetadata?: Record<string, unknown>;
+      /**
+       * 每天／每週照哪個時區的牆鍾推進（任務行的 tzId，只管重複）。不傳＝角色的時區。
+       * 面板裡照現實時間（你手機的鐘）排的傳手機的時區：每天 9 點就是你這邊的 9 點，跨夏令時也不偏。
+       * 到點給角色看的時間照舊是 fire_pack 的 tzId，跟這個無關。
+       */
+      recurrenceTzId?: string;
     };
     /** 編輯/續期時傳舊任務 uuid：先取消它再新建（不傳 = 純新建）。 */
     replaceTaskUuid?: string;
@@ -2547,7 +2553,8 @@ export const ActiveMsgClient = {
       recurrenceType: task.recurrenceType,
       // 角色的時間參照系（與 fire_pack 同一份）。daily / weekly 由 worker 按這個時區的
       // 牆鍾推進——固定加 24 小時的話，跨夏令時切換之後每天的觸發時刻會永久偏一小時。
-      tzId,
+      // 面板照你手機的鐘排的（recurrenceTzId）照手機的時區推進。
+      tzId: task.recurrenceTzId || tzId,
       metadata: {
         // 非主線在雲端是另一個角色（utils/amsgCloudLine.ts）
         charId: cloudCharId(char),

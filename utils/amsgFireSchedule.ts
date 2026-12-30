@@ -11,8 +11,11 @@
 
 import type { ActiveMsg2ExpirePolicy, ActiveMsg2Mode, ActiveMsg2Recurrence, ActiveMsg2TaskRecord } from '../types';
 import { currentOccurrenceMs, isPendingTask, shortTaskId } from './amsg2Tasks';
-import { type AmsgTzRef, formatFireTimeShort, wallClockPartsInZone } from './amsgFirePack';
+import {
+  type AmsgScheduleClock, formatScheduleShort, scheduleClockShifts, scheduleRealMs, scheduleWallParts,
+} from './amsgFirePack';
 import { wallClockToTimestamp } from './timezone';
+import { isFictionalCalendar, worldWallClockToTimestamp } from './worldCalendar';
 
 /** 與前台同名，故意的：見文件頭。 */
 export const AMSG_FIRE_SCHEDULE_TOOL = 'schedule_active_message';
@@ -61,10 +64,13 @@ export interface FireScheduleToolDef {
   function: { name: string; description: string; parameters: Record<string, unknown> };
 }
 
-/** 工具聲明 / 說明塊的時間上下文：示例按「明天這個點」現算，參照系跟 fire_pack 走。 */
+/**
+ * 工具聲明 / 說明塊的時間上下文：示例按「明天這個點」現算，參照系跟 fire_pack 走。
+ * tz 帶了故事的時鐘、世界的曆法時，示例、說明、打回全照那把鐘（見 AmsgScheduleClock）。
+ */
 export interface FireScheduleTimeOpts {
   nowMs: number;
-  tz: AmsgTzRef;
+  tz: AmsgScheduleClock;
 }
 
 /**
@@ -116,8 +122,8 @@ export const buildScheduleParameters = (opts: {
   required: ['send_at'],
 });
 
-const buildParameters = (example: string, abilities: SelfScheduleAbilities) => buildScheduleParameters({
-  sendAtDescription: `開始生成的時間，寫你本地的牆鍾時間、不帶時區後綴（如 ${example}），系統按你所在的時區理解。至少比當前時間晚 1 分鐘。排之前先想想對方那邊是幾點——你們之間可能有時差，別把消息排到對方的深夜。`,
+const buildParameters = (example: string, abilities: SelfScheduleAbilities, clockNote = '') => buildScheduleParameters({
+  sendAtDescription: `開始生成的時間，寫你本地的牆鍾時間、不帶時區後綴（如 ${example}），系統按你所在的時區理解。至少比當前時間晚 1 分鐘。排之前先想想對方那邊是幾點——你們之間可能有時差，別把消息排到對方的深夜。${clockNote}`,
   modeDescription: '生成模式。auto=到點根據那時的上下文自由發揮；prompted=圍繞 prompt_hint 的方向說。默認 auto。',
   promptHintDescription: '給未來那條消息的方向，如"接著剛才那隻貓的話往下說""告訴他湯燉好了"。mode=prompted 時必填。',
   recurrenceDescription: '重複類型。none=一次性（默認）；daily/weekly=每天/每週同一時間。',
@@ -134,6 +140,7 @@ export const buildFireScheduleTool = (
     parameters: buildParameters(
       buildSendAtExample(opts.nowMs, opts.tz),
       opts.abilities,
+      scheduleClockNote(opts.tz, opts.nowMs),
     ) as unknown as Record<string, unknown>,
   },
 });
@@ -169,6 +176,7 @@ export const buildFireRenewTool = (opts: FireScheduleTimeOpts): FireScheduleTool
       '一次性任務 = 整條改到新時間（編號不變）；循環任務 = 只給這一次補發一條一次性任務，原來的每天/每週節奏不動。',
       '想改的是循環任務本身的時間、或者想說的內容方向已經變了，改用 cancel_active_message + schedule_active_message 重新創建。',
       `send_at 至少比現在晚 1 分鐘（寫你本地的牆鍾時間，如 ${buildSendAtExample(opts.nowMs, opts.tz)}，不帶時區後綴）。`,
+      ...(scheduleClockShifts(opts.tz) ? [scheduleClockNote(opts.tz, opts.nowMs)] : []),
     ].join('\n'),
     parameters: {
       type: 'object',
@@ -210,6 +218,7 @@ export const buildFireScheduleBlock = (
     // 角色在 prompt 裡只看得到自己那邊的鐘，很容易把「晚上聊兩句」排到對方的凌晨三點。
     // 對方那邊此刻幾點寫在【當前時刻補充】裡（有時差時才有那一行）。
     '定時間之前先想想對方那邊是幾點：你們之間可能有時差，別把消息排到對方的深夜。',
+    ...(scheduleClockShifts(opts.tz) ? [scheduleClockNote(opts.tz, opts.nowMs)] : []),
     '沒必要就別排。為了排而排出來的後續，讀起來就是沒話找話。',
     ...(opts.limitsBrief ? [opts.limitsBrief] : []),
   ].join('\n');
@@ -251,21 +260,43 @@ const pad2 = (n: number) => n.toString().padStart(2, '0');
 /** send_at 串尾帶沒帶顯式時區（Z 或 ±hh:mm / ±hhmm）。 */
 const hasExplicitOffset = (s: string): boolean => /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s.trim());
 
-/** ms 在 tz 參照系下的裸牆鍾 ISO（無時區後綴），工具描述裡的示例 / 打回文案用。 */
-export const wallClockIso = (ms: number, tz: AmsgTzRef): string => {
-  const p = wallClockPartsInZone(ms, tz);
+/**
+ * 現實時刻 ms 在 tz 參照系下的裸牆鍾 ISO（無時區後綴），工具描述裡的示例 / 打回文案用。
+ * tz 帶了故事的時鐘、世界的曆法時寫的是那把鐘上的時刻（見 AmsgScheduleClock）。
+ */
+export const wallClockIso = (ms: number, tz: AmsgScheduleClock): string => {
+  const p = scheduleWallParts(ms, tz);
   return `${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:00`;
 };
 
 /** 給模型看的 send_at 示例：明天這個點的裸牆鍾——別再教它寫 +08:00 之類的 offset。 */
-export const buildSendAtExample = (nowMs: number, tz: AmsgTzRef): string =>
+export const buildSendAtExample = (nowMs: number, tz: AmsgScheduleClock): string =>
   wallClockIso(nowMs + 24 * 3600_000, tz);
 
-/** send_at 串 → epoch ms（解析不出 NaN）。規則見上面這段註釋。 */
-export const resolveSendAtMs = (raw: string, tz: AmsgTzRef): number => {
+/**
+ * send_at 串 → 現實的 epoch ms（解析不出 NaN）。規則見上面這段註釋。
+ * tz 帶了故事的時鐘：角色寫的是故事裡的時刻（帶後綴的也算故事裡的），減掉差換回現實；
+ * 架空曆法的日子先照世界平移回現實的日子再照時區讀。
+ */
+export const resolveSendAtMs = (raw: string, tz: AmsgScheduleClock): number => {
   const text = raw.trim();
-  if (hasExplicitOffset(text)) return new Date(text).getTime();
-  return wallClockToTimestamp(text, tz.tzId);
+  const storyMs = hasExplicitOffset(text) ? new Date(text).getTime()
+    : isFictionalCalendar(tz.timeline) ? worldWallClockToTimestamp(text, tz.tzId, tz.timeline)
+      : wallClockToTimestamp(text, tz.tzId);
+  return scheduleRealMs(storyMs, tz);
+};
+
+/**
+ * 排程跟現實不一樣時給角色的那句（工具說明、說明塊、前台的排程現狀都用）；一樣時空串。
+ * 時間停著的照「從現在起過多久」說，免得角色以為要等故事的鐘走到那裡。
+ */
+export const scheduleClockNote = (tz: AmsgScheduleClock, nowMs: number): string => {
+  if (!scheduleClockShifts(tz)) return '';
+  const now = wallClockIso(nowMs, tz).slice(0, 16).replace('T', ' ');
+  if (tz.storyFrozen) {
+    return `排程的時間照你們故事裡的時間寫（現在停在 ${now}），不要寫現實的日期：故事的時間停著不會走，系統照「從現在起過多久」排——寫三小時後，就是現實裡三小時後響。`;
+  }
+  return `排程的時間照你們故事裡的時間寫（跟你看到的「現在是」同一把鐘，現在是 ${now}），不要寫現實的日期，系統會自己換算。`;
 };
 
 // ─── 參數校驗 ───
@@ -303,7 +334,7 @@ const RECURRENCES: ActiveMsg2Recurrence[] = ['none', 'daily', 'weekly'];
 export const parseFireScheduleArgs = (
   args: Record<string, unknown>,
   nowMs: number,
-  tz: AmsgTzRef,
+  tz: AmsgScheduleClock,
 ): FireScheduleRequest | FireScheduleReject => {
   const example = buildSendAtExample(nowMs, tz);
   const sendAtRaw = args?.send_at;
@@ -318,7 +349,7 @@ export const parseFireScheduleArgs = (
     return {
       ok: false,
       reason: 'send_at_too_soon',
-      message: `send_at 至少要比現在晚 1 分鐘（你那邊現在是 ${formatFireTimeShort(nowMs, tz)}）。想馬上說的話直接寫進這條消息裡，不用排。`,
+      message: `send_at 至少要比現在晚 1 分鐘（你那邊現在是 ${formatScheduleShort(nowMs, tz)}）。想馬上說的話直接寫進這條消息裡，不用排。`,
     };
   }
 
@@ -400,9 +431,9 @@ const matchTasksByTaskId = (
 const describeTaskWhen = (
   task: ActiveMsg2TaskRecord,
   nowMs: number,
-  tz: AmsgTzRef,
+  tz: AmsgScheduleClock,
 ): string =>
-  formatFireTimeShort(
+  formatScheduleShort(
     currentOccurrenceMs(task, nowMs) ?? new Date(task.firstSendTime).getTime(),
     tz,
   );
@@ -424,7 +455,7 @@ export const resolveFireTargetTask = (
   tasks: ActiveMsg2TaskRecord[],
   taskIdArg: unknown,
   nowMs: number,
-  tz: AmsgTzRef,
+  tz: AmsgScheduleClock,
 ): { task: ActiveMsg2TaskRecord } | FireScheduleReject => {
   if (tasks.length === 0) {
     return { ok: false, reason: 'no_tasks', message: '你現在沒有掛著任何排程任務。' };
@@ -456,7 +487,7 @@ export const resolveFireTargetTask = (
 export const parseFireRenewSendAt = (
   raw: unknown,
   nowMs: number,
-  tz: AmsgTzRef,
+  tz: AmsgScheduleClock,
 ): { sendAt: string } | FireScheduleReject => {
   const example = buildSendAtExample(nowMs, tz);
   if (typeof raw !== 'string' || !raw.trim()) {
@@ -470,7 +501,7 @@ export const parseFireRenewSendAt = (
     return {
       ok: false,
       reason: 'send_at_too_soon',
-      message: `send_at 至少要比現在晚 1 分鐘（你那邊現在是 ${formatFireTimeShort(nowMs, tz)}）。想馬上說的話直接寫進這條消息裡。`,
+      message: `send_at 至少要比現在晚 1 分鐘（你那邊現在是 ${formatScheduleShort(nowMs, tz)}）。想馬上說的話直接寫進這條消息裡。`,
     };
   }
   return { sendAt: new Date(sendAtMs).toISOString() };
