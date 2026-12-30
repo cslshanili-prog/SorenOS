@@ -54,6 +54,8 @@ export const CARD_STRIPPED_FIELDS = [
   // 4) 運行時狀態殘留
   'activeBuffs',
   'buffInjection',
+  'buffInjectionAt',
+  'buffInjectionFrom', // 總結是跟發卡人的哪張身份卡聊完寫的，對接收方沒意義
   'memoryPalaceInjection',
   'videoCallPerformancePersona',
   'videoCallPerformancePersonaGeneratedAt',

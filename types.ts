@@ -3263,7 +3263,7 @@ export interface DateStory {
   /** 這場故事的時間（utils/dateStoryTime.ts）；沒設就是真實＋流動 */
   time?: DateStoryTime;
   /** 「線下情緒獨立」時這場故事自己的情緒（utils/dateEmotion.ts）；沒有就從私聊那份接 */
-  emotion?: { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number };
+  emotion?: { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number; buffInjectionFrom?: { keys: string[]; sig: string } };
   /** 原文照場景整理進記憶宮殿到哪一則（含）、什麼時候（utils/dateStoryPalace.ts，plans/memory-palace-detail.md 3.3） */
   palaceExtractedThroughId?: number;
   palaceExtractedAt?: number;
@@ -3288,7 +3288,7 @@ export interface DateStory {
   /** 離開又回來的人知道多少：told 只知道別人告訴他的（沒設＝這個）、gist 大概知道 */
   returnKnowledge?: 'told' | 'gist';
   /** 「線下情緒獨立」時主角以外每位角色自己的情緒（角色 id → 跟 emotion 同形）；主角照舊用 emotion */
-  emotions?: Record<string, { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number }>;
+  emotions?: Record<string, { activeBuffs: CharacterBuff[]; buffInjection: string; buffInjectionAt?: number; buffInjectionFrom?: { keys: string[]; sig: string } }>;
   /** 好幾個人的見面：每位角色的檔案裡帶幾則自己最近的私下往來（這場以外）；沒設＝照那個角色自己的上下文範圍 */
   actorRecentLimit?: number;
   /**
@@ -4146,6 +4146,11 @@ export interface CharacterProfile {
   buffInjection?: string;   // 注入到systemPrompt的敘事型情緒底色描述
   /** buffInjection（當下情緒總結）是什麼時候寫的（ms） */
   buffInjectionAt?: number;
+  /**
+   * 這份總結是跟哪幾張身份卡說話時寫的（utils/emotionLine.ts；心情整個角色共用，寫明是對誰）。
+   * sig 是寫的那份總結的簽名：別處改寫了總結就對不上、當不知道。沒有＝舊資料，不知道
+   */
+  buffInjectionFrom?: { keys: string[]; sig: string };
   emotionConfig?: {
     enabled: boolean;
     api?: {

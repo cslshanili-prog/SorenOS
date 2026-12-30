@@ -447,6 +447,7 @@ export const ChatPrompts = {
         let volatileState = `\n[System: 實時狀態 (Live Context)]\n（以下是此刻的實時狀態——當前時間、你正在做的事、你的情緒底色、周邊動態。你的人設與聊天規則見最上方的系統設定，此處不再重複。）\n\n`;
         volatileState += ContextBuilder.buildVolatileCoreState(char, {
             includeDetailedMemories: true,
+            profile: userProfile,
             // conversational：私聊是真的有人在這個點跟角色說話，時間塊才補那句語境框定
             // （見 ContextBuilder.buildTimeAwarenessBlock）。生成器類調用不給，默認就沒有。
             // 私聊的時鐘（utils/dateStoryTime.ts 的 makeChatClock）：「現在是」照它說；雲端那兩條路由 fire_pack.clock 帶上去、worker 到點照它算

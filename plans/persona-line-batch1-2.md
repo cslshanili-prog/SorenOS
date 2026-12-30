@@ -151,6 +151,18 @@ Liora 轉來的回報：角色跟 A 卡聊到 B 卡的事，回頭跟 B 卡聊�
 - **小號**：角色已經認出是同一個人的卡（`sameIdentityKeys`）標「TA 用「A」的身份跟你私聊的（你知道「A」就是「B」）」；沒認出來的照兩個不同的人寫，不透露連結。
 - **召回保底**：別條線的記憶裡提到現在這張卡（名字、別名出現在內容或記在提到的人裡）的，最多 3 條保底進召回（`personRecall.ts` 的 `lookupPersonaMentionCandidates`，越新越先；現在這張卡也在場的、合併掉的不算；封存的換成事件盒代表），標籤照舊「這是你跟「A」之間的事，「B」不一定知道」。記事牆同一套（`memos.ts` 的 `personaNames`，最多 3 條）。名字與別名從 `MemoryLineLabels`（`currentAliases`，`currentPersonaNames`）來。
 
+### 6.3 情緒總結寫明是對誰（2026-12-30）
+
+Liora 回報：用身份 A、B 聊，「當前情緒底色」和情緒總結裡都寫「他」「你感受到的ta」，分不清是對誰。原因：情緒（`activeBuffs`／`buffInjection`／`buffInjectionAt`）是角色身上一份、不跟線走（不在 `LINE_STATE_FIELDS`），評估提示詞的格式又規定寫「而你感受到的ta：」。
+
+定案（Liora「好，照你的建議改」）：**心情照舊共用**（人只有一個心情，剛被 A 惹哭跟 B 聊時不會突然沒事），只把「是對誰」寫清楚。純邏輯都在 `utils/emotionLine.ts`：
+
+- **寫的時候點名**：角色認識兩張以上身份卡（`emotionNamesPeople`）時，評估多一段「寫到人一律寫名字」（`emotionEvalPeopleRule`／`emotionPeopleRuleText`，injection、每條 buff 的 description、innerState 都寫名字，第 3 點寫成「而你感受到的「B」：」）。私聊、主動消息、雲端即時對話（模板在本機組好）、一對一見面同一份 `buildEmotionEvalPrompt`；多人見面 `meetingEval.ts` 有人認識好幾張卡、或在場的你不只一位時加（照人分開寫）。只認識一張卡的角色提示詞一字不差。
+- **記下是跟誰聊完寫的**：總結落庫時記 `buffInjectionFrom: { keys, sig }`（`settleEmotionEval` 的 `keys`；`landEmotionOnCharacter` 沒給照那條線 `emotionLineKey`；雲端收件照 bondId 的卡；見面一對一照那條線、多人照它認識的在場的卡，旁觀不記）。`sig` 是總結內文的簽名：夢、人格模擬、記憶潛行、修復等別處改寫總結時對不上，就當不知道、不會標錯人；情緒面板手改照舊記著（`emotionFromAfterEdit`）。廣播 `emotion-updated` 帶上，OSContext 同步進記憶體；匯出角色卡拿掉。
+- **換卡時說一聲**：總結是別張卡那邊寫的（跟現在這張沒有交集），私聊易變段、核心上下文的情緒段在標題下面多一句（`emotionLineNote`＋`withEmotionLineNote`）：「這段情緒是你跟「A」聊完寫的；現在跟你說話的是「B」……心情會跟著你，要不要、帶多少到「B」這裡，照你的性格和你們的關係」；評估「當前Buff狀態」底下同一句的評估版（`emotionEvalFromNote`，對 A 的感受還在就寫明是對 A、對 B 的另外寫）。小號照 `sameIdentityKeys`：認出來寫「你知道「A」就是「B」」，沒認出來照兩個人、不透露連結。TA 的一天（`theaterGenerator`）沒人在說話，只說是跟誰聊完寫的（`emotionAboutNote`）。
+- **畫面**：情緒面板「當下情緒總結」旁邊、名片「整體心情」後面標「跟「A」聊完寫的」（`emotionWrittenLabel`），只認識一張卡、不知道是誰寫的不標。
+- 舊的總結沒有記錄、不猜，下一次評估重寫時就有了。
+
 ## 7. 測試
 
 - 單測（純邏輯先寫成函式）：

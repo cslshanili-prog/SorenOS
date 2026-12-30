@@ -6,6 +6,7 @@ import { chatEmotionTime, settleBuffs, type EmotionNow, type EmotionTime } from 
 import { lineArgOf, lineFor } from './chatLine';
 import { parseBondId } from './bond/model';
 import { landAffinityFromEval } from './affinity/evalRun';
+import { emotionFromFor, emotionLineKey, type EmotionFrom } from './emotionLine';
 
 // 情緒評估失敗的用戶可見信號（OSContext 監聽彈 toast）。本函數是本地 / instant(worker)
 // 兩條路徑的共用落點，在這裡派發能覆蓋「worker 推回的 raw 解析全滅」這類雲端失敗。
@@ -385,6 +386,8 @@ export async function landEmotionOnCharacter(
     charData: CharacterProfile,
     /** 照哪把尺判斷哪些已淡掉（utils/emotionDecay.ts）；沒給照私聊這條線的時鐘（charData 是線的視圖），見面照那場的時鐘傳進來 */
     time: EmotionTime = chatEmotionTime(charData),
+    /** 寫的時候在跟哪幾張卡說話（utils/emotionLine.ts）；沒給照 charData 那條線 */
+    keys?: string[],
 ): Promise<CharacterBuff[]> {
     // buffs 數組在場 → 完整更新 (數組為空 = 模型主動清空, 尊重).
     // buffs 缺失但 injection 在場 (搶救場景) → 保留舊 buffs, 只換 injection.
@@ -393,15 +396,17 @@ export async function landEmotionOnCharacter(
     // 拿舊快照整份存回去會把那些改動悄悄蓋掉——心聲「還差 N 輪」重開 App 就退回原數，
     // 就是這樣來的。這裡只該動 buff 兩個字段，其餘一律以庫裡現在的為準。
     const latest = await readLatestCharacter(charData);
-    const settled = settleEmotionEval(result, latest, time)!;
-    const { activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt } = settled;
-    await DB.saveCharacter({ ...latest, activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt });
+    // 認識好幾張卡的角色一定有 primaryPersonaKey（utils/chatLine.ts 的 meetPersona），照那條線就夠
+    const lineKey = keys ? undefined : emotionLineKey(charData);
+    const settled = settleEmotionEval(result, latest, time, keys ?? (lineKey ? [lineKey] : []))!;
+    const { activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt, buffInjectionFrom } = settled;
+    await DB.saveCharacter({ ...latest, activeBuffs: sanitizedBuffs, buffInjection, buffInjectionAt, buffInjectionFrom });
 
     // detail 直接帶上 buffs + buffInjection: 監聽方 (Chat) 可直接落 OSContext, 不必重讀 DB
     // —— 避開 saveCharacter 未等事務提交 / instant flush 下 DB 重讀偶發拿舊值的競態.
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('emotion-updated', {
-            detail: { charId: charData.id, buffs: sanitizedBuffs, buffInjection, buffInjectionAt },
+            detail: { charId: charData.id, buffs: sanitizedBuffs, buffInjection, buffInjectionAt, buffInjectionFrom: buffInjectionFrom ?? null },
         }));
     }
     return sanitizedBuffs;
@@ -420,6 +425,8 @@ export interface EmotionState {
     activeBuffs: CharacterBuff[];
     buffInjection: string;
     buffInjectionAt?: number;
+    /** 總結是跟哪幾張卡說話時寫的（utils/emotionLine.ts） */
+    buffInjectionFrom?: EmotionFrom;
 }
 
 /**
@@ -427,7 +434,13 @@ export interface EmotionState {
  * buffs 數組在場 → 完整更新（數組為空 = 模型主動清空，尊重）；buffs 缺失但 injection 在場（搶救場景）
  * → 保留舊 buffs，只換 injection。褪色見 utils/emotionDecay.ts：沿用沒變的情緒原本的時間、去掉已淡掉的、最多留 12 條。
  */
-export function settleEmotionEval(result: EmotionEvalResult, current: Partial<EmotionState>, now: EmotionNow = Date.now()): EmotionState | null {
+export function settleEmotionEval(
+    result: EmotionEvalResult,
+    current: Partial<EmotionState>,
+    now: EmotionNow = Date.now(),
+    /** 這次寫的時候在跟哪幾張卡說話（記在總結上，utils/emotionLine.ts）；沒給＝不知道 */
+    keys?: ReadonlyArray<string | undefined>,
+): EmotionState | null {
     if (!result.changed) return null;
     const hasBuffArray = Array.isArray(result.buffs);
     const hasInjection = typeof result.injection === 'string' && !!result.injection.trim();
@@ -438,6 +451,8 @@ export function settleEmotionEval(result: EmotionEvalResult, current: Partial<Em
         activeBuffs: hasBuffArray ? settleBuffs(current.activeBuffs, sanitizeBuffs(result.buffs), now) : (current.activeBuffs || []),
         buffInjection: hasInjection ? result.injection! : (hasBuffArray ? '' : (current.buffInjection || '')),
         buffInjectionAt: hasInjection ? real : current.buffInjectionAt,
+        // 新寫的總結記這次在跟誰說話；buffs 換了總結清空＝不記
+        buffInjectionFrom: hasInjection ? emotionFromFor(result.injection, keys) : undefined,
     };
 }
 
@@ -495,7 +510,10 @@ export async function applyEmotionEvalRaw(
             return innerStateOut;
         }
 
-        const sanitizedBuffs = await landEmotionOnCharacter(result, charData);
+        // 雲端回來的照雲端 id 拆出的那條線記「跟誰聊完寫的」
+        const bondLine = opts.bondId ? parseBondId(opts.bondId) : null;
+        const sanitizedBuffs = await landEmotionOnCharacter(result, charData, undefined,
+            bondLine?.kind === 'persona' && bondLine.personaKey ? [bondLine.personaKey] : undefined);
         console.log('🎭 [Emotion] Updated buffs:', sanitizedBuffs.map((b) => b.label).join(', ') || 'none');
         if (innerStateOut) console.log(`🌊 [InnerState] ${charData.name}: ${innerStateOut}`);
         return innerStateOut;

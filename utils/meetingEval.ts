@@ -11,6 +11,7 @@ import type { EvalSectionInput } from './affinity/prompt';
 import { buildAffinityEvalBlock } from './affinity/prompt';
 import { EMOTION_EVAL_EXAMPLE, emotionEvalRules, emotionStyleRule } from './emotionEvalPrompt';
 import { EMOTION_STALE_TIME_NOTE } from './emotionDecay';
+import { emotionPeopleRuleText } from './emotionLine';
 
 export interface MeetingEvalMember {
     id: string;
@@ -20,6 +21,10 @@ export interface MeetingEvalMember {
         buffs: unknown[]; hasInjection: boolean; scheduleStyle?: CharacterProfile['scheduleStyle'];
         /** 上次寫總結之後故事時間跳過了：「這次一定要重寫」那句（utils/emotionDecay.ts 的 emotionSkipNote；沒跳過不帶） */
         skipNote?: string;
+        /** 總結是別張身份卡那邊寫的：那一句（utils/emotionLine.ts 的 emotionEvalFromNote；不是不帶） */
+        fromNote?: string;
+        /** 它認識好幾張身份卡：情緒寫到人要寫名字（emotionNamesPeople） */
+        namesPeople?: boolean;
     };
     /** 對在場的你（照它認識的那張卡）的好感那段 */
     towardUser?: EvalSectionInput;
@@ -71,6 +76,10 @@ export function buildMeetingEvalPrompt(input: MeetingEvalInput): string {
     const emotionMembers = members.filter(m => m.emotion);
     const affinityMembers = members.filter(m => towardYou(m) || m.towardOthers.length);
     const usersKey = members.some(m => m.towardUsers?.length);
+    // 寫到人一律寫名字（utils/emotionLine.ts）：有人認識好幾張身份卡、或在場的你不只一位才加；旁觀沒有對象
+    const namingRule = !spectate && (emotionMembers.some(m => m.emotion!.namesPeople) || user.includes('、'))
+        ? emotionPeopleRuleText(user, '在場的人可能認識好幾個不同的你，每一位的情緒都會跟著自己走——換跟別人聊，它也還在。')
+        : '';
 
     const emotionPart = emotionMembers.length ? `
 
@@ -78,7 +87,8 @@ export function buildMeetingEvalPrompt(input: MeetingEvalInput): string {
 ${emotionMembers.map(m => {
         const buffs = m.emotion!.buffs.length ? JSON.stringify(m.emotion!.buffs, null, 2) : '（當前無buff，情緒平穩）';
         const stale = (m.emotion!.buffs.length > 0 || m.emotion!.hasInjection ? `\n${EMOTION_STALE_TIME_NOTE}` : '')
-            + (m.emotion!.skipNote ? `\n${m.emotion!.skipNote}` : '');
+            + (m.emotion!.skipNote ? `\n${m.emotion!.skipNote}` : '')
+            + (m.emotion!.fromNote ? `\n${m.emotion!.fromNote}` : '');
         return `### ${m.name}的當前Buff狀態（結構化數據，便於你維護演化）
 ${buffs}${stale}
 ${m.name}的內心獨白規則：
@@ -94,7 +104,7 @@ ${spectate
 3. 以 TA 的第一人稱寫一段**內心獨白**（innerState），50-150字，是這一段之後 TA 腦子裡真正在轉的東西——可以飄、可以跳躍、可以自我糾正。不會顯示給用戶。
 
 下面的規則對每一位都適用（規則裡的「你」「角色」就是正在評的那一位，「對方」「ta」是${user}）：
-
+${namingRule ? `\n${namingRule}\n` : ''}
 ${emotionEvalRules(user)}
 
 每一位的情緒照這個格式（一個角色的那份）：

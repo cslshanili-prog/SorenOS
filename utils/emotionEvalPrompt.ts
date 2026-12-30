@@ -7,6 +7,7 @@ import type { CharacterProfile, UserProfile } from '../types';
 import { buffsForEvaluation, chatEmotionTime, EMOTION_STALE_TIME_NOTE, emotionSkipNote, type EmotionTime } from './emotionDecay';
 import { resolveCharTimeZone } from './timezone';
 import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
+import { emotionEvalFromNote, emotionEvalPeopleRule } from './emotionLine';
 
 export function buildEmotionEvalPrompt(
     char: CharacterProfile,
@@ -48,6 +49,9 @@ export function buildEmotionEvalPrompt(
     const hasState = currentBuffs.length > 0 || !!(char.buffInjection || '').trim();
     // 上次寫總結之後故事時間跳過了：這次一定要重寫（沒跳過是空字串）
     const skipNote = hasState ? emotionSkipNote(emotionTime, char.buffInjectionAt, ms => formatCalendarClock(ms, resolveCharTimeZone(char), resolveCharCalendar(char))) : '';
+    // 角色認識好幾張身份卡（utils/emotionLine.ts）：總結是別張卡那邊寫的要說一聲、寫到人一律寫名字；只認識一張卡兩段都是空字串
+    const fromNote = hasState ? emotionEvalFromNote(char, userProfile) : '';
+    const peopleRule = emotionEvalPeopleRule(char, userProfile.name || '');
 
     // 即時對話 (includeContext=false): 章節結構與本地**完全一致**, 只把兩段大文本 (system prompt、
     // 對話歷史) 留成佔位符 token, 由 worker 用本次請求已有的 messages 填回**原位** —— 輸出與本地逐字
@@ -73,7 +77,7 @@ __EMOTION_EVAL_HISTORY__`;
     return `你是一個角色情緒分析系統。請分析角色「${char.name}」當前的情緒底色狀態。${contextSection}
 
 ## 當前Buff狀態（結構化數據，便於你維護演化）
-${buffStr}${hasState ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}${skipNote ? `\n${skipNote}` : ''}
+${buffStr}${hasState ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}${skipNote ? `\n${skipNote}` : ''}${fromNote ? `\n${fromNote}` : ''}
 
 ## 任務
 基於以上對話，完成三件事：
@@ -81,7 +85,7 @@ ${buffStr}${hasState ? `\n${EMOTION_STALE_TIME_NOTE}` : ''}${skipNote ? `\n${ski
 2. 感受對方此刻的真實情緒——不是ta嘴上說了什麼，是你作為最親近的人，從ta的措辭、語氣、回覆節奏、沉默的方式裡感覺到的。
 3. 以「${char.name}」的第一人稱寫一段**內心獨白**（innerState），50-150字，是說完剛才那句話之後腦子裡真正在轉的東西——可以飄、可以跳躍、可以自我糾正，包含對ta的直覺感知和當下飄過的念頭。不會顯示給用戶，只是內心流水帳。
 ${emotionStyleRule(char, userProfile.name)}
-
+${peopleRule ? `\n${peopleRule}\n` : ''}
 ${emotionEvalRules(userProfile.name)}
 
 輸出格式示例：

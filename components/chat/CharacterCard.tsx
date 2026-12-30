@@ -21,6 +21,7 @@ import TokenImg from '../os/TokenImg';
 import { charSubtitle } from '../../utils/charIdentity';
 import { getLastInnerState, INNER_STATE_CACHED_EVENT } from '../../utils/emotionApply';
 import { buffRemaining, chatEmotionTime, liveBuffs } from '../../utils/emotionDecay';
+import { emotionWrittenLabel } from '../../utils/emotionLine';
 import { isScheduleFeatureOn } from '../../utils/scheduleGenerator';
 import { getDailyScheduleForChar } from '../../utils/dailySchedule';
 import { getCurrentScheduleSlotIndex } from '../../utils/scheduleTime';
@@ -95,6 +96,8 @@ const fmtClock = (timeZone?: string) => {
 
 const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPrivateChat, returnHere, beforeLeave, meters }) => {
     const { characterGroups, openApp, setActiveCharacterId, userProfileBase } = useOS();
+    // 整體心情是跟哪張身份卡聊完寫的（認識好幾張卡才標，utils/emotionLine.ts）
+    const moodFrom = emotionWrittenLabel(char, userProfileBase);
     const [tab, setTab] = useState<Tab>('now');
     const [recordsOpen, setRecordsOpen] = useState<false | AffinityRecordsTab>(false);
     // 這條線上的你（好感度是角色對這張卡的看法）
@@ -299,7 +302,7 @@ const CharacterCard: React.FC<CharacterCardProps> = ({ char, from, onClose, onPr
                                 </section>
                             )}
                             {char.buffInjection?.trim() && (
-                                <p className="sully-char-card-mood whitespace-pre-wrap px-1 text-[11.5px] leading-relaxed text-slate-500"><span className="font-bold text-slate-400">整體心情　</span>{char.buffInjection.trim()}</p>
+                                <p className="sully-char-card-mood whitespace-pre-wrap px-1 text-[11.5px] leading-relaxed text-slate-500"><span className="font-bold text-slate-400">整體心情　</span>{moodFrom && <span className="text-slate-300">（{moodFrom}）</span>}{char.buffInjection.trim()}</p>
                             )}
 
                             {/* 你自訂的心聲（聊天設定「日程／情緒」底下的「心聲」）：有寫過內容的才列 */}
