@@ -33,12 +33,13 @@ export { chatHasStoryTime };
 import { aiJumpTarget, jumpsForMessages, jumpsOf, newJumpId, withJump, withoutJump } from './timeJump';
 import { meetingClockTz } from './meetingPlace';
 import { resolveCharCalendar } from './worldCalendar';
+import { lineChatTime, settleLineChatTime, type LineTimeChar } from './worldTime';
 
 export type MeetingJumpHost = 'story' | 'chat' | 'none';
 
 /** 見面裡的跳轉存在哪 */
 export const meetingJumpHost = (
-    char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime' | 'chatTime'>,
+    char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime'> & LineTimeChar,
     story: (Pick<DateStory, 'time'> & Partial<Pick<DateStory, 'fiction'>>) | null | undefined,
 ): MeetingJumpHost => {
     if (!story || isStoryTimeOff(char, story)) return 'none';
@@ -131,7 +132,8 @@ const followMeetingJump = (followers: MeetingFollowers | undefined, jump: StoryT
             by: jump.by, ...(jump.messageId !== undefined ? { messageId: jump.messageId } : {}), ...(jump.storyId ? { storyId: jump.storyId } : {}), mirrorOf: jump.id,
         });
         if (!j) continue;
-        followers.updateLine(view, prev => ({ chatTime: withJump(prev.chatTime, j) }));
+        // 跟著世界的線從世界那份抄一份再跳（utils/worldTime.ts），之後這條自己設
+        followers.updateLine(view, prev => ({ chatTime: withJump(lineChatTime(prev), j) }));
         done.push(view);
     }
     return done;
@@ -148,7 +150,7 @@ const dropFollowerJumps = (followers: MeetingFollowers | undefined, match: (j: S
         followers.updateLine(view, prev => {
             let next = prev.chatTime;
             for (const j of jumpsOf(prev.chatTime)) if (match(j)) next = withoutJump(next, j.id);
-            return { chatTime: next };
+            return { chatTime: settleLineChatTime(prev, next) };
         });
     }
     return count;
@@ -176,7 +178,7 @@ export const catchUpMeetingFollowers = (
         if (chat && clock.now - chat.now < CHAT_CATCH_UP_MIN_MS) continue;
         const j = chatFollowJump(view, clock.now, realNow, { by: 'user', storyId: story.id, catchUp: true });
         if (!j) continue;
-        followers.updateLine(view, prev => ({ chatTime: withJump(prev.chatTime, j) }));
+        followers.updateLine(view, prev => ({ chatTime: withJump(lineChatTime(prev), j) }));
         done.push(view);
     }
     return done;
@@ -187,7 +189,7 @@ export const dropFollowerCatchUps = (followers: MeetingFollowers | undefined, st
     dropFollowerJumps(followers, j => !!j.catchUp && j.storyId === storyId);
 
 /** 私聊跟著見面往前到 to：私聊時鐘上加的那一筆；不用跟（私聊照現實、已經比 to 晚）回 null */
-const chatFollowJump = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, to: number, realNow: number, extra: Partial<StoryTimeJump> & Pick<StoryTimeJump, 'by'>): StoryTimeJump | null => {
+const chatFollowJump = (char: LineTimeChar, to: number, realNow: number, extra: Partial<StoryTimeJump> & Pick<StoryTimeJump, 'by'>): StoryTimeJump | null => {
     if (!chatHasStoryTime(char)) return null;
     const clock = makeChatClock(char, realNow);
     if (!clock || clock.off || !(to > clock.now)) return null;
@@ -212,7 +214,7 @@ export const applyMeetingJump = async (args: {
     const host = meetingJumpHost(char, story);
     if (host === 'none' || !Number.isFinite(to)) return null;
     const clock = makeDateClock(char, story, realNow);
-    const frozen = clock ? !!clock.frozen : (host === 'chat' ? char.chatTime : story.time)?.flow === 'frozen';
+    const frozen = clock ? !!clock.frozen : (host === 'chat' ? lineChatTime(char) : story.time)?.flow === 'frozen';
     const jump: StoryTimeJump = {
         id: newJumpId(), at: realNow, to, from: clock?.now ?? realNow, frozen, by,
         ...(messageId !== undefined ? { messageId } : {}), storyId: story.id,
@@ -223,18 +225,19 @@ export const applyMeetingJump = async (args: {
         return done.length ? { followed: followerNames(done) } : {};
     };
     if (host === 'chat') {
-        updateCharacter(char.id, { chatTime: withJump(char.chatTime, jump) });
+        updateCharacter(char.id, { chatTime: withJump(lineChatTime(char), jump) });
         return { jump, host, ...follow() };
     }
     // 跟著私聊的時鐘、這次卻跳這場的（演的那場；私聊在時間設定裡切回了真實）：抄私聊現在那份當起點
     // （跳之前的時間跟原本一樣，之後只動這場）
-    const base = !story.time && char.chatTime && !isDefaultStoryTime(char.chatTime) ? char.chatTime : undefined;
+    const chatNow = lineChatTime(char);
+    const base = !story.time && chatNow && !isDefaultStoryTime(chatNow) ? chatNow : undefined;
     await patchDateStory(story.id, prev => ({ time: storyTimeWithJump(prev, jump, base) }));
     // 這場自己設了時間：私聊是故事時間線就跟著往前（演的那場不算）
     const chatJump = story.fiction === true ? null : chatFollowJump(char, to, realNow, {
         by, ...(messageId !== undefined ? { messageId } : {}), storyId: story.id, mirrorOf: jump.id,
     });
-    if (chatJump) updateCharacter(char.id, { chatTime: withJump(char.chatTime, chatJump) });
+    if (chatJump) updateCharacter(char.id, { chatTime: withJump(lineChatTime(char), chatJump) });
     return { jump, host, ...(chatJump ? { chatJump } : {}), ...follow() };
 };
 
@@ -256,7 +259,7 @@ export const chatCatchUpToMeeting = (
     const chat = makeChatClock(char, realNow);
     if (chat && clock.now - chat.now < CHAT_CATCH_UP_MIN_MS) return null;
     const jump = chatFollowJump(char, clock.now, realNow, { by: 'user', storyId: story.id, catchUp: true });
-    return jump ? withJump(char.chatTime, jump) : null;
+    return jump ? withJump(lineChatTime(char), jump) : null;
 };
 
 /** 收掉一場（直接見面沒開口就走）時拿掉私聊為它接上的那幾筆 */
@@ -283,7 +286,7 @@ export const undoMeetingJump = async (args: {
     if (chatHits.length) {
         let next = char.chatTime;
         for (const j of chatHits) next = withoutJump(next, j.id);
-        updateCharacter(char.id, { chatTime: next });
+        updateCharacter(char.id, { chatTime: settleLineChatTime(char, next) });
         found = chatHits.some(j => j.id === jumpId);
     }
     if (storyId) {
@@ -316,7 +319,7 @@ export const undoMeetingJumpsForMessages = async (args: {
     if (fromChat.length) {
         let next = char.chatTime;
         for (const j of fromChat) next = withoutJump(next, j.id);
-        updateCharacter(char.id, { chatTime: next });
+        updateCharacter(char.id, { chatTime: settleLineChatTime(char, next) });
         count += fromChat.length;
     }
     if (storyId) {
@@ -360,7 +363,7 @@ export const meetingJumps = (
 export const chatTimeWithJump = (char: CharacterProfile, to: number, realNow = Date.now()): DateStoryTime => {
     const clock = makeChatClock(char, realNow);
     const jump: StoryTimeJump = { id: newJumpId(), at: realNow, to, from: clock?.now ?? realNow, frozen: !!clock?.frozen, by: 'user' };
-    return withJump(char.chatTime, jump);
+    return withJump(lineChatTime(char), jump);
 };
 
 // ── 劇情 ──

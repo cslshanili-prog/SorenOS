@@ -196,3 +196,18 @@
   - **不跟著的**：通話記錄列表顯示的時間照現實；角色打來的冷卻（`utils/charCall.ts`）照現實的間隔。
   - 照現實、時間感知精確、沒有自訂時區與曆法的角色送出去的字一字不差（測試照抄舊寫法比對）。不用更新 Worker（電話不上雲）。測試 `utils/callTime.test.ts`。
 - 測試：`utils/worldCalendar.test.ts`。
+
+## 8. 世界的自定義時間與年份寫法（2026-12-30，Liora：玩民國、某個年份的卡，每個角色都要一一調時間）
+
+- **定案**：世界的曆法多一個選項，現實／**自定義**／架空。自定義＝這個世界「現在是」幾點（流動或靜止、能跳轉），世界裡**沒自己設時間的聊天都跟著**（主線、別張身份卡那條都算）；私聊跟著，見面、群聊、角色私聊、電話、主動消息、記憶日期、日程、情緒褪色本來就讀私聊的時鐘，全部一起跟。架空照舊（下一趴再改它的記憶日期，見 `todo.md`）。
+- **存哪**：`CharacterGroup.time`（`DateStoryTime`，只存 `source: 'custom'`；`customStart` 照世界的時區解讀）、`CharacterGroup.era`（年份寫法 `{ style: 'roc' | 'custom'; label?; start? }`）。世界登記表 `setWorldRegistry` 一起登。
+- **時區**：世界的「現在是」照世界「時區」那格填，沒設照手機的時區；成員自己開了自定義時區的，照他那邊換算成當地時間（同一刻，`worldTimeForTz`）。欄位底下寫「照哪裡的時間填」。
+- **讀**：私聊的時鐘設定一律 `utils/worldTime.ts` 的 `lineChatTime(char)`：這條聊天自己設了（`hasOwnChatTime`：自定義、靜止、有跳轉、或 `own`）用自己的，沒設用世界的（換到這位的時區），世界也沒設照舊。`makeChatClock`／`effectiveStoryTime`／`isStoryTimeOff`／`chatHasStoryTime`、`needsLineStories`、群聊的 `lineClockSet`、角色私聊的 `chatClockSet`、日程的 `scheduleClockFor` 都接了。架空的世界不看 `time`（`worldTimeOf` 回 undefined）。
+- **「自己照現實走」要明說**：世界設了時間時，這條聊天想照現實要存 `{ source: 'real', flow: 'flowing', own: true }`；`undefined` 或沒有 `own`、沒有跳轉的真實＋流動＝跟著世界。聊天設定的時間多一個「跟著世界／自己設」（`ChatTimeSettings` 的 `ownOf`），選自己設時從世界現在的樣子抄一份接著改。
+- **跳轉＝那條聊天自己往前走**：在私聊（或見面裡私聊跟著跳）跳時間，從那條線現在照的那份（`lineChatTime`，可能是世界的）加一段跳轉存成那條自己的（`withJump(lineChatTime(x), j)`，`timeJumpRun.ts` 所有寫入點），世界和其他人不動。撤回一律過 `settleLineChatTime`：撤完跟世界那份一樣就收回成跟著世界（`undefined`），還有自己的東西就留著。
+- **世界自己的跳轉**：世界頁「時間跳轉」開全螢幕的跳轉頁，寫進 `world.time.jumps`，跟著世界的聊天一起往前；自己設了時間的不動。世界頁列出「N 條聊天自己設了時間」，能一鍵全部改回跟著世界（`linesWithOwnTime`，小號不列）。
+- **年份寫法**（只在自定義底下）：公元／民國／自己寫（寫法帶 `{年}`、元年是公元哪一年，例「昭和 {年} 年」＋1926）。`utils/worldCalendar.ts` 的 `eraCalendar` 把它變成一份只換年份的時間線（`kind: 'era'`，不平移日子、寫星期），`worldCalendar`／`resolveCharCalendar` 不是架空時回它；元年以前照公元寫「1911 年」。給模型看的日期（`formatCalendarText`）寫「民國 20 年 3 月 25 日」，「現在是」那段多一句 `eraYearNote`（就是公元幾年、說到日期照這個寫）；**記錄上的時間戳照舊是公元**（`calendarStamp`）。是不是架空一律 `isFictionalCalendar(t)`，別再拿「有沒有時間線」判斷（節日、假日、見面時區、電話的特別日子、行事曆的標籤都換了）。
+- **雲端**：年份寫法另外放 `era`（fire_pack 的 `era`、私下找人名片時間段的 `era`），交出去一律 `cloudCalendarFields(t)`，worker 讀 `firePackCalendar(pack)`／`calendarFromCloud`；放進 `timeline` 的話舊 Worker 會寫成「民國 1931 年」，分開放舊的就照公元寫（對，只是沒有民國）。`AMSG_BUNDLE_VERSION` 2026-12-30。世界的自定義時間本來就是本機算好時鐘再上雲，不用更新 Worker 也跟得上；改世界的時間或年份時同世界的人一起打髒。
+- **副作用**（已跟 Liora 說過）：日程的「今天」變成世界裡的日子，之前照現實日子排的日程要重新生成。
+- **介面**：`components/character/WorldTimeEditor.tsx`（世界卡片的曆法三選、自定義那塊 `WorldCustomTime`、年份寫法 `EraField`）；`TimeModeFields` 多 `hideSource`（世界只有自定義）。聊天設定、見面設定（「私聊跟著世界」那句）、群聊與角色私聊的「跟著某位跟你私聊的時間」都會說那條私聊跟著世界。
+- 測試：`utils/worldTime.test.ts`。

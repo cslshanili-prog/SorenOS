@@ -14,6 +14,7 @@
  */
 import type { CharacterProfile, DateStoryTime, GroupProfile, StoryTimeJump, UserProfile, WorldTimeline } from '../../types';
 import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from '../dateStoryTime';
+import { lineChatTime, type LineTimeChar } from '../worldTime';
 import { knowsPersona, lineFor, lineView } from '../chatLine';
 import { personaKeyForChar, personaKeyForGroup, profileForPersonaKey } from '../userPersona';
 import { resolveCharTimeZone } from '../timezone';
@@ -56,8 +57,8 @@ export interface GroupClock {
 }
 
 /** 這條線跟你私聊設了時間沒（沒設、關閉、真實＋流動都算沒設；帶著跳轉的不算預設） */
-const lineClockSet = (c: Pick<CharacterProfile, 'chatTime'>): boolean => {
-    const t = c.chatTime;
+const lineClockSet = (c: LineTimeChar): boolean => {
+    const t = lineChatTime(c);
     return !!t && t.source !== 'off' && !isDefaultStoryTime(t);
 };
 

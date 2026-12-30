@@ -48,7 +48,7 @@ import { resolveCharTimeZone, nowInTimeZone } from './timezone';
 import { resolveWeatherPlaces } from './location';
 import { coarseGapDays, dateStamp, hasTimeAwareness, resolveTimeAwareness } from './timeAwareness';
 import { chatHistoryTimeOptions, chatMemoryTime, describeClockNote, makeChatClock, memoryTimeOf } from './dateStoryTime';
-import { calendarStamp, resolveCharCalendar } from './worldCalendar';
+import { calendarStamp, resolveCharCalendar, isFictionalCalendar } from './worldCalendar';
 import { buildLifeRecordInjection } from './lifeRecords';
 import { buildAnniversaryInjection } from './anniversary';
 import { birthdayPeopleFor, buildBirthdayInjection } from './birthday';
@@ -384,9 +384,9 @@ export const ChatPrompts = {
         const holidayConfig = (realtimeConfig || defaultRealtimeConfig).userHolidays;
         // 私聊的時鐘：自定義的時間不是現實，節假日不給（真實＋靜止照給）
         const chatClock = forFirePack || timelyByWorker ? null : makeChatClock(char);
-        // 架空曆法的世界也沒有節假日、不報現實的時間和節日
+        // 架空曆法的世界也沒有節假日、不報現實的時間和節日（只換年份寫法的不算，utils/worldCalendar.ts）
         const charTimeline = resolveCharCalendar(char);
-        const skipUserHoliday = forFirePack || timelyByWorker || !!chatClock?.custom || !!charTimeline;
+        const skipUserHoliday = forFirePack || timelyByWorker || !!chatClock?.custom || isFictionalCalendar(charTimeline);
         if (!skipUserHoliday && hasTimeAwareness(char) && holidayConfig?.enabled) {
             // 平常 OSContext 早就預熱好了，這裡幾乎是即時返回；最多等 1.5 秒，不拖慢送出
             await Promise.race([

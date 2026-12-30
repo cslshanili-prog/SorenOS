@@ -51,7 +51,7 @@ export const emotionTimeOf = (clock: Pick<DateClock, 'map' | 'off' | 'frozen'> |
         ? { real: realNow, now: clock.map(realNow), at: clock.map, story: true, frozen: !!clock.frozen }
         : { real: realNow, now: realNow, at: sameTime };
 /** 私聊這條線的情緒時間（char 是線的視圖，chatTime 跟著線走） */
-export const chatEmotionTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): EmotionTime =>
+export const chatEmotionTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone' | 'groupId'>, realNow = Date.now()): EmotionTime =>
     emotionTimeOf(makeChatClock(char, realNow), realNow);
 /** 見面這一場的情緒時間（見面沒設時間就跟著私聊；明確設了真實就是現實） */
 export const dateEmotionTime = (char: CharacterProfile, story: DateStory | null | undefined, realNow = Date.now()): EmotionTime =>

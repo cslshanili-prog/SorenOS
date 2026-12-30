@@ -12,6 +12,7 @@
  */
 import type { CharacterProfile, DateStory, Message } from '../types';
 import { clockWall, clockWallMap, isDefaultStoryTime, makeChatClock, makeDateClock, tzWallMap, type DateClock } from './dateStoryTime';
+import { lineChatTime, type LineTimeChar } from './worldTime';
 import { resolveCharTimeZone } from './timezone';
 
 type TimedMessage = Pick<Message, 'timestamp'> & { metadata?: Message['metadata'] | null };
@@ -80,9 +81,11 @@ export function lastUserStoryAt(messages: Array<TimedMessage & { role: string }>
     return best ?? earliestFuture;
 }
 
-/** 這條線要不要讀見面的故事：私聊設了時間才要（沒設照現實，用不到） */
-export const needsLineStories = (char: Pick<CharacterProfile, 'chatTime'>): boolean =>
-    !!char.chatTime && char.chatTime.source !== 'off' && !isDefaultStoryTime(char.chatTime);
+/** 這條線要不要讀見面的故事：私聊設了時間才要（沒設照現實，用不到；跟著世界的自定義時間也算設了） */
+export const needsLineStories = (char: LineTimeChar): boolean => {
+    const time = lineChatTime(char);
+    return !!time && time.source !== 'off' && !isDefaultStoryTime(time);
+};
 
 /**
  * 記憶（寫進宮殿、召回）照的這條線的時間（2026-12-21，Liora：見面設在 12/5、私聊照現實，

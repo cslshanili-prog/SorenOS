@@ -25,7 +25,7 @@ import { applySlotEdit, newSlotDraft, removeSlot } from '../utils/scheduleSlotEd
 import { trackEvent } from '../utils/analytics';
 import SlotEditPage from '../components/calendar/SlotEditPage';
 import { resolveCharBaseTimeZone, tzLabel } from '../utils/timezone';
-import { resolveCharCalendar } from '../utils/worldCalendar';
+import { resolveCharCalendar, isFictionalCalendar } from '../utils/worldCalendar';
 import {
     charParticipant, eventOnDay, eventTime, eventsInvolving, eventsOn, loadCalendarEvents, newEvent, openTodos, ownedBy, personaParticipant, sameParticipant, sortByTime,
 } from '../utils/calendarEvents';
@@ -723,7 +723,7 @@ const CalendarApp: React.FC = () => {
                             {!hasSchedule ? '沒開日程功能' : dayKey === theirTodayKey && nowSlot ? `${nowSlot.emoji || ''} ${nowSlot.activity}` : schedule ? '這天有日程' : '這天還沒排'}
                         </div>
                         {trip && <div className="text-[11px] font-bold text-teal-600">{tripLabel(trip, dayKey)}</div>}
-                        <div className="text-[11px] text-slate-400">{timeline ? '架空曆法' : tz ? tzLabel(tz) : '跟設備時間'}{storyDays ? ` · 故事裡的今天 ${dayTitle(theirTodayKey, timeline)}` : ''}</div>
+                        <div className="text-[11px] text-slate-400">{isFictionalCalendar(timeline) ? '架空曆法' : tz ? tzLabel(tz) : '跟設備時間'}{storyDays ? ` · 故事裡的今天 ${dayTitle(theirTodayKey, timeline)}` : ''}</div>
                     </div>
                     {hasSchedule && (
                         <button onClick={() => openGenerate(charSchedulePerson(person))} aria-label="生成日程"

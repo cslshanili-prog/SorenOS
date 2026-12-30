@@ -12,7 +12,7 @@ import { normalizeAliases } from './charIdentity';
 import { matchPerson } from './personMatch';
 // 下面三支跟 utils/timeBlockCore.ts 用的是同一組（worker 本來就帶著），只是純函式
 import { coarseNowText } from './timeAwareness';
-import { formatCalendarText } from './worldCalendar';
+import { calendarFromCloud, formatCalendarText } from './worldCalendar';
 import { nowInTimeZone } from './timezone';
 
 // ─── 名單 ───
@@ -459,6 +459,8 @@ export interface SideNowSpec {
     level: 'precise' | 'coarse' | 'none';
     tz?: string;
     timeline?: WorldTimeline;
+    /** 年份寫法（雲端名片另外帶，見 utils/worldCalendar.ts 的 cloudCalendarFields） */
+    era?: { label: string; start: number };
 }
 
 /**
@@ -468,9 +470,10 @@ export interface SideNowSpec {
  */
 export function sideNowTextFor(spec: SideNowSpec | null | undefined, nowMs: number): string | undefined {
     if (!spec || spec.level === 'none') return undefined;
+    const timeline = calendarFromCloud(spec.timeline, spec.era);
     try {
-        if (spec.level === 'coarse') return coarseNowText(nowMs, spec.tz, spec.timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
-        if (spec.timeline) return formatCalendarText(nowMs, spec.tz, spec.timeline);
+        if (spec.level === 'coarse') return coarseNowText(nowMs, spec.tz, timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
+        if (timeline) return formatCalendarText(nowMs, spec.tz, timeline);
     } catch {
         return undefined;
     }

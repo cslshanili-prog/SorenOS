@@ -72,6 +72,7 @@ import {
   renderFirePack,
   fireStoryNow,
   fireClockIsReal,
+  firePackCalendar,
   renderSelfLogBlock,
   unpackStateValue,
   fireUserClockTzId,
@@ -2223,7 +2224,7 @@ export const amsgHooks = {
         // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
         nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
         clockNote: pack.clock?.note,
-        timeline: pack.timeline,
+        timeline: firePackCalendar(pack),
         tz,
         // 給角色看的「對方那邊」：身份卡的所在地（有帶的話），不然是手機的時區
         userTzId: fireUserClockTzId(pack),

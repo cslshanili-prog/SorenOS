@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { DateStoryTime, WorldTimeline } from '../../types';
 import { nowInTimeZone } from '../../utils/timezone';
-import { formatEpochYear } from '../../utils/worldCalendar';
+import { formatEpochYear, isEraCalendar } from '../../utils/worldCalendar';
 import { jumpsOf } from '../../utils/timeJump';
 import { editTimeFlow, editTimeNow, editTimeSource, fieldTzOf, flowElapsedText, flowSince, nowFieldText, timeModeView, type TimeEditContext } from '../../utils/timeModeEdit';
 import { formatCalendarClock } from '../../utils/worldCalendar';
@@ -62,7 +62,9 @@ const TimeModeFields: React.FC<{
     fieldNote?: string;
     /** 流動中那一行照哪份設定算（見面的下一場跟著私聊：私聊那份；沒給照 value） */
     liveValue?: DateStoryTime;
-}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel, fieldTz, fieldNote, liveValue }) => {
+    /** 不給「時間來源」（世界的自定義時間：只有自定義，回現實在世界的曆法那裡切） */
+    hideSource?: boolean;
+}> = ({ value, onChange, tz, allowOff, onNowCommitted, timeline, template, keepJumpIds, nowLabel, fieldTz, fieldNote, liveValue, hideSource }) => {
     // 打開這頁時就有的紀錄：之後在這裡改出來的段再改就併成一筆（來回切不會留一串）
     const [mountKeep] = useState(() => jumpsOf(value).map(j => j.id));
     const keep = keepJumpIds ?? mountKeep;
@@ -97,10 +99,12 @@ const TimeModeFields: React.FC<{
 
     return (
         <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
-                <span className="text-[11px] text-slate-500 font-bold">時間來源</span>
-                <Segment value={view.source} options={sourceOptions} onPick={source => apply(editTimeSource(value, source, ctx()))} label="時間來源" />
-            </div>
+            {!hideSource && (
+                <div className="flex items-center justify-between gap-3">
+                    <span className="text-[11px] text-slate-500 font-bold">時間來源</span>
+                    <Segment value={view.source} options={sourceOptions} onPick={source => apply(editTimeSource(value, source, ctx()))} label="時間來源" />
+                </div>
+            )}
             {off && <p className="text-[10px] text-slate-400 leading-relaxed">關閉：提示詞不帶時間，記錄也不標時間戳，劇情脫離現實時間線（純架空）。</p>}
             {view.source === 'custom' && (
                 <div className="space-y-1.5" data-time-now-field>
@@ -124,7 +128,8 @@ const TimeModeFields: React.FC<{
                     )}
                     <p className="text-[10px] text-slate-400 leading-relaxed">
                         {template ? '這場見面開始時從這個時間起。' : '改這裡＝從現在起變成填的時間；之前的訊息照原本的時間。'}
-                        {timeline && `照這個世界的曆法填，年份寫成「${year}」。`}
+                        {timeline && !isEraCalendar(timeline) && `照這個世界的曆法填，年份寫成「${year}」。`}
+                        {isEraCalendar(timeline) && year !== `${shown.slice(0, 4).replace(/^0+/, '')} 年` && `年份填公元，這個世界寫成「${year}」。`}
                         {fieldNote && !template && fieldNote}
                     </p>
                 </div>

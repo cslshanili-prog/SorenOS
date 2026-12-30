@@ -20,7 +20,7 @@ import { memoryTimeOf } from './dateStoryTime';
 import type { StoryTimeMap } from './storyTimeMap';
 import { coarseNowText, resolveTimeAwareness, type TimeAwarenessLevel } from './timeAwareness';
 import { nowInTimeZone, resolveCharTimeZone, tzShortLabel } from './timezone';
-import { formatCalendarClock, resolveCharCalendar } from './worldCalendar';
+import { formatCalendarClock, resolveCharCalendar, isFictionalCalendar } from './worldCalendar';
 import { placeOf, resolveCharPlace } from './location';
 
 type PlaceStory = Pick<DateStory, 'charId'> & Partial<Pick<DateStory, 'cast' | 'offstageIds' | 'presence' | 'fiction' | 'place'>>;
@@ -44,7 +44,7 @@ export const isApartMeeting = (story: PlaceStory | null | undefined): boolean =>
  */
 export const meetingClockTz = (story: PlaceStory | null | undefined, host: CharacterProfile, at: Date = new Date()): string | undefined => {
     const p = meetingPlaceOf(story);
-    if (p?.mode === 'together' && !resolveCharCalendar(host)) return p.tz;
+    if (p?.mode === 'together' && !isFictionalCalendar(resolveCharCalendar(host))) return p.tz;
     return resolveCharTimeZone(host, at);
 };
 
@@ -143,7 +143,7 @@ export function meetingLocalTimes(input: {
     const youLevel = input.precise ? 'precise' : resolveTimeAwareness(input.host);
     const timeline = resolveCharCalendar(input.host);
     for (const y of input.you || []) {
-        const tz = timeline ? undefined : y.tz;
+        const tz = isFictionalCalendar(timeline) ? undefined : y.tz;
         rows.push({
             name: y.name, tz, level: youLevel, you: true,
             where: whereOf(y.where, tz),

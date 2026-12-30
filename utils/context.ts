@@ -33,7 +33,7 @@ import { buildScheduleInjection as buildScheduleInjectionText } from './schedule
 import { renderTimeBlock } from './timeBlockCore';
 import { resolveCharTimeZone, nowInTimeZone } from './timezone';
 import { hasTimeAwareness, resolveTimeAwareness } from './timeAwareness';
-import { resolveCharCalendar } from './worldCalendar';
+import { resolveCharCalendar, isFictionalCalendar } from './worldCalendar';
 import {
     expandWorldbookMacros,
     formatWorldbookSection,
@@ -353,7 +353,7 @@ export const ContextBuilder = {
         if (!groupOptions?.skipUserProfile) {
             // 跟時間感知同一個開關：角色關了時間感知、見面純架空（skipTimeAwareness）都不給
             // 架空曆法的世界沒有節假日（plans/time-system.md 第 3 節）
-            const holidayLine = hasTimeAwareness(char) && !timeOptions?.skipTimeAwareness && !timeOptions?.skipUserHoliday && !resolveCharCalendar(char)
+            const holidayLine = hasTimeAwareness(char) && !timeOptions?.skipTimeAwareness && !timeOptions?.skipUserHoliday && !isFictionalCalendar(resolveCharCalendar(char))
                 ? getCachedUserHolidayReminder(user.name, timeOptions?.userHolidays)
                 : '';
             sections.userProfile = formatUserProfileBlock(user, holidayLine);

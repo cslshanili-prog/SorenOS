@@ -21,6 +21,7 @@
 import type { CharacterProfile, DateStoryTime } from '../types';
 import { buildActionNote } from './chatAction';
 import { clockFromTime, isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
+import { lineChatTime, type LineTimeChar } from './worldTime';
 import { resolveCharTimeZone } from './timezone';
 import { calendarWallNow, resolveCharCalendar } from './worldCalendar';
 
@@ -98,8 +99,8 @@ export const pairTimeFromPatch = (choice: 'auto' | string): PairLineSettings =>
     ({ timeFrom: choice === 'auto' ? undefined : choice, time: undefined });
 
 /** 這位跟你私聊（主線）設了時間沒（沒設、關閉、真實＋流動都算沒設；帶著跳轉的不算預設） */
-const chatClockSet = (c: Pick<CharacterProfile, 'chatTime'>): boolean => {
-    const t = c.chatTime;
+const chatClockSet = (c: LineTimeChar): boolean => {
+    const t = lineChatTime(c);
     return !!t && t.source !== 'off' && !isDefaultStoryTime(t);
 };
 

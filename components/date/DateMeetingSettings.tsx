@@ -11,7 +11,7 @@ import { useMeetingMasks } from './meetingMasks';
 import MeetingPlayNotesPanel from './MeetingPlayNotesPanel';
 import { meetingPlayNotesAutoOn } from '../../utils/meetingPlayMemory';
 import { COMMON_TIMEZONES, resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
-import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { resolveCharCalendar, isFictionalCalendar } from '../../utils/worldCalendar';
 import { MeetingLocalTimesList, useMeetingLocalRows } from './MeetingLocalTimes';
 
 /**
@@ -74,7 +74,7 @@ const DateMeetingSettings: React.FC<{
     const placeMode = story.place?.mode === 'apart' ? 'apart' : 'together';
     const placeTz = story.place?.mode === 'together' ? story.place.tz : undefined;
     const hostTz = resolveCharTimeZone(char);
-    const hasCalendar = !!resolveCharCalendar(char);
+    const hasCalendar = isFictionalCalendar(resolveCharCalendar(char));
     const hostTzLabel = hostTz ? tzShortLabel(hostTz) : '跟設備';
     const savePlace = (mode: 'together' | 'apart', tz?: string) => {
         const place: DateStory['place'] = mode === 'apart' ? { mode: 'apart' } : tz && tz !== hostTz ? { mode: 'together', tz } : undefined;

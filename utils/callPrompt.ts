@@ -10,7 +10,7 @@ import { getElevenLabsVoiceActingGuide } from './elevenLabsTts';
 import { voiceLanguagePromptLabel } from './voiceLanguage';
 import type { CallLanguagePlan } from './chatLanguage';
 import { RealtimeContextManager } from './realtimeContext';
-import { formatCalendarText } from './worldCalendar';
+import { formatCalendarText, isFictionalCalendar } from './worldCalendar';
 import { timeOfDayWord, type TimeAwarenessLevel } from './timeAwareness';
 import type { WorldTimeline } from '../types';
 
@@ -137,7 +137,7 @@ export const buildCallTimeContext = (tz?: string, opts: CallTimeOptions = {}): s
     : level === 'coarse'
       ? `${time.dateStr} ${time.dayOfWeek} ${time.timeOfDay}`
       : `${time.dateStr} ${time.dayOfWeek} ${time.timeOfDay} ${time.timeStr}`;
-  const specialDates = opts.timeline || opts.noSpecialDates ? [] : RealtimeContextManager.checkSpecialDates(tz, opts.nowMs);
+  const specialDates = isFictionalCalendar(opts.timeline) || opts.noSpecialDates ? [] : RealtimeContextManager.checkSpecialDates(tz, opts.nowMs);
   return [
     `【當前時間】${line}`,
     specialDates.length ? `【今日特殊】${specialDates.join('、')}` : '',
