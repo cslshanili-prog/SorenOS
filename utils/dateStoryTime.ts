@@ -18,14 +18,15 @@ import type { CharacterProfile, DateStory, DateStoryTime, Message, WorldTimeline
 import { isDeviceTimeZone, resolveCharTimeZone, tsInTimeZone } from './timezone';
 import { calendarWallNow, formatCalendarClock, resolveCharCalendar, worldWallClockToTimestamp } from './worldCalendar';
 import { activeJump, jumpsOf, segmentedMap } from './timeJump';
+import { lineChatTime, type LineTimeChar } from './worldTime';
 import type { StoryTimeMap } from './storyTimeMap';
 
 export const isDefaultStoryTime = (time: DateStoryTime | undefined | null): boolean =>
     !time || (time.source === 'real' && time.flow !== 'frozen' && !jumpsOf(time).length);
 
 /** 見面的時間關著（純架空）：時間來源選了「關閉」，或舊的 dateTimeAwarenessEnabled 還是 false */
-export const isStoryTimeOff = (char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime' | 'chatTime'>, story: Pick<DateStory, 'time'> | null | undefined): boolean =>
-    ((story ? story.time : char.dateNextStoryTime) ?? char.chatTime)?.source === 'off' || char.dateTimeAwarenessEnabled === false;
+export const isStoryTimeOff = (char: Pick<CharacterProfile, 'dateTimeAwarenessEnabled' | 'dateNextStoryTime'> & LineTimeChar, story: Pick<DateStory, 'time'> | null | undefined): boolean =>
+    ((story ? story.time : char.dateNextStoryTime) ?? lineChatTime(char))?.source === 'off' || char.dateTimeAwarenessEnabled === false;
 
 /** 這場故事的時鐘：把現實時刻換成故事裡的時刻 */
 export interface DateClock {
@@ -52,10 +53,11 @@ export const isDateTimeOn = (clock: DateClock | null | undefined): boolean => !c
 
 /**
  * 生效的時間設定：進行中的故事用自己的，還沒開始就用角色身上那份；兩個都沒設就跟著私聊的時鐘
- * （plans/time-system.md 第 6 節：見面沒設就跟私聊走，少設一次；見面自己設了以自己的為準）
+ * （plans/time-system.md 第 6 節：見面沒設就跟私聊走，少設一次；見面自己設了以自己的為準）。
+ * 私聊沒設、世界設了自定義時間的跟著世界（utils/worldTime.ts）
  */
 export const effectiveStoryTime = (char: CharacterProfile, story: DateStory | null | undefined): DateStoryTime | undefined =>
-    (story ? story.time : char.dateNextStoryTime) ?? char.chatTime;
+    (story ? story.time : char.dateNextStoryTime) ?? lineChatTime(char);
 
 /** 見面有沒有自己設時間（沒有就是跟著私聊） */
 export const storyTimeIsOwn = (char: CharacterProfile, story: DateStory | null | undefined): boolean =>
@@ -139,7 +141,7 @@ export const memoryTimeOf = (clock: DateClock | null | undefined, tz?: string, r
 };
 
 /** 私聊這條線的時鐘換算記憶的日期（char 給線上的樣子）；照現實的角色在別的時區照那邊的日期 */
-export const chatMemoryTime = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): StoryTimeMap | undefined =>
+export const chatMemoryTime = (char: LineTimeChar, realNow = Date.now()): StoryTimeMap | undefined =>
     memoryTimeOf(makeChatClock(char, realNow), resolveCharTimeZone(char as CharacterProfile, new Date(realNow)), realNow);
 
 /** 預設（真實＋流動）回 null：呼叫端照原本的路走 */
@@ -155,11 +157,12 @@ export const makeDateClock = (
 };
 
 /**
- * 私聊這條線的時鐘（plans/time-system.md 第 2b 節）：讀 char.chatTime，預設回 null。
+ * 私聊這條線的時鐘（plans/time-system.md 第 2b 節）：讀這條線的時間設定（自己設的，沒設跟著世界的自定義時間，
+ * utils/worldTime.ts 的 lineChatTime），預設回 null。
  * 私聊沒有「關閉」那檔（要角色沒時間概念是角色卡的時間感知「不知道」），存成 off 也當真實。
  */
-export const makeChatClock = (char: Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>, realNow = Date.now()): DateClock | null => {
-    const time = char.chatTime;
+export const makeChatClock = (char: LineTimeChar, realNow = Date.now()): DateClock | null => {
+    const time = lineChatTime(char);
     if (!time || time.source === 'off') return null;
     return clockFromTime(time, resolveCharTimeZone(char as CharacterProfile), realNow, undefined, resolveCharCalendar(char as CharacterProfile));
 };
@@ -218,8 +221,8 @@ export const describeClockNote = (clock: DateClock): string =>
 export const clockTurnNote = (clock: DateClock, tz?: string, timeline?: WorldTimeline): string => `故事裡現在是 ${formatStoryClock(clock, tz, timeline)}。`;
 
 /** 私聊是故事時間線（自定義、靜止或跳過過）：見面往前走時私聊跟著（utils/timeJumpRun.ts）；照現實走的不拉離現實 */
-export const chatHasStoryTime = (char: Pick<CharacterProfile, 'chatTime'>, realNow = Date.now()): boolean => {
-    const chat = char.chatTime;
+export const chatHasStoryTime = (char: LineTimeChar, realNow = Date.now()): boolean => {
+    const chat = lineChatTime(char);
     return !!chat && chat.source !== 'off' && !isDefaultStoryTime(chat) && !followsRealNow(chat, realNow);
 };
 
@@ -254,7 +257,7 @@ export const storyTimeDraftBack = (char: Pick<CharacterProfile, 'dateNextStoryTi
  * - 真實＋靜止 → 照舊帶（下一場定格在它開始的那一刻）
  */
 export const nextStoryTimeAfter = (
-    char: Pick<CharacterProfile, 'dateNextStoryTime' | 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>,
+    char: Pick<CharacterProfile, 'dateNextStoryTime'> & LineTimeChar,
     finished: Pick<DateStory, 'time'> & Partial<Pick<DateStory, 'fiction'>>,
     realNow = Date.now(),
 ): DateStoryTime | undefined => {

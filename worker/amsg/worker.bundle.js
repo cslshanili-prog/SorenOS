@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-24";
+var AMSG_BUNDLE_VERSION = "2026-12-30";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -7756,6 +7756,16 @@ var interactionGapNote = (lastTs, nowTs = Date.now(), coarse = false) => {
 
 // utils/worldCalendar.ts
 var DEFAULT_EPOCH_LABEL = "\u7B2C\u4E09\u7D00\u5143 {\u5E74} \u5E74";
+var ROC_ERA_LABEL = "\u6C11\u570B {\u5E74} \u5E74";
+var ROC_ERA_START = 1912;
+var eraCalendar = (era) => {
+  if (!era) return void 0;
+  const label = era.style === "roc" ? ROC_ERA_LABEL : (era.label || "").trim();
+  const start = era.style === "roc" ? ROC_ERA_START : Math.trunc(Number(era.start));
+  if (!label || !Number.isFinite(start)) return void 0;
+  return { kind: "era", epochLabel: label.includes("{\u5E74}") ? label : `${label} {\u5E74} \u5E74`, eraStart: start, anchorReal: "", anchorWorld: "", showWeekday: true };
+};
+var isEraCalendar = (timeline) => timeline?.kind === "era";
 var DAY_MS2 = 864e5;
 var pad = (n) => String(n).padStart(2, "0");
 var WEEKDAYS = ["\u9031\u65E5", "\u9031\u4E00", "\u9031\u4E8C", "\u9031\u4E09", "\u9031\u56DB", "\u9031\u4E94", "\u9031\u516D"];
@@ -7765,11 +7775,17 @@ var dayNumber = (ymd) => {
   return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS2);
 };
 var timelineDeltaDays = (timeline) => {
+  if (timeline.kind === "era") return 0;
   const a = dayNumber(timeline.anchorReal || "");
   const b = dayNumber(timeline.anchorWorld || "");
   return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
 };
 var formatEpochYear = (timeline, year) => {
+  if (timeline.kind === "era") {
+    const start = Number(timeline.eraStart);
+    if (!Number.isFinite(start) || year < start) return `${year} \u5E74`;
+    year = year - start + 1;
+  }
   const label = (timeline.epochLabel || "").trim() || DEFAULT_EPOCH_LABEL;
   return label.includes("{\u5E74}") ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
 };
@@ -7787,6 +7803,13 @@ var formatCalendarText = (ms, tz, timeline, opts = {}) => {
   const time = opts.time === false ? "" : ` ${pad(p.hour)}:${pad(p.minute)}`;
   return `${datePart}${weekday}${timeOfDay}${time}`;
 };
+var eraYearNote = (ms, tz, timeline) => {
+  if (!timeline || timeline.kind !== "era") return "";
+  const year = calendarParts(ms, tz, timeline).year;
+  if (!Number.isFinite(Number(timeline.eraStart)) || year < Number(timeline.eraStart)) return "";
+  return `\u9019\u500B\u4E16\u754C\u7684\u5E74\u4EFD\u7167\u300C${formatEpochYear(timeline, year)}\u300D\u9019\u6A23\u5BEB\uFF08\u5C31\u662F\u516C\u5143 ${year} \u5E74\uFF09\uFF0C\u8AAA\u5230\u65E5\u671F\u4E00\u5F8B\u7167\u9019\u500B\u5BEB\u6CD5\u3002`;
+};
+var calendarFromCloud = (timeline, era) => timeline || (era ? eraCalendar({ style: "custom", label: era.label, start: era.start }) : void 0);
 
 // utils/timeAwareness.ts
 var timeOfDayWord = (hour) => hour < 5 ? "\u51CC\u6668" : hour < 9 ? "\u65E9\u6668" : hour < 12 ? "\u4E0A\u5348" : hour < 14 ? "\u4E2D\u5348" : hour < 17 ? "\u4E0B\u5348" : hour < 19 ? "\u508D\u665A" : hour < 22 ? "\u665A\u4E0A" : "\u6DF1\u591C";
@@ -7794,7 +7817,8 @@ var coarseNowText = (ms, tz, timeline, hour) => formatCalendarText(ms, tz, timel
 
 // utils/timeBlockCore.ts
 function renderTimeBlock(spec, nowMs) {
-  const { tz, timeline, level } = spec;
+  const { tz, level } = spec;
+  const timeline = calendarFromCloud(spec.timeline, spec.era);
   const now = nowInTimeZone(tz, new Date(nowMs));
   const h = now.getHours();
   const timeOfDay = timeOfDayWord(h);
@@ -7803,7 +7827,11 @@ function renderTimeBlock(spec, nowMs) {
   context += level === "coarse" ? `\u73FE\u5728\u662F ${coarseNowText(nowMs, tz, timeline, h)}\u3002\u4F60\u5C0D\u6642\u9593\u7684\u611F\u89BA\u662F\u7C97\u7684\uFF1A\u77E5\u9053\u4ECA\u5929\u5E7E\u865F\u3001\u662F\u65E9\u4E0A\u9084\u662F\u665A\u4E0A\uFF0C\u4F46\u8AAA\u4E0D\u51FA\u5E7E\u9EDE\u5E7E\u5206\uFF0C\u4E5F\u5225\u88DD\u4F5C\u77E5\u9053\u3002
 ` : `\u73FE\u5728\u662F ${formatCalendarText(nowMs, tz, timeline, { timeOfDay })}\u3002\u8ACB\u64DA\u6B64\u81EA\u7136\u5730\u64C1\u6709\u771F\u5BE6\u7684\u6642\u9593\u89C0\u5FF5\uFF08\u65E9\u665A\u4F5C\u606F\u3001\u5DE5\u4F5C\u65E5/\u9031\u672B\u3001\u8DDD\u96E2\u4E0A\u6B21\u4E92\u52D5\u591A\u4E45\u7B49\uFF09\uFF0C\u4E0D\u8981\u6191\u7A7A\u5047\u8A2D\u6642\u9593\u3002
 `;
-  if (timeline) context += `\u9019\u500B\u4E16\u754C\u7528\u81EA\u5DF1\u7684\u66C6\u6CD5\uFF08\u5E74\u4EFD\u5BEB\u6210\u300C${formatCalendarText(nowMs, tz, timeline, { time: false }).split(" ")[0]}\u300D\u9019\u7A2E\uFF09\uFF0C\u65E5\u671F\u4E00\u5F8B\u7167\u5B83\u5BEB\uFF0C\u5225\u63DB\u7B97\u6210\u516C\u5143\u3002
+  if (isEraCalendar(timeline)) {
+    const note = eraYearNote(nowMs, tz, timeline);
+    if (note) context += `${note}
+`;
+  } else if (timeline) context += `\u9019\u500B\u4E16\u754C\u7528\u81EA\u5DF1\u7684\u66C6\u6CD5\uFF08\u5E74\u4EFD\u5BEB\u6210\u300C${formatCalendarText(nowMs, tz, timeline, { time: false }).split(" ")[0]}\u300D\u9019\u7A2E\uFF09\uFF0C\u65E5\u671F\u4E00\u5F8B\u7167\u5B83\u5BEB\uFF0C\u5225\u63DB\u7B97\u6210\u516C\u5143\u3002
 `;
   if (spec.clockNote) context += `${spec.clockNote}
 `;
@@ -8651,6 +8679,7 @@ var formatFireTimeFull = (nowMs, tz) => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.year}\u5E74${p.month}\u6708${p.day}\u65E5 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord2(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
+var firePackCalendar = (pack) => calendarFromCloud(pack.timeline, pack.era);
 var formatFireStoryTime = (nowMs, tz, timeline) => {
   if (!timeline) return formatFireTimeFull(nowMs, tz);
   return formatCalendarText(nowMs, tz.tzId, timeline, { timeOfDay: timeOfDayWord2(wallClockPartsInZone(nowMs, tz).hour) });
@@ -8792,7 +8821,7 @@ var fillSlot = (text, slot, value) => text.split(slot).join(value);
 var renderFirePack = (pack, nowMs, taskInstruction, extras) => {
   const tz = { tzId: pack.tzId };
   const storyNow = fireStoryNow(pack.clock, nowMs);
-  const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
+  const currentTime = `${formatFireStoryTime(storyNow, tz, firePackCalendar(pack))}${fireClockNoteSuffix(pack.clock)}`;
   const { timeSinceUser, awayHint } = fireTimeSinceUser(pack, nowMs, storyNow);
   let out = pack.template;
   out = fillSlot(out, AMSG_SLOT_CURRENT_TIME, currentTime);
@@ -8851,7 +8880,7 @@ var weatherPlacesOk = (v) => v === void 0 || !!v && typeof v === "object" && wea
 var parseFirePack = (value) => {
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && (parsed.userClockTzId === void 0 || typeof parsed.userClockTzId === "string" && parsed.userClockTzId.length > 0) && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.lastUserStoryAt === void 0 || parsed.lastUserStoryAt === null || Number.isFinite(parsed.lastUserStoryAt)) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
+    if (parsed && typeof parsed === "object" && parsed.v === FIRE_PACK_VERSION && chatFieldOk(parsed.chat) && typeof parsed.template === "string" && parsed.template.length > 0 && (parsed.lastUserMessageAt === null || typeof parsed.lastUserMessageAt === "number") && typeof parsed.tzId === "string" && parsed.tzId.length > 0 && typeof parsed.userTzId === "string" && parsed.userTzId.length > 0 && (parsed.userClockTzId === void 0 || typeof parsed.userClockTzId === "string" && parsed.userClockTzId.length > 0) && typeof parsed.targetName === "string" && typeof parsed.builtAt === "number" && Array.isArray(parsed.pendingTasks) && (parsed.scene === null || typeof parsed.scene === "object") && typeof parsed.selfScheduleEnabled === "boolean" && clockOk(parsed.clock) && (parsed.lastUserStoryAt === void 0 || parsed.lastUserStoryAt === null || Number.isFinite(parsed.lastUserStoryAt)) && (parsed.timeline === void 0 || !!parsed.timeline && typeof parsed.timeline === "object") && (parsed.era === void 0 || !!parsed.era && typeof parsed.era === "object") && weatherPlacesOk(parsed.weatherPlaces)) {
       return parsed;
     }
   } catch {
@@ -10422,9 +10451,10 @@ function sideNowText(nowMs, tz) {
 }
 function sideNowTextFor(spec, nowMs) {
   if (!spec || spec.level === "none") return void 0;
+  const timeline = calendarFromCloud(spec.timeline, spec.era);
   try {
-    if (spec.level === "coarse") return coarseNowText(nowMs, spec.tz, spec.timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
-    if (spec.timeline) return formatCalendarText(nowMs, spec.tz, spec.timeline);
+    if (spec.level === "coarse") return coarseNowText(nowMs, spec.tz, timeline, nowInTimeZone(spec.tz, new Date(nowMs)).getHours());
+    if (timeline) return formatCalendarText(nowMs, spec.tz, timeline);
   } catch {
     return void 0;
   }
@@ -17942,7 +17972,7 @@ var amsgHooks = {
         // 給角色看的鐘照聊天的時鐘（聊天設定的「時間」）；排程那幾塊照現實
         nowMs: fireStoryNow(pack.clock, ctx.now.getTime()),
         clockNote: pack.clock?.note,
-        timeline: pack.timeline,
+        timeline: firePackCalendar(pack),
         tz,
         // 給角色看的「對方那邊」：身份卡的所在地（有帶的話），不然是手機的時區
         userTzId: fireUserClockTzId(pack),

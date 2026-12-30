@@ -11,11 +11,34 @@
  * 填的是世界的日期，worldWallClockToTimestamp 把它換回現實時刻。
  */
 
-import type { CharacterGroup, WorldTimeline } from '../types';
+import type { CharacterGroup, WorldEra, WorldTimeline } from '../types';
 import { getWorld } from './charNameRegistry';
 import { nowInTimeZone, wallClockToTimestamp } from './timezone';
 
 export const DEFAULT_EPOCH_LABEL = '第三紀元 {年} 年';
+
+/**
+ * 年份寫法（2026-12-30，世界的自定義時間 utils/worldTime.ts）：民國、年號。只換年份怎麼寫——不平移日期、
+ * 照時區、寫星期、記錄上的戳照舊是公元（`1931-03-25 20:08`）。由 worldCalendar 從 CharacterGroup.era 組成
+ * `kind: 'era'` 的時間線，跟架空曆法走同一套格式化；**判斷「是不是架空曆法」一律用 isFictionalCalendar**
+ * （沒時區、沒節日、不寫星期那些），別再只看有沒有時間線。
+ */
+export const ROC_ERA_LABEL = '民國 {年} 年';
+export const ROC_ERA_START = 1912;
+
+/** 年份寫法換成時間線（沒填好回 undefined＝公元） */
+export const eraCalendar = (era: Pick<WorldEra, 'style' | 'label' | 'start'> | null | undefined): WorldTimeline | undefined => {
+    if (!era) return undefined;
+    const label = era.style === 'roc' ? ROC_ERA_LABEL : (era.label || '').trim();
+    const start = era.style === 'roc' ? ROC_ERA_START : Math.trunc(Number(era.start));
+    if (!label || !Number.isFinite(start)) return undefined;
+    return { kind: 'era', epochLabel: label.includes('{年}') ? label : `${label} {年} 年`, eraStart: start, anchorReal: '', anchorWorld: '', showWeekday: true };
+};
+
+/** 只換年份寫法的時間線（民國、年號） */
+export const isEraCalendar = (timeline: WorldTimeline | null | undefined): boolean => timeline?.kind === 'era';
+/** 架空曆法（日期照世界平移、沒時區、沒節日）；年份寫法不算 */
+export const isFictionalCalendar = (timeline: WorldTimeline | null | undefined): boolean => !!timeline && timeline.kind !== 'era';
 
 const DAY_MS = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -29,14 +52,21 @@ const dayNumber = (ymd: string): number => {
 };
 
 /** 現實的日子要平移幾天才是時間線裡的日子；對應點沒填好回 0（＝不平移，只換年份寫法） */
-export const timelineDeltaDays = (timeline: Pick<WorldTimeline, 'anchorReal' | 'anchorWorld'>): number => {
+export const timelineDeltaDays = (timeline: Pick<WorldTimeline, 'anchorReal' | 'anchorWorld' | 'kind'>): number => {
+    if (timeline.kind === 'era') return 0;
     const a = dayNumber(timeline.anchorReal || '');
     const b = dayNumber(timeline.anchorWorld || '');
     return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
 };
 
 /** 時間線寫出來的年份：「第三紀元 3019 年」；epochLabel 沒有 {年} 就接在後面 */
-export const formatEpochYear = (timeline: Pick<WorldTimeline, 'epochLabel'>, year: number): string => {
+export const formatEpochYear = (timeline: Pick<WorldTimeline, 'epochLabel' | 'kind' | 'eraStart'>, year: number): string => {
+    // 年份寫法：公元 1931＝民國 20 年；元年以前照公元寫
+    if (timeline.kind === 'era') {
+        const start = Number(timeline.eraStart);
+        if (!Number.isFinite(start) || year < start) return `${year} 年`;
+        year = year - start + 1;
+    }
     const label = (timeline.epochLabel || '').trim() || DEFAULT_EPOCH_LABEL;
     return label.includes('{年}') ? label.replace(/\{年\}/g, String(year)) : `${label} ${year}`;
 };
@@ -117,6 +147,33 @@ export const worldWallClockToTimestamp = (text: string, tz: string | undefined, 
 export const resolveCharCalendar = (char: { groupId?: string } | null | undefined): WorldTimeline | undefined =>
     worldCalendar(getWorld(char?.groupId));
 
-/** 世界的時間線（填了對應點才算有） */
-export const worldCalendar = (world: Pick<CharacterGroup, 'timeline'> | null | undefined): WorldTimeline | undefined =>
-    world?.timeline?.anchorReal && world.timeline.anchorWorld ? world.timeline : undefined;
+/** 世界的時間線：架空曆法（填了對應點才算有）；不是架空、設了年份寫法的是只換年份的那種 */
+export const worldCalendar = (world: Pick<CharacterGroup, 'timeline'> & Partial<Pick<CharacterGroup, 'era'>> | null | undefined): WorldTimeline | undefined => {
+    if (world?.timeline?.anchorReal && world.timeline.anchorWorld) return world.timeline;
+    return eraCalendar(world?.era);
+};
+
+/**
+ * 交給雲端（fire_pack、私下找人的名片）的曆法：架空的放 timeline，年份寫法另外放 era——
+ * 舊的 Worker 不認得 era、照公元寫（對，只是沒有民國）；放進 timeline 的話舊的會寫成「民國 1931 年」。
+ */
+export const cloudCalendarFields = (timeline: WorldTimeline | null | undefined): { timeline?: WorldTimeline; era?: { label: string; start: number } } => {
+    if (!timeline) return {};
+    if (timeline.kind === 'era') return { era: { label: timeline.epochLabel, start: Number(timeline.eraStart) } };
+    return { timeline };
+};
+
+/**
+ * 年份寫法那句（給模型看的時間段）：「這個世界的年份照「民國 20 年」這樣寫（就是公元 1931 年）」。
+ * 不是年份寫法、或還沒到元年回空串。
+ */
+export const eraYearNote = (ms: number, tz: string | undefined, timeline: WorldTimeline | null | undefined): string => {
+    if (!timeline || timeline.kind !== 'era') return '';
+    const year = calendarParts(ms, tz, timeline).year;
+    if (!Number.isFinite(Number(timeline.eraStart)) || year < Number(timeline.eraStart)) return '';
+    return `這個世界的年份照「${formatEpochYear(timeline, year)}」這樣寫（就是公元 ${year} 年），說到日期一律照這個寫法。`;
+};
+
+/** 雲端那頭把兩格合回一條時間線 */
+export const calendarFromCloud = (timeline: WorldTimeline | null | undefined, era: { label?: string; start?: number } | null | undefined): WorldTimeline | undefined =>
+    timeline || (era ? eraCalendar({ style: 'custom', label: era.label, start: era.start }) : undefined);

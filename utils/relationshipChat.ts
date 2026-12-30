@@ -21,7 +21,7 @@ import { crossPersonaNote } from './personaSpeaker';
 import { SIDE_PALACE_TOKEN, SIDE_PLATES_TOKEN, SIDE_TIME_TOKEN, type SideTimeSpec } from './sideCloudJob';
 import { resolveTimeAwareness } from './timeAwareness';
 import { resolveCharTimeZone } from './timezone';
-import { resolveCharCalendar } from './worldCalendar';
+import { cloudCalendarFields, resolveCharCalendar } from './worldCalendar';
 import {
     appendLearned, buildPairSpeakerPrompt, cleanTurnLeaks, labeledTurns, pairAffinityText, pairDeltaAsk, pairPlotDirectionNote, parsePairReply,
     PAIR_BRIEF_MAX_LINES, PAIR_BRIEF_PLAIN, PAIR_BRIEF_RECENT_HEADER, PAIR_BRIEF_TASK,
@@ -362,7 +362,7 @@ export async function speakerCloudBase(speaker: CharacterProfile, user: UserProf
     return {
         template: timeBlock && core.includes(timeBlock) ? core.replace(timeBlock, () => SIDE_TIME_TOKEN) : core,
         time: level === 'none' || !timeBlock || !core.includes(timeBlock) ? null : {
-            level, tz: resolveCharTimeZone(speaker), timeline: resolveCharCalendar(speaker), userTz: user.timezone,
+            level, tz: resolveCharTimeZone(speaker), ...cloudCalendarFields(resolveCharCalendar(speaker)), userTz: user.timezone,
             ...(lastTs ? { lastInteractionTs: lastTs } : {}),
         },
         // 雲端名片只給私下找人的私訊用：跟本機那條路一樣只帶最後幾則

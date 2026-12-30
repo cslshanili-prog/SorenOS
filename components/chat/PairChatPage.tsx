@@ -25,6 +25,7 @@ import TimeModeFields from '../common/TimeModeFields';
 import { formatStoryClock, isDefaultStoryTime } from '../../utils/dateStoryTime';
 import { resolveCharTimeZone } from '../../utils/timezone';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { charWorldTime, followsWorldTime } from '../../utils/worldTime';
 import { useStickToBottom } from '../date/useStickToBottom';
 import { applyPairEdit, clearPairLine, planDeleteMessages, planEditMessage, planRewindFrom, sortPairMessages, type PairEditPlan } from '../../utils/pairLineEdit';
 
@@ -550,7 +551,7 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
     const clock = pairClockFor(left, right);
     const otherTz = resolveCharTimeZone(other);
     const otherTimeline = resolveCharCalendar(other);
-    const sameClock = (otherTz || '') === (tz || '') && !otherTimeline === !timeline;
+    const sameClock = (otherTz || '') === (tz || '') && JSON.stringify(otherTimeline ?? null) === JSON.stringify(timeline ?? null);
     const choices: Array<[string, string]> = [['auto', '自動'], [left.id, `跟著 ${left.name}`], [right.id, `跟著 ${right.name}`], ['own', '自己設']];
     const pick = (v: string) => {
         if (v === choice) return;
@@ -579,7 +580,7 @@ const PairTimeSection: React.FC<{ left: CharacterProfile; right: CharacterProfil
             )}
             <p className="text-[10px] leading-relaxed text-slate-400" data-pair-clock>
                 {src.mode === 'follow' && !followName && (src.auto ? `${left.name} 和 ${right.name} 跟你私聊都照現實時間，這裡也照現實。` : '那位跟你私聊照現實時間，這裡也照現實。')}
-                {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間：`}
+                {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間${src.follow && followsWorldTime(src.follow) ? `（那條私聊跟著世界「${charWorldTime(src.follow)?.name}」）` : ''}：`}
                 {src.mode === 'own' && !clock && '跟著現實時間走。'}
                 {src.mode === 'own' && clock && !clock.custom && (clock.frozen ? '時間停著不走：' : '跟著現實時間走：')}
                 {src.mode === 'own' && clock?.custom && (clock.frozen ? '時間停著不走：' : '跟著現實往前走：')}

@@ -3360,6 +3360,11 @@ export interface DateStoryTime {
   /** real 真實／custom 自定義／off 關閉（提示詞不帶時間、記錄不標時間戳：純架空；取代舊的 dateTimeAwarenessEnabled） */
   source: 'real' | 'custom' | 'off';
   flow: 'flowing' | 'frozen';
+  /**
+   * 這條聊天自己設的（2026-12-30，世界的自定義時間 utils/worldTime.ts）：世界設了「現在是」時，
+   * 私聊沒設、或設成「真實＋流動」都算跟著世界；這條聊天要自己照現實走就帶 own。別的地方的時間設定不看
+   */
+  own?: boolean;
   /** 自定義的起點：角色那邊的牆上時間 'YYYY-MM-DDTHH:mm' */
   customStart?: string;
   /** 從現實的哪一刻起算（流動用它算經過多久；真實＋靜止就定格在這一刻） */
@@ -4313,6 +4318,21 @@ export interface WorldTimeline {
     anchorWorld: string;
     /** 架空曆法默認不寫星期；開了才寫（第 6 節定的） */
     showWeekday?: boolean;
+    /**
+     * 'era'：自定義時間的世界只換年份寫法（民國、年號；2026-12-30）。不平移日期、照時區、寫星期，
+     * 由 utils/worldCalendar.ts 的 worldCalendar 從 CharacterGroup.era 組出來，不存。沒有＝架空曆法
+     */
+    kind?: 'era';
+    /** kind 'era'：元年是公元哪一年（民國＝1912） */
+    eraStart?: number;
+}
+
+/** 自定義時間的世界年份怎麼寫（沒有＝公元） */
+export interface WorldEra {
+    /** roc 民國（元年 1912）；custom 自己寫：label 裡的 {年} 換成年號的第幾年，start＝元年是公元哪一年 */
+    style: 'roc' | 'custom';
+    label?: string;
+    start?: number;
 }
 
 export interface CharacterGroup {
@@ -4327,6 +4347,13 @@ export interface CharacterGroup {
     locationName?: string;
     /** 架空曆法（utils/worldCalendar.ts）；有的話時區不看 */
     timeline?: WorldTimeline;
+    /**
+     * 自定義時間（2026-12-30，utils/worldTime.ts）：這個世界「現在是」幾點，流動或靜止，帶時間跳轉。
+     * customStart 照世界的時區（沒設照設備）讀；世界裡沒自己設時間的聊天都跟著它。跟架空曆法二選一
+     */
+    time?: DateStoryTime;
+    /** 自定義時間的世界年份怎麼寫（民國、年號）；沒有＝公元 */
+    era?: WorldEra;
     /** 排序權重（暫未在 UI 暴露，缺省按 createdAt 先後） */
     order?: number;
     createdAt?: number;

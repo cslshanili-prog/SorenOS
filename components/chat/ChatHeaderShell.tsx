@@ -8,7 +8,7 @@ import TokenImg from '../os/TokenImg';
 /** header 實際只用到這些字段——放寬類型讓群聊傳合成對象（群名/群頭像）複用本組件 */
 type HeaderCharacter = Pick<CharacterProfile, 'id' | 'name' | 'avatar' | 'chatNickname'> & { activeBuffs?: CharacterBuff[] }
     // 私聊傳整張角色卡：情緒照這條線的時鐘褪（utils/emotionDecay.ts）；群聊那個假角色沒有就照現實
-    & Partial<Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone'>>;
+    & Partial<Pick<CharacterProfile, 'chatTime' | 'customTimezoneEnabled' | 'customTimezone' | 'groupId'>>;
 
 interface TokenBreakdown {
     prompt: number;

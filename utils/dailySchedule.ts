@@ -61,7 +61,7 @@ export async function getLocalDailySchedule(
  * 主線私聊設了時間：日程照故事的日子存，這裡就照故事裡的今天讀（utils/scheduleStoryDay.ts），不走舊 key 的搬遷。
  */
 export function getDailyScheduleForChar(
-    char: Pick<CharacterProfile, 'id' | 'customTimezoneEnabled' | 'customTimezone'> & Partial<Pick<CharacterProfile, 'chatTime'>>,
+    char: Pick<CharacterProfile, 'id' | 'customTimezoneEnabled' | 'customTimezone'> & Partial<Pick<CharacterProfile, 'chatTime' | 'groupId'>>,
     at: Date = new Date(),
 ): Promise<DailySchedule | null> {
     if (scheduleUsesStoryDays(char)) return DB.getDailySchedule(char.id, scheduleTodayKey(char, at.getTime()));

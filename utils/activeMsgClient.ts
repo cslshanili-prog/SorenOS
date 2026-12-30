@@ -75,7 +75,7 @@ import { observeRemoteStateUpdatedAt, stampStateUpdatedAt } from './amsgStateClo
 import { flattenContentPartsToText } from './promptMessageCleanup';
 import { resolveBlobRefsDeep } from './blobRef';
 import { chatHistoryTimeOptions, describeClockNote, makeChatClock } from './dateStoryTime';
-import { resolveCharCalendar } from './worldCalendar';
+import { cloudCalendarFields, resolveCharCalendar } from './worldCalendar';
 import {
   AMSG_FIRE_PACK_KEY,
   FIRE_PACK_VERSION,
@@ -1004,7 +1004,8 @@ export const buildFirePack = async (
     ...(cloudClock ? { clock: cloudClock } : {}),
     // 你在故事時間線上最後一次開口的時刻：worker 拿故事裡的現在減它（靜止的不提隔多久）
     ...(cloudClock && lineTime ? { lastUserStoryAt: userStoryAt } : {}),
-    ...(timeline ? { timeline } : {}),
+    // 年份寫法另外放 era（舊的 Worker 不認得就照公元寫，不會寫成「民國 1931 年」）
+    ...cloudCalendarFields(timeline),
   };
 };
 

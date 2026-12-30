@@ -14,6 +14,7 @@
  */
 import type { CharacterProfile } from '../types';
 import { isDefaultStoryTime, makeChatClock, type DateClock } from './dateStoryTime';
+import { lineChatTime } from './worldTime';
 import { getLocalDateKey } from './localDate';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
 import { getRegisteredCharacter } from './charNameRegistry';
@@ -56,7 +57,7 @@ export const storyDayLabels = (shift: number) => ({
 // ── 角色的日程照哪個時鐘 ────────────────────────────────────────────────
 
 /** 讀時鐘要的欄位；id 用來把別條線的視圖換回主線 */
-export type ScheduleClockChar = Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & Partial<Pick<CharacterProfile, 'id' | 'chatTime'>>;
+export type ScheduleClockChar = Pick<CharacterProfile, 'customTimezoneEnabled' | 'customTimezone'> & Partial<Pick<CharacterProfile, 'id' | 'chatTime' | 'groupId'>>;
 
 /** 別條線的視圖換回主線那張（一個角色一份日程）；登記表裡沒有就用手上這張 */
 const mainLineOf = (char: ScheduleClockChar): ScheduleClockChar => {
@@ -68,7 +69,7 @@ const mainLineOf = (char: ScheduleClockChar): ScheduleClockChar => {
 export const scheduleClockFor = (char: ScheduleClockChar | null | undefined, realNow = Date.now()): DateClock | null => {
     if (!char) return null;
     const main = mainLineOf(char);
-    if (isDefaultStoryTime(main.chatTime)) return null;
+    if (isDefaultStoryTime(lineChatTime(main))) return null;
     const clock = makeChatClock(main, realNow);
     return clock && !clock.off ? clock : null;
 };

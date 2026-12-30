@@ -17,7 +17,7 @@
 
 import type { ActiveMsg2TaskRecord, WorldTimeline } from '../types';
 import { renderFireSceneBlock, type AmsgFireScene } from './amsgFireScene';
-import { formatCalendarText } from './worldCalendar';
+import { calendarFromCloud, formatCalendarText } from './worldCalendar';
 import { DEFAULT_MAX_UNANSWERED_SENDS } from './amsgLimits';
 import type { WeatherPlace } from './realtimeWorldCore';
 
@@ -482,6 +482,11 @@ export interface AmsgFirePack {
   /** 角色所在世界的架空曆法（世界的時間線）：日期照它寫、不報現實的節日。沒有就是現實曆法。 */
   timeline?: WorldTimeline;
   /**
+   * 年份寫法（2026-12-30，民國、年號；utils/worldCalendar.ts）：只換年份怎麼寫，不平移日期、照時區、照報節日的規矩。
+   * 另外放一格不塞進 timeline：舊的 Worker 不認得就照公元寫（對，只是沒有民國）。讀一律 firePackCalendar。
+   */
+  era?: { label: string; start: number };
+  /**
    * 兩邊各自在哪（plans/location-weather.md）：`char` 是角色那邊（旅行＞自己的＞世界的；null＝跟用戶同一個地方），
    * `user` 是用戶這張身份卡自己填的（null＝用設置裡的城市，那個跟著工具設定另外上雲）。
    * worker 到點照 weatherPlacesFrom 算這一輪查哪裡：不在同一個地方就各查各的、分兩段。
@@ -563,6 +568,10 @@ export const formatFireTimeFull = (nowMs: number, tz: AmsgTzRef): string => {
   const p = wallClockPartsInZone(nowMs, tz);
   return `${p.year}年${p.month}月${p.day}日 ${WEEKDAY_NAMES[p.weekday]} ${timeOfDayWord(p.hour)} ${pad2(p.hour)}:${pad2(p.minute)}`;
 };
+
+/** 這份包的曆法：架空的 timeline，或年份寫法 era 組回來的那條（都沒有＝公元） */
+export const firePackCalendar = (pack: Pick<AmsgFirePack, 'timeline' | 'era'>): WorldTimeline | undefined =>
+  calendarFromCloud(pack.timeline, pack.era);
 
 /**
  * 給角色看的「現在是」：架空曆法的世界照世界的曆法寫（跟本機 ContextBuilder 的時間塊同一個寫法），
@@ -938,7 +947,7 @@ export const renderFirePack = (
   const tz: AmsgTzRef = { tzId: pack.tzId };
   // 給角色看的鐘照聊天的時鐘（自定義、靜止）；距離上次、連發這些時長照現實
   const storyNow = fireStoryNow(pack.clock, nowMs);
-  const currentTime = `${formatFireStoryTime(storyNow, tz, pack.timeline)}${fireClockNoteSuffix(pack.clock)}`;
+  const currentTime = `${formatFireStoryTime(storyNow, tz, firePackCalendar(pack))}${fireClockNoteSuffix(pack.clock)}`;
   const { timeSinceUser, awayHint } = fireTimeSinceUser(pack, nowMs, storyNow);
 
   let out = pack.template;
@@ -1058,6 +1067,7 @@ export const parseFirePack = (value: string): AmsgFirePack | null => {
       clockOk(parsed.clock) &&
       (parsed.lastUserStoryAt === undefined || parsed.lastUserStoryAt === null || Number.isFinite(parsed.lastUserStoryAt)) &&
       (parsed.timeline === undefined || (!!parsed.timeline && typeof parsed.timeline === 'object')) &&
+      (parsed.era === undefined || (!!parsed.era && typeof parsed.era === 'object')) &&
       weatherPlacesOk(parsed.weatherPlaces)
     ) {
       return parsed as AmsgFirePack;

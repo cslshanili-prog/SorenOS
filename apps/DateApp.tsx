@@ -27,6 +27,7 @@ import { extractDateStoryToPalace } from '../utils/dateStoryPalace';
 import { formatStoryClock, makeDateClock, nextStoryTimeAfter, storyClock, storyTimeDraftBack, type DateClock } from '../utils/dateStoryTime';
 import { extractTimeJumpTags, stripTimeJumpTags, jumpsOf } from '../utils/timeJump';
 import { applyAiMeetingJump, applyMeetingJump, catchUpMeetingFollowers, chatCatchUpToMeeting, chatWithoutCatchUps, dropFollowerCatchUps, meetingFollowerLines, meetingJumps, meetingWithoutMessageJumps, undoMeetingJumpsForMessages, type MeetingFollowers } from '../utils/timeJumpRun';
+import { settleLineChatTime } from '../utils/worldTime';
 import { canCaptureDateMoment, captureDateMoment, describeMomentLock, paintDateMoment, reviseMomentScene, type MomentLock } from '../utils/dateMoment';
 import DateMomentPage from '../components/date/DateMomentPage';
 import { pickOptions, type ImageStylePick } from '../components/image/ImageStylePicker';
@@ -863,7 +864,9 @@ const DateApp: React.FC = () => {
         const live = charactersRef.current.find(x => x.id === c.id) || c;
         // 快速離開時私聊為它接上的那筆不算「跳過時間」，收掉時一起拿掉
         if (!canDiscardDirectStory(story, recent, jumpsOf(live.chatTime).filter(j => !j.catchUp))) return false;
-        const chatBack = chatWithoutCatchUps(live.chatTime, story.id);
+        const chatBackRaw = chatWithoutCatchUps(live.chatTime, story.id);
+        // 從世界那份抄來接上的，接上的那筆拿掉後又跟世界一樣就收回成跟著世界（utils/worldTime.ts）
+        const chatBack = chatBackRaw !== live.chatTime ? settleLineChatTime(live, chatBackRaw) : chatBackRaw;
         dropFollowerCatchUps(followersOf(story), story.id);
         // 見面畫面卸載時會把手上那份角色（還掛著這場）整張存回去，先擋掉，不然下面清掉的又被寫回來
         suppressSessionSaveRef.current = true;

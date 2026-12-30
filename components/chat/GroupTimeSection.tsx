@@ -9,6 +9,7 @@ import {
     type GroupClockEnv,
 } from '../../utils/groupChat/groupClock';
 import TimeModeFields from '../common/TimeModeFields';
+import { charWorldTime, followsWorldTime } from '../../utils/worldTime';
 import TimeJumpPanel from '../common/TimeJumpPanel';
 
 /**
@@ -75,7 +76,7 @@ const GroupTimeSection: React.FC<{
                 {src.mode === 'follow' && !followName && (src.auto ? '成員跟你私聊都照現實時間，群裡也照現實。'
                     : pickedStranger ? `${src.member?.name} 不認識群裡的你，沒有那條私聊可以跟，群裡照現實。`
                     : `${src.member?.name || '那位'} 跟你私聊照現實時間，群裡也照現實。`)}
-                {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間${gc?.clock.frozen ? '（停著）' : ''}：`}
+                {src.mode === 'follow' && followName && `跟著 ${followName} 跟你私聊的時間${src.follow && followsWorldTime(src.follow) ? `（那條私聊跟著世界「${charWorldTime(src.follow)?.name}」）` : ''}${gc?.clock.frozen ? '（停著）' : ''}：`}
                 {src.mode === 'own' && !gc && '跟著現實時間走。'}
                 {src.mode === 'own' && gc && !gc.clock.custom && (gc.clock.frozen ? '時間停著不走：' : '跟著現實時間走。')}
                 {src.mode === 'own' && gc?.clock.custom && (gc.clock.frozen ? '時間停著不走。' : '上面的時間跟著現實往前走。')}

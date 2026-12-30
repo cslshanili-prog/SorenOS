@@ -530,7 +530,7 @@ interface OSContextType {
   /** 世界的畫風（畫風庫 id，'none'＝不套，undefined＝跟全域） */
   setCharacterGroupStyle: (id: string, imageStyleId: string | undefined) => Promise<void>;
   /** 世界的時區／架空時間線（plans/time-system.md） */
-  updateCharacterGroup: (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName'>>) => Promise<void>;
+  updateCharacterGroup: (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName' | 'time' | 'era'>>) => Promise<void>;
   /** 換掉一個世界的分組清單；被拿掉的分組，裡面的角色回到沒分組 */
   setCharacterGroupSections: (id: string, sections: WorldSection[]) => Promise<void>;
   deleteCharacterGroup: (id: string) => Promise<void>;
@@ -5487,14 +5487,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       if (target) await DB.saveCharacterGroup(target);
   };
 
-  /** 世界的其它欄位（時區、架空時間線，plans/time-system.md）：合併後存 */
-  const updateCharacterGroup = async (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName'>>) => {
+  /** 世界的其它欄位（時區、架空時間線、自定義時間與年份寫法，plans/time-system.md）：合併後存 */
+  const updateCharacterGroup = async (id: string, patch: Partial<Pick<CharacterGroup, 'timezone' | 'timeline' | 'locationCity' | 'locationName' | 'time' | 'era'>>) => {
       const { target, all: nextWorlds } = commitCharacterGroup(id, g => ({ ...g, ...patch }));
       if (!target) return;
       await DB.saveCharacterGroup(target);
       // 下面刷雲端要照新的時區算（resolveCharTimeZone 讀登記表），別等下一次渲染
       setWorldRegistry(nextWorlds);
-      // 世界的時區、曆法也在雲端的 fire_pack 裡（tzId、timeline）：同一個世界的人一起打髒；
+      // 世界的時區、曆法也在雲端的 fire_pack 裡（tzId、timeline），自定義時間換了跟著世界的人的時鐘
+      // （utils/worldTime.ts，fire_pack 裡的現在幾點、記憶日期）：同一個世界的人一起打髒；
       // 時區還凍在遠端任務行上（循環任務照它推下次觸發），變了也一起刷
       const members = charactersRef.current.filter(c => c.groupId === id);
       for (const member of members) {

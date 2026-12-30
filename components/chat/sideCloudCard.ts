@@ -29,7 +29,7 @@ import { sideLogFor } from '../../utils/sideThink';
 import { SIDE_CHAIN_MAX_HOPS } from '../../utils/sideThinkCore';
 import { resolveTimeAwareness } from '../../utils/timeAwareness';
 import { resolveCharTimeZone } from '../../utils/timezone';
-import { resolveCharCalendar } from '../../utils/worldCalendar';
+import { cloudCalendarFields, resolveCharCalendar } from '../../utils/worldCalendar';
 import { personaKeyForChar, resolveUserProfileForChar } from '../../utils/userPersona';
 import { pairAffinityLines } from '../../utils/affinity/promptBlock';
 import { SIDE_TIME_TOKEN, type SideCard, type SideEdge, type SideTimeSpec } from '../../utils/sideCloudJob';
@@ -91,7 +91,8 @@ export function thinkCoreTemplate(
     return {
         template: core.replace(block, () => SIDE_TIME_TOKEN),
         time: {
-            level, tz: resolveCharTimeZone(view), timeline: resolveCharCalendar(view), userTz: user.timezone,
+            // 年份寫法另外放 era（舊的 Worker 照公元寫，不會寫成「民國 1931 年」）
+            level, tz: resolveCharTimeZone(view), ...cloudCalendarFields(resolveCharCalendar(view)), userTz: user.timezone,
             ...(clock ? {
                 clockNote: describeClockNote(clock),
                 ...(clock.frozen ? { frozenAt: clock.now } : { offsetMs: clock.now - realNow }),
@@ -138,7 +139,9 @@ export async function buildSideEdge(args: {
     const clock = pairClockFor(a, b, now);
     const time: SideTimeSpec | null = !base.time ? null : clock
         ? {
-            level: base.time.level, tz: base.time.tz, timeline: base.time.timeline, userTz: userA.timezone, clockNote: describeClockNote(clock),
+            level: base.time.level, tz: base.time.tz,
+            ...(base.time.timeline ? { timeline: base.time.timeline } : {}), ...(base.time.era ? { era: base.time.era } : {}),
+            userTz: userA.timezone, clockNote: describeClockNote(clock),
             ...(clock.frozen ? { frozenAt: clock.now } : { offsetMs: clock.now - now }),
         }
         : base.time;

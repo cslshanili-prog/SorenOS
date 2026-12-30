@@ -43,10 +43,19 @@ export const getRegisteredCharacter = <T = any>(id: string | undefined | null): 
  * 每個世界（神經鏈接分組）的設定：畫風（plans/image-style-presets.md）、時區與架空時間線（plans/time-system.md）。
  * OSProvider 在分組變化時登記；utils 層照 groupId 讀。
  */
-export interface WorldRegistryEntry { id: string; imageStyleId?: string; timezone?: string; timeline?: { epochLabel: string; anchorReal: string; anchorWorld: string; showWeekday?: boolean }; locationCity?: string; locationName?: string }
+export interface WorldRegistryEntry {
+    id: string; name?: string; imageStyleId?: string; timezone?: string;
+    timeline?: { epochLabel: string; anchorReal: string; anchorWorld: string; showWeekday?: boolean };
+    locationCity?: string; locationName?: string;
+    /** 自定義時間與年份寫法（utils/worldTime.ts；型別照 types.ts 的 DateStoryTime／WorldEra，這裡零依賴不引） */
+    time?: any; era?: { style: 'roc' | 'custom'; label?: string; start?: number };
+}
 let __worlds = new Map<string, WorldRegistryEntry>();
-export const setWorldRegistry = (groups: Array<WorldRegistryEntry & { name?: string }>): void => {
-    __worlds = new Map(groups.filter(g => g?.id).map(g => [g.id, { id: g.id, imageStyleId: g.imageStyleId, timezone: g.timezone, timeline: g.timeline, locationCity: g.locationCity, locationName: g.locationName }]));
+export const setWorldRegistry = (groups: Array<WorldRegistryEntry>): void => {
+    __worlds = new Map(groups.filter(g => g?.id).map(g => [g.id, {
+        id: g.id, name: g.name, imageStyleId: g.imageStyleId, timezone: g.timezone, timeline: g.timeline, locationCity: g.locationCity, locationName: g.locationName,
+        ...(g.time ? { time: g.time } : {}), ...(g.era ? { era: g.era } : {}),
+    }]));
 };
 /** 舊名字留著：畫風那邊還在叫 */
 export const setWorldStyleRegistry = setWorldRegistry;
