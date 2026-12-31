@@ -121,7 +121,8 @@ async function palaceFor(a: CharacterProfile, b: CharacterProfile, userA: UserPr
     const key = `${a.id}>${b.id}`;
     const hit = palaceCache.get(key);
     if (hit && hit.sig === sig && now - hit.at < PALACE_TTL_MS) return hit;
-    const fresh = await speakerPalaceFor(a, base.recentMsgs, b.name, userA.name);
+    // 記憶上的日期照這一對的時鐘（跟本機 runRealConversation → buildSpeakerContext 同一把）
+    const fresh = await speakerPalaceFor(a, base.recentMsgs, b.name, userA.name, pairClockFor(a, b, now));
     palaceCache.set(key, { sig, at: now, ...fresh });
     return fresh;
 }

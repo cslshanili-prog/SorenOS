@@ -63,7 +63,7 @@ export async function prepareAltDecide(args: {
     const view = lineView(char, lineFor(char, memory.personaKey));
     const api = resolveCharacterChatApi(view, args.apiConfig);
     if (!api.baseUrl || !api.apiKey) return null;
-    const moments = await getMomentsContextForChar(char.id, user.name).catch(() => '');
+    const moments = await getMomentsContextForChar(char.id, user.name, view).catch(() => '');
     const prompt = buildAltDecidePrompt({ owner: char, userName: user.name, scope, addsOn, summary: memory, moments, last: char.altThought });
     return {
         char, personaKey, memory, scope, addsOn,

@@ -1,6 +1,10 @@
-import { hasTimeAwareness } from './timeAwareness';
+import { coarseNowText, resolveTimeAwareness, timeOfDayWord, type TimeAwarenessLevel } from './timeAwareness';
 import { prepareMeetingHistory } from './meetingHistoryView';
-import type { APIConfig, CharacterProfile, ImageGenApiConfig, MomentPost, UserProfile } from '../types';
+import type { APIConfig, CharacterProfile, ImageGenApiConfig, MomentPost, UserProfile, WorldTimeline } from '../types';
+import { resolveCharCalendar, formatCalendarText } from './worldCalendar';
+import { scheduleClockFor, scheduleWallAt } from './scheduleStoryDay';
+import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
+import type { DateClock } from './dateStoryTime';
 import { canGenerateFor } from './imageStyle';
 import { looksLikeSelfieDescription } from './imageGeneration';
 import { nowInTimeZone, resolveCharTimeZone } from './timezone';
@@ -38,30 +42,60 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
  * 發朋友圈前的「此刻」段（2026-10-06）：現在幾點（角色那邊的時間）、正在做什麼（今天日程的當前時段）、
  * 最近跟用戶聊了什麼。純拼字串，各段沒有就不寫；全空回傳空字串。
  */
-export function buildMomentContextBlock(parts: { now?: Date; activity?: string; chatBlock?: string }): string {
+export function buildMomentContextBlock(parts: { now?: Date; nowText?: string; activity?: string; chatBlock?: string }): string {
     const lines: string[] = [];
-    if (parts.now) {
-        const d = parts.now;
-        lines.push(`現在是 ${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} 星期${WEEKDAYS[d.getDay()]} ${pad2(d.getHours())}:${pad2(d.getMinutes())}（你所在地的時間）。`);
-    }
+    const nowText = parts.nowText ?? (parts.now ? wallNowText(parts.now) : undefined);
+    if (nowText) lines.push(`現在是 ${nowText}（你所在地的時間）。`);
     if (parts.activity) lines.push(`照你今天的日程，你這個時段正在：${parts.activity}。`);
     const chat = parts.chatBlock?.trim();
     if (!lines.length && !chat) return '';
     return ['', '## 此刻', ...lines, ...(chat ? ['', chat] : []), ''].join('\n');
 }
 
+/** 以前的寫法 YYYY-MM-DD 星期X HH:mm；傳進來的是角色那邊牆上的鐘 */
+const wallNowText = (d: Date): string =>
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} 星期${WEEKDAYS[d.getDay()]} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+/**
+ * 發朋友圈時「現在是」後面那段（2026-12-31，時間收尾）：照角色的時間感知三檔、主線私聊的時鐘、世界曆法寫，
+ * 跟私聊「### 當前時間」、延遲自動回覆的提示同一套（utils/proactiveHintTime.ts）。
+ * - 不知道：不報時（回 undefined）
+ * - 粗略：只有日期＋早中晚
+ * - 精確：私聊沒設時間、不在架空曆法的世界時照以前的寫法（角色那邊的鐘，一字不差）；不然照曆法寫到分
+ * 時鐘是主線私聊的（utils/scheduleStoryDay.ts 的 scheduleClockFor）：朋友圈是角色本人發的，跟日程同一個「今天」。
+ */
+export function momentNowText(input: {
+    realNow: number;
+    clock: DateClock | null;
+    tz?: string;
+    timeline?: WorldTimeline;
+    level: TimeAwarenessLevel;
+}): string | undefined {
+    const { realNow, clock, tz, timeline, level } = input;
+    if (level === 'none') return undefined;
+    const nowMs = clock ? clock.now : realNow;
+    const hour = nowInTimeZone(tz, new Date(nowMs)).getHours();
+    if (level === 'coarse') return coarseNowText(nowMs, tz, timeline, hour);
+    if (!clock && !timeline) return wallNowText(nowInTimeZone(tz, new Date(realNow)));
+    return formatCalendarText(nowMs, tz, timeline, { timeOfDay: timeOfDayWord(hour) });
+}
+
 /** 發朋友圈的「公開」提醒：最近的聊天是私下的，貼文是大家都看得到的。有給聊天記錄時才加。 */
 export const MOMENT_PRIVACY_NOTE = '朋友圈是公開的，你的朋友、認識的人都看得到。可以呼應最近發生的事和你現在的狀態、心情，但只發你願意讓大家看到的那一面：不要引用你們私聊的原話，不要寫出對方的隱私或你們之間私密的事。';
 
 async function loadMomentContext(char: CharacterProfile, userProfileBase?: UserProfile): Promise<{ block: string; hasChat: boolean }> {
-    const timeAware = hasTimeAwareness(char);
-    const now = timeAware ? nowInTimeZone(resolveCharTimeZone(char)) : undefined;
+    const realNow = Date.now();
+    // 主線私聊設了時間（自定義、靜止、跳過、跟著世界）：「現在」、正在做什麼、記錄上的時間都照故事裡的
+    const clock = scheduleClockFor(char, realNow);
+    const nowText = momentNowText({
+        realNow, clock, tz: resolveCharTimeZone(char), timeline: resolveCharCalendar(char), level: resolveTimeAwareness(char),
+    });
     let activity: string | undefined;
     if (isScheduleFeatureOn(char)) {
         try {
             const schedule = await getDailyScheduleForChar(char);
-            // 關掉時間感知的角色不給「現在」，但日程照樣有自己的總開關——拿用戶設備時間判斷當前時段
-            activity = resolveScheduleSlots(schedule, now ?? new Date()).current?.activity;
+            // 關掉時間感知的角色不給「現在」，但日程照樣有自己的總開關——照角色那邊（日程的時鐘）判斷當前時段
+            activity = resolveScheduleSlots(schedule, scheduleWallAt(char, new Date(realNow))).current?.activity;
         } catch (e) {
             console.warn('[Moments] 讀日程失敗，這次不帶', e);
         }
@@ -71,12 +105,13 @@ async function loadMomentContext(char: CharacterProfile, userProfileBase?: UserP
         try {
             const messages = (await loadCharacterContextRange(char)).messages.slice(-MOMENT_CHAT_TAIL);
             const lineUser = resolveUserProfileForChar(userProfileBase, char);
-            chatBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(messages, char, lineUser?.name), char, lineUser);
+            const timeOpts = await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({}));
+            chatBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(messages, char, lineUser?.name), char, lineUser, [], timeOpts);
         } catch (e) {
             console.warn('[Moments] 讀最近聊天失敗，這次不帶', e);
         }
     }
-    return { block: buildMomentContextBlock({ now, activity, chatBlock }), hasChat: !!chatBlock.trim() };
+    return { block: buildMomentContextBlock({ nowText, activity, chatBlock }), hasChat: !!chatBlock.trim() };
 }
 
 export async function generateCharacterMoment(params: {

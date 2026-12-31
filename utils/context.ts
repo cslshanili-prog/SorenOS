@@ -2,6 +2,7 @@
 import { charAliases, charIdentityLines, normalizeAliases } from './charIdentity';
 import { buildEmotionInjection, chatEmotionTime, type EmotionTime } from './emotionDecay';
 import { emotionLineNote, withEmotionLineNote } from './emotionLine';
+import { chatMemoryTime } from './dateStoryTime';
 import { CharacterProfile, UserProfile, DailySchedule, MountedWorldbook } from '../types';
 import { normalizeUserImpression } from './impression';
 import { lineViewPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID } from './userPersona';
@@ -147,8 +148,11 @@ export const ContextBuilder = {
      * 用於情緒評估，不包含世界書、印象、用戶畫像等重型數據，不截斷
      *
      * @param options.skipMemories 跳過月度總結和日度記錄（開啟記憶宮殿時用向量記憶替代）
+     * @param options.memoryTime 記憶上的日期照哪把尺（utils/storyTimeMap.ts）；不給＝照這張卡那條線的私聊時鐘
+     *   （dateStoryTime.ts 的 chatMemoryTime：日度總結是照私聊寫的），給 null＝照現實。
+     *   架空曆法的世界照時間線寫。私聊沒設時間、角色跟設備同一個時區、不在架空世界時一字不差（2026-12-31，時間收尾）
      */
-    buildRoleSettingsContext: (char: CharacterProfile, options?: { skipMemories?: boolean }): string => {
+    buildRoleSettingsContext: (char: CharacterProfile, options?: { skipMemories?: boolean; memoryTime?: StoryTimeMap | null }): string => {
         // 小號（關係線第 7 批）：本人的設定，名字寫清楚是誰在用小號，再加「你現在用的小號」
         if (char.altOf && !isAltResolved(char)) {
             const owner = getRegisteredCharacter<CharacterProfile>(char.altOf);
@@ -186,17 +190,20 @@ export const ContextBuilder = {
         //    開啟記憶宮殿時 skipMemories=true，由調用方注入向量檢索結果替代
         if (!options?.skipMemories) {
             let memorySection = '';
+            const memoryTime = options?.memoryTime === null ? undefined : (options?.memoryTime ?? chatMemoryTime(char));
+            const memoryCalendar = resolveCharCalendar(char);
+            const dateLabel = (text: string) => storyDateLabel(text, memoryTime, memoryCalendar);
 
             // 4a. 月度總結 (refinedMemories) — 全部輸出
             if (char.refinedMemories && Object.keys(char.refinedMemories).length > 0) {
                 memorySection += `**月度總結 (Monthly Summaries)**:\n`;
                 Object.entries(char.refinedMemories).sort().forEach(([date, summary]) => {
-                    memorySection += `- [${date}]: ${summary}\n`;
+                    memorySection += `- [${dateLabel(date)}]: ${summary}\n`;
                 });
                 memorySection += `\n`;
             }
 
-            // 4b. 當月日度總結 — 只取當前月份
+            // 4b. 當月日度總結 — 只取當前月份（存的日期是現實的，挑的時候照現實；寫給模型看的日期照上面那把尺）
             const now = new Date();
             const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
             if (char.memories && char.memories.length > 0) {
@@ -209,10 +216,10 @@ export const ContextBuilder = {
                     return normDate.startsWith(currentMonthKey);
                 });
                 if (currentMonthLogs.length > 0) {
-                    memorySection += `**本月詳細記錄 [${currentMonthKey}]**:\n`;
+                    memorySection += `**本月詳細記錄 [${dateLabel(currentMonthKey)}]**:\n`;
                     currentMonthLogs.forEach(m => {
                         const label = fragmentLineLabel(char, m);
-                        memorySection += `- ${m.date} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
+                        memorySection += `- ${dateLabel(m.date)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
                     });
                     memorySection += `\n`;
                 }

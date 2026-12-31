@@ -616,6 +616,19 @@ export interface AmsgScheduleClock extends AmsgTzRef {
   timeline?: WorldTimeline;
 }
 
+/**
+ * 照故事排的那一刻記下這把鐘（任務的 storyAnchor，2026-12-31 時間收尾 b）：之後跳了時間，照它算故事挪了多少、
+ * 排著的那條跟著挪（utils/amsgStoryShift.ts）。本機排的、雲端角色自己排的都記同一份
+ */
+export const scheduleAnchorOf = (
+  c: AmsgScheduleClock | null | undefined,
+  realNow: number,
+): { realAt: number; storyAt: number; frozen?: true } => ({
+  realAt: realNow,
+  storyAt: realNow + (c?.storyOffsetMs ?? 0),
+  ...(c?.storyFrozen ? { frozen: true as const } : {}),
+});
+
 /** 這把鐘跟現實不一樣（故事的時間、或架空曆法的日子）：排程那幾塊要說明一句 */
 export const scheduleClockShifts = (c: AmsgScheduleClock | null | undefined): boolean =>
   !!c && (!!c.storyFrozen || !!c.storyOffsetMs || isFictionalCalendar(c.timeline));

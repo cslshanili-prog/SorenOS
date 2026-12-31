@@ -23,8 +23,8 @@ import { lineViewPersonaKey, personaNameForKey } from './userPersona';
 import { sameIdentityKeys } from './personaLinks';
 import { normalizeMessageContent, storyMirrorLabel, meetingRowLabel } from './messageFormat';
 import { prepareMeetingHistory } from './meetingHistoryView';
-import { chatHistoryTimeOptions, makeChatClock } from './dateStoryTime';
-import { loadLineStoryTime } from './lineStoryTimeLoad';
+import { makeChatClock } from './dateStoryTime';
+import { chatHistoryTimeOptionsFor } from './lineStoryTimeLoad';
 import { resolveCharTimeZone } from './timezone';
 import { calendarStamp, resolveCharCalendar } from './worldCalendar';
 import { dateStamp, resolveTimeAwareness } from './timeAwareness';
@@ -154,8 +154,9 @@ export async function loadCrossLineSources(char: CharacterProfile, opts: {
             if (!msgs.length) continue;
             const name = personaNameForKey(profileBase, key);
             msgs = await prepareMeetingHistory(msgs, view, name);
+            // 私聊照現實、見面自己設了時間的那幾則照那場的時間（utils/lineStoryTimeLoad.ts）
             const clock = makeChatClock(view, realNow);
-            const timeOpts = chatHistoryTimeOptions(clock, clock ? await loadLineStoryTime(view, realNow) : null);
+            const timeOpts = await chatHistoryTimeOptionsFor(view, realNow);
             const at = (m: Message): number => {
                 if (typeof m.timestamp !== 'number') return 0;
                 if (timeOpts.mapMessageTime) return timeOpts.mapMessageTime(m);

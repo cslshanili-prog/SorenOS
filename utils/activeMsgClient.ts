@@ -6,7 +6,8 @@ import { isOnlinePaused } from './dateOffline';
 import { loadCharacterContextMessages } from './chatContextRange';
 import { lineArgOf } from './chatLine';
 import { lastUserStoryAt } from './lineStoryTime';
-import { loadLineStoryTime } from './lineStoryTimeLoad';
+import { chatHistoryTimeOptionsFor, loadLineStoryTime } from './lineStoryTimeLoad';
+import { isMeetingRow } from './meetingCastMeta';
 import { cloudCharId, expandCharIdsWithLines, expandCloudLineViews } from './amsgCloudLine';
 import { ReiClient } from '@rei-standard/amsg-client';
 import {
@@ -899,6 +900,10 @@ export const buildFirePack = async (
   const systemPrompt = bondLock ? `${systemPromptBody}\n\n${bondLock}` : systemPromptBody;
   // 見面訊息跟本機私聊同一份樣子（utils/meetingHistoryView.ts）
   const transcriptMessages = templateStub ? recentMessages : await prepareMeetingHistory(recentMessages, char, userProfile.name);
+  // 聊天照現實、見面自己設了時間：那場見面的話照那場的時間標（utils/lineStoryTimeLoad.ts）；沒有見面的話就不讀見面
+  const transcriptTimeOpts = templateStub ? {}
+    : chatClock ? chatHistoryTimeOptions(chatClock, lineTime)
+      : transcriptMessages.some(isMeetingRow) ? await chatHistoryTimeOptionsFor(char, packedAt) : {};
   const recentTranscript = templateStub ? '' : ChatPrompts.buildMessageHistory(
     transcriptMessages,
     Math.max(1, transcriptMessages.length),
@@ -907,7 +912,7 @@ export const buildFirePack = async (
     emojis,
     undefined,
     // 聊天設了自定義／靜止的時間：記錄上的時間戳也換成故事裡的（跟本機私聊同一把尺）
-    chatHistoryTimeOptions(chatClock, lineTime),
+    transcriptTimeOpts,
   ).apiMessages
     .map((message) => formatHistoryLine(message.role, message.content, char, userProfile))
     .join('\n\n');

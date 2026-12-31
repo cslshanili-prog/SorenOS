@@ -161,14 +161,14 @@
     - 聊天設定的「全量歸檔」（`apps/Chat.tsx` 的 `handleFullArchive`）、神經鏈接的「歸檔某日」與「批量總結」（`apps/Character.tsx`）：每天的 `${dateStr}` 和每行的時刻照這條線的時鐘（`utils/archiveStoryTime.ts` 的 `archiveDayView`，時鐘一樣是 `lineMemoryWriteClock`；現實一天跨到故事裡兩天就寫「A～B」）；核心上下文的「現在是」、月度總結與詳細回憶的日期、記憶宮殿召回也照它（`archiveTimeOptions`）。印象檔案的核心上下文與召回同一套。
     - 月度精煉（`handleRefineMonth`）：每日碎片行首的日期、這個月照 `storyDateLabel` 換成故事裡的。
     - 角色私聊：聊完一輪的自動日記、羈絆「讓某某寫一篇」的「今天是」照這一對的時鐘（`pairClockFor`；角色之間空間的 `todayKey` 也跟著，`components/bond/space.ts`），話題盒和記憶本來就跟記憶同一次請求、照同一把尺。
-  - 沒有時鐘（真實＋流動、時間關閉）每一處都一字不差。**群聊**當時沒有故事時鐘，照舊現實（2026-12-24 起照群的時鐘，見下面「群聊的時間」）。**還是現實的**：私聊照現實、見面設了時間時，私聊提示詞裡見面那幾則的時間戳；交換日記、外部匯入、他們的故事回寫進宮殿；存前查重的比對；記憶宮殿與神經鏈接畫面上的日期（存的就是現實，Liora 說這樣對）；角色私聊的記憶在私聊裡被想起時照私聊的時鐘換（不是那一對的）。已經存進去的舊記憶不會改，但舊錨點想起來時的〔〕會照時鐘換；要改內文用「整理記憶」，那邊現在照故事時間換。測試 `utils/memoryStoryTimeWrite.test.ts`。
+  - 沒有時鐘（真實＋流動、時間關閉）每一處都一字不差。**群聊**當時沒有故事時鐘，照舊現實（2026-12-24 起照群的時鐘，見下面「群聊的時間」）。**還是現實的**：存前查重的比對；記憶宮殿與神經鏈接畫面上的日期（存的就是現實，Liora 說這樣對）。~~私聊提示詞裡見面那幾則的時間戳；交換日記、外部匯入、他們的故事回寫進宮殿；角色私聊的記憶在私聊裡被想起時照私聊的時鐘換~~（2026-12-31 時間收尾做完，見第 10 節）。已經存進去的舊記憶不會改，但舊錨點想起來時的〔〕會照時鐘換；要改內文用「整理記憶」，那邊現在照故事時間換。測試 `utils/memoryStoryTimeWrite.test.ts`。
 - **記憶這頭讀日期照角色那邊的時區（2026-12-28，Liora：「角色自訂日期，角色在歐美，紀錄到記憶宮殿時會+1日，但又不是100%+1日…角色在SF日期是12/12，紀錄時會記錄成12/13」）**：自訂的那格照角色的時區解讀，所以時鐘的 `map`／`now` 是絕對時間，聊天記錄用角色時區報時沒錯；但記憶寫進去（行首時間、場景標頭、存前定日期、`date` 對回現實）和想起來（召回日期、錨點、故事名）都用手機時區的 `getDate`／`getHours` 讀，SF 早上 8 點以後就是台北的隔天。改成記憶這頭一律先換成角色那邊的牆上時間：`utils/dateStoryTime.ts` 的 `clockWall`（故事時刻 → 角色時區的牆上時間）、`clockWallMap`（現實 → 換好的故事時刻），`DateClock` 帶 `tz`；`memoryTimeOf`、`makeLineMemoryTime`、`meetingWriteClock`、角色私聊兩條寫入與日記、群聊歸檔與群記憶時間、羈絆角色之間的今天、`dateStoryLabel` 都接了。給人看、自己帶時區的格式化（聊天記錄、`calendarStamp`、群聊歷史、角色私聊段）照舊吃生的 `map`，不能換兩次。手機跟角色同時區或沒設時區一字不差（`utils/memoryStoryTimeZone.test.ts` 把手機設成台北、角色在洛杉磯鎖著）。
 - **照現實的角色也照自己那邊的日子（2026-12-28 第二件，Liora：「不同時區『照現實時間的角色』就按照他的時區比較合理」）**：沒設自訂時間的角色在跟手機不同的時區，記憶寫進去和想起來也照角色那邊的牆上時間（跟聊天記錄的時間戳同一套）。`dateStoryTime.ts` 的 `tzWallMap(tz)`（跟手機同一個時區或沒設回 undefined）、`memoryWallMap(clock, tz)`（有時鐘照時鐘、沒有照時區），`memoryTimeOf(clock, tz, realNow)` 多兩個參數；`chatMemoryTime`、`makeLineMemoryTime`（照現實的那段＝角色那邊）、`meetingWriteClock`（時間沒設或關著照主角那邊）、角色私聊兩條寫入（沒設時鐘照 A 那邊，跟日記的今天同一邊）、`dateStoryLabel`、見面三條組提示詞（一對一、自訂預設、多人每位照自己的時區）、日程、心聲都接了。群聊沒設時鐘時照舊（群頭本來就照手機的時間）；其他小 App（房間、手帳、學習…）召回記憶本來就沒帶時鐘，這次也沒動。
 - **日程生成、心聲召回、情緒評估也照私聊的時鐘（2026-12-16 第二輪，Liora：記憶日期改好後，情緒還寫「十天空白」「十天沒說話」，心聲變成「12 天」，記憶宮殿裡其實只有日期）**：查到三個源頭。
   - **日程生成照現實寫**：「這天是 12/16」、聊天記錄和記憶都是現實時間，見面在現實 12/6、私聊在現實 12/16，模型就寫出「十天沒說話」；日程的意識流每一輪都帶進私聊、情緒評估、心聲。改成：`utils/scheduleGenerator.ts` 的 `buildCharContext` 照 `makeChatClock` 帶「現在是」（`now`／`describeClockNote`）、記憶日期（`memoryTimeOf`）、聊天記錄時間（`chatHistoryTimeOptionsFor`）、記憶宮殿召回（`chatMemoryTimeFor`，在角色卡的副本上召回，不改傳進來的卡）；給模型看的「這天」換成故事裡的日子（`utils/scheduleStoryDay.ts`：`scheduleStoryShift` 拿那天跟現在同一個時刻照時鐘換過去，`storyDayLabels` 換日期），存的 key 照舊是真實日子；待辦的截止日一起換（`buildTodosBlock` 的 `label`，過期照真實比）。一週一起排時整批用第一天的 shift（連續幾天），模型回的日期照 `parseMultiDayResult` 的 `labelOf` 換回真實日子。雲端 standing job 每天多帶可選的 `storyDate`（`utils/amsgScheduleJob.ts`），Worker 寫「這天是」時用它；舊 Worker 不認就照真實日子寫（`AMSG_BUNDLE_VERSION` 2026-12-16.3）。時間停著時每一天都落在停住的那天；自定義＋流動照錨點平移。
   - **心聲讀卡上別處留下的召回**：神經鏈接（印象、批次總結）、日程等路徑照現實日期召回、結果掛在卡上（`memoryPalaceInjection`），心聲直接讀。改成心聲自己在副本上照私聊的時鐘召回一次（`customMeterGenerator.ts` 的 `recallForMeter`）；召回失敗時設了時鐘的線不用卡上那份。
   - **情緒評估照著舊描述維護**：時間停著情緒不褪，評估又被要求「維護和演化」現有的情緒，「十天空白」就一直被抄。評估提示詞在「當前Buff狀態」後面多一句（`utils/emotionDecay.ts` 的 `EMOTION_STALE_TIME_NOTE`）：說明與情緒總結裡講到的時間照「現在是」和對話歷史核對，對不上就改寫、算有變化。情緒面板每條多一個「改」（名稱、表情、強度、說明，`editBuff`：強度換一檔就從現在重新褪）。
-  - **還是現實的**：每日總結、印象檔案、朋友圈的生成；已經寫進文字裡的錯誤時間換算管不到，要手動改或刪。測試 `utils/scheduleStoryDay.test.ts`、`utils/emotionDecay.test.ts`「手動改一條情緒」。
+  - **還是現實的**：每日總結、印象檔案；~~朋友圈的生成~~（2026-12-31 做完，見第 10 節）；已經寫進文字裡的錯誤時間換算管不到，要手動改或刪。測試 `utils/scheduleStoryDay.test.ts`、`utils/emotionDecay.test.ts`「手動改一條情緒」。
 - **日程照故事的日子存、照故事的日子讀（2026-12-23，Liora：「日程只能生成當日及未來七天，可以生成過去的某一日嗎？」「玩過去的時間，日程也是按照今天當日在生成，對不上」）**：12/16 那版只換了給模型看的日子，存的 key 還是現實的——時間停在 12/4 的角色，現實每過一天就排一份「12/4」放在現實的 12/17、12/18…，行事曆的「TA 的今天」也是現實的今天。改成：
   - **今天是故事的今天**：主線私聊設了時間（自定義、靜止、有跳轉）的角色，日程的今天＝主線私聊時鐘的今天、「現在哪個時段」照故事的鐘點（`utils/scheduleStoryDay.ts`：`scheduleClockFor`／`scheduleTodayKey`／`scheduleStoryAt`／`scheduleWallAt`／`scheduleUsesStoryDays`）。非主線的線也跟主線的時鐘；身份卡的日程照現實；沒設時間（真實＋流動）一字不差。
   - **讀的地方都跟著**：聊天（`getDailyScheduleForChar`、`getScheduleWallClock`）、名片、桌面小組件、房間、陪伴首頁、睡覺時不發主動消息（照故事的鐘點）、突發事件跳出來（`incidentAlertRun.ts` 照故事的這一刻比，記的 `shownAt` 是現實）、羈絆片段、角色待辦沒寫截止日時記在故事的今天（`todoTag.ts`）。行事曆「TA 的」照那位的故事今天（標「故事裡的今天」、回到故事裡的今天），故事的今天換了天也跟著換。
@@ -228,3 +228,20 @@
 - **照日期找的召回**（todo 那條「問『昨天發生什麼』照現實日期找」）：`dateResolver.ts` 的 `resolveDateReferences(query, now, calendar)`：「今天」照角色那邊故事裡的今天（`storyTime.now`），架空曆法照時間線算完再挪回公元、年份寫法先換成公元年（`normalizeEpochYears`，「民國 115 年 3 月」→「2026年 3 月」）；比的時候每條記憶照自己那條線的尺（`storyAtFor(storyTime, node.source)`，見面來的照那場見面的鐘），`loadMemoriesByDateRanges` 多 `timeOf`。沒有時鐘也沒有曆法時一模一樣。
 - **不動**：記憶宮殿、記事牆、整理頁這些給你看的畫面照舊寫公元（那是現實裡哪天整理的）；Sore 的記憶修補工具照舊。不用更新 Worker（雲端沒有讀這幾個檔）。
 - 測試：`utils/memoryCalendar.test.ts`。
+
+## 10. 時間收尾（2026-12-31，Liora：「好，照你的建議先做時間收尾」）
+
+把前幾輪記下「還是現實的」那幾處補齊。沒有時鐘（照現實、跟手機同一個時區）時每一處都一字不差（`utils/timeWrapUp.test.ts`）。
+
+- **朋友圈**：發文、留言、回覆的「現在是」照這張卡跟你私聊的時鐘（`utils/momentsGenerate.ts` 的 `momentNowText`，時間感知三檔照舊），私聊記錄的時間戳照 `chatHistoryTimeOptionsFor`，人設段的記憶日期照 `buildRoleSettingsContext` 的 `memoryTime`；私聊提示詞裡的朋友圈段每則照那條線的時鐘標日子（`utils/momentsContext.ts` 的 `momentStampFor`，`getMomentsContextForChar` 帶 viewer）。已經寫進貼文的字不回頭改。
+- **私聊提示詞裡見面那幾則**：私聊照現實、只有見面設了時間時，見面的那幾則照那場見面的時鐘報時（`utils/lineStoryTime.ts` 的 `makeMeetingOnlyLineTime`、讀 `lineStoryTimeLoad.ts` 的 `loadMeetingOnlyLineTime`）；`chatHistoryTimeOptionsFor` 沒有私聊時鐘時退到它，所以主動消息、別條線、日程、自訂量表讀私聊歷史的地方一起對。
+- **交換日記、外部匯入、他們的故事回寫進宮殿**：`ingestDiaryToPalace`／`importExternalMemoryText` 多一個 `clock`（`MemoryWriteClock`，沒給就照那位角色的私聊時鐘 `lineMemoryWriteClock`），日記的那天、場景標頭、模型寫的日期照它；外部匯入的原文日期照舊，只有補的註記照時鐘。角色私聊的日記與他們的故事回寫走 `sendPairMemoriesToPalace`，最後一個參數是時鐘，沒給就照那一對（`pairClockFor`）。
+- **角色私聊的記憶在私聊裡被想起**：`StoryTimeMap.atPair`（`storyAtFor` 認角色私聊來的那條），`chatMemoryTimeFor` 帶 `pairMemoryAtLookup`（照記憶那一對的時鐘換），一次看好幾條的 `loadMemoryNodeTime` 也照一對換。角色之間說話時召回照那一對的時鐘（`utils/relationshipChat.ts` 的 `pairRecallTime`，本機 `buildSpeakerContext` 與雲端名片 `speakerPalaceFor` 同一份）。
+- **小 App（房間、手帳、學習、節日活動、查手機…）召回**：`injectMemoryPalace` 沒指定 `storyTime` 時自己照這張卡的私聊時鐘算（`chatMemoryTimeFor`）；明寫 `storyTime: undefined` 的照現實。
+- **主動消息 2.0 排好之後再跳時間**：照故事排的任務記 `storyAnchor`（`scheduleAnchorOf`），故事挪了就跟著挪，純邏輯 `utils/amsgStoryShift.ts`（`planStoryShift`、`storyDriftMs`），跑法 `utils/amsgStoryShiftRun.ts`（OSContext 每 5 分鐘、聊天設定變了 4 秒後）：
+  - 還沒到的照差挪：往前跳兩小時，五小時後那條就三小時後送；倒回去就晚送。取消再排，換新的 uuid。
+  - 每天／每週的照故事的鐘點落到下一次（跳整天不用動）。
+  - 一次性的跳過了那一刻：一般的收起來（`storySkipped`，雲端那條取消，面板寫「跳時間跳過了」），時間倒回來（重擲、撤回跳轉）這一刻又排得上就排回去，48 小時沒回來就清掉；到點必發（`force`、固定內容）的馬上送；推到一年以後的也收起來。
+  - 快到點（75 秒內）的不碰、差不到一分鐘不算；以前排的沒有錨點，第一次看到時補上。照現實排的任務不動。
+  - Worker 續排的任務也記錨點，要更新到 2026-12-31.2。
+

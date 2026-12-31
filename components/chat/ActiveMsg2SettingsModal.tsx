@@ -63,7 +63,7 @@ import {
   shortTaskId,
   toDatetimeLocalValue,
 } from '../../utils/amsg2Tasks';
-import { scheduleClockShifts } from '../../utils/amsgFirePack';
+import { scheduleAnchorOf, scheduleClockShifts } from '../../utils/amsgFirePack';
 import {
   charScheduleClock, defaultPanelBasis, deviceTimeZone, panelInputValue, panelTimeHint,
   scheduleInputToRealIso, switchPanelBasis, type ScheduleTimeBasis,
@@ -656,8 +656,9 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
       // 時差。落盤也存這一份，面板顯示與遠端對帳因此認的是同一個時刻。
       // 照故事時間填的：照這條線此刻的故事時鐘換回現實的絕對時刻（以後再跳時間不會跟著挪）。
       const storyBasis = timeBasis === 'story' && storyClockOn;
+      const saveClock = charScheduleClock(char, Date.now());
       const firstSendAt = storyBasis
-        ? scheduleInputToRealIso(firstSendTime, charScheduleClock(char, Date.now()))
+        ? scheduleInputToRealIso(firstSendTime, saveClock)
         : fromDatetimeLocalValue(firstSendTime);
 
       // 傳給排程接口的這份只用來讀角色級設置（封頂校驗 / 副 API），不參與落盤。
@@ -686,7 +687,8 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
         source: 'user',
         status: 'scheduled',
         createdAt: Date.now(),
-        ...(storyBasis ? { timeBasis: 'story' as const } : {}),
+        // 照故事排的記下這一刻的鐘：之後跳時間，排著的這條跟著挪（utils/amsgStoryShift.ts）
+        ...(storyBasis ? { timeBasis: 'story' as const, storyAnchor: scheduleAnchorOf(saveClock, Date.now()) } : {}),
       };
       onSave((prev) => buildConfig(
         prev,
@@ -868,7 +870,7 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                 ? (masterPaused ? '總開關暫停' : rawProgress === '待觸發' ? '後台已暫停' : '已到點·暫停中') : rawProgress;
               const progressTone = /失敗/.test(progress) ? 'bg-red-50 text-red-500'
                 : progress === '待觸發' ? 'bg-fuchsia-50 text-fuchsia-600'
-                  : /暫停/.test(progress) ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500';
+                  : /暫停|跳過/.test(progress) ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-500';
               return (
                 <div key={t.taskUuid} className={`rounded-xl border px-3 py-3 text-xs ${editingTaskUuid === t.taskUuid ? 'border-fuchsia-400 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
                   {/* 按鈕只跟時間共用第一行，下面的標籤和內容佔滿整寬、不截斷。卡片不顯示短編號：
@@ -907,6 +909,9 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
                   <div className="text-slate-500 mt-1.5 leading-relaxed break-words">{describeTaskMode(t)}</div>
                   {missingRemote ? (
                     <div className="text-slate-400 mt-1 text-[11px]">⚠ 雲端已經沒有這一條（可能已發送或在別處取消）</div>
+                  ) : null}
+                  {t.storySkipped ? (
+                    <div className="text-amber-600 mt-1 text-[11px] leading-relaxed">故事的時間跳過了這一刻，這條先收起來、不會送。時間倒回來、這一刻又排得上就會自動排回去；兩天內沒回來就清掉。</div>
                   ) : null}
                   {remoteErrorText ? (
                     <div className="text-amber-600 mt-1 text-[11px]">⚠ {remoteErrorText}</div>

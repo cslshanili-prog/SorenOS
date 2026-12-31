@@ -615,6 +615,17 @@ export interface ActiveMsg2TaskRecord {
    * 這個只決定面板怎麼顯示、編輯時時間框照哪把鐘填。沒有＝照現實
    */
   timeBasis?: 'story';
+  /**
+   * 照故事排的那一刻這條線的鐘（2026-12-31，時間收尾 b，utils/amsgStoryShift.ts）：現實的 realAt 時故事是 storyAt、
+   * 停著沒有。之後跳時間（或改時間設定、世界改了時間），照它算出故事往前／往後挪了多少，排著的這條跟著挪。
+   * 只有 timeBasis 'story' 的帶；舊的沒有，第一次看到時補上（補上之前跳的就不算了）
+   */
+  storyAnchor?: { realAt: number; storyAt: number; frozen?: true };
+  /**
+   * 跳時間跳過了這一刻（一次性、不是到點必發的）：雲端那條已經取消，這裡留著；firstSendTime 是照現在的鐘算的那一刻
+   * （可能已經過了、也可能遠在以後）。時間倒回來、那一刻又排得上就再排一次；at（現實）起 48 小時沒回來就出清單
+   */
+  storySkipped?: { at: number };
 }
 
 export interface ActiveMsg2CharacterConfig {

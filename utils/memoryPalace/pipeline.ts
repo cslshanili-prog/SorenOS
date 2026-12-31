@@ -1,6 +1,7 @@
 import { storyAtFor, type MemoryWriteClock, type StoryTimeMap } from '../storyTimeMap';
-import { memoryCalendarFor } from '../memoryCalendar';
-import { lineMemoryWriteClock } from '../lineStoryTimeLoad';
+import { memoryCalendarFor, memoryDayStamp, memoryKeyStamp } from '../memoryCalendar';
+import { makeChatClock } from '../dateStoryTime';
+import { chatMemoryTimeFor, lineMemoryWriteClock } from '../lineStoryTimeLoad';
 import { lineFor, lineView } from '../chatLine';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, currentPersonaNames, type MemoryLineLabels } from './lineLabels';
@@ -1294,11 +1295,18 @@ export async function injectMemoryPalace(
         hintIsPerson?: boolean;
         /**
          * 故事的時鐘：召回的日期、「約幾天前的事」照故事裡的時間說（2026-12-16），跟聊天記錄的時間戳同一把尺。
-         * 私聊給 chatMemoryTimeFor(char)（見面來的記憶照那場見面的時鐘）、見面給 memoryTimeOf(那場的時鐘)；沒給照現實。
+         * 私聊給 chatMemoryTimeFor(char)（見面來的記憶照那場見面的時鐘）、見面給 memoryTimeOf(那場的時鐘)。
+         * 沒給這個欄位＝照這張卡（線視圖就是那條線）跟你私聊的時鐘（chatMemoryTimeFor，2026-12-31 時間收尾：房間、手帳、學習
+         * 這些小 App 以前都照現實）；明寫 undefined＝照現實。私聊照現實、跟設備同一個時區時兩者一樣、一字不差。
          */
         storyTime?: StoryTimeMap;
     },
 ): Promise<RecallTrace> {
+    // 沒指定時鐘的入口（小 App、節日活動、查手機…）照這張卡跟你私聊的時鐘說記憶的日期
+    if (char.memoryPalaceEnabled && !(traceContext && 'storyTime' in traceContext)) {
+        const storyTime = await chatMemoryTimeFor(char as unknown as CharacterProfile).catch(() => undefined);
+        traceContext = { ...(traceContext || {}), storyTime };
+    }
     // 小號（關係線第 7 批）：用本人的記憶宮殿召回（記憶只有一份），結果寫回小號身上
     const altOf = (char as { altOf?: string }).altOf;
     if (altOf) {
@@ -1676,6 +1684,11 @@ export async function ingestDiaryToPalace(
     charDiaryText: string,
     lightLLMConfig: LightLLMConfig | null | undefined,
     userName: string,
+    /**
+     * 日記照哪把尺寫日期（2026-12-31，時間收尾）：不給＝這條線私聊設了時間（自定義、靜止、跳轉，跟著世界也算）就照私聊的時鐘，
+     * 日記那天換成故事裡的那天、行首與「今天」照故事；沒設時間照日記上的日子（只差時區不挪日子），一字不差。給 null＝照現實
+     */
+    clock?: MemoryWriteClock | null,
 ): Promise<DiaryIngestResult> {
     if (!char.memoryPalaceEnabled) return { status: 'palace_disabled' };
     if (!lightLLMConfig?.baseUrl || !lightLLMConfig?.apiKey) {
@@ -1695,6 +1708,16 @@ export async function ingestDiaryToPalace(
         const d = new Date(parseInt(m[1]), parseInt(m[2]) - 1, parseInt(m[3]), 12, 0, 0);
         if (!isNaN(d.getTime())) createdAt = d.getTime();
     }
+    const writeClock = clock !== undefined
+        ? clock || undefined
+        : makeChatClock(char as CharacterProfile)
+            ? await lineMemoryWriteClock(char as CharacterProfile).catch(() => undefined)
+            : undefined;
+    const diaryCalendar = memoryCalendarFor(char.id);
+    // 給模型看的日記日子：照故事的時鐘、世界的曆法（沒有時鐘也沒有曆法＝日記上的日子，一字不差）
+    const dayLabel = writeClock
+        ? memoryDayStamp(writeClock.timeOf({ timestamp: createdAt } as Message), diaryCalendar)
+        : memoryKeyStamp(dateStr, diaryCalendar);
 
     // 把日記偽裝成兩條 Message 餵給 extractMemoriesFromBuffer（id 給負數，不入庫不衝突）
     const fakeMessages: Message[] = [];
@@ -1704,7 +1727,7 @@ export async function ingestDiaryToPalace(
             charId: char.id,
             role: 'user',
             type: 'text',
-            content: `【交換日記 ${dateStr}】我今天寫道：\n${userDiaryText.trim()}`,
+            content: `【交換日記 ${dayLabel}】我今天寫道：\n${userDiaryText.trim()}`,
             timestamp: createdAt,
         } as Message);
     }
@@ -1714,7 +1737,7 @@ export async function ingestDiaryToPalace(
             charId: char.id,
             role: 'assistant',
             type: 'text',
-            content: `【交換日記 ${dateStr}】我（${char.name}）的回覆日記：\n${charDiaryText.trim()}`,
+            content: `【交換日記 ${dayLabel}】我（${char.name}）的回覆日記：\n${charDiaryText.trim()}`,
             timestamp: createdAt + 1000,
         } as Message);
     }
@@ -1739,7 +1762,8 @@ export async function ingestDiaryToPalace(
         [], // 不喂便利貼
         // 整篇日記是一場：來源標「交換日記 日期」（plans/memory-palace-detail.md 2.6）
         {
-            sceneOverride: { kind: 'diary', label: dateStr },
+            sceneOverride: { kind: 'diary', label: dayLabel },
+            ...(writeClock ? { timeOf: writeClock.timeOf } : {}),
             ...(memoOn ? {
                 memos: {
                     known: knownMemoRefs(diaryMemos, `${userDiaryText}\n${charDiaryText}`, { names: [char.name, userName], dateOf: memoStoryDate }),
@@ -1754,7 +1778,7 @@ export async function ingestDiaryToPalace(
 
     if (extracted.memories.length === 0) {
         if (diaryMemoWrite) {
-            await vectorizeAndStore([], embeddingConfig, getRemoteVectorConfig(), { memos: diaryMemoWrite })
+            await vectorizeAndStore([], embeddingConfig, getRemoteVectorConfig(), { memos: diaryMemoWrite, ...(writeClock ? { clock: writeClock } : {}) })
                 .catch(e => console.warn(`📝 [DiaryIngest] 記事寫入失敗: ${e?.message || e}`));
         }
         console.log(`🏰 [DiaryIngest] LLM 未提取出記憶節點${diaryMemoWrite ? `（記事 ${diaryMemoWrite.parsed.length} 條）` : ''}`);
@@ -1773,6 +1797,7 @@ export async function ingestDiaryToPalace(
     const result = await vectorizeAndStore(extracted.memories, embeddingConfig, remoteConfig, {
         normalizeTime: 'replace', nearDup: { llm: lightLLMConfig, charId: char.id, charName: char.name, linkCandidates: diaryLinkCandidates },
         ...(diaryMemoWrite ? { memos: diaryMemoWrite } : {}),
+        ...(writeClock ? { clock: writeClock } : {}),
     });
     await bindNearDupLinks(char.id, result.nearDupLinks);
     await saveDeepLinks(result.deepLinks || []).catch(() => []);
@@ -3207,6 +3232,11 @@ export async function importExternalMemoryText(
     llmConfig: LightLLMConfig,
     userName: string = '',
     onProgress?: (stage: string) => void,
+    /**
+     * 補〔日期〕照哪把尺（2026-12-31，時間收尾）：不給＝照這個角色主線的私聊時鐘（設了時間才有，「昨天」補的是故事裡的那天）；
+     * 原文寫明的日期照原樣存，跟這裡原本的記憶一樣照現實排、想起來時照時鐘換。給 null＝照現實
+     */
+    clock?: MemoryWriteClock | null,
 ): Promise<ExternalMemoryImportResult> {
     if (processingLocks.has(charId)) {
         return { stored: 0, skipped: 0, extracted: 0, archiveFragments: [], links: 0, batches: [], error: 'lock' };
@@ -3263,6 +3293,10 @@ export async function importExternalMemoryText(
 
         // 來源（plans/memory-palace-detail.md 3.4）：外部搬家匯入的
         for (const memory of extraction.memories) if (!memory.source) memory.source = { kind: 'import' };
+        const importChar = clock === undefined ? getRegisteredCharacter<CharacterProfile>(charId) : undefined;
+        const importClock = clock !== undefined
+            ? clock || undefined
+            : importChar ? await lineMemoryWriteClock(importChar).catch(() => undefined) : undefined;
         onProgress?.(`正在生成 ${extraction.memories.length} 條向量記憶…`);
         const vectorResult = await vectorizeAndStore(
             extraction.memories,
@@ -3271,6 +3305,7 @@ export async function importExternalMemoryText(
             // 搬家匯入不動原文：「昨天」留著、後面補〔日期〕
             {
                 skipDedup: false, normalizeTime: 'annotate',
+                ...(importClock ? { clock: importClock } : {}),
                 // 重複判斷和深層關聯同一次問（plans/memory-palace-detail.md 2.7）；問不到才讓 buildLinks 另問
                 nearDup: { llm: llmConfig, charId, charName, linkCandidates: pickLinkCandidates(existingBefore), linkAll: true },
             },

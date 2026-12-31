@@ -237,7 +237,8 @@ export async function buildCharContext(char: CharacterProfile, userProfile: User
         ...(clock ? { now: clock.now, clockNote: describeClockNote(clock) } : {}),
         memoryTime: memoryTimeOf(clock, resolveCharTimeZone(char), realNow),
     });
-    const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
+    // 私聊照現實時，自己設了時間的見面那幾則也照那場的時間（utils/lineStoryTimeLoad.ts）
+    const historyTimeOpts = await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({}));
     const chatHistoryBlock = formatChatHistoryForSchedule(await prepareMeetingHistory(historyMessages, char, userProfile?.name), char, userProfile, emojis, historyTimeOpts);
     return { baseContext: core.text, chatHistoryBlock, sections: core.sections, historyMessages, clock, realNow };
 }

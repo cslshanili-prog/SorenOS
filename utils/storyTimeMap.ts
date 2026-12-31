@@ -17,15 +17,21 @@ export interface StoryTimeMap {
     at: (realMs: number) => number;
     /** 見面來的記憶（`source.kind === 'date'`）照那場見面的時鐘；沒有這場或沒給就用 at */
     atStory?: (storyId: string) => ((realMs: number) => number) | undefined;
+    /**
+     * 角色私聊來的記憶（`source.kind === 'pair'`，refId 是那一對 `pair~A~B`）照那一對的時鐘（2026-12-31，時間收尾）；
+     * 那一對沒有時鐘或沒給就用 at
+     */
+    atPair?: (pairId: string) => ((realMs: number) => number) | undefined;
 }
 
-/** 一條記憶照哪把尺換：見面來的照那場見面，其餘照私聊；換出來不晚於故事裡的現在 */
+/** 一條記憶照哪把尺換：見面來的照那場見面，角色私聊來的照那一對，其餘照私聊；換出來不晚於故事裡的現在 */
 export function storyAtFor(
     time: StoryTimeMap,
     source?: { kind?: string; refId?: string } | null,
 ): (realMs: number) => number {
     const fromStory = source?.kind === 'date' && source.refId ? time.atStory?.(source.refId) : undefined;
-    const at = fromStory ?? time.at;
+    const fromPair = !fromStory && source?.kind === 'pair' && source.refId ? time.atPair?.(source.refId) : undefined;
+    const at = fromStory ?? fromPair ?? time.at;
     return (realMs: number) => Math.min(at(realMs), time.now);
 }
 
