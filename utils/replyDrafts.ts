@@ -9,6 +9,9 @@ import { characterVoice } from './momentsVoice';
 import { personaExtraSetting } from './personaSetting';
 
 import { withApiCallMeta } from './apiCallLog';
+import { isMeetingRow } from './meetingCastMeta';
+import { prepareMeetingHistory } from './meetingHistoryView';
+import { dateReplyView, latestStartIndex } from './replyDraftView';
 /**
  * 「AI 幫我回覆」（聊天設定 · Scenario）：「+」面板按一下，替用戶想三個回覆草稿，掛在輸入欄上方；
  * 點一個就落進輸入框，用戶自己改完再發。草稿不存、不進聊天記錄，角色看不到。
@@ -17,12 +20,17 @@ import { withApiCallMeta } from './apiCallLog';
  * - 「草稿帶動作旁白」開著：句首可以帶一個全形括號的動作，格式跟角色那邊的「線上模式動作描寫」一樣。
  * - API 優先用副 API（記憶宮殿那組 lightLLM），沒設才用這個角色平常聊天的那組。
  * - 角色這邊只帶精簡人設（沒填就從完整人設挑講個性的句子），省 token，也夠抓對氣氛。
+ * - 接住剛才（2026-12-31，網友回報草稿常在回好幾輪以前的事）：最後一來一回單獨放【剛才】、要求的第一條就是接住它；
+ *   歷史照這條線最近的訊息讀（宮殿整理過的也讀，不然剛整理完草稿只看得到後面一小段）；
+ *   夾在中間的見面訊息先過 prepareMeetingHistory（那場預設「只改送出」的正則、完結的收成總結），角色那則只取正文。
  */
 
 export const REPLY_DRAFT_COUNT = 3;
 export const REPLY_DRAFT_MAX = 150;
 const HISTORY_LIMIT = 24;
 const LINE_MAX = 160;
+/** 【剛才】那幾則給長一點 */
+const LATEST_LINE_MAX = 400;
 
 type Api = { baseUrl: string; apiKey: string; model: string };
 
@@ -43,21 +51,47 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 
 const visible = (m: Message) => !m.metadata?.hidden && !m.metadata?.proactiveHint;
 
-export function draftHistoryLines(messages: Message[], charName: string, userName: string): string[] {
-    return messages.filter(visible).slice(-HISTORY_LIMIT).map(m => {
-        const who = m.role === 'user' ? userName : m.role === 'assistant' ? charName : '系統';
-        return `${who}: ${clip(squash(normalizeMessageContent(m, charName, userName)), LINE_MAX)}`;
-    }).filter(line => !line.endsWith(': '));
+/** 一則寫成一行要的字：見面裡角色寫的只取正文（狀態欄、回顧不要），標一聲是見面 */
+const rowText = (m: Message, charName: string, userName: string): { who: string; text: string } => {
+    const base = m.role === 'user' ? userName : m.role === 'assistant' ? charName : '系統';
+    const meeting = isMeetingRow(m);
+    const who = meeting ? `${base}（見面）` : base;
+    const raw = normalizeMessageContent(m, charName, userName);
+    const text = meeting && m.role === 'assistant' && m.type === 'text' ? dateReplyView(raw).body : raw;
+    return { who, text: squash(text) };
+};
+
+/** 最近的對話分兩段：更早的（只當背景）＋【剛才】（你最後那幾句和角色接著回的） */
+export interface DraftHistory {
+    earlier: string[];
+    latest: string[];
+}
+
+export function draftHistoryLines(messages: Message[], charName: string, userName: string): DraftHistory {
+    const rows = messages.filter(visible).slice(-HISTORY_LIMIT)
+        .map(m => ({ m, ...rowText(m, charName, userName) }))
+        .filter(r => r.text);
+    const start = latestStartIndex(rows.map(r => (r.m.role === 'user' ? 'user' : 'char')));
+    const out: DraftHistory = { earlier: [], latest: [] };
+    rows.forEach((r, i) => {
+        const latest = i >= start;
+        (latest ? out.latest : out.earlier).push(`${r.who}: ${clip(r.text, latest ? LATEST_LINE_MAX : LINE_MAX)}`);
+    });
+    return out;
 }
 
 export function buildReplyDraftPrompt(params: {
     char: DraftChar;
     user: DraftUser;
+    /** 更早的對話（有【剛才】時）；沒給 latest 就是整段 */
     history: string[];
+    /** 【剛才】：你最後那幾句和角色接著回的（draftHistoryLines 的 latest） */
+    latest?: string[];
     partial?: string;
     withActions: boolean;
 }): string {
     const { char, user, history, withActions } = params;
+    const latest = params.latest?.length ? params.latest : undefined;
     const partial = params.partial?.trim();
     const me = user.name || '我';
     const userPersona = squash([user.bio, personaExtraSetting(user)].filter(Boolean).join(' '));
@@ -74,10 +108,15 @@ export function buildReplyDraftPrompt(params: {
         voice && `【${char.name} 是怎樣的人】\n${voice}`,
         userPersona && `【${me}】\n${clip(userPersona, 400)}`,
         relation && `【關係】\n${relation}`,
-        `【最近的對話（舊到新）】\n${history.length ? history.join('\n') : '（還沒聊過，這是第一句）'}`,
+        ...(latest
+            ? [
+                history.length ? `【更早的對話（舊到新，只當背景）】\n${history.join('\n')}` : '',
+                `【剛才（${me} 要回的就是這一段）】\n${latest.join('\n')}`,
+            ]
+            : [`【最近的對話（舊到新）】\n${history.length ? history.join('\n') : '（還沒聊過，這是第一句）'}`]),
         partial && `【${me} 已經打了一半】\n「${clip(partial, 200)}」\n三個草稿都順著這個意思寫完或潤色，不要改掉原意。`,
         `要求：
-- 站在 ${me} 的立場、用 ${me} 的口吻寫。不要替 ${char.name} 說話，不要解說、不要分析。
+${latest ? `- 三個草稿都要直接回【剛才】：接住 ${char.name} 最後說的話、問的問題或傳來的東西；更早的對話只當背景，不要回頭去接已經聊過去的話題，除非【剛才】又提起。\n` : ''}- 站在 ${me} 的立場、用 ${me} 的口吻寫。不要替 ${char.name} 說話，不要解說、不要分析。
 - ${REPLY_DRAFT_COUNT} 個草稿方向要明顯不同（例如順著接、逗 TA 或反問、表達情緒或換個話題），不要換湯不換藥。
 - 語言和用字跟 ${me} 在這段對話裡平常的一樣；長度像手機訊息，一到三句。
 ${withActions
@@ -136,10 +175,15 @@ export async function generateReplyDrafts(params: {
     const api = resolveReplyDraftApi(lightLLM, char, apiConfig);
     if (!api.baseUrl) throw new Error('請先在設定裡配置 API');
     const withActions = !!char.replyDrafts?.withActions;
-    const recent = await DB.getRecentMessagesByCharId(lineArgOf(char), 60);
+    // 宮殿整理過的也讀：草稿要的是剛才聊到哪，不靠記憶
+    const recent = await DB.getRecentMessagesByCharId(lineArgOf(char), 60, true);
+    // 見面訊息照那場預設「只改送出」的正則；草稿沒有你新打的那句，深度往後推一則，跟主模型看到的一樣
+    const prepared = await prepareMeetingHistory(recent, char, user.name, { depthOffset: 1 }).catch(() => recent);
+    const history = draftHistoryLines(prepared, char.name, user.name || '我');
     const prompt = buildReplyDraftPrompt({
         char, user, withActions, partial,
-        history: draftHistoryLines(recent, char.name, user.name || '我'),
+        history: history.earlier,
+        latest: history.latest,
     });
     const response = await fetch(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
         method: 'POST',

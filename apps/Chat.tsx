@@ -1451,6 +1451,15 @@ const Chat: React.FC = () => {
     const replyDraftReqRef = useRef(0);
     const closeReplyDrafts = useCallback(() => { replyDraftReqRef.current++; setReplyDrafts(null); }, []);
     useEffect(() => { closeReplyDrafts(); }, [char?.id, closeReplyDrafts]);
+    // 草稿是照當時最後那幾則想的：最後一則換了（TA 又傳了、重新生成、刪改）就收起來；往上翻載入舊訊息不算
+    const lastMessage = messages[messages.length - 1];
+    const replyDraftsBasis = lastMessage ? `${lastMessage.id}:${typeof lastMessage.content === 'string' ? lastMessage.content.length : 0}` : '';
+    const replyDraftsBasisRef = useRef(replyDraftsBasis);
+    useEffect(() => {
+        if (replyDraftsBasisRef.current === replyDraftsBasis) return;
+        replyDraftsBasisRef.current = replyDraftsBasis;
+        closeReplyDrafts();
+    }, [replyDraftsBasis, closeReplyDrafts]);
     const requestReplyDrafts = async () => {
         if (!char) return;
         const req = ++replyDraftReqRef.current;

@@ -434,7 +434,8 @@ const DateApp: React.FC = () => {
         const story = activeStoryRef.current;
         const recent = await loadRecentDateMessages(char.id).catch(() => dateMessages);
         const session = currentSessionMessages(recent, { storyId: story?.id });
-        const history = await prepareMeetingHistory(session, char, dateUserProfile?.name, { skipStoryId: story?.id }).catch(() => session);
+        // depthOffset 1：主模型送出時你那句才是最新一則，草稿看到的要跟它一樣
+        const history = await prepareMeetingHistory(session, char, dateUserProfile?.name, { skipStoryId: story?.id, depthOffset: 1 }).catch(() => session);
         return generateDateReplyDrafts({
             char,
             user: dateUserProfile,

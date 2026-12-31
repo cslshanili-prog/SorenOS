@@ -75,7 +75,9 @@ describe('幫我回覆：好幾個你、旁觀', () => {
             msg('user', '窗外下起雨。', { dateWriters: [] }),
             msg('user', '（繼續）', { meetingContinue: true, dateWriters: [] }),
         ], '阿澈', '小雨', base([]));
-        expect(lines).toEqual([
+        // 最後一則角色寫的往前那句起都是【剛才】
+        expect(lines.earlier).toEqual([]);
+        expect(lines.latest).toEqual([
             '〔這時在場：阿澈（用戶不在場）〕',
             '阿夜：「晚安。」',
             '見面正文：「來了？」',

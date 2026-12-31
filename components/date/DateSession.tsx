@@ -698,6 +698,17 @@ const DateSession: React.FC<DateSessionProps> = ({
         () => currentSessionMessages(messages, { storyId: sessionStoryId, reader: isReader }),
         [messages, isReader, sessionStoryId],
     );
+    // 「幫我回覆」的草稿是照當時那一段想的：這場的訊息變了（重新生成、改、刪、又寫了一則）就收起來，免得舊草稿又跳回來
+    const replyDraftsBasis = React.useMemo(
+        () => `${sessionMessages.length}:${sessionMessages[sessionMessages.length - 1]?.id ?? ''}:${sessionMessages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0)}`,
+        [sessionMessages],
+    );
+    const replyDraftsBasisRef = useRef(replyDraftsBasis);
+    useEffect(() => {
+        if (replyDraftsBasisRef.current === replyDraftsBasis) return;
+        replyDraftsBasisRef.current = replyDraftsBasis;
+        closeReplyDrafts();
+    }, [replyDraftsBasis]);
     // 直接見面、還沒有任何一則：留空送出＝「繼續」，讓 TA 先開口
     const awaitingFirstTurn = awaitingFirstTurnProp && !isReader && sessionMessages.length === 0;
     // 在場的你（plans/meeting-merge.md 7.2）：旁觀＝[]；兩位以上時送出前選「這段是誰」，沒點過照上一段你寫的那幾位
