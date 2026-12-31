@@ -878,6 +878,12 @@ export interface MemoryFragment {
   personaKey?: string;
   /** 那條線上的你叫什麼（存檔當下的名字快照，標籤用） */
   personaName?: string;
+  /**
+   * 故事裡是哪一天（YYYY-MM-DD，公元；架空曆法給模型看時再換，utils/memoryFragmentDate.ts）。
+   * 寫的時候照那條線的時鐘記、用戶也能在神經鏈接改；沒有＝拿 date（現實那天）照那條線的時鐘換。
+   * date 照舊是現實那天（重新總結、月份、精煉照它）。
+   */
+  storyDate?: string;
 }
 
 export interface SpriteConfig {

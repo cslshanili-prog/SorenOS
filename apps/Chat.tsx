@@ -16,6 +16,7 @@ import { buildManualNudgeHint, formatProactiveRange, resolveManualTriggerMode } 
 import { ProactiveChat } from '../utils/proactiveChat';
 import { lineMemoryWriteClock, loadLineStoryTime } from '../utils/lineStoryTimeLoad';
 import { archiveDayView } from '../utils/archiveStoryTime';
+import { storyDateFields } from '../utils/memoryFragmentDate';
 import { ChatPrompts } from '../utils/chatPrompts';
 import { isVisibleChatMessage } from '../utils/chatMessageVisibility';
 import { groupingNeighbor, isActionBubble } from '../utils/chatActionGroup';
@@ -3503,7 +3504,7 @@ const Chat: React.FC = () => {
                 const dateStr = datesToProcess[idx];
                 setArchiveProgress(`歸檔中 ${dateStr} (${idx + 1}/${datesToProcess.length})`);
                 const dayMsgs = msgsByDate[dateStr];
-                const { dateText, rawLog } = archiveDayView(dayMsgs, dateStr, storyClock,
+                const { dateText, rawLog, storyAt } = archiveDayView(dayMsgs, dateStr, storyClock,
                     m => formatMessageWithTime(m, char.name, chatUserProfile.name, formatTime));
 
                 let prompt = template;
@@ -3533,7 +3534,7 @@ const Chat: React.FC = () => {
                 summary = summary.replace(/^["']|["']$/g, '').trim();
 
                 if (summary) {
-                    newMemories.push({ id: `mem-${Date.now()}-${idx}`, date: dateStr, summary: summary, mood: 'archive' });
+                    newMemories.push({ id: `mem-${Date.now()}-${idx}`, date: dateStr, summary: summary, mood: 'archive', ...storyDateFields(storyAt) });
                     processedCount++;
                 }
                 await new Promise(r => setTimeout(r, 500));

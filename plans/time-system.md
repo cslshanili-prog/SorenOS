@@ -245,3 +245,17 @@
   - 快到點（75 秒內）的不碰、差不到一分鐘不算；以前排的沒有錨點，第一次看到時補上。照現實排的任務不動。
   - Worker 續排的任務也記錨點，要更新到 2026-12-31.2。
 
+## 11. 神經鏈接記憶的故事日子、寫入時鐘讀不到時不再悄悄照現實（2026-12-31，Liora：Julian 私聊設在 12/2，整理完成那條寫「12月26日晚上十點多」；神經鏈接「記憶」也照現實那天分組）
+
+- **寫入的時鐘**：自動整理（`processNewMessages` → `extractAndStoreMemories`）本來就照 `lineMemoryWriteClock` 寫，測過私聊自己設、跟著世界、事後才改時間三種都對。但讀時鐘那一步一出事（讀見面的時間失敗、某一場見面的時間讀不懂）以前整把尺一起不見、整批照現實寫，也不留記錄。現在：
+  - `makeLineMemoryTime`：私聊的時鐘、每一場見面的時鐘各自 try；某一場讀不懂，那場的話跟著私聊的時鐘，其餘照常。
+  - `lineMemoryWriteClock`：讀見面那邊失敗時退成只照私聊的時鐘（`makeLineMemoryTime(char, [], now)`）。
+  - 都寫進錯誤記錄（來源「記憶的故事時間」，只寫角色名和哪一段，不帶設定內容）；自動整理那一步再出事也寫。
+- **還照現實的另一個原因**（設計如此）：時間設定一律「從改的那一刻起」（第 8 節、`utils/timeModeEdit.ts`），改成自定義、世界開自定義時間以前聊的那幾則照舊是現實的時間。
+- **神經鏈接「記憶」的故事日子**：`MemoryFragment.storyDate`（YYYY-MM-DD，公元），讀寫只走 `utils/memoryFragmentDate.ts`：
+  - 寫：自動歸檔（`buildAutoArchiveFragments` 的 `storyAtOf`，照 `loadMemoryNodeTime` 每條記憶那條線的鐘；照天歸檔取那天第一條）、全量歸檔與歸檔某日、批量總結（`archiveDayView` 回傳 `storyAt`，那天第一則的故事時刻），都用 `storyDateFields`：有時鐘就一定記（之後改時間設定，這條照寫的那一刻算），沒時鐘不記＝一字不差。
+  - 讀：`fragmentStoryDay`（有 storyDate 照它，沒有就把現實那天中午照這條線的 `chatMemoryTime` 換）、`fragmentDateLabel`（給模型看的「本月詳細記錄」「詳細回憶」，沒有 storyDate 跟 `storyDateLabel` 一字不差）、`fragmentDayLabel`（檔案室標題，架空曆法照世界的寫）。
+  - 畫面：檔案室照故事的日子分天，跟現實不同天時寫「現實 12/26」；編輯框多「故事裡的日期」（`withStoryDate`：跟照時間設定算的一樣就不存）；重新總結照那一組的現實日子一天一天跑。
+  - 月度精煉送出去的每日碎片：行首日期由檔案室照故事的日子寫好（改過的照改的、架空照世界的寫），`handleRefineMonth` 不再照行首換第二次（以前在那裡換）。
+  - 不動：`date` 照舊是現實那天——重新總結照它讀原文、月份資料夾、月度精煉與激活月份都照它（「本月」也是現實的月份）。宮殿那條的日期在宮殿裡改。
+- 測試：`utils/memoryFragmentDate.test.ts`、`utils/lineStoryTime.robust.test.ts`。不用更新 Worker。

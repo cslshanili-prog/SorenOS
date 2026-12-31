@@ -1,7 +1,9 @@
 import { storyAtFor, type MemoryWriteClock, type StoryTimeMap } from '../storyTimeMap';
 import { memoryCalendarFor, memoryDayStamp, memoryKeyStamp } from '../memoryCalendar';
 import { makeChatClock } from '../dateStoryTime';
-import { chatMemoryTimeFor, lineMemoryWriteClock } from '../lineStoryTimeLoad';
+import { chatMemoryTimeFor, lineMemoryWriteClock, loadMemoryNodeTime } from '../lineStoryTimeLoad';
+import { storyDateFields } from '../memoryFragmentDate';
+import { emitSystemLog } from '../systemLogStore';
 import { lineFor, lineView } from '../chatLine';
 import { loadRangeMessageContents } from './rangeMessagePage';
 import { buildMemoryLineLabels, currentPersonaNames, type MemoryLineLabels } from './lineLabels';
@@ -211,6 +213,13 @@ async function loadMemoriesByDateRanges(
 
 // ─── 自動歸檔建議構造 ────────────────────────────────
 
+/** 一條記憶在故事裡的時刻（牆上時間）：照它那條線（見面來的照那場）的時鐘；整個角色都沒有時鐘回 undefined */
+export function nodeStoryAt(nodeTime: import('../storyTimeMap').MemoryNodeTime | undefined) {
+    if (!nodeTime) return undefined;
+    return (memory: { createdAt: number; personaKey?: string; source?: import('./types').MemoryNode['source'] }): number | undefined =>
+        Number.isFinite(memory.createdAt) && memory.createdAt > 0 ? nodeTime.at(memory as import('./types').MemoryNode)(memory.createdAt) : undefined;
+}
+
 /**
  * 把一批 MemoryNode 按 createdAt 日期 group，合成 YAML bullets 格式的 MemoryFragment 候選。
  *
@@ -231,6 +240,11 @@ export function buildAutoArchiveFragments(
     linkToPalace = false,
     /** 關係線：身份鍵（沒有＝主線）→ 名字，給片段記名字快照，之後在別條線上標籤用 */
     personaNameFor?: (personaKey?: string) => string,
+    /**
+     * 這條記憶在故事裡的時刻（牆上時間；utils/lineStoryTimeLoad.ts 的 loadMemoryNodeTime）：有就記成神經鏈接那一條的
+     * storyDate（utils/memoryFragmentDate.ts），檔案室照故事的日子分天。沒給＝照現實、一字不差
+     */
+    storyAtOf?: (memory: { createdAt: number; personaKey?: string; source?: import('./types').MemoryNode['source'] }) => number | undefined,
 ): NonNullable<PipelineResult['autoArchive']> | null {
     if (memories.length === 0) return null;
     if (linkToPalace) return {
@@ -243,6 +257,7 @@ export function buildAutoArchiveFragments(
             palaceMemoryId: memory.id,
             ...(memory.personaKey ? { personaKey: memory.personaKey } : {}),
             ...(personaNameFor ? { personaName: personaNameFor(memory.personaKey) } : {}),
+            ...storyDateFields(storyAtOf?.(memory)),
         })),
     };
 
@@ -257,21 +272,25 @@ export function buildAutoArchiveFragments(
     // 這裡直接拼 bullets 就行。想要自定義風格 → 在"記憶歸檔設置"裡選模板即可，
     // extraction 階段就會把用戶模板作為額外風格偏好塞進 palace LLM 系統提示詞。
     const byDate = new Map<string, string[]>();
+    // 同一天（現實）的第一條在故事裡是哪天：那一天的片段記那一天（utils/memoryFragmentDate.ts）
+    const storyAtByDate = new Map<string, number | undefined>();
     const sortedMems = [...memories].sort((a, b) => a.createdAt - b.createdAt);
     for (const m of sortedMems) {
         const date = fmtDate(m.createdAt);
         const arr = byDate.get(date) || [];
         arr.push(`- ${m.content.replace(/\n/g, ' ').trim()}`);
         byDate.set(date, arr);
+        if (!storyAtByDate.has(date)) storyAtByDate.set(date, storyAtOf?.(m));
     }
 
-    const fragments: { id: string; date: string; summary: string; mood: string }[] = [];
+    const fragments: { id: string; date: string; summary: string; mood: string; storyDate?: string }[] = [];
     for (const [date, bullets] of byDate) {
         fragments.push({
             id: `mp_auto_${date}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             date,
             summary: bullets.join('\n'),
             mood: 'palace',
+            ...storyDateFields(storyAtByDate.get(date)),
         });
     }
 
@@ -292,7 +311,7 @@ export function buildAutoArchiveFragments(
  */
 export function mergePalaceFragmentsIntoMemories(
     existing: import('../../types').MemoryFragment[],
-    incoming: { id: string; date: string; summary: string; mood: string; palaceMemoryId?: string }[],
+    incoming: { id: string; date: string; summary: string; mood: string; palaceMemoryId?: string; storyDate?: string }[],
 ): import('../../types').MemoryFragment[] {
     if (incoming.length === 0) return existing;
 
@@ -2012,7 +2031,13 @@ async function extractAndStoreMemories(
             const charProfile = chars.find(c => c.id === charId);
             if (charProfile) {
                 const lineChar = personaKey ? lineView(charProfile, lineFor(charProfile, personaKey)) : charProfile;
-                writeClock = await lineMemoryWriteClock(lineChar).catch(() => undefined);
+                writeClock = await lineMemoryWriteClock(lineChar).catch((error: unknown) => {
+                    // 讀不到這條線的時鐘：這批照現實寫，但要留下記錄（以前不吭聲，自訂時間的角色就悄悄照現實那天記）
+                    const message = error instanceof Error ? error.message : String(error);
+                    console.warn(`🏰 [Pipeline] ${charProfile.name} 讀不到故事時間：${message}`);
+                    emitSystemLog({ type: 'error', source: '記憶的故事時間', message: `${charProfile.name}：讀不到這條線的故事時間，這批記憶照現實的時間寫`, detail: message.slice(0, 300) });
+                    return undefined;
+                });
             }
             const rawUserProfile = await DB.getUserProfile();
             // 照這個角色的身份綁定（角色自己指定 > 世界預設 > 全域默認）
@@ -2754,7 +2779,9 @@ export async function processNewMessages(
         // Resolve committed nodes before advancing the waterline; read failures must not hide messages.
         const storedNodes = (await Promise.all(core.memories.map(memory => MemoryNodeDB.getById(memory.id))))
             .filter((node): node is import('./types').MemoryNode => !!node);
-        const autoArchive = buildAutoArchiveFragments(storedNodes, newHighWaterMark, true, lineUserNameFor);
+        // 神經鏈接那一條記故事裡的日子：照每條記憶那條線的時鐘（沒有時鐘＝照現實、不記）
+        const nodeTime = await loadMemoryNodeTime(charId).catch(() => undefined);
+        const autoArchive = buildAutoArchiveFragments(storedNodes, newHighWaterMark, true, lineUserNameFor, nodeStoryAt(nodeTime));
         await setReliableMemoryPalaceHighWaterMark(charId, newHighWaterMark);
         if (core.uncoveredFromId !== undefined) {
             // 別條線在水位線之後已經寫到的那幾段記下來，下次不再整理一次
@@ -3318,7 +3345,8 @@ export async function importExternalMemoryText(
         const justStored = allAfter.filter(node => storedIdSet.has(node.id));
 
         // 神經鏈接橋接只依賴真正寫入的同批節點；先生成，避免可選關聯步驟失敗時丟掉雙寫。
-        const archiveFragments = buildAutoArchiveFragments(justStored, 0)?.fragments || [];
+        const importNodeTime = await loadMemoryNodeTime(charId).catch(() => undefined);
+        const archiveFragments = buildAutoArchiveFragments(justStored, 0, false, undefined, nodeStoryAt(importNodeTime))?.fragments || [];
         onProgress?.(`正在建立 ${justStored.length} 條記憶的宮殿內部關聯…`);
         let links: Awaited<ReturnType<typeof buildLinks>> = [];
         try {

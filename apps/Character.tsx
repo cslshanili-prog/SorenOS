@@ -16,8 +16,10 @@ import { ContextBuilder } from '../utils/context';
 import { chatMemoryTimeFor, lineMemoryWriteClock } from '../utils/lineStoryTimeLoad';
 import { storyDateLabel } from '../utils/storyTimeMap';
 import { resolveCharCalendar } from '../utils/worldCalendar';
-import { describeClockNote, makeChatClock } from '../utils/dateStoryTime';
+import { chatMemoryTime, describeClockNote, makeChatClock } from '../utils/dateStoryTime';
+import { memoryCalendarFor } from '../utils/memoryCalendar';
 import { archiveDayView } from '../utils/archiveStoryTime';
+import { fragmentDayLabel, fragmentStoryDay, storyDateFields, withStoryDate } from '../utils/memoryFragmentDate';
 import { resolveCharacterChatApi } from '../utils/characterApi';
 import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction, formatMessageWithTime, formatMessageForPrompt } from '../utils/messageFormat';
 import { DEFAULT_ARCHIVE_PROMPTS } from '../components/chat/ChatConstants';
@@ -174,6 +176,9 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [formData?.id, formData?.knownPersonaKeys, formData?.primaryPersonaKey, activeLineFor]);
   const editView = useMemo(() => (formData && editLine ? lineView(formData, editLine) : formData), [formData, editLine]);
+  // 神經鏈接「記憶」照這條線故事裡的日子分天（utils/memoryFragmentDate.ts）；世界有曆法時照世界的寫
+  const archiveLineTime = useMemo(() => (editView ? chatMemoryTime(editView) : undefined), [editView]);
+  const archiveCalendar = useMemo(() => memoryCalendarFor(formData?.id), [formData?.id, formData?.groupId]);
   const userProfile = useMemo(() => (editView ? resolveUserProfileForChar(userProfileBase, editView) : globalUserProfile), [editView, userProfileBase, globalUserProfile]);
   const memoryCharacter = characters.find(character => character.id === formData?.id) || formData;
   // 上下文分頁：照存好的角色、這條線算（plans/context-insight.md）
@@ -557,7 +562,8 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       // 架空曆法的世界：日期照時間線寫（utils/memoryCalendar.ts），沒有曆法一字不差
       const refineCalendar = resolveCharCalendar(editView || formData);
       const monthText = storyDateLabel(monthKey, refineTime, refineCalendar);
-      const storyRawText = refineTime || refineCalendar ? rawText.split('\n').map(line => storyDateLabel(line, refineTime, refineCalendar)).join('\n') : rawText;
+      // 每日碎片行首的日期由檔案室照故事的日子寫好（storyDayOf／dayLabel，改過的 storyDate 也照它；utils/memoryFragmentDate.ts），這裡不再換一次
+      const storyRawText = rawText;
       const storyPrompt = formattedPrompt && monthText !== monthKey ? formattedPrompt.split(monthKey).join(monthText) : formattedPrompt;
 
       // Build lightweight character identity context (no memories - we're generating those)
@@ -632,15 +638,23 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
   };
 
   const handleDeleteMemories = (ids: string[]) => { if (!formData) return; handleChange('memories', (formData.memories || []).filter(m => !ids.includes(m.id))); addToast(`已刪除 ${ids.length} 條記憶`, 'success'); };
-  const handleUpdateMemory = async (id: string, newSummary: string) => {
+  const handleUpdateMemory = async (id: string, newSummary: string, storyDate?: string) => {
       if (!formData) return;
       const targetId = formData.id;
       const memory = formData.memories?.find(item => item.id === id);
-      // 跟羈絆的拾光共用同一條路（utils/memoryArchiveEdit.ts）：宮殿關著時改過的變成獨立傳統記錄，重開宮殿不會被蓋回去
-      const update = await editMemorySummary({
+      // 跟羈絆的拾光共用同一條路（utils/memoryArchiveEdit.ts）：宮殿關著時改過的變成獨立傳統記錄，重開宮殿不會被蓋回去；
+      // 只改了日期就不動正文（不重算向量）
+      const summaryUpdate = memory && memory.summary === newSummary ? null : await editMemorySummary({
           charId: targetId, memory, summary: newSummary, linkedEnabled: linkedMemoryEnabled,
           embedding: memoryPalaceConfig.embedding, remote: remoteVectorConfig,
       });
+      // 故事裡的日期（utils/memoryFragmentDate.ts）：跟照時間設定算出來的一樣就不存
+      const lineTime = editView ? chatMemoryTime(editView) : undefined;
+      const update = (list: MemoryFragment[]): MemoryFragment[] => {
+          const next = summaryUpdate ? summaryUpdate(list) : list;
+          if (storyDate === undefined) return next;
+          return next.map(item => item.id === id ? withStoryDate(item, storyDate, fragmentStoryDay({ date: item.date }, lineTime)) : item);
+      };
       if (editingIdRef.current === targetId) setFormData(previous => previous?.id === targetId ? { ...previous, memories: update(previous.memories || []) } : previous);
       else {
           const latest = (await DB.getAllCharacters()).find(character => character.id === targetId);
@@ -676,7 +690,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
           // 這條線故事的時鐘：「當前日期」、每則的時刻、記憶的日期照故事裡的寫，存的日期照舊是現實那天（utils/archiveStoryTime.ts）
           const lineChar = editView || formData;
           const storyClock = await lineMemoryWriteClock(lineChar).catch(() => undefined);
-          const { dateText, rawLog } = archiveDayView(dayMsgs, dateStr, storyClock,
+          const { dateText, rawLog, storyAt } = archiveDayView(dayMsgs, dateStr, storyClock,
               m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt));
 
           // 模板優先級：override（彈窗現場選）→ 當前 state → 默認 preset
@@ -714,6 +728,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
               mood: 'archive',
               ...(fragLine ? { personaKey: fragLine } : {}),
               personaName: userProfile.name,
+              ...storyDateFields(storyAt),
           };
 
           if (editingIdRef.current === targetId) {
@@ -872,7 +887,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
                 
                 const dayMsgs = msgsByDate[date];
                 const timeFmt = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-                const { dateText, rawLog } = archiveDayView(dayMsgs, date, storyClock,
+                const { dateText, rawLog, storyAt } = archiveDayView(dayMsgs, date, storyClock,
                     m => formatMessageWithTime(m, formData.name, userProfile.name, timeFmt));
 
                 // Use selected template (same as ChatApp) with variable substitution
@@ -915,6 +930,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
                             mood: 'auto',
                             ...(editLine?.personaKey ? { personaKey: editLine.personaKey } : {}),
                             personaName: userProfile.name,
+                            ...storyDateFields(storyAt),
                         });
                     }
                 }
@@ -2094,6 +2110,10 @@ ${isInitialGeneration ? `
                                onForceArchiveDate={handleForceArchiveDate}
                                forceArchiveTemplates={archivePrompts}
                                forceArchiveDefaultPromptId={selectedPromptId}
+                               // 照故事裡的日子分天、能改（utils/memoryFragmentDate.ts）；沒有時間設定＝照現實那天
+                               storyDayOf={m => fragmentStoryDay(m, archiveLineTime)}
+                               computedStoryDayOf={m => fragmentStoryDay({ date: m.date }, archiveLineTime)}
+                               dayLabel={archiveCalendar ? (day => fragmentDayLabel(day, archiveCalendar)) : undefined}
                            />
                        </div>
                    )}
