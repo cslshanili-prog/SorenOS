@@ -3442,6 +3442,12 @@ export interface StoryTimeJump {
    * 沒有＝時間跳轉（你按的、AI 寫的、見面跟著跳的）。
    */
   kind?: 'setting' | 'real';
+  /**
+   * 以前的也照這段往前推（2027-01-01，Liora：聊了一陣子才設自訂時間，之前聊的還照現實那天記）：
+   * 只會在第一段（不是切回現實的）上；比它早的訊息不照原本的時鐘，照這段往前推（流動的越早聊的越早、靜止的都算在 to）。
+   * 開關與判斷在 utils/timeModeEdit.ts（`backfillOption`／`setBackfill`），分段在 utils/timeJump.ts 的 segmentedMap
+   */
+  backfill?: boolean;
 }
 
 /** 線下故事的一段總結（utils/dateSummary.ts） */

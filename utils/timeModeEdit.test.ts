@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { DateStoryTime } from '../types';
 import { chatHasStoryTime, clockFromTime, formatStoryClock, isDefaultStoryTime, nextStoryTimeAfter } from './dateStoryTime';
 import { jumpsOf, withJump, withoutJump } from './timeJump';
-import { editTimeFlow, editTimeNow, editTimeSource, flowElapsedText, flowSince, jumpCount, nowFieldText, timeModeView, type TimeEditContext } from './timeModeEdit';
+import { backfillOption, editTimeFlow, editTimeNow, editTimeSource, flowElapsedText, flowSince, jumpCount, nowFieldText, setBackfill, timeModeView, type TimeEditContext } from './timeModeEdit';
+import { segmentedMap } from './timeJump';
 
 const tz = 'Asia/Taipei';
 const MIN = 60_000;
@@ -230,5 +231,87 @@ describe('流動中：從幾點起走了多久', () => {
         expect(flowElapsedText(12 * MIN)).toBe('12 分鐘');
         expect(flowElapsedText(3 * 60 * MIN)).toBe('3 小時');
         expect(flowElapsedText(2 * DAY)).toBe('2 天');
+    });
+});
+
+
+describe('以前聊的也照故事時間往前推（2027-01-01，Liora：聊了一陣子才設自訂時間）', () => {
+    const msgAt = Date.UTC(2026, 11, 26, 14, 10);        // 台北 12/26 22:10 聊的那則（還照現實）
+    const setAt = Date.UTC(2026, 11, 28, 2, 0);          // 台北 12/28 10:00 才改成自定義 12/04 10:00
+    const later = setAt + 3 * 60 * MIN;
+    /** 切到自定義、同一次打開裡把「現在是」改成 12/04 10:00 */
+    const switched = (): DateStoryTime => {
+        const custom = editTimeSource(undefined, 'custom', ctx(setAt, { keepJumpIds: [] }))!;
+        return editTimeNow(custom, '2026-12-04T10:00', ctx(setAt, { keepJumpIds: [] }))!;
+    };
+
+    it('沒勾：改設定以前的那則照現實；勾了：照那段往前推成 12/02 22:10，之後的一分不動，隨時能取消', () => {
+        const v = switched();
+        expect(jumpsOf(v)).toHaveLength(1);
+        expect(mapped(v, later, msgAt)).toBe('2026-12-26 22:10 週六');
+        expect(backfillOption(v, ctx(later))).toMatchObject({ on: false, jump: { at: setAt } });
+
+        const on = setBackfill(v, true)!;
+        expect(mapped(on, later, msgAt)).toBe('2026-12-02 22:10 週三');
+        expect(mapped(on, later, setAt + 60 * MIN)).toBe(mapped(v, later, setAt + 60 * MIN));
+        expect(at(on, later)).toBe(at(v, later));
+        expect(backfillOption(on, ctx(later))).toMatchObject({ on: true });
+        expect(setBackfill(on, true)).toBeNull();
+
+        const off = setBackfill(on, false)!;
+        expect(mapped(off, later, msgAt)).toBe('2026-12-26 22:10 週六');
+        expect(jumpsOf(off)[0].backfill).toBeUndefined();
+    });
+
+    it('同一次打開裡勾了又改「現在是」：勾選跟著新的那段，往前推照新填的時間', () => {
+        const on = setBackfill(switched(), true)!;
+        const retyped = editTimeNow(on, '2026-12-05T10:00', ctx(setAt, { keepJumpIds: [] }))!;
+        expect(jumpsOf(retyped)).toHaveLength(1);
+        expect(jumpsOf(retyped)[0].backfill).toBe(true);
+        expect(mapped(retyped, later, msgAt)).toBe('2026-12-03 22:10 週四');
+    });
+
+    it('下次打開再改：勾過的第一段留著，新的一段從那刻起，往前推的照舊', () => {
+        const on = setBackfill(switched(), true)!;
+        const keep = jumpsOf(on).map(j => j.id);
+        const next = editTimeNow(on, '2026-12-10T08:00', ctx(later, { keepJumpIds: keep }))!;
+        expect(jumpsOf(next)).toHaveLength(2);
+        expect(jumpsOf(next)[0].backfill).toBe(true);
+        expect(jumpsOf(next)[1].backfill).toBeUndefined();
+        expect(mapped(next, later + MIN, msgAt)).toBe('2026-12-02 22:10 週三');
+        // 切回真實也照樣：之前那段的勾不動
+        expect(backfillOption(next, ctx(later + MIN))).toMatchObject({ on: true });
+    });
+
+    it('世界剛設時間（自定義、起點就是那刻的現實）之後才改：也給', () => {
+        const world: DateStoryTime = { source: 'custom', flow: 'flowing', customStart: nowFieldText(setAt - 60 * MIN, tz), anchorAt: setAt - 60 * MIN };
+        const v = editTimeNow(world, '2026-12-04T10:00', ctx(setAt, { keepJumpIds: [] }))!;
+        expect(backfillOption(v, ctx(later))).toMatchObject({ on: false });
+        expect(mapped(setBackfill(v, true)!, later, msgAt)).toBe('2026-12-02 22:10 週三');
+    });
+
+    it('那段之前本來就是故事的時間、第一段是切回現實、下一場的範本、時間關閉：都不給', () => {
+        expect(backfillOption(screenshot, ctx(editAt))).toBeNull();
+        expect(backfillOption(undefined, ctx(editAt))).toBeNull();
+        const realFirst: DateStoryTime = { source: 'custom', flow: 'flowing', customStart: '2026-12-01T10:00', anchorAt: t0,
+            jumps: [{ id: 'r', at: jumpAt, to: jumpAt, from: 0, frozen: false, by: 'user', kind: 'real' }] };
+        expect(backfillOption(realFirst, ctx(editAt))).toBeNull();
+        expect(backfillOption(switched(), ctx(later, { template: true }))).toBeNull();
+        expect(backfillOption({ ...switched(), source: 'off' }, ctx(later))).toBeNull();
+    });
+
+    it('靜止的那段往前推：以前聊的都算在那一刻', () => {
+        const custom = editTimeSource({ source: 'real', flow: 'frozen' }, 'custom', ctx(setAt, { keepJumpIds: [] }));
+        // 真實＋靜止之前就不是照現實走，不給
+        expect(backfillOption(custom ?? undefined, ctx(later))).toBeNull();
+        const frozen = editTimeFlow(switched(), 'frozen', ctx(setAt, { keepJumpIds: [] }))!;
+        const on = setBackfill(frozen, true)!;
+        expect(mapped(on, later, msgAt)).toBe('2026-12-04 10:00 週五');
+        expect(mapped(on, later, msgAt - 24 * 60 * MIN)).toBe('2026-12-04 10:00 週五');
+    });
+
+    it('分段：第一段是切回現實的就算帶了旗標也不往前推', () => {
+        const map = segmentedMap(ms => ms, undefined, [{ id: 'r', at: setAt, to: setAt + 99 * MIN, from: 0, frozen: false, by: 'user', kind: 'real', backfill: true }]);
+        expect(map(msgAt)).toBe(msgAt);
     });
 });
