@@ -38,6 +38,11 @@ export interface MeetingViewInput {
     keepTail?: number;
     /** 不收起來的那場（見面裡正在進行的） */
     skipStoryId?: string;
+    /**
+     * 正則的深度往後推幾則：主模型送出時你新打的那句排最新，角色剛寫的那則是 1；
+     * 「幫我回覆」沒有那句，帶 1 才跟主模型看到的一樣（只有最新一則留狀態欄這種正則才不會反過來）。
+     */
+    depthOffset?: number;
 }
 
 const storyIdOf = (m: Message): string | undefined => {
@@ -122,7 +127,7 @@ export function viewMeetingHistory(messages: Message[], input: MeetingViewInput)
             content = applyRegexScripts(content, scripts, {
                 placement: m.role === 'user' ? REGEX_PLACEMENT.userInput : REGEX_PLACEMENT.aiOutput,
                 stage: 'prompt',
-                depth: total - 1 - index,
+                depth: total - 1 - index + (input.depthOffset ?? 0),
                 env: input.env ? { ...input.env, vars: { ...input.env.vars }, globalVars: { ...input.env.globalVars } } : undefined,
             }).trim();
         }
@@ -168,7 +173,7 @@ export async function prepareMeetingHistory(
     messages: Message[],
     char: CharacterProfile,
     userName: string | undefined,
-    opts: { regex?: boolean; skipStoryId?: string } = {},
+    opts: { regex?: boolean; skipStoryId?: string; depthOffset?: number } = {},
 ): Promise<Message[]> {
     if (!messages.some(isMeetingRow)) return messages;
     try {
@@ -194,7 +199,7 @@ export async function prepareMeetingHistory(
                 env = { charName: char.name, userName: userName || profile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char) };
             }
         }
-        return viewMeetingHistory(messages, { stories, scriptsFor, env, skipStoryId: opts.skipStoryId });
+        return viewMeetingHistory(messages, { stories, scriptsFor, env, skipStoryId: opts.skipStoryId, depthOffset: opts.depthOffset });
     } catch (e) {
         console.warn('[meetingHistoryView] 見面訊息沒整理，照原樣送', e);
         return messages;

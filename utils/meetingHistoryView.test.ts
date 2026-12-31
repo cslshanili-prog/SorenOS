@@ -91,6 +91,17 @@ describe('viewMeetingHistory', () => {
         const out = viewMeetingHistory([a, b], { stories: new Map(), scriptsFor: () => [onlyLatest] });
         expect(out.map(m => m.content)).toEqual(['舊<status>s</status>', '新']);
     });
+
+    it('depthOffset：「幫我回覆」沒有你新打的那句，往後推一則才跟主模型看到的一樣', () => {
+        // 「只有最新一則留狀態欄」：主模型送出時角色剛寫的那則是深度 1，會被清掉
+        const keepLatest = { ...stripStatus, minDepth: 1, maxDepth: null } as MeetingRegexScript;
+        const a = date('assistant', '舊<status>s</status>', 's2');
+        const b = date('assistant', '新<status>s</status>', 's2');
+        const plain = viewMeetingHistory([a, b], { stories: new Map(), scriptsFor: () => [keepLatest] });
+        expect(plain.map(m => m.content)).toEqual(['舊', '新<status>s</status>']);
+        const drafts = viewMeetingHistory([a, b], { stories: new Map(), scriptsFor: () => [keepLatest], depthOffset: 1 });
+        expect(drafts.map(m => m.content)).toEqual(['舊', '新']);
+    });
 });
 
 describe('meetingScriptsResolver', () => {
