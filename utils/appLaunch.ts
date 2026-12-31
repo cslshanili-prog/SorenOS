@@ -71,6 +71,8 @@ export const dateJumpLaunch = oneShot<{ charId: string; storyId: string; message
  * 不停在選人頁；退出見面時照 appReturn 回原處（羈絆的事件卡「在見面開演」用，線由呼叫端先切好）
  */
 export const dateOpenLaunch = oneShot<{ charId: string }>();
+/** 特別時光：一打開就進年度報告（開機的年度報告開場頁按「去看看」，plans/year-review.md） */
+export const yearReviewLaunch = oneShot<true>();
 
 let returnSlot: { app: AppID; back: () => void } | null = null;
 

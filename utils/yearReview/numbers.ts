@@ -352,9 +352,10 @@ export async function collectYearReviewCharacter(input: {
 }
 
 /** 選點評角色用：照當年和這個角色（含小號）的則數從多到少排，沒聊過的排在後面、保持原順序；小號不列。 */
-export function sortCharactersByYearMessages<T extends { id: string; altOf?: string }>(
+/** 今年和每位角色聊的則數，小號併進本人；選人頁那行「今年聊了幾則」和排序同一份。 */
+export function yearMessagesByOwner<T extends { id: string; altOf?: string }>(
     stats: UsageStats, characters: T[], year = YEAR_REVIEW_YEAR, storyHost: Record<string, string> = {},
-): T[] {
+): Map<string, number> {
     const ownerOf = ownerResolver(characters.map(c => ({ ...c, name: '' })));
     const messages = new Map<string, number>();
     for (const o of summarizeUsage(stats, year, { storyHost }).objects) {
@@ -362,6 +363,13 @@ export function sortCharactersByYearMessages<T extends { id: string; altOf?: str
         const owner = ownerOf(o.id);
         messages.set(owner, (messages.get(owner) ?? 0) + o.messages);
     }
+    return messages;
+}
+
+export function sortCharactersByYearMessages<T extends { id: string; altOf?: string }>(
+    stats: UsageStats, characters: T[], year = YEAR_REVIEW_YEAR, storyHost: Record<string, string> = {},
+): T[] {
+    const messages = yearMessagesByOwner(stats, characters, year, storyHost);
     const visible = characters.filter(c => !c.altOf || !characters.some(o => o.id === c.altOf));
     return [...visible].sort((a, b) => (messages.get(b.id) ?? 0) - (messages.get(a.id) ?? 0));
 }

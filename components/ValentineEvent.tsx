@@ -35,6 +35,12 @@ import { createQixiChatMessagePair } from '../utils/qixiChatCard';
 import { resolveUserProfileForChar } from '../utils/userPersona';
 
 import { withApiCallMeta } from '../utils/apiCallLog';
+import { trackEvent } from '../utils/analytics';
+import { yearReviewLaunch } from '../utils/appLaunch';
+import { isYearReviewOpen, YEAR_REVIEW_YEAR } from '../utils/yearReview/opening';
+
+const YearReviewSession = React.lazy(() => import('./yearReview/YearReviewSession'));
+
 // ============================================================
 // 情人節立繪 Sprite 映射 (佔位 emoji，等圖片整理好後替換為圖床URL)
 // ============================================================
@@ -1354,6 +1360,12 @@ export const SpecialMomentsApp: React.FC = () => {
     const [qixiSessionMode, setQixiSessionMode] = useState<QixiSessionMode>('fresh');
     const [qixiReplaySnapshot, setQixiReplaySnapshot] = useState<QixiReplaySnapshot | null>(null);
 
+    // 年度報告：點卡片，或者開機的開場頁按「去看看」帶著字條直接進來（初始值只看、effect 裡才拿走）
+    const [showYearReview, setShowYearReview] = useState(() => yearReviewLaunch.peek() === true);
+    useEffect(() => {
+        if (yearReviewLaunch.consume()) setShowYearReview(true);
+    }, []);
+
     // 一次性算好可見性 / 往期態（避免每幀調日期函數）
     const visibility = useMemo(() => {
         const n = new Date();
@@ -1488,6 +1500,14 @@ export const SpecialMomentsApp: React.FC = () => {
         openQixiSession(charId, 'fresh');
     };
 
+    if (showYearReview) {
+        return (
+            <React.Suspense fallback={<div className="h-full w-full bg-[#f5f6f4]" />}>
+                <YearReviewSession onClose={() => setShowYearReview(false)} />
+            </React.Suspense>
+        );
+    }
+
     const qixiChar = characters.find(c => c.id === qixiCharId);
     if (showQixiSession && qixiChar) {
         return (
@@ -1549,6 +1569,20 @@ export const SpecialMomentsApp: React.FC = () => {
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto p-6">
+                {/* 年度報告（plans/year-review.md）：一直放在最上面 */}
+                {isYearReviewOpen() && (
+                    <button
+                        type="button"
+                        onClick={() => { trackEvent('打开年度报告', { 入口: '特别时光' }); setShowYearReview(true); }}
+                        className="mb-6 block w-full text-left active:opacity-90"
+                        style={{ padding: '18px clamp(16px, 4.6vw, 26px)', borderRadius: 22, background: '#66735a', color: '#fffef7', boxShadow: '0 10px 24px rgba(82, 99, 70, 0.22)' }}
+                    >
+                        <span className="block" style={{ font: '600 min(.78rem, 3.4vw)/1.45 Georgia, serif', letterSpacing: '.04em', marginBottom: 3 }}>{YEAR_REVIEW_YEAR}</span>
+                        <strong className="block" style={{ font: '700 clamp(1rem, 4.9vw, 1.35rem)/1.45 "Songti TC", "Noto Serif TC", Georgia, serif' }}>年度報告</strong>
+                        <span className="block" style={{ fontSize: '.835rem', lineHeight: 1.68, opacity: 0.9 }}>你和 Soren 的這一年</span>
+                    </button>
+                )}
+
                 {/* 七夕 */}
                 <SpecialEventCard
                     theme={THEME_QIXI}

@@ -68,6 +68,8 @@ const WorldHomeApp = lazyApp(() => import('../apps/WorldHomeApp'));
 const CharCreatorDevApp = lazyApp(() => import('../apps/CharCreatorDevApp'));
 const MomentsApp = lazyApp(() => import('../apps/MomentsApp'));
 const SpecialMomentsApp = lazyApp(() => import('./ValentineEvent').then(m => ({ default: m.SpecialMomentsApp })));
+// 年度報告的開場頁：開機彈窗鏈裡的一頁，不是 App，不進預熱清單
+const YearReviewIntro = React.lazy(() => import('./yearReview/YearReviewIntro'));
 
 // 僅供「桌面穩定後的空閒串行預熱」。嚴格 await 前一個再取下一個，且任何用戶操作都會停止隊列。
 // 高頻 App 在前；低端設備/省流量/2G 由 shouldUseIdleAppPreload 整體跳過。
@@ -110,6 +112,8 @@ import { shouldShowQixiLaunchPopup } from '../utils/qixiLaunchPopup';
 import { UpdateNotificationController, shouldShowUpdateNotification } from './UpdateNotificationEvent';
 import { BackupReminderController } from './BackupReminderEvent';
 import { shouldShowBackupReminder, markBackupReminderShown, daysSinceLastBackup } from '../utils/backupReminder';
+import { markYearReviewIntroSeen, shouldShowYearReviewIntro } from '../utils/yearReview/opening';
+import { yearReviewLaunch } from '../utils/appLaunch';
 import { formatBytes } from '../utils/format';
 import { trackEvent } from '../utils/analytics';
 import { AppID } from '../types';
@@ -655,41 +659,66 @@ const PhoneShell: React.FC = () => {
     }
   }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, isDataLoaded, isLocked]);
 
+  // 年度報告的開場頁（plans/year-review.md）：2027-01-31 以前只出一次，排在版本更新之後。
+  // 這次開機該出的更新提醒還沒問過、或正開著，就先等它；從提醒點進了某個 App，回到桌面再出。
+  const [showYearReviewIntro, setShowYearReviewIntro] = useState(false);
+  const yearIntroBlocked = anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification
+    || (!updateNoticeAsked.current && shouldShowUpdateNotification());
+  const pendingYearReviewIntro = useMemo(() => !showYearReviewIntro && shouldShowYearReviewIntro(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showYearReviewIntro, yearIntroBlocked, isDataLoaded, isLocked, activeApp]);
+  useEffect(() => {
+    if (yearIntroBlocked || !pendingYearReviewIntro) return;
+    if (!isDataLoaded || isLocked || (!bootDone && bootAnimationEnabled) || activeApp !== AppID.Launcher) return;
+    setShowYearReviewIntro(true);
+  }, [yearIntroBlocked, pendingYearReviewIntro, isDataLoaded, isLocked, bootDone, bootAnimationEnabled, activeApp]);
+  const closeYearReviewIntro = (go: boolean) => {
+    markYearReviewIntroSeen();
+    setShowYearReviewIntro(false);
+    trackEvent('年度报告开场页', { 操作: go ? '去看看' : '以后再说' });
+    if (!go) return;
+    trackEvent('打开年度报告', { 入口: '开场页' });
+    yearReviewLaunch.request(true);
+    openApp(AppID.SpecialMoments);
+  };
+  // 開場頁開著、或這一輪該出時，後面的提醒都讓位
+  const yearIntroHolds = showYearReviewIntro || pendingYearReviewIntro;
+
   // 七夕特別活動推送：嚴格按北京時間 2026-08-19 判斷，用戶處理後永久不再彈。
   // 排在版本更新之後、日常維護提醒之前；按鈕只帶到「特別時光」，不替用戶選擇角色。
   const [showQixiLaunchPopup, setShowQixiLaunchPopup] = useState(false);
   const qixiLaunchAsked = useRef(false);
   useEffect(() => {
     if (qixiLaunchAsked.current) return;
-    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification) return;
+    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification || yearIntroHolds) return;
     if (!isDataLoaded || isLocked) return;
     if (shouldShowQixiLaunchPopup()) {
       qixiLaunchAsked.current = true;
       setShowQixiLaunchPopup(true);
     }
-  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, isDataLoaded, isLocked]);
+  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, yearIntroHolds, isDataLoaded, isLocked]);
 
   // 520 特別活動彈窗（2026-05-20 當天，且沒被 dismiss / completed）
   // 一次性：用戶點過任何按鈕就標記 dismissed，下次刷新不再出現；
   // API 配置改成彈窗內嵌，配完直接進活動，不再需要把彈窗暫存讓位給 Settings。
   const [showLike520Popup, setShowLike520Popup] = useState(false);
   useEffect(() => {
-    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification || showQixiLaunchPopup) return;
+    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification || yearIntroHolds || showQixiLaunchPopup) return;
     if (!isDataLoaded) return;
     if (shouldShowLike520Popup()) setShowLike520Popup(true);
-  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, showQixiLaunchPopup, isDataLoaded]);
+  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, yearIntroHolds, showQixiLaunchPopup, isDataLoaded]);
 
   // 「該備份啦」提醒 — local-first 數據只在本機，隔 N 天（默認 7，可在設置裡改）沒導出就彈一次
   const [showBackupReminder, setShowBackupReminder] = useState(false);
   useEffect(() => {
-    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification || showQixiLaunchPopup || showLike520Popup) return;
+    if (anniversaryHasPriority || showDisclaimer || showImportRecoveryPrompt || showAuthorLetter || showUpdateNotification || yearIntroHolds || showQixiLaunchPopup || showLike520Popup) return;
     if (!isDataLoaded || isLocked) return;
     if (shouldShowBackupReminder()) {
       setShowBackupReminder(true);
       // 只報「從未備份 / 已過期」這一個二選一，不報具體天數、也不報用戶設的提醒間隔。
       trackEvent('弹出该备份啦提醒', { state: daysSinceLastBackup() == null ? '从未备份' : '已过期' });
     }
-  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, showQixiLaunchPopup, showLike520Popup, isDataLoaded, isLocked]);
+  }, [anniversaryHasPriority, showDisclaimer, showImportRecoveryPrompt, showAuthorLetter, showUpdateNotification, yearIntroHolds, showQixiLaunchPopup, showLike520Popup, isDataLoaded, isLocked]);
 
   const dismissBackupReminder = () => {
     markBackupReminderShown();
@@ -1112,20 +1141,27 @@ const PhoneShell: React.FC = () => {
          <UpdateNotificationController onClose={() => setShowUpdateNotification(false)} />
        )}
 
+       {/* 年度報告的開場頁（2027-01-31 以前出一次） */}
+       {!yearIntroBlocked && showYearReviewIntro && (
+         <Suspense fallback={null}>
+           <YearReviewIntro onGo={() => closeYearReviewIntro(true)} onLater={() => closeYearReviewIntro(false)} />
+         </Suspense>
+       )}
+
        {/* 七夕特別活動推送（北京時間 2026-08-19，當天至多出現一次） */}
-       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && showQixiLaunchPopup && (
+       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && !yearIntroHolds && showQixiLaunchPopup && (
          <QixiLaunchPopup onClose={() => setShowQixiLaunchPopup(false)} />
        )}
 
        {/* 520 特別活動彈窗（2026-05-20 當天，一次性） */}
-       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && !showQixiLaunchPopup && showLike520Popup && (
+       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && !yearIntroHolds && !showQixiLaunchPopup && showLike520Popup && (
          <Like520Controller
            onClose={() => setShowLike520Popup(false)}
          />
        )}
 
        {/* 「該備份啦」提醒（local-first 數據只在本機，隔 N 天沒導出彈一次） */}
-       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && !showQixiLaunchPopup && !showLike520Popup && showBackupReminder && (
+       {!anniversaryHasPriority && !showDisclaimer && !showImportRecoveryPrompt && !showAuthorLetter && !showUpdateNotification && !yearIntroHolds && !showQixiLaunchPopup && !showLike520Popup && showBackupReminder && (
          <BackupReminderController
            onDismiss={dismissBackupReminder}
            onGoBackup={goBackupFromReminder}

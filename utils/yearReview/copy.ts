@@ -221,7 +221,7 @@ function pageBody(id: YearReviewPageId, n: YearReviewNumbers, ai: YearReviewAi |
     switch (id) {
         case 'cover':
             return page('年度報告', {
-                blocks: [block({ big: String(n.year), lines: [`${ctx.userName || '你'}和 Soren 的這一年`] })],
+                blocks: [block({ big: String(n.year), lines: [`${withLatinGap(ctx.userName || '你')}和 Soren 的這一年`] })],
                 speech: speak(ai?.opening),
             });
 
@@ -627,6 +627,11 @@ const NOT_MATERIAL = new Set<YearReviewPageId>(['cover', 'keywords', 'letter', '
  * 給模型的材料：每一頁的資料照寫死的文案攤開（具體內容都露出來，TA 本來就在場），一頁一段、帶頁名與這頁的評論鍵。
  * 點評請求（第 4 批）照這份寫各頁一句；年度回憶要的記憶原文另外附。
  */
+/** 名字結尾是英文或數字時後面空一格再接中文（「Liora 和 Soren」），中文名照舊黏著（「小明和 Soren」） */
+export function withLatinGap(name: string): string {
+    return /[A-Za-z0-9]$/.test(name) ? `${name} ` : name;
+}
+
 export function yearReviewMaterial(numbers: YearReviewNumbers, ctx: Pick<YearReviewCopyContext, 'userName' | 'charName'>): string {
     return yearReviewPageIds(numbers, null)
         .filter(id => !NOT_MATERIAL.has(id))
