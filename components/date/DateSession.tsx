@@ -343,7 +343,7 @@ const DateSession: React.FC<DateSessionProps> = ({
     playing,
 }) => {
     const isReader = !!reader;
-    const { addToast, registerBackHandler, apiConfig, updateCharacter, apiPresets } = useOS();
+    const { addToast, registerBackHandler, apiConfig, updateCharacter, updateLine, apiPresets } = useOS();
 
     // 背景字段存的是原始值（令牌 / data: / 外鏈），渲染這一刻才解析成能喂 CSS 的 url
     const bgImageUrl = useBlobRefUrl(char.dateBackground || '');
@@ -1422,7 +1422,7 @@ const DateSession: React.FC<DateSessionProps> = ({
                                 if (voiceEnabled) {
                                     setShowVoiceLangPicker(prev => !prev);
                                 } else {
-                                    updateCharacter(char.id, { dateVoiceEnabled: true });
+                                    updateLine(char, { dateVoiceEnabled: true });
                                     addToast('語音已開啟', 'info');
                                     setShowVoiceLangPicker(true);
                                 }
@@ -1438,12 +1438,12 @@ const DateSession: React.FC<DateSessionProps> = ({
                         {voiceEnabled && showVoiceLangPicker && (
                             <div className="flex flex-wrap justify-end gap-1 max-w-[200px] animate-fade-in">
                                 {VOICE_LANGUAGE_OPTIONS.map(opt => (
-                                    <button key={opt.value} onClick={() => { updateCharacter(char.id, { dateVoiceLang: opt.value }); trackEvent('设置见面语音语种', { 语种: voiceLanguageAnalyticsValue(opt.value) }); setShowVoiceLangPicker(false); }}
+                                    <button key={opt.value} onClick={() => { updateLine(char, { dateVoiceLang: opt.value }); trackEvent('设置见面语音语种', { 语种: voiceLanguageAnalyticsValue(opt.value) }); setShowVoiceLangPicker(false); }}
                                         className={`h-7 px-2.5 rounded-full text-[10px] font-bold transition-all active:scale-95 whitespace-nowrap ${voiceLang === opt.value ? 'bg-white/30 text-white shadow-md' : 'bg-black/30 backdrop-blur-md text-white/60 border border-white/10'}`}>
                                         {opt.value === '' ? '跟著聊天語言' : opt.label}
                                     </button>
                                 ))}
-                                <button onClick={() => { updateCharacter(char.id, { dateVoiceEnabled: false }); setShowVoiceLangPicker(false); addToast('語音已關閉', 'info'); }}
+                                <button onClick={() => { updateLine(char, { dateVoiceEnabled: false }); setShowVoiceLangPicker(false); addToast('語音已關閉', 'info'); }}
                                     className="h-7 px-2.5 rounded-full text-[10px] font-bold transition-all active:scale-95 whitespace-nowrap bg-red-500/50 text-white border border-red-300/40 shadow-md">
                                     關閉語音
                                 </button>

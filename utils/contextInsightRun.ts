@@ -272,6 +272,7 @@ export async function inspectCallContext(char: CharacterProfile, userProfile: Us
         { group: 'rules', key: 'call.voiceLang', label: '說話語言', text: seg.voiceLang },
         { group: 'live', key: 'call.time', label: '當前時間、今日特殊', text: seg.time },
         { group: 'rules', key: 'call.thinking', label: '思考鏈', text: ins.thinkingPrompt },
+        { group: 'rules', key: 'call.thinkingLock', label: '預設的思考格式（寫在標籤裡）', text: ins.thinkingLock },
         { group: 'task', key: 'call.fixed', label: '這一輪的固定台詞', text: ins.fixedLineNote },
         { group: 'you', key: 'call.bondLock', label: '羈絆的關係底線', text: ins.bondLock },
         { group: 'memory', key: 'call.groupContext', label: '你親歷的近期群聊', text: ins.others.group.trim() },

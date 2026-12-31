@@ -149,6 +149,7 @@ import { migrateOpenStates } from '../utils/bond/store';
 import { allRegisteredBondEntries } from '../utils/bond/entryRegistry';
 import { BOND_OUTPUT_DONE_EVENT, runBondOutputTick, type BondOutputDone } from '../components/bond/outputRun';
 import { gainToastText, runPactTick } from '../components/bond/pactRun';
+import { settleBondInvitePending } from '../utils/bond/inviteActions';
 import { checkSyncFromChat, checkSyncFromSummary } from '../components/bond/eventCardRun';
 import { markBondOutputCloudDirty, syncBondOutputCloud } from '../components/bond/outputCloud';
 import { withOutputEvent } from '../utils/bond/output';
@@ -3309,6 +3310,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           for (const g of gains.slice(0, 3)) addToast(gainToastText(g), 'success');
         })
         .catch(e => console.warn('🤝 [BondPact] 判定失敗', e));
+      // 羈絆邀請卡：記著「還在等你回」、卡卻不見了（刪掉、清空）的線放開，角色之後又能邀請
+      void settleBondInvitePending().catch(e => console.warn('💌 [BondInvite] 對帳失敗', e));
     };
     const first = window.setTimeout(tick, 45_000);
     const timer = window.setInterval(tick, 5 * 60_000);

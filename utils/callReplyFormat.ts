@@ -33,7 +33,11 @@ const readContent = (content: unknown): string => {
   }).join('');
 };
 
-export const parseCallAssistantMessage = (message: any, keepThinking = false): ParsedCallReply => {
+/**
+ * presetOwned：這一輪思考歸預設管（預設自帶思考條目，utils/presetThinking.ts）——
+ * 正文裡有標籤包著的那塊就只放它（原生思考沒被心象染過，是推理腔），沒寫標籤才退回原生思考；跟私聊的 pickThinkingChain 同一個口徑
+ */
+export const parseCallAssistantMessage = (message: any, keepThinking = false, presetOwned = false): ParsedCallReply => {
   const nativeReasoning = readContent(
     message?.reasoning_content ?? message?.reasoning ?? message?.thinking ?? '',
   ).trim();
@@ -47,7 +51,10 @@ export const parseCallAssistantMessage = (message: any, keepThinking = false): P
   const { visible: cleaned, blocks: inlineChains } = splitThinkTags(raw);
 
   const { text, cues } = extractAvatarPerformanceTimeline(cleaned);
-  const uniqueChains = [...new Set([nativeChain, ...inlineChains].map(item => item.trim()).filter(Boolean))];
+  const inline = inlineChains.map(item => item.trim()).filter(Boolean);
+  const uniqueChains = presetOwned && inline.length
+    ? [...new Set(inline)]
+    : [...new Set([nativeChain, ...inlineChains].map(item => item.trim()).filter(Boolean))];
   return {
     text,
     ...(keepThinking && uniqueChains.length ? { thinkingChain: uniqueChains.join('\n\n') } : {}),

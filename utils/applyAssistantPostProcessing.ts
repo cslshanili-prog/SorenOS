@@ -77,6 +77,7 @@ import { includesAnyScript } from './scriptKey';
 
 import { relationshipChangeBlocked } from './bond/guard';
 import { canInviteBond, extractBondInvite } from './bond/invite';
+import { markBondInvitePending } from './bond/inviteActions';
 import { bondIdForChar } from './bond/model';
 import { canProposePact, extractPactTags, proposalEntry, proposalMeta, type PactProposalTag } from './bond/pactTags';
 import { extractGiftPlanTag, type GiftPlanTag } from './bond/giftTags';
@@ -2654,11 +2655,14 @@ export async function applyAssistantPostProcessing(
 
     // 羈絆邀請卡（按「好／先不要」在 Chat.tsx，utils/bond/inviteActions.ts）
     if (pendingBondInvite !== null) {
-        await persistMessage({
+        const inviteBondId = bondIdForChar(char);
+        const inviteMsgId = await persistMessage({
             ...lineMsgFields(char), role: 'assistant', type: 'bond_invite',
             content: `${char.name} 想跟你建一個羈絆空間${pendingBondInvite ? `：${pendingBondInvite}` : ''}`,
-            metadata: { ...(mcdInheritMeta || {}), bondInvite: { text: pendingBondInvite, status: 'pending', bondId: bondIdForChar(char) } },
+            metadata: { ...(mcdInheritMeta || {}), bondInvite: { text: pendingBondInvite, status: 'pending', bondId: inviteBondId } },
         } as Parameters<typeof DB.saveMessage>[0]);
+        // 你回之前這條線不再教、也不收第二張（utils/bond/invite.ts 的 canInviteBond）
+        try { await markBondInvitePending(inviteBondId, inviteMsgId); } catch (e) { console.warn('[BondInvite] 記下等你回失敗', e); }
         setMessages(await DB.getRecentMessagesByCharId(lineArgOf(char), 200));
     }
 

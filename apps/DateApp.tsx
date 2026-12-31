@@ -11,7 +11,7 @@ import LinePersonaPicker from '../components/user/LinePersonaPicker';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
 import { CharacterProfile, Message, DateState, AppID } from '../types';
-import { appReturn, bondLaunch, dateJumpLaunch } from '../utils/appLaunch';
+import { appReturn, bondLaunch, dateJumpLaunch, dateOpenLaunch } from '../utils/appLaunch';
 import { type DateOpeningMode, type DateMeetup, ApiMessage } from '../utils/datePrompts';
 import DatePeekOpening from '../components/date/DatePeekOpening';
 import DateQuickChatSheet from '../components/date/DateQuickChatSheet';
@@ -893,6 +893,23 @@ const DateApp: React.FC = () => {
         const target = characters.find(c => c.id === dateAutoStartCharId);
         const meetup = dateAutoStartMeetup;
         consumeDateAutoStart();
+        startFromOutside(target, meetup);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [dateAutoStartCharId]);
+
+    // 從羈絆的事件卡「在見面開演」跳進來（utils/appLaunch.ts 的 dateOpenLaunch）：跟從聊天來一樣直接進這個角色，
+    // 不停在選人頁；退出時 returnToChat 看到 appReturn 登記了見面，回羈絆而不是聊天
+    const openedFromSlipRef = useRef(false);
+    useEffect(() => {
+        const open = dateOpenLaunch.consume();
+        if (!open || dateAutoStartCharId) return;
+        openedFromSlipRef.current = true;
+        startFromOutside(characters.find(c => c.id === open.charId));
+        // 只在打開那一刻讀一次字條
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    function startFromOutside(target: CharacterProfile | undefined, meetup?: DateMeetup | null) {
         setCameFromChat(true);
         // 掛著的就是這個角色、又不是拿邀請卡赴約：回到那場。換了別人就把掛著的那場放掉（進度照樣在存檔裡）
         const suspended = dateSuspend.get();
@@ -906,14 +923,15 @@ const DateApp: React.FC = () => {
             dateSuspend.clear();
             setResuming(false);
         }
-        if (target) handleCharClick(target, meetup);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [dateAutoStartCharId]);
+        if (target) handleCharClick(target, meetup ?? null);
+    }
 
-    // 退出見面流程：來自聊天則回聊天，否則回見面選擇頁/桌面（由調用方決定）
+    // 退出見面流程：來自聊天則回聊天，否則回見面選擇頁/桌面（由調用方決定）；
+    // 從別處直接進來、登記了回去的路（羈絆的事件卡）就回那裡
     const returnToChat = () => {
         leavingOnPurposeRef.current = true;
         setCameFromChat(false);
+        if (appReturn.pending(AppID.Date)) { closeApp(); return; }
         openApp(AppID.Chat);
     };
 
@@ -996,7 +1014,7 @@ const DateApp: React.FC = () => {
 
     // 從桌面、頂端那條、或任何入口打開見面：有掛著的就直接接回去（從私聊「見面」進來的由上面那段處理）
     useEffect(() => {
-        if (!resuming || dateAutoStartCharId) return;
+        if (!resuming || dateAutoStartCharId || openedFromSlipRef.current) return;
         const suspended = dateSuspend.get();
         const target = suspended && characters.find(c => c.id === suspended.charId);
         if (!suspended || !target) { dateSuspend.clear(); setResuming(false); return; }

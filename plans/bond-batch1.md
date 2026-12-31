@@ -110,6 +110,7 @@
 
 - 新標籤 `[[ACTION:BOND_INVITE|一句話]]`（跟其他 ACTION 標籤同一族，解析在 `utils/bond/invite.ts`）：角色想要一個你們兩人的空間時用（提示詞只在「這條線還沒有空間紀錄」時教，一條線最多教到你回應為止）。
 - 聊天裡變成一張邀請卡（同好友申請卡的樣式）：「〔角色〕想跟你建一個羈絆空間：『一句話』〔好〕〔先不要〕」。好 → 寫一筆 `openedBy: 'char'`，路線仍是未指定，順手開路線設定頁；先不要 → 記下來，這條線不再教這個標籤。
+- 等你回的時候（2026-12-31 補）：卡落下來就記 `BondRecord.invitePending`（那張卡的訊息 id），`canInviteBond` 看到就不教、後處理也不收第二張；按好／先不要時清掉，卡被刪掉（清空、刪訊息）由 `utils/bond/inviteActions.ts` 的 `settleBondInvitePending` 清（OSContext 跟約定的 tick 一起跑，讀不到訊息時先不動）。
 - 你邀請角色：空間清單「＋」建好後，私聊自動補一則系統小字「你建了你們的羈絆空間」，角色下一輪看得到（不強迫他回）。
 - 雲端（即時對話、主動消息）收件也要認這個標籤（worker 直通，跟 `[[TODO|…]]` 一樣；`worker/amsg/src/classifier.ts` 的直通表，改完要 `pnpm build:workers`）。按「好」之後從聊天直接開羈絆 App 的路線頁（`bondLaunch` 先 peek、掛上後才 consume）。
 

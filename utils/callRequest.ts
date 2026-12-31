@@ -15,6 +15,7 @@ import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { buildCallPromptParts, type CallMode, type CallPromptSegments } from './callPrompt';
 import { assembleCallPreset, buildCallPresetSlots, loadCallPresetDoc } from './callPresetSession';
+import { presetThinkingEntry, presetThinkingLock } from './presetThinking';
 import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText, type OtherChatsBlocks } from './otherChatsContext';
 import { resolveCharTimeZone } from './timezone';
 import { buildThinkingChainPrompt } from './thinkingChainPrompt';
@@ -55,6 +56,8 @@ export interface CallRequestInspection {
     core: CoreContextSections;
     segments: CallPromptSegments;
     thinkingPrompt: string;
+    /** 預設自帶思考條目時鎖在最後的那行；沒有＝空字串 */
+    thinkingLock: string;
     fixedLineNote: string;
     video: string;
     bondLock: string;
@@ -74,6 +77,11 @@ export interface CallRequest {
     baseSystemPrompt: string;
     /** 照預設或內建，把系統段和對話接起來（羈絆底線貼最後） */
     compose: (nextMessages: CallMessage[], nextSystemPrompt: string) => CallMessage[];
+    /**
+     * 選的預設自帶思考條目（utils/presetThinking.ts）：思考歸預設管——不送心象規則、最後鎖格式行，
+     * 心象卡片只放標籤裡的內容（parseCallAssistantMessage 的 presetOwned）
+     */
+    presetThinking: boolean;
     inspection?: CallRequestInspection;
 }
 
@@ -165,7 +173,11 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
         ? buildCallPromptParts(userName, char.name, core!.text + otherChats, req.voiceLang || undefined, callMode, resolveCharTimeZone(char), req.languagePlan, callPromptTimeOptions(time!))
         : buildCallPromptParts(userName, undefined, undefined, req.voiceLang || undefined, callMode);
     const callPreset = char ? await loadCallPresetDoc(char, userProfile) : null;
-    const thinkingPrompt = char?.showThinkingChain
+    // 預設自帶思考條目＝思考歸預設管（跟私聊同一套，utils/presetThinking.ts）：心象的腦內嘟囔規則和追加要求不送，
+    // 最後鎖一行格式（心象開不開都送）；沒選預設或預設沒有這種條目時一字不差
+    const presetThinking = callPreset ? presetThinkingEntry(callPreset.prompts) : null;
+    const thinkingLock = presetThinking ? presetThinkingLock(presetThinking, userName) : '';
+    const thinkingPrompt = char?.showThinkingChain && !presetThinking
         ? [
             buildThinkingChainPrompt(char.name, userName),
             char.thinkingChainCustomPrompt?.trim()
@@ -215,7 +227,12 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
     };
     const compose = (nextMessages: CallMessage[], nextSystemPrompt: string): CallMessage[] => {
         const list = composeInner(nextMessages, nextSystemPrompt);
-        return bondLock ? [...list, { role: 'system', content: bondLock }] : list;
+        // 格式行在羈絆底線之前（跟私聊一樣），兩行都是預設蓋不掉的
+        const tail: CallMessage[] = [
+            ...(thinkingLock ? [{ role: 'system', content: thinkingLock }] : []),
+            ...(bondLock ? [{ role: 'system', content: bondLock }] : []),
+        ];
+        return tail.length ? [...list, ...tail] : list;
     };
     return {
         requestMessages,
@@ -223,11 +240,13 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
         systemPrompt,
         baseSystemPrompt,
         compose,
+        presetThinking: !!presetThinking,
         ...(req.inspect && core ? {
             inspection: {
                 core: core.sections,
                 segments: callParts.segments,
                 thinkingPrompt,
+                thinkingLock,
                 fixedLineNote,
                 video: [avatarPerformancePrompt, userCameraEmotionContext].filter(Boolean).join('\n\n'),
                 bondLock,
