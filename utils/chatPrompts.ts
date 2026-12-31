@@ -30,6 +30,7 @@ import { strangerMotiveNote } from './strangerFriend';
 import { altMotiveNote } from './altDecide';
 import { distinctPersonaNote, userSpeakerName } from './personaSpeaker';
 import { formatLifeSimResetCardForContext } from './lifeSimChatCard';
+import { formatYearReviewCardForContext, parseYearReviewCard } from './yearReview/chatCard';
 import { formatQixiEventCardForContext, tryParseQixiEventChatCard } from './qixiChatCard';
 import { normalizeMessageContent, stickerNameFromUrl, theaterWhenPhrase } from './messageFormat';
 import { formatTransferRecord } from './transferFormat';
@@ -1700,8 +1701,12 @@ ${voiceActingGuide()}`);
                     try {
                         const card = m.metadata?.scoreCard || JSON.parse(m.content);
                         const qixiCard = tryParseQixiEventChatCard(card);
+                        const yearCard = parseYearReviewCard(card);
                         if (card?.type === 'lifesim_reset_card') {
                             content = `${timeStr} ${formatLifeSimResetCardForContext(card, char?.name)}`;
+                        } else if (yearCard) {
+                            // 年度報告：TA 讀得到全文，寫點評的就是 TA 時點明
+                            content = `${timeStr} ${formatYearReviewCardForContext(yearCard, { charName: char?.name, asChar: true })}`;
                         } else if (qixiCard) {
                             content = `${timeStr} ${formatQixiEventCardForContext(qixiCard, 'char')}`;
                         } else if (card?.type === 'diary_card') {

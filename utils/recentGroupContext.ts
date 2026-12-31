@@ -59,7 +59,7 @@ export function summarizeGroupMsgContent(m: Message): string {
         case 'social_card': return `[分享帖子${meta.post?.title ? '：' + meta.post.title : ''}]`;
         case 'chat_forward': return '[轉發的聊天記錄]';
         case 'xhs_card': return '[小紅書筆記]';
-        case 'score_card': return '[評分卡]';
+        case 'score_card': return meta.scoreCard?.type === 'year_review_card' ? '[年度報告]' : '[評分卡]';
         case 'music_card': return '[分享音樂]';
         case 'mcd_card': return '[麥當勞點餐]';
         case 'html_card': return '[HTML卡片]';

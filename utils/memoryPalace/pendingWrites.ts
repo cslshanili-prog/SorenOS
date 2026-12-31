@@ -24,7 +24,7 @@ import { settleRelativeTime } from './relativeTime';
 export const STORE_MEMORY_PENDING_WRITES = 'memory_pending_writes';
 
 /** 從哪條路來的（畫面、埋點用） */
-export type PendingOrigin = 'pair' | 'group' | 'meeting' | 'story' | 'date-final' | 'date-segment';
+export type PendingOrigin = 'pair' | 'group' | 'meeting' | 'story' | 'date-final' | 'date-segment' | 'year-review';
 
 export const PENDING_ORIGIN_LABEL: Record<PendingOrigin, string> = {
     pair: '角色私聊',
@@ -33,6 +33,7 @@ export const PENDING_ORIGIN_LABEL: Record<PendingOrigin, string> = {
     story: '他們的故事',
     'date-final': '見面的故事總覽',
     'date-segment': '見面的劇情摘要',
+    'year-review': '年度報告',
 };
 
 /** 送進 importDateStorySummary 的那份（沒有時鐘：內文排隊時已經照時鐘定好日期） */
@@ -224,7 +225,7 @@ const nodeForQueue = (node: MemoryNode): MemoryNode => ({ ...node, embedded: fal
 export interface QueueNodesInput {
     charId: string;
     charName?: string;
-    origin: Extract<PendingOrigin, 'pair' | 'group' | 'meeting'>;
+    origin: Extract<PendingOrigin, 'pair' | 'group' | 'meeting' | 'year-review'>;
     label: string;
     nodes: MemoryNode[];
     clock?: MemoryWriteClock;
@@ -438,7 +439,7 @@ function logPendingFailure(entry: PendingPalaceWrite): void {
 }
 
 const ORIGIN_EVENT_LABEL: Record<PendingOrigin, string> = {
-    pair: '角色私聊', group: '群聊', meeting: '多人见面', story: '他们的故事', 'date-final': '见面总结', 'date-segment': '见面总结',
+    pair: '角色私聊', group: '群聊', meeting: '多人见面', story: '他们的故事', 'date-final': '见面总结', 'date-segment': '见面总结', 'year-review': '年度报告',
 };
 
 async function trackPending(origin: PendingOrigin, result: '排队' | '补存了' | '不要了'): Promise<void> {

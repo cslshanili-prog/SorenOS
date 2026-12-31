@@ -41,7 +41,7 @@ import {
 } from './waterline';
 
 /** 從 localStorage 讀取遠程向量配置（避免在每個調用點都傳參） */
-function getRemoteVectorConfig(): RemoteVectorConfig | undefined {
+export function getRemoteVectorConfig(): RemoteVectorConfig | undefined {
     try {
         const raw = localStorage.getItem('os_remote_vector_config');
         if (!raw) return undefined;

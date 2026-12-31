@@ -21,6 +21,7 @@ import { formatPersonaRevealRecord } from './personaReveal';
 import { formatCharCallRecord } from './charCall';
 import type { Message, Emoji } from '../types';
 import { formatLifeSimResetCardForContext } from './lifeSimChatCard';
+import { formatYearReviewCardForContext, parseYearReviewCard } from './yearReview/chatCard';
 import { formatQixiEventCardForContext, tryParseQixiEventChatCard } from './qixiChatCard';
 import { formatTransferRecord } from './transferFormat';
 import { formatMallOrderRecord } from './mallOrderFormat';
@@ -221,6 +222,8 @@ export function normalizeMessageContent(
             if (card?.type === 'lifesim_reset_card') {
                 return formatLifeSimResetCardForContext(card, charName);
             }
+            const yearCard = parseYearReviewCard(card);
+            if (yearCard) return formatYearReviewCardForContext(yearCard, { charName, asChar: false });
             const qixiCard = tryParseQixiEventChatCard(card);
             if (qixiCard) return formatQixiEventCardForContext(qixiCard, 'archive');
             if (card?.type === 'guidebook_card') {
