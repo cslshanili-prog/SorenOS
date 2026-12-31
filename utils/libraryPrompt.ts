@@ -13,6 +13,7 @@
 import type { CharacterProfile, GalleryImage } from '../types';
 import type { MemoryLineLabels } from './memoryPalace/lineLabels';
 import { canCharUseLibraryImage, isLibraryFile, librarySourceOf } from './library';
+import { libraryPhotoGuide, normalizePhotoCode } from './sendPhoto';
 
 export const LIBRARY_PROMPT_LIMIT = 20;
 export const LIBRARY_PROMPT_DESCRIPTION_MAX = 60;
@@ -29,7 +30,6 @@ export const libraryPhotoCode = (id: string): string => {
     return (hash % 1679616).toString(36).padStart(4, '0');
 };
 
-const normalizeCode = (code: string) => code.trim().replace(/^[#＃]/, '').toLowerCase();
 
 /** 這個角色手邊的照片：能用、有描述、最近的在前 */
 export const pickCharLibraryPhotos = (
@@ -67,14 +67,24 @@ const lineHint = (photo: GalleryImage, charId: string, labels?: MemoryLineLabels
     return `在你跟「${labels.names[own] || '另一個人'}」那邊拿到的，「${labels.names[labels.currentKey] || '對方'}」不一定看過`;
 };
 
-export const buildLibraryPhotoBlock = (photos: GalleryImage[], charId: string, userName: string, lineLabels?: MemoryLineLabels): string => {
+/**
+ * opts.canShoot：這條路也教了現拍（SEND_PHOTO，utils/sendPhoto.ts）——說明多教 `|照著:編號`，
+ * 讓角色要拍「畫面裡有這張照片」的新畫面時照著它畫，而不是把原圖再傳一次
+ */
+export const buildLibraryPhotoBlock = (
+    photos: GalleryImage[],
+    charId: string,
+    userName: string,
+    lineLabels?: MemoryLineLabels,
+    opts: { canShoot?: boolean } = {},
+): string => {
     if (!photos.length) return '';
     const lines = photos.map(photo => {
         const hint = [sourceHint(photo, charId), lineHint(photo, charId, lineLabels)].filter(Boolean).join('，');
         return `- ${libraryPhotoCode(photo.id)}｜${hint ? `${hint}｜` : ''}${clip(photo.description || '', LIBRARY_PROMPT_DESCRIPTION_MAX)}`;
     });
     return `\n### 你手邊的照片
-（這些是你手機裡現有的照片，你知道每張拍的是什麼。想給${userName || '對方'}看哪張，就單獨起一行輸出 \`[[ACTION:SEND_SAVED_PHOTO|編號]]\`，那張照片會原樣傳過去，不用再描述畫面。聊到相關的事再自然地用，剛傳過的別重複傳。）
+${libraryPhotoGuide(userName, !!opts.canShoot)}
 ${lines.join('\n')}
 `;
 };
@@ -85,7 +95,7 @@ export const resolveLibraryPhotoCode = (
     char: Pick<CharacterProfile, 'id' | 'groupId'>,
     code: string,
 ): GalleryImage | null => {
-    const wanted = normalizeCode(code);
+    const wanted = normalizePhotoCode(code);
     if (!wanted) return null;
     return [...images]
         .sort((a, b) => b.timestamp - a.timestamp)

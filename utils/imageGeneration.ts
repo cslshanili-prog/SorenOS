@@ -47,6 +47,11 @@ export interface GenerateImageOptions {
   hasPerson?: boolean;
   /** 這一次的鎖臉強度；不給就照 char 的設定（沒設＝平衡）。合照由調用方取最強的那個人 */
   faceLock?: FaceLockLevel;
+  /**
+   * 參考圖各是什麼的說明（參數是真的送出去的張數：多張不收、退成只送第一張時是 1）。
+   * 給了就用它取代預設那句「照參考圖的臉」——參考圖不全是人臉時用（角色現拍照著資料庫的照片，utils/sendPhoto.ts）
+   */
+  referenceNote?: (count: number) => string;
 }
 
 /**
@@ -63,6 +68,8 @@ export interface ImageGenRecord {
   reference: ImageReferenceStatus;
   error?: string;
   at: number;
+  /** 照著資料庫裡幾張現成的照片畫（角色現拍 `|照著:編號`，utils/charPhotoPaint.ts）；那幾張真的送出去了才記 */
+  photos?: number;
 }
 
 export function imageGenRecord(
@@ -209,6 +216,30 @@ export async function cropReferenceImage(
 }
 
 /**
+ * 整張照片當參考圖（角色現拍照著資料庫裡的照片，utils/charPhotoPaint.ts）：不裁、邊長超過 maxSide
+ * 才等比縮小。縮不了（讀不出來、沒有 canvas）就原樣送，交給生圖那頭。
+ */
+export async function fitReferenceImage(sourceBlob: Blob, maxSide = 1024): Promise<Blob> {
+  try {
+    const img = await loadImageElement(await blobToDataUrl(sourceBlob));
+    const longSide = Math.max(img.width, img.height);
+    if (!longSide || longSide <= maxSide) return sourceBlob;
+    const scale = maxSide / longSide;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return sourceBlob;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>(resolve => {
+      canvas.toBlob(blob => resolve(blob || sourceBlob), 'image/jpeg', 0.92);
+    });
+  } catch {
+    return sourceBlob;
+  }
+}
+
+/**
  * 生成前解析出這次要不要帶參考圖、帶哪一份（已按臉部選區裁好）。
  * - options.description：AI 自主發圖那種自由文本場景描述（角色自己寫的"我要發張xx照片"），
  *   拿去跑 looksLikeSelfieDescription 關鍵詞判斷。
@@ -291,7 +322,7 @@ export async function generateImage(
     // 還沒搬進畫風庫的舊設定：照舊拼補充提示詞
     const legacy = config.extraPrompt?.trim();
     const sent = legacy ? `${styled.prompt}\n${legacy}` : styled.prompt;
-    const r = await generateImageWith(api, sent, referenceImageBlob, styled.negativePrompt, faceLock);
+    const r = await generateImageWith(api, sent, referenceImageBlob, styled.negativePrompt, faceLock, options?.referenceNote);
     return { ...r, sentPrompt: sent, ...(styled.negativePrompt ? { sentNegativePrompt: styled.negativePrompt } : {}) };
   };
   const withStyle = (r: GeneratedImage): GeneratedImage => (style ? { ...r, styleName: style.name } : r);
@@ -315,6 +346,7 @@ async function generateImageWith(
   referenceImageBlob: Blob | Blob[] | undefined,
   negativePrompt: string | undefined,
   faceLock: FaceLockLevel = 'balanced',
+  referenceNote?: (count: number) => string,
 ): Promise<GeneratedImage> {
   const baseUrl = (config.baseUrl || '').replace(/\/+$/, '');
   if (!baseUrl || !config.model) throw new Error('生圖 API 未配置完整（URL / Model 缺失）');
@@ -338,7 +370,8 @@ async function generateImageWith(
   // 光傳參考圖很多生圖引擎只當成弱風格參考，臉型/五官比例照樣會飄；顯式用文字提要求
   // 「照著參考圖的臉」，實測能明顯收緊一致性。只加在帶參考圖這條路，不影響純文字生成。
   // 寫多死照鎖臉強度（utils/faceLock.ts）：平衡只對長相、畫法照畫風；還原才要求高度一致（畫風容易被帶走）。
-  const referencePrompt = `${fullPrompt}\n\n${faceLockReferencePrompt(faceLock, 1)}`;
+  const noteFor = (count: number) => (referenceNote ? referenceNote(count) : faceLockReferencePrompt(faceLock, count));
+  const referencePrompt = `${fullPrompt}\n\n${noteFor(1)}`;
   const fidelity = inputFidelityFor(faceLock, config);
 
   const model = config.model;
@@ -379,7 +412,7 @@ async function generateImageWith(
   // 多張：先一起送；這家不收多張（欄位名不認、模型不支援都算）就退成只送第一張，再不行才純文字
   let multiError: string | undefined;
   if (references.length > 1) {
-    const multiPrompt = `${fullPrompt}\n\n${faceLockReferencePrompt(faceLock, references.length)}`;
+    const multiPrompt = `${fullPrompt}\n\n${noteFor(references.length)}`;
     try {
       return await postEdits(references, multiPrompt);
     } catch (e) {
@@ -401,11 +434,14 @@ async function generateImageWith(
 
 /** 圖片預覽底下那行：這張有沒有鎖臉、為什麼沒有。舊訊息沒有記錄就是空字串。 */
 export function describeImageGenRecord(record: Partial<ImageGenRecord> | undefined): string {
+  const photos = record?.photos ? `照著資料庫的 ${record.photos} 張照片畫。` : '';
   switch (record?.reference) {
-    case 'locked': return '🔒 這張有帶參考圖鎖臉';
+    case 'locked': return `${photos}🔒 這張有帶參考圖鎖臉`;
     case 'fallback': return `⚠️ 這張沒鎖臉：參考圖接口失敗，退回純文字生成${record.error ? `（${record.error.slice(0, 120)}）` : ''}`;
-    case 'skipped': return '這張被判斷成非自拍，沒帶參考圖。要鎖臉可以按 ✎ 勾「這次一定帶參考圖」';
-    case 'off': return '這個角色沒開參考圖，只照文字生成';
-    default: return '';
+    case 'skipped': return photos
+      ? `${photos}角色被判斷成不在畫面裡，沒帶臉的參考圖。要鎖臉可以按 ✎ 勾「這次一定帶參考圖」`
+      : '這張被判斷成非自拍，沒帶參考圖。要鎖臉可以按 ✎ 勾「這次一定帶參考圖」';
+    case 'off': return `${photos}這個角色沒開參考圖，只照文字生成`;
+    default: return photos;
   }
 }

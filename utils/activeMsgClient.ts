@@ -22,6 +22,7 @@ import {
   Emoji,
   EmojiCategory,
   GroupProfile,
+  ImageGenApiConfig,
   RealtimeConfig,
   UserProfile,
 } from '../types';
@@ -736,6 +737,22 @@ const readEmojiLibrary = async (): Promise<EmojiLibrary> => {
 };
 
 // export 只為單測（activeMsgClient.test.ts 釘 tzId 取值與模板不烤時間）。
+/**
+ * 生圖設定（照 localStorage 的全局 API 讀，這裡在 React 外面跑）：fire_pack 模板照它決定教不教現拍
+ * （SEND_PHOTO）。Worker 把標籤原樣送回，收件時 activeMsgRuntime 照當下的設定生成；之後關掉了就剝掉不生。
+ */
+const readImageGenConfigForTemplate = (): ImageGenApiConfig | undefined => {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('os_api_config') : null;
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && parsed.imageGenConfig && typeof parsed.imageGenConfig === 'object'
+      ? parsed.imageGenConfig as ImageGenApiConfig
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const buildFirePack = async (
   char: CharacterProfile,
   userProfile: UserProfile,
@@ -841,6 +858,9 @@ export const buildFirePack = async (
   // 私聊選了自訂預設（plans/preset-library.md 第 2b 批）：【角色系統設定】照預設的順序組，
   // 文風聽預設的、Soren 的資料和功能照補；沒選就是原本那一串。
   const chatPreset = templateStub ? null : await loadChatPresetDoc(char, userProfile);
+  // 資料庫的照片清單照帶（utils/libraryPrompt.ts）：角色到點也能傳一張現成的；
+  // 生圖開著也教現拍（2026-12-31，utils/sendPhoto.ts），標籤由 worker 原樣送回、收件時生成
+  const firePackPromptOptions = { forFirePack: true, libraryPhotos: true, imageGenConfig: readImageGenConfigForTemplate() };
   const promptParts = !chatPreset ? null : await ChatPrompts.buildSystemPromptParts(
     char,
     userProfile,
@@ -856,8 +876,7 @@ export const buildFirePack = async (
     undefined,
     // 模板是現在打好、到點才渲染的，凡是「打包這一刻」的狀態都不烤進去。
     // 具體拿掉哪些塊、到點由誰補，見 ChatPrompts.PromptBuildOptions 上的表。
-    // 資料庫的照片清單照帶（utils/libraryPrompt.ts）：角色到點也能傳一張現成的
-    { forFirePack: true, libraryPhotos: true },
+    firePackPromptOptions,
   );
   const systemPromptBody = templateStub ? ''
     : chatPreset && promptParts ? renderChatPresetSystemText({ doc: chatPreset, parts: promptParts, char, userName: userProfile.name || '' })
@@ -873,7 +892,7 @@ export const buildFirePack = async (
       undefined,
       undefined,
       undefined,
-      { forFirePack: true, libraryPhotos: true },
+      firePackPromptOptions,
     );
   // 羈絆的關係底線（友情、親情）貼在角色系統設定最後，預設蓋不掉（plans/bond-batch1.md 2.2）
   const bondLock = templateStub ? '' : bondFinalLock(bondForChar(char), userProfile.name || '用戶');

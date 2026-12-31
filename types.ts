@@ -328,10 +328,10 @@ export interface ImageGenApiConfig {
   charImageGenEnabled?: boolean;
   /**
    * 允許角色在聊天中自主決定發圖。開啟後（且 baseUrl/model 都配好）會在聊天 system prompt 裡
-   * 教角色 `[[ACTION:SEND_PHOTO|畫面描述]]`，由 utils/chatParser.ts 執行：調生圖 API、把結果
-   * 存成一條 'image' 消息發出去。目前只接入本地/前台聊天（含即時對話 worker 代理轉發）路徑；
-   * 主動消息 2.0 的雲端後台生成（worker 自己把副作用結構化成 directives 重放那條路）
-   * 還沒教這個動作，見 utils/activeMsgClient.ts 的 fire_pack 模板未傳 imageGenConfig。
+   * 教角色 `[[ACTION:SEND_PHOTO|畫面描述]]`（可以接 `|照著:編號`、`|有你`，見 utils/sendPhoto.ts），
+   * 由 utils/chatParser.ts 的 settleSendPhotoCommands 執行：先落佔位卡、調生圖 API、換成一條 'image' 消息。
+   * 前台聊天、即時對話、背景延遲回覆／本機主動消息、主動消息 2.0 到點那則（fire_pack 模板，
+   * worker 把標籤原樣送回、收件時生成）都接了。
    */
   charImageSendEnabled?: boolean;
   baseUrl?: string;

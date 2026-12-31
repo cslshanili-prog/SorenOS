@@ -2,7 +2,8 @@ import { normalizeLibraryDescription } from './library';
 import { isImageFeatureOff } from './imageStyle';
 import type { ImageGenApiConfig, Message } from '../types';
 import { DB } from './db';
-import { generateImage, buildCharacterImagePrompt, looksLikeSelfieDescription, resolveCharacterReferenceImage, imageGenRecord } from './imageGeneration';
+import { paintCharPhoto } from './charPhotoPaint';
+import { photoRefsOf, type PhotoRefs } from './sendPhoto';
 import { migrateDataUrlToRef } from './blobRef';
 import { getLocalDateKey } from './localDate';
 
@@ -15,7 +16,8 @@ import { getLocalDateKey } from './localDate';
  * - OSContext 在啟動、切回前台時跑 retryPendingPhotos；
  * - 卡片上試了太多次還不行，停止自動重試，卡片上留「重試」讓用戶自己按。
  *
- * 雲端（主動消息 2.0）回覆裡的發照片要等自己的 Worker 把標籤交回來，才能接到這裡。
+ * 雲端（主動消息 2.0）回覆裡的發照片：Worker 把標籤原樣交回來，收件時照樣落佔位卡、接到這裡。
+ * 生成本身在 utils/charPhotoPaint.ts（照著資料庫的照片、你的臉，見 utils/sendPhoto.ts）。
  */
 
 export interface PendingPhotoMeta {
@@ -80,17 +82,22 @@ const announce = (charId: string) => {
 
 type Persist = (msg: Omit<Message, 'id' | 'timestamp'> & { timestamp?: number }) => Promise<number>;
 
-/** 落一張佔位卡並記進待補清單，回傳訊息 id。 */
+/**
+ * 落一張佔位卡並記進待補清單，回傳訊息 id。refs：照著資料庫哪幾張、畫面裡有沒有你（utils/sendPhoto.ts），
+ * 存在 metadata.photoRefs，補生成、重試、之後氣泡上的「重新生成」都照同一份
+ */
 export async function createPendingPhoto(
     persist: Persist,
     charId: string,
     description: string,
     extraMeta?: Record<string, unknown>,
+    refs?: PhotoRefs,
 ): Promise<number> {
     const pendingPhoto: PendingPhotoMeta = { description, attempts: 0 };
+    const photoRefs = photoRefsOf({ photoRefs: refs });
     const id = await persist({
         charId, role: 'assistant', type: 'photo_pending', content: '[照片]',
-        metadata: { ...(extraMeta || {}), pendingPhoto },
+        metadata: { ...(extraMeta || {}), pendingPhoto, ...(photoRefs ? { photoRefs } : {}) },
     } as Parameters<Persist>[0]);
     trackPendingPhoto(id, charId);
     // 聊天頁要等整輪後處理跑完才重讀，不先推一下的話，照片生成期間佔位卡根本不會出現
@@ -118,17 +125,16 @@ export async function fulfillPendingPhoto(messageId: number, config: ImageGenApi
         try {
             const chars = await DB.getAllCharacters();
             const charProfile = chars.find(c => c.id === message.charId);
-            const prompt = charProfile ? buildCharacterImagePrompt(charProfile, meta.description) : meta.description;
-            const referenceBlob = charProfile ? await resolveCharacterReferenceImage(charProfile, { description: meta.description }) : null;
-            const result = await generateImage(config, prompt, referenceBlob || undefined, { feature: 'chatPhoto', char: charProfile, hasPerson: looksLikeSelfieDescription(meta.description) });
+            const { result, record } = await paintCharPhoto({
+                config, char: charProfile, description: meta.description,
+                refs: photoRefsOf(message.metadata),
+                ...(message.personaKey ? { personaKey: message.personaKey } : {}),
+            });
             const storedContent = await migrateDataUrlToRef(result.dataUrl);
             const { pendingPhoto: _done, ...rest } = message.metadata || {};
             await DB.replaceMessageFields(messageId, {
                 type: 'image', content: storedContent,
-                metadata: {
-                    ...rest, aiGenerated: true, imagePrompt: meta.description,
-                    imageGen: imageGenRecord(charProfile?.imageGenCharConfig, !!referenceBlob, result),
-                },
+                metadata: { ...rest, aiGenerated: true, imagePrompt: meta.description, imageGen: record },
             });
             untrackPendingPhoto(messageId);
             // 相冊是消息的附帶記錄：寫不進去不影響已經換好的聊天訊息
