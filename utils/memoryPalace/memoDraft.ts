@@ -6,6 +6,7 @@
 import type { Message } from '../../types';
 import { extractionLineText, type MessageTimeOf } from './extraction';
 import { safeParseJsonArray } from './jsonUtils';
+import type { MemoryCalendar } from '../memoryCalendar';
 import {
     buildKnownMemosBlock, memoKindRuleLines, memoPromiseRuleLines, MEMO_MAX_CHARS, parseMemoItems, parseMemoStateUpdates,
     type KnownMemoRef, type MemoPerson, type MemoStateUpdate, type ParsedMemo,
@@ -25,6 +26,8 @@ export interface MemoDraftInput {
     /** 這條線已經記得的小事（K 編號照這個排） */
     known?: ReadonlyArray<KnownMemoRef>;
     timeOf?: MessageTimeOf;
+    /** 角色所在世界的曆法：行首日期照時間線寫（utils/memoryCalendar.ts） */
+    calendar?: MemoryCalendar;
 }
 
 export function buildMemoDraftPrompt(input: MemoDraftInput): { system: string; user: string } {
@@ -56,7 +59,7 @@ export function buildMemoDraftPrompt(input: MemoDraftInput): { system: string; u
     );
 
     const target = input.targetIndex;
-    const line = (m: Message, i: number) => `[M${i}] ${extractionLineText(m, input.charName, user, input.timeOf)}`;
+    const line = (m: Message, i: number) => `[M${i}] ${extractionLineText(m, input.charName, user, input.timeOf, undefined, input.calendar)}`;
     const before = input.messages.slice(0, target).map((m, i) => line(m, i));
     const parts: string[] = [];
     const knownBlock = buildKnownMemosBlock(known).trim();

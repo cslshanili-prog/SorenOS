@@ -423,12 +423,14 @@ export const ContextBuilder = {
 
         // 5. 記憶庫 (Memory Bank)
         let memoryContent = "";
+        // 架空曆法的世界：記憶上的日期照時間線寫（utils/memoryCalendar.ts），沒有曆法一字不差
+        const memoryCalendar = resolveCharCalendar(char);
 
         // 5a. 長期核心記憶 (Refined Memories)
         if (char.refinedMemories && Object.keys(char.refinedMemories).length > 0) {
             memoryContent += `**長期核心記憶 (Key Memories)**:\n`;
             Object.entries(char.refinedMemories).sort().forEach(([date, summary]) => { 
-                memoryContent += `- [${storyDateLabel(date, timeOptions?.memoryTime)}]: ${summary}\n`; 
+                memoryContent += `- [${storyDateLabel(date, timeOptions?.memoryTime, memoryCalendar)}]: ${summary}\n`; 
             });
         }
 
@@ -458,10 +460,10 @@ export const ContextBuilder = {
                 });
                 
                 if (logs.length > 0) {
-                    details += `\n> 詳細回憶 [${storyDateLabel(monthKey, timeOptions?.memoryTime)}]:\n`;
+                    details += `\n> 詳細回憶 [${storyDateLabel(monthKey, timeOptions?.memoryTime, memoryCalendar)}]:\n`;
                     logs.forEach(m => {
                         const label = fragmentLineLabel(char, m, user);
-                        details += `  - ${storyDateLabel(m.date, timeOptions?.memoryTime)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
+                        details += `  - ${storyDateLabel(m.date, timeOptions?.memoryTime, memoryCalendar)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
                     });
                 }
             });

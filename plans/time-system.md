@@ -213,3 +213,17 @@
 - **標出角色那邊的時區**（同一天，Liora：跟著世界時看不出角色在哪個時區、換算了沒）：`charTimeZoneLabel`（`utils/timezone.ts`，地名用 `tzPlaceLabel`「洛杉磯 / 舊金山」、旅行中寫「旅行中・杭州」、沒設寫「跟你手機一樣，台北」）。聊天設定的時間寫「X 那邊（…）現在是…」，跟世界的時區不同時多一句世界那邊幾點；世界頁自定義那塊多「成員那邊現在幾點」（跟著世界的人照各自的時區分組、同一刻寫成各地的時間）；日程卡角上旅行中寫目的地。
 - **介面**：`components/character/WorldTimeEditor.tsx`（世界卡片的曆法三選、自定義那塊 `WorldCustomTime`、年份寫法 `EraField`）；`TimeModeFields` 多 `hideSource`（世界只有自定義）。聊天設定、見面設定（「私聊跟著世界」那句）、群聊與角色私聊的「跟著某位跟你私聊的時間」都會說那條私聊跟著世界。
 - 測試：`utils/worldTime.test.ts`、`utils/tripStoryDay.test.ts`。
+
+## 9. 架空曆法的記憶日期（2026-12-31，Liora 2026-12-30「架空安排下一趴再改」；順便修照日期找的召回）
+
+- **起因**：架空曆法的世界「現在是」寫「第三紀元 3019 年 3 月 25 日」，記憶宮殿的召回、核心上下文、記事牆、整理時的行首時間卻還是公元（現實那天）——模型同時看到兩套日子。年份寫法（民國、年號）的世界，記憶寫成字的日期也還是公元。
+- **定案**：只換**給模型看的字**，存的東西（`createdAt`、`dateKey`、`storyDateKey`、記事的 `storyDateKey`／`dueDateKey`、每日／月度總結的日期鍵）一律照舊是公元。
+  - 架空曆法：日期照時間線平移，日期戳寫 `3019-03-25`（跟記錄上的時間戳同一套），寫成字的寫「第三紀元 3019 年 3 月 25 日」。
+  - 年份寫法：日期戳照舊公元（記錄上的戳也是公元），寫成字的換年份「民國 115 年 11 月 17 日」，跟「現在是」那句同一個寫法。
+  - 沒有曆法時每個函式吐出來的字跟以前一字不差。
+- **照誰的曆法**：記憶照**角色所在世界**（`utils/memoryCalendar.ts` 的 `memoryCalendarFor(charId)`，從登記表找角色的世界 → `resolveCharCalendar`）。不管這條線有沒有設故事時鐘——架空的世界照現實流動時「現在是」也是時間線的日子。進來的時刻都已經是記憶那頭的牆上時間（`storyTimeMap.ts` 換過），這裡只換寫法、不碰時區。
+- **哪些地方換了**：召回的日期與「多久以前」（`formatter.ts` 的 `recallDates`、`memoryDate.ts`）、舊記憶裡的「昨天、去年、上個月」補的日期（`relativeTime.ts`，預設照記憶主人的世界）、核心上下文的長期記憶與詳細回憶（`context.ts` 的 `storyDateLabel` 帶曆法）、月度精煉（`apps/Character.tsx`）、記事召回（`formatMemoBlock` 的 `calendar`）與已有記事的短日期／約定狀態；整理那頭：行首時間與場景時間（`extractionLineText`／`buildConversationText`／`sceneHeader`／`sceneTimeRange`）、好幾個人一起寫（`perspectiveCalendar`：大家同一套曆法才照它，不一樣照公元，行首只有一份）、記到記事牆與補齊過往、事件盒整合、消化、整理記憶、存前查重的記憶日期。
+- **模型寫回來的日期**：模型照行首寫，記憶的 `date`、記事說好的那天（`due_date`）都照同一套換回公元（`memoryWorldYmdToStory`；記事只寫月日時照答應那天在時間線上的年份）。解析的 context 沒有 `calendar` 欄位＝照這個角色的世界找，明寫 `undefined`＝公元（好幾個人一起寫、世界不同時）。
+- **照日期找的召回**（todo 那條「問『昨天發生什麼』照現實日期找」）：`dateResolver.ts` 的 `resolveDateReferences(query, now, calendar)`：「今天」照角色那邊故事裡的今天（`storyTime.now`），架空曆法照時間線算完再挪回公元、年份寫法先換成公元年（`normalizeEpochYears`，「民國 115 年 3 月」→「2026年 3 月」）；比的時候每條記憶照自己那條線的尺（`storyAtFor(storyTime, node.source)`，見面來的照那場見面的鐘），`loadMemoriesByDateRanges` 多 `timeOf`。沒有時鐘也沒有曆法時一模一樣。
+- **不動**：記憶宮殿、記事牆、整理頁這些給你看的畫面照舊寫公元（那是現實裡哪天整理的）；Sore 的記憶修補工具照舊。不用更新 Worker（雲端沒有讀這幾個檔）。
+- 測試：`utils/memoryCalendar.test.ts`。

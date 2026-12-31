@@ -16,6 +16,7 @@ import { hasRelativeTime, absolutizeRelativeTime } from './relativeTime';
 import { formatMemoryDateWithDistance, memorySpan } from './memoryDate';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
+import { memoryCalendarFor, memoryKeyText } from '../memoryCalendar';
 
 // ─── 提議的形狀 ─────────────────────────────────────────
 
@@ -132,14 +133,17 @@ export function timeReference(node: MemoryNode, time?: MemoryNodeTime): { key: s
     return { key: getLocalDateKey(new Date(nodeStoryAt(time, node, at))), approximate: true };
 }
 
-/** 給 AI 看的記憶日期（照故事的時鐘；沒有照現實） */
+/** 給 AI 看的記憶日期（照故事的時鐘；沒有照現實；架空曆法的世界照時間線寫） */
 function tidyDate(node: MemoryNode, now: number, time?: MemoryNodeTime): string {
+    const calendar = memoryCalendarFor(node.charId);
     return time
-        ? formatMemoryDateWithDistance(nodeStoryAt(time, node, node.createdAt), time.now(node))
-        : formatMemoryDateWithDistance(node.createdAt, now);
+        ? formatMemoryDateWithDistance(nodeStoryAt(time, node, node.createdAt), time.now(node), calendar)
+        : formatMemoryDateWithDistance(node.createdAt, now, calendar);
 }
 
-function chineseKey(key: string): string {
+function chineseKey(key: string, charId?: string): string {
+    const text = memoryKeyText(key, memoryCalendarFor(charId));
+    if (text) return text;
     const [y, m, d] = key.split('-').map(Number);
     return `${y}年${m}月${d}日`;
 }
@@ -159,7 +163,7 @@ export interface TidyPeople {
 function textLine(node: MemoryNode, i: number, people: TidyPeople, now: number, time?: MemoryNodeTime): string {
     const ref = timeReference(node, time);
     const refText = ref
-        ? (ref.approximate ? `記憶日期 ${chineseKey(ref.key)}` : `說這件事的那天 ${chineseKey(ref.key)}`)
+        ? (ref.approximate ? `記憶日期 ${chineseKey(ref.key, node.charId)}` : `說這件事的那天 ${chineseKey(ref.key, node.charId)}`)
         : '日期不詳';
     const kind = node.isBoxSummary ? '一件事的整合回憶'
         : node.origin === 'digestion' ? `${people.charName}的內心獨白`
@@ -214,7 +218,7 @@ function sensibleRewrite(before: string, after: string): boolean {
 export function settleRewrite(node: MemoryNode, content: string, time?: MemoryNodeTime): string {
     if (!hasRelativeTime(content)) return content;
     const ref = timeReference(node, time);
-    return ref ? absolutizeRelativeTime(content, ref.key, ref.approximate) : content;
+    return ref ? absolutizeRelativeTime(content, ref.key, ref.approximate, memoryCalendarFor(node.charId)) : content;
 }
 
 export function parseTidyTextReply(

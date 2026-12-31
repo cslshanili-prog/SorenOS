@@ -33,6 +33,7 @@ import { enforceSummaryLengthBudget } from './summaryLengthBudget';
 import { memorySpan } from './memoryDate';
 import { buildSARMemoryBoundaryInstruction } from '../messageFormat';
 import { memoryContentForRecall } from './relativeTime';
+import { memoryCalendarFor, memoryDayStamp } from '../memoryCalendar';
 import { nodeStoryAt, writeClockOf, type MemoryNodeTime, type MemoryWriteClock } from '../storyTimeMap';
 import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
 
@@ -149,10 +150,8 @@ function recoverCompressionFields(raw: string): Partial<CompressionLLMResult> | 
 
 // ─── 壓縮 LLM 調用 ─────────────────────────────────────
 
-const formatDate = (ts: number): string => {
-    const d = new Date(ts);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+/** 碎片前面的日期：架空曆法的世界照時間線寫（utils/memoryCalendar.ts），沒有曆法一字不差 */
+const formatDate = (ts: number, charId?: string): string => memoryDayStamp(ts, memoryCalendarFor(charId));
 
 /**
  * 一件事的原料：舊摘要（有的話）＋活節點。
@@ -160,7 +159,7 @@ const formatDate = (ts: number): string => {
  */
 function compressionMaterial(oldSummaryContent: string | null, liveNodes: MemoryNode[], time?: MemoryNodeTime): { block: string; livesText: string } {
     const livesText = liveNodes
-        .map(n => `[${formatDate(nodeStoryAt(time, n, n.createdAt))}｜重要性${n.importance}｜${n.mood}] ${time ? memoryContentForRecall(n, undefined, time.at(n)) : memoryContentForRecall(n)}`)
+        .map(n => `[${formatDate(nodeStoryAt(time, n, n.createdAt), n.charId)}｜重要性${n.importance}｜${n.mood}] ${time ? memoryContentForRecall(n, undefined, time.at(n)) : memoryContentForRecall(n)}`)
         .join('\n\n');
     const head = oldSummaryContent
         ? `你之前已經回憶過這件事一次，那時記下的是：\n${oldSummaryContent}\n\n後來又新增了下面這些：\n`

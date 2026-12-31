@@ -16,6 +16,7 @@
 import type { MemoryNode } from './types';
 import { buildConversationText, type MessageTimeOf } from './extraction';
 import type { MemoryScene } from './scenes';
+import type { MemoryCalendar } from '../memoryCalendar';
 import {
     buildKnownMemosBlock, isMemoItem, memoKey, memoKindRuleLines, memoPromiseRuleLines, MEMO_MAX_CHARS, parseMemoItems,
     parseMemoStateUpdates, undoMemoPromiseRun, type MemoStateUpdate,
@@ -86,6 +87,8 @@ export interface RangeMemoPromptInput {
     timeOf?: MessageTimeOf;
     /** 角色回覆後面接〔心聲〕 */
     innerVoice?: boolean;
+    /** 角色所在世界的曆法：行首、場景時間照時間線寫（utils/memoryCalendar.ts） */
+    calendar?: MemoryCalendar;
 }
 
 /** 從一段原文補記事：一窗一次請求 */
@@ -109,7 +112,7 @@ export function buildRangeMemoPrompt(input: RangeMemoPromptInput): { system: str
         input.charContext?.trim() || '',
         buildKnownMemosBlock(known).trim(),
         `## 以前的對話`,
-        buildConversationText(input.scenes, input.charName, user, input.timeOf, input.innerVoice, false),
+        buildConversationText(input.scenes, input.charName, user, input.timeOf, input.innerVoice, false, input.calendar),
     ].filter(Boolean).join('\n\n');
     return { system, user: userText };
 }

@@ -8,6 +8,7 @@ import { charAliases } from '../../utils/charIdentity';
 import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { memoryLightOr } from '../../utils/dateSummary';
 import { getLocalDateKey } from '../../utils/localDate';
+import { memoryCalendarFor } from '../../utils/memoryCalendar';
 import { chatMemoryTimeFor, lineMemoryWriteClock } from '../../utils/lineStoryTimeLoad';
 import { safeFetchJson } from '../../utils/safeApi';
 import { stripThinkTags } from '../../utils/thinkTags';
@@ -84,7 +85,10 @@ export async function draftMemoFromMessage(req: MemoDraftRequest): Promise<MemoD
     const known = knownMemoRefs(existing, windowText, {
         personaKey, cap: KNOWN_MEMO_CAP_MULTI, names: [char.name, user.name], dateOf: memoStoryDate,
     });
-    const prompt = buildMemoDraftPrompt({ charName: char.name, userLabel: user.name, messages, targetIndex, known, ...(timeOf ? { timeOf } : {}) });
+    const prompt = buildMemoDraftPrompt({
+        charName: char.name, userLabel: user.name, messages, targetIndex, known, ...(timeOf ? { timeOf } : {}),
+        calendar: memoryCalendarFor(char.id),
+    });
     const api = memoryLightOr(req.lightLLM, resolveCharacterChatApi(char, req.apiConfig));
     if (!api.baseUrl || !api.model) throw new Error('還沒設好 API：記憶副 API 或這個角色的對話模型');
     const data = await safeFetchJson(

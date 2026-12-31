@@ -1,3 +1,5 @@
+import { memoryDateText, memoryMonthDayText, memorySameYear, type MemoryCalendar } from '../memoryCalendar';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function localDayNumber(date: Date): number {
@@ -20,6 +22,8 @@ function localDayNumber(date: Date): number {
 export function formatMemoryDateWithDistance(
     createdAt: number,
     now: number = Date.now(),
+    /** 角色所在世界的曆法（utils/memoryCalendar.ts）：日期照時間線寫；沒有＝公元、一字不差 */
+    calendar?: MemoryCalendar,
 ): string {
     const date = new Date(createdAt);
     const today = new Date(now);
@@ -32,8 +36,7 @@ export function formatMemoryDateWithDistance(
             ? `約${dayDistance}天前的事`
             : `約${Math.abs(dayDistance)}天后`;
 
-    const calendarDate = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
-    return `${calendarDate}（${relative}）`;
+    return `${memoryDateText(createdAt, calendar)}（${relative}）`;
 }
 
 /**
@@ -44,17 +47,18 @@ export function formatMemorySpanWithDistance(
     start: number,
     end: number,
     now: number = Date.now(),
+    calendar?: MemoryCalendar,
 ): string {
     const from = new Date(Math.min(start, end));
     const to = new Date(Math.max(start, end));
-    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return formatMemoryDateWithDistance(end, now);
-    if (localDayNumber(from) === localDayNumber(to)) return formatMemoryDateWithDistance(to.getTime(), now);
-    const single = formatMemoryDateWithDistance(to.getTime(), now);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return formatMemoryDateWithDistance(end, now, calendar);
+    if (localDayNumber(from) === localDayNumber(to)) return formatMemoryDateWithDistance(to.getTime(), now, calendar);
+    const single = formatMemoryDateWithDistance(to.getTime(), now, calendar);
     const tail = single.slice(single.indexOf('（'));
-    const toText = from.getFullYear() === to.getFullYear()
-        ? `${to.getMonth() + 1}月${to.getDate()}日`
-        : `${to.getFullYear()}年${to.getMonth() + 1}月${to.getDate()}日`;
-    return `${from.getFullYear()}年${from.getMonth() + 1}月${from.getDate()}日～${toText}${tail}`;
+    const toText = memorySameYear(from.getTime(), to.getTime(), calendar)
+        ? memoryMonthDayText(to.getTime(), calendar)
+        : memoryDateText(to.getTime(), calendar);
+    return `${memoryDateText(from.getTime(), calendar)}～${toText}${tail}`;
 }
 
 /** 一群記憶的起訖（拿來算事件盒的時間範圍）；沒有可用日期回 null。 */

@@ -1,4 +1,5 @@
-import type { MemoryWriteClock, StoryTimeMap } from '../storyTimeMap';
+import { storyAtFor, type MemoryWriteClock, type StoryTimeMap } from '../storyTimeMap';
+import { memoryCalendarFor } from '../memoryCalendar';
 import { lineMemoryWriteClock } from '../lineStoryTimeLoad';
 import { lineFor, lineView } from '../chatLine';
 import { loadRangeMessageContents } from './rangeMessagePage';
@@ -164,13 +165,23 @@ export interface LightLLMConfig {
 async function loadMemoriesByDateRanges(
     charId: string,
     ranges: Array<{ start: number; end: number }>,
+    /**
+     * 一條記憶在記憶那頭的牆上時間（故事的時鐘：storyAtFor(storyTime, node.source)，見面來的照那場見面的鐘）；
+     * 區間是照故事裡的今天解讀的，比的時候每條照自己的尺。不給照 createdAt（一字不差）。
+     */
+    timeOf?: (node: import('./types').MemoryNode) => number,
 ): Promise<import('./types').MemoryNode[]> {
     if (ranges.length === 0) return [];
     const all = await MemoryNodeDB.getByCharId(charId);
     const out: import('./types').MemoryNode[] = [];
     const seen = new Set<string>();
+    const at = timeOf || ((n: import('./types').MemoryNode) => n.createdAt);
     for (const range of ranges) {
-        const inRange = all.filter(n => n.createdAt >= range.start && n.createdAt < range.end && n.embedded !== false);
+        const inRange = all.filter(n => {
+            if (n.embedded === false) return false;
+            const t = at(n);
+            return t >= range.start && t < range.end;
+        });
         const sorted = inRange.sort((a, b) => b.importance - a.importance).slice(0, 5);
         for (const n of sorted) {
             // archived 節點 → 路由到其 box 的 summary（如果有）
@@ -1043,10 +1054,16 @@ export async function retrieveMemories(
         try {
             const { resolveDateReferences } = await import('./dateResolver');
             const queryForDates = [userQueryJoined, contextQuery, fallbackQuery].filter(Boolean).join('\n');
-            const ranges = resolveDateReferences(queryForDates);
+            // 「昨天」「上個月」「3019 年 3 月」照角色那邊故事裡的今天與世界的曆法解讀；每條記憶照自己那條線的尺比
+            const storyTime = recallOptions?.storyTime;
+            const ranges = resolveDateReferences(
+                queryForDates, storyTime ? new Date(storyTime.now) : new Date(), memoryCalendarFor(charId),
+            );
             if (ranges.length > 0) {
                 console.log(`📅 [Retrieve] 檢測到日期引用 ${ranges.length} 個：${ranges.map(r => `${r.label}→[${new Date(r.start).toLocaleDateString('zh-CN')}..${new Date(r.end - 1).toLocaleDateString('zh-CN')}]`).join('、')}`);
-                const dateHits = await loadMemoriesByDateRanges(charId, ranges);
+                const dateHits = await loadMemoriesByDateRanges(
+                    charId, ranges, storyTime ? n => storyAtFor(storyTime, n.source)(n.createdAt) : undefined,
+                );
                 const DATE_BOOST = 0.3;
                 const DATE_BASE = 0.5;
                 const resultIdx = new Map(results.map((r, i) => [r.node.id, i]));

@@ -33,6 +33,7 @@ import { vectorizeAndStore } from './vectorStore';
 import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
 import { memoryContentForRecall } from './relativeTime';
+import { memoryCalendarFor, memoryWorldYmd } from '../memoryCalendar';
 import { nodeStoryAt, writeClockOfNodes, type MemoryNodeTime } from '../storyTimeMap';
 import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
 
@@ -279,9 +280,11 @@ async function callDigestLLM(
     }
 
     const userLabel = userName || '用戶';
-    const fmtDate = (ts: number) => {
+    // 架空曆法的世界：月日照時間線（utils/memoryCalendar.ts）；沒有曆法一字不差
+    const fmtDate = (ts: number, charId?: string) => {
         const d = new Date(ts);
-        return `${d.getMonth() + 1}/${d.getDate()}`;
+        const w = memoryWorldYmd({ year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() }, memoryCalendarFor(charId));
+        return `${w.month}/${w.day}`;
     };
     const contentOf = (n: MemoryNode) => (time ? memoryContentForRecall(n, undefined, time.at(n)) : memoryContentForRecall(n));
 
@@ -314,7 +317,7 @@ ${material.selfRoomNodes.map((n, i) => `[R${i}] (${n.tags.join(', ')}): ${conten
 ` : ''}
 ${material.recentEpisodes.length > 0 ? `### 最近的經歷（回看）
 這些是上次靜下來回想之後，你們相處的經歷。回頭看看它們，有些經歷放在一起會讓你注意到當時沒注意的東西：
-${material.recentEpisodes.map((n, i) => `[E${i}] (${fmtDate(nodeStoryAt(time, n, n.createdAt))}, ${n.mood}): ${contentOf(n)}`).join('\n')}
+${material.recentEpisodes.map((n, i) => `[E${i}] (${fmtDate(nodeStoryAt(time, n, n.createdAt), n.charId)}, ${n.mood}): ${contentOf(n)}`).join('\n')}
 ` : `### 最近發生的事
 ${material.recentContext.map(n => `- (${n.room}, ${n.mood}): ${contentOf(n)}`).join('\n')}`}
 

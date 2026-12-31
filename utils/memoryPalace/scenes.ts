@@ -13,6 +13,7 @@
  */
 
 import type { Message } from '../../types';
+import { memoryClockStamp, type MemoryCalendar } from '../memoryCalendar';
 
 export type SceneKind = 'chat' | 'date' | 'call' | 'story' | 'sim' | 'diary' | 'group' | 'pair';
 
@@ -189,18 +190,18 @@ export function sceneCountHint(chars: number): string {
     return '8–14 條';
 }
 
-const pad2 = (n: number) => String(n).padStart(2, '0');
-const stampOf = (ts: number) => {
-    const d = new Date(ts);
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-};
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
 
-/** 這一場的時間範圍：同一天只寫結束的時分 */
-export function sceneTimeRange(scene: Pick<MemoryScene, 'start' | 'end'>): string {
+/**
+ * 這一場的時間範圍：同一天只寫結束的時分。
+ * calendar：角色所在世界的曆法（utils/memoryCalendar.ts），日期照時間線寫；沒有＝公元、一字不差。
+ */
+export function sceneTimeRange(scene: Pick<MemoryScene, 'start' | 'end'>, calendar?: MemoryCalendar): string {
     if (!scene.start) return '';
+    const stampOf = (ts: number) => memoryClockStamp(ts, calendar);
     if (!scene.end || scene.end === scene.start) return stampOf(scene.start);
-    const end = sameDay(scene.start, scene.end) ? stampOf(scene.end).slice(11) : stampOf(scene.end);
+    const endStamp = stampOf(scene.end);
+    const end = sameDay(scene.start, scene.end) ? endStamp.slice(endStamp.lastIndexOf(' ') + 1) : endStamp;
     return `${stampOf(scene.start)}～${end}`;
 }
 
@@ -226,9 +227,11 @@ export function sceneHeader(
     timeOf?: (m: Message) => number,
     /** 「通常寫幾條」是寫記憶的條數；只寫記事的補齊過往不帶（plans/memory-memos.md 第 3 批） */
     countHint = true,
+    /** 角色所在世界的曆法：起訖的日期照時間線寫；沒有＝公元 */
+    calendar?: MemoryCalendar,
 ): string {
     const parts = [`### 場景 S${scene.index}`, sceneTitle(scene)];
-    const range = sceneTimeRange(timeOf ? storySpanOf(scene, timeOf) : scene);
+    const range = sceneTimeRange(timeOf ? storySpanOf(scene, timeOf) : scene, calendar);
     if (range) parts.push(range);
     parts.push(`約 ${scene.chars.toLocaleString('en-US')} 字`);
     if (countHint) parts.push(`${perPerson ? '每個人' : ''}通常寫 ${sceneCountHint(scene.chars)}`);

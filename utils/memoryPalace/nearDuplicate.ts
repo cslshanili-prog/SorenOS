@@ -35,6 +35,7 @@ import { safeFetchJson } from '../safeApi';
 import { safeParseJsonArray } from './jsonUtils';
 import { formatMemoryDateWithDistance } from './memoryDate';
 import { memoryContentForRecall } from './relativeTime';
+import { memoryCalendarFor } from '../memoryCalendar';
 import { MEMORY_MOODS, VA_RULE_LINES, parseMemoryMeta, roomRuleLines, type MemoryClassify, type MemoryMeta } from './classifyRules';
 import { nodeStoryAt, type MemoryNodeTime } from '../storyTimeMap';
 import { loadMemoryNodeTime } from '../lineStoryTimeLoad';
@@ -132,7 +133,7 @@ const DEEP_LINK_TYPES = new Set(['causal', 'person', 'metaphor']);
 function memoryLine(node: MemoryNode, now: number, limit = 400, time?: MemoryNodeTime): string {
     const at = time ? nodeStoryAt(time, node, node.createdAt) : node.createdAt;
     const content = time ? memoryContentForRecall(node, undefined, time.at(node)) : memoryContentForRecall(node);
-    return `[${formatMemoryDateWithDistance(at, time ? time.now(node) : now)}] ${content.replace(/\s+/g, ' ').trim().slice(0, limit)}`;
+    return `[${formatMemoryDateWithDistance(at, time ? time.now(node) : now, memoryCalendarFor(node.charId))}] ${content.replace(/\s+/g, ' ').trim().slice(0, limit)}`;
 }
 
 /** 要分類時新記憶給全文（一段總結常常好幾百字，只看開頭分不準）；舊記憶照舊截 400 */
