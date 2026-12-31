@@ -68,13 +68,13 @@ const COMMENT_HINTS: Record<YearReviewCommentKey, string> = {
     topChar: '看到最常聊的人時的一句',
     time: '看到時間習慣（最常出現的鐘點、最晚的一次、話最多的一天）時的一句',
     habits: '看到你們的小習慣時的一句；連著傳很多則的那天如果留有記憶，就說說那天怎麼了',
-    meet: '看到見面與電話的總數時的一句',
+    meet: '看到你們兩個見面、打電話的次數時的一句（頁上「算上所有角色」那行是跟大家加起來的，不是你們兩個的）',
     meetings: '看到你們兩個見面的那一頁時的一句',
     memos: '看到你在記事牆記下的小事時的一句',
     affinity: '看到你對對方的感覺這一年怎麼走過來時的一句（只說感覺，不說分數、階段的數字）',
     bond: '看到你們的羈絆（在一起多少天、信、禮物、約定）時的一句',
     taYear: '看到你這一年跟別的角色私下聊了多少時的一句',
-    life: '看到生活紀錄時的一句',
+    life: '看到生活紀錄時的一句（這頁是整支手機一起留下的，不只你們兩個）',
 };
 
 export interface YearReviewKeyDay {
@@ -86,10 +86,34 @@ export interface YearReviewKeyDay {
     note: string | null;
 }
 
-const clip = (value: unknown, max: number): string => {
+/** 拉丁字母、數字、半形標點佔半格；漢字、假名、全形標點一格 */
+const narrow = (ch: string) => /^[\u0000-\u024F\u1E00-\u1EFF\u2000-\u206F]$/.test(ch);
+const wordChar = (ch: string | undefined) => !!ch && /^[A-Za-z0-9\u00C0-\u024F'’-]$/.test(ch);
+
+/**
+ * 照寬度截：上限是漢字的數，英文一個字母算半個（2026-12-31，Liora 的英文角色點評一句就被 120 字切掉一半）。
+ * 超過才截，截在詞與詞之間、不切半個英文字，後面補「…」。
+ */
+export function clipByWidth(value: unknown, max: number): string {
     const text = typeof value === 'string' ? value.trim() : '';
-    return Array.from(text).slice(0, max).join('');
-};
+    const chars = Array.from(text);
+    let width = 0;
+    for (const ch of chars) width += narrow(ch) ? 0.5 : 1;
+    if (width <= max) return text;
+    let cut = 0;
+    width = 0;
+    while (cut < chars.length && width + (narrow(chars[cut]) ? 0.5 : 1) <= max - 1) width += narrow(chars[cut++]) ? 0.5 : 1;
+    // 截在英文單字中間：往回退到上一個空白或標點（退太多就算了，照原處截）
+    if (wordChar(chars[cut - 1]) && wordChar(chars[cut])) {
+        let back = cut - 1;
+        while (back > 0 && wordChar(chars[back - 1])) back--;
+        if (cut - back < 24 && back > 0) cut = back;
+    }
+    const head = chars.slice(0, cut).join('').replace(/[\s,，、;；:：—–-]+$/u, '');
+    return `${head}…`;
+}
+
+const clip = clipByWidth;
 
 const dayKeyOf = (at: number) => getLocalDateKey(new Date(at));
 const monthDayOf = (key: string) => `${Number(key.slice(5, 7))} 月 ${Number(key.slice(8, 10))} 日`;
@@ -248,6 +272,7 @@ ${commentLines}
 
 ## 規矩
 - 用你平時跟${user}說話的口吻，平時用什麼語言就用什麼語言。
+- 每句點評、開場一兩句就好：中文 60 字以內，英文 40 個詞以內。
 - 每句點評只能用上面給的數字，不許編數字，不許寫沒發生過的事。好感度那頁只說感覺，不說分數。
 - 「報告裡的數字」每頁標著它的鍵（comments.xxx），那一句就寫在那個鍵；材料裡沒有那一頁、或那頁寫的是還沒有，那一句留空字串。
 - 提到記憶時照原文說，不添原文沒有的細節；記憶上的日子照材料寫，不要自己補鐘點，也不要把記憶和數字裡的某個日子（最晚的一次、話最多的一天這類）說成同一件事，除非「點了名的幾天」把那段記憶列在那一天底下。

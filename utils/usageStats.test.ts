@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DB, openDB } from './db';
-import { readCachedUsageStats, readFeatureCounts, refreshUsageStats, storyHostMap, summarizeCharacterYear, summarizeDays, summarizeUsage } from './usageStats';
+import { countSpokenChars, readCachedUsageStats, readFeatureCounts, refreshUsageStats, spokenText, storyHostMap, summarizeCharacterYear, summarizeDays, summarizeUsage } from './usageStats';
 import { buildPairRanking, buildUsageRanking } from './usageRanking';
 
 // fake-indexeddb 由 test-setup.ts 掛上。訊息直接照指定編號寫進表，好控制落在哪一段。
@@ -30,7 +30,7 @@ const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m -
 const msg = (id: number, charId: string, role: string, timestamp: number, extra: Record<string, unknown> = {}) =>
     ({ id, charId, role, type: 'text', content: '好', timestamp, ...extra });
 
-beforeEach(() => clear('messages', 'assets', 'diaries', 'gallery', 'memory_nodes', 'memory_memos', 'calendar_events', 'moment_posts', 'bonds'));
+beforeEach(() => clear('messages', 'assets', 'diaries', 'gallery', 'memory_nodes', 'memory_memos', 'calendar_events', 'moment_posts', 'bonds', 'meeting_presets', 'characters'));
 
 describe('訊息累加與彙總', () => {
     const fixture = [
@@ -140,6 +140,64 @@ describe('訊息累加與彙總', () => {
         const days = summarizeDays(stats, 2026);
         expect(days.length).toBe(365);
         expect(days.slice(0, 5)).toEqual([2, 1, 0, 1, 1]);
+    });
+});
+
+describe('字數只算說出口的', () => {
+    const script = (id: string, findRegex: string) => ({
+        id, scriptName: id, findRegex, replaceString: '', trimStrings: [], placement: [1, 2],
+        disabled: false, markdownOnly: false, promptOnly: true, runOnEdit: false, substituteRegex: 0, minDepth: null, maxDepth: null,
+    });
+    const preset = (id: string, name: string, scripts: ReturnType<typeof script>[]) =>
+        ({ id, name, doc: { name, regexScripts: scripts }, createdAt: 1, updatedAt: 1 });
+
+    it('思考、程式碼、HTML、style、動作標記、空白都不算', () => {
+        const card = '<div class="card"><style>.a{color:red;width:100px}</style>早安</div>';
+        const m = (content: string, extra: Record<string, unknown> = {}) => msg(1, 'a', 'assistant', at(2026, 3, 1), { content, ...extra }) as any;
+        expect(spokenText(m(`<thinking>${'想'.repeat(500)}</thinking>你好呀`))).toBe('你好呀');
+        expect(spokenText(m(`他笑了。\n\`\`\`html\n<html><body>${'x'.repeat(800)}</body></html>\n\`\`\``))).toBe('他笑了。');
+        expect(spokenText(m(card))).toBe('早安');
+        expect(spokenText(m('<!-- 備註 -->好的[[REACT|❤️]] 嗯 嗯'))).toBe('好的 嗯 嗯');
+        expect(countSpokenChars('好的 嗯 嗯')).toBe(4);
+        // 標籤裡包著的正文留著
+        expect(spokenText(m('<content>走吧。</content>'))).toBe('走吧。');
+        // 英文一個詞算一個字（Julian 說英文，一個字母一字會多好幾倍）
+        expect(countSpokenChars(spokenText(m("Good morning, love. It's 9:30 — don't be late."))))
+            // Good / morning / love / It's / 9 / 30 / don't / be / late，加上標點 , . : — .
+            .toBe(9 + 5);
+        // 圖片正文不算
+        expect(spokenText(m('data:image/png;base64,AAAA'))).toBe('');
+    });
+
+    it('見面照那場預設的「只改送出」正則清掉狀態欄；同一場沒寫預設名的跟著那場，沒寫的用角色現在的見面預設', async () => {
+        const status = '<status>' + '好感度：50｜心情：好｜地點：咖啡店'.repeat(20) + '</status>';
+        await write('meeting_presets', [
+            preset('p1', '夜場', [script('s1', '/<status>[\\s\\S]*?<\\/status>/g')]),
+            preset('p2', '白天', [script('s2', '/<panel>[\\s\\S]*?<\\/panel>/g')]),
+        ]);
+        await write('characters', [{ id: 'a', name: 'A', dateMeetingPresetId: 'p2' }]);
+        await write('messages', [
+            msg(1, 'a', 'assistant', at(2026, 3, 1, 10), { content: `他推門進來。${status}`, metadata: { source: 'date', dateStoryId: 's1', datePresetName: '夜場' } }),
+            msg(2, 'a', 'user', at(2026, 3, 1, 10, 1), { content: `嗨${status}`, metadata: { source: 'date', dateStoryId: 's1' } }),
+            // 沒寫預設名的舊見面：照角色現在的見面預設
+            msg(3, 'a', 'assistant', at(2026, 3, 2, 10), { content: '坐下。<panel>' + 'x'.repeat(300) + '</panel>', metadata: { source: 'date', dateStoryId: 's2' } }),
+            // 私聊不套見面的正則，但標籤一樣拿掉
+            msg(4, 'a', 'assistant', at(2026, 3, 3, 10), { content: '<status>在家</status>' }),
+        ]);
+        const { stats } = await refreshUsageStats();
+        const year = summarizeUsage(stats, 2026);
+        expect(year.assistantChars).toBe(Array.from('他推門進來。').length + Array.from('坐下。').length + Array.from('在家').length);
+        expect(year.userChars).toBe(1);
+    });
+
+    it('從劇情搬過來的舊段落只算正文和場景頭', () => {
+        const m = msg(1, 'a', 'assistant', at(2026, 3, 1), {
+            content: '<scene_header><place>雨夜</place></scene_header><story_text>她撐著傘。</story_text><backstage><monologue>' + '想'.repeat(200) + '</monologue></backstage>',
+            metadata: { source: 'date', dateStoryId: 's1', dateLegacyTheater: { theaterId: 't1' } },
+        }) as any;
+        const text = spokenText(m);
+        expect(text).toContain('她撐著傘。');
+        expect(text).not.toContain('想想');
     });
 });
 
