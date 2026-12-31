@@ -9,9 +9,9 @@ import { SAR_UPDATE_KEY, SAR_CHANGELOG, sarLaunch } from '../utils/sarUpdate';
 
 import React from 'react';
 import {
-    AirplaneTilt, ArrowRight, BookmarkSimple, ClockCounterClockwise, Gift, LinkSimple, NotePencil, Archive, ArrowsLeftRight, BellRinging, BookOpenText, Briefcase, CalendarBlank, ChatTeardropDots, Clock, Coffee, FileText, FolderOpen, PaperPlaneTilt, PaintBrush, SlidersHorizontal, SmileyWink, Sparkle, Translate, UsersThree, VideoCamera, Wallet,
+    AirplaneTilt, ArrowRight, ArrowsClockwise, Brain, Heart, UserPlus, BookmarkSimple, ClockCounterClockwise, Gift, LinkSimple, NotePencil, Archive, ArrowsLeftRight, BellRinging, BookOpenText, Briefcase, CalendarBlank, ChatTeardropDots, Clock, Coffee, FileText, FolderOpen, PaperPlaneTilt, PaintBrush, SlidersHorizontal, SmileyWink, Sparkle, Translate, UsersThree, VideoCamera, Wallet,
 } from '@phosphor-icons/react';
-import { CHANGELOG_SOREN_2026_11_10, CHANGELOG_SOREN_2026_11_14, CHANGELOG_SOREN_2026_11_15, CHANGELOG_SOREN_2026_11_18, CHANGELOG_SOREN_2026_11_28, FAQ_TARGET_CHANGELOG_LIST } from '../utils/sorenChangelog';
+import { CHANGELOG_SOREN_2026_11_10, CHANGELOG_SOREN_2026_11_14, CHANGELOG_SOREN_2026_11_15, CHANGELOG_SOREN_2026_11_18, CHANGELOG_SOREN_2026_11_28, CHANGELOG_SOREN_2026_12_31, FAQ_TARGET_CHANGELOG_LIST } from '../utils/sorenChangelog';
 import { useOS } from '../context/OSContext';
 import { AppID } from '../types';
 import { trackEvent } from '../utils/analytics';
@@ -46,6 +46,8 @@ export const UPDATE_NOTIFICATION_KEY_SOREN_2026_11_15 = 'soren_update_2026_11_15
 export const UPDATE_NOTIFICATION_KEY_SOREN_2026_11_18 = 'soren_update_2026_11_18_v4_seen';
 /** S4.9：羈絆（六批＋開空間＋外觀） */
 export const UPDATE_NOTIFICATION_KEY_SOREN_2026_11_28 = 'soren_update_2026_11_28_bond_seen';
+/** S5.0：見面合併、好感度、記憶宮殿與記事牆、新的朋友與私下找人、時間、備援（11/28～12/31，七篇） */
+export const UPDATE_NOTIFICATION_KEY_SOREN_2026_12_31 = 'soren_update_2026_12_31_v5_seen';
 
 export const FAQ_TARGET_SECTION_KEY = 'sullyos_faq_target_section';
 export const CHANGELOG_2026_04 = 'changelog-2026-04';
@@ -683,6 +685,25 @@ const SOREN_RELEASE_S4_9: SorenRelease = {
     primary: { label: '打開羈絆', appId: AppID.Bond },
 };
 
+/** S5.0：11/28～12/31 這一個月（七篇，見 utils/sorenChangelog.ts），點進去是更新日誌清單 */
+const SOREN_RELEASE_S5: SorenRelease = {
+    seenKey: UPDATE_NOTIFICATION_KEY_SOREN_2026_12_31,
+    changelogId: CHANGELOG_SOREN_2026_12_31,
+    label: 'SOREN S5.0 · SOLSTICE',
+    eyebrow: '這一個月的更新',
+    title: <>見面可以約好幾個人，<br />角色也記得更多了。</>,
+    lede: '從 11 月底到現在寫了七篇更新日誌，先挑最大的幾件：',
+    features: [
+        { icon: UsersThree, eyebrow: '見面', text: '一場見面可以有好幾個角色，人可以來去；好幾個你同場、旁觀，或演一場戲。劇情搬進見面了。' },
+        { icon: Heart, eyebrow: '好感度', text: '六個面向、八個階段，私聊、見面、電話、群聊、角色之間都會算；依戀類型會退、會想多。' },
+        { icon: Brain, eyebrow: '記憶宮殿與記事牆', text: '記憶照場景寫、看得到出處、跳得回原文；一句話的小事和說好的約定記在記事牆。' },
+        { icon: UserPlus, eyebrow: '新的朋友與私下找人', text: '陌生人和角色的小號會來加你；角色之間會私下聯絡，多常由你決定。' },
+        { icon: Clock, eyebrow: '時間', text: '自定義時間、跳轉、世界的曆法，從私聊一路走到見面、群聊、電話、日程和記憶。' },
+        { icon: ArrowsClockwise, eyebrow: '備援', text: '額度用完也換下一家、連著掛就拉長冷卻，也能選輪班：換到誰就一直用誰。' },
+    ],
+    note: <>有用主動消息 2.0 的話，這個月雲端也改了不少，記得到系統設置點一次<b>更新 Worker</b>。</>,
+};
+
 /**
  * Soren 從上游分出來（2026-09-14）之後的第一則更新提醒：一次講這兩個月，點進去是更新日誌清單
  * （五篇，見 utils/sorenChangelog.ts）。舊的上游提醒都先從隊列拿下來了。
@@ -801,10 +822,10 @@ const SARUpdateAnnouncement: React.FC<UpdatePopupProps> = ({ onDone, onExit }) =
 // 2026-11-10：換成 Soren 自己那則，上游的舊提醒（SAR、聯網說明、Live2D）先拿下來不彈；
 // 元件和 key 留著（備份相容、舊的 QA 腳本還引用），要放回來就加回這個陣列。
 const UPDATE_QUEUE: { key: string; render: (props: UpdatePopupProps) => React.ReactNode }[] = [
-    // S4.9（羈絆）取代 S4.0 那則（一路取代上來）：只彈最新這一則，舊的都在更新日誌清單裡
-    { key: UPDATE_NOTIFICATION_KEY_SOREN_2026_11_28, render: (props) => <SorenUpdatePopup {...props} release={SOREN_RELEASE_S4_9} /> },
+    // S5.0 取代 S4.9（羈絆）那則（一路取代上來）：只彈最新這一則，舊的都在更新日誌清單裡
+    { key: UPDATE_NOTIFICATION_KEY_SOREN_2026_12_31, render: (props) => <SorenUpdatePopup {...props} release={SOREN_RELEASE_S5} /> },
 ];
-void SOREN_RELEASE_S1; void SOREN_RELEASE_S2; void SOREN_RELEASE_S3; void SOREN_RELEASE_S4;
+void SOREN_RELEASE_S1; void SOREN_RELEASE_S2; void SOREN_RELEASE_S3; void SOREN_RELEASE_S4; void SOREN_RELEASE_S4_9;
 // 拿下來的那幾則，先標成用到，免得被當成死碼清掉
 void SARUpdateAnnouncement; void NetworkTransitNoticePopup; void Live2DUpdatePopup; void SAR_UPDATE_KEY;
 

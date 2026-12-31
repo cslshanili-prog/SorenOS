@@ -25,7 +25,7 @@ const AmsgSideCard: React.FC<{
                 <div className="min-w-0">
                     <div className="font-bold text-slate-700">私下找人</div>
                     <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                        角色回你之後過 3 分鐘，自己想一想要不要私下找你別的身份、或私訊別的角色；被私訊的那位回完也會接著想（一串最多傳 3 手）。
+                        角色回你之後過 3 分鐘，自己想一想要不要私下找你別的身份、或私訊別的角色；被私訊的那位回完也會接著想（一串最多傳 2 手）。
                         交給雲端以後 App 關著也會發生，有人私下找你時彈通知；回到 App 就看得到訊息和角色私聊的未讀。交不出去的時候照舊只在 App 開著時想。
                     </p>
                 </div>

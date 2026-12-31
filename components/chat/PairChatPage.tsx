@@ -685,7 +685,7 @@ const PairSettingsPage: React.FC<{
         },
         {
             key: '私讯别的角色', label: '可以私訊別的角色', on: sideSwitchOn(settings.sideDmOff),
-            hint: '預設關。他們會自己去私訊別的角色（同一個世界的、關係清單上的），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句，那段會出現在他們之間的角色私聊裡、列表有未讀數字。一輪最多一則。',
+            hint: '預設關。他們會自己去私訊別的角色（只找得到朋友：關係清單上有對方，或通訊錄裡是好友），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句，那段會出現在他們之間的角色私聊裡、列表有未讀數字。一輪最多一則。',
             patch: on => ({ sideDmOff: sideSwitchValue(on) }),
             rate: { value: sideRate(settings.sideDmRate, SIDE_RATE_LINE_DEFAULT), patch: v => ({ sideDmRate: v }), kind: '私讯角色' },
         },
