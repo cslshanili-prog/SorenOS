@@ -3,7 +3,9 @@
  * 私聊沒設時間就不讀資料庫、回 null。
  */
 import type { CharacterProfile, DateStory, Message } from '../types';
-import { chatHistoryTimeOptions, chatMemoryTime, makeChatClock, memoryWallMap } from './dateStoryTime';
+import { chatHistoryTimeOptions, chatMemoryTime, clockWallMap, makeChatClock, memoryWallMap } from './dateStoryTime';
+import { parsePairLineId } from './pairLine';
+import { pairClockFor } from './pairSettings';
 import { resolveCharTimeZone } from './timezone';
 import { getRegisteredCharacter } from './charNameRegistry';
 import { meetingCast } from './meetingCast';
@@ -12,7 +14,7 @@ import { storyClockFor, storyLineChar } from './dateStory';
 import { writeClockOf, type MemoryNodeTime, type MemoryWriteClock, type StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
 import { lineArgOf, lineFor, lineKey, lineView, lineViewPersonaKey } from './chatLine';
-import { makeLineMemoryTime, makeLineStoryTime, needsLineStories, type LineMemoryTime, type LineStoryTime } from './lineStoryTime';
+import { makeLineMemoryTime, makeLineStoryTime, makeMeetingOnlyLineTime, needsLineStories, type LineMemoryTime, type LineStoryTime } from './lineStoryTime';
 
 export async function loadLineStoryTime(char: CharacterProfile, realNow = Date.now()): Promise<LineStoryTime | null> {
     if (!needsLineStories(char)) return null;
@@ -31,11 +33,26 @@ export async function loadLineStoryTime(char: CharacterProfile, realNow = Date.n
     return makeLineStoryTime(char, stories, realNow, joined);
 }
 
-/** 私聊歷史的時間選項（buildMessageHistory 用）：見面裡的話照那場見面的時間、其餘照私聊的時鐘 */
-export async function chatHistoryTimeOptionsFor(char: CharacterProfile, realNow = Date.now()) {
+/**
+ * 私聊歷史的時間選項（buildMessageHistory 用）：見面裡的話照那場見面的時間、其餘照私聊的時鐘。
+ * 私聊照現實時，這條線上自己設了時間的見面那幾則照那場的時間（loadMeetingOnlyLineTime）；都沒設回 {}＝一字不差。
+ */
+export async function chatHistoryTimeOptionsFor(char: CharacterProfile, realNow = Date.now()): Promise<ReturnType<typeof chatHistoryTimeOptions>> {
     const clock = makeChatClock(char, realNow);
-    if (!clock) return {};
+    if (!clock) {
+        const meeting = await loadMeetingOnlyLineTime(char, realNow).catch(() => null);
+        return meeting ? { mapMessageTime: meeting.at } : {};
+    }
     return chatHistoryTimeOptions(clock, await loadLineStoryTime(char, realNow));
+}
+
+/** 私聊照現實時，這條線上自己設了時間的見面（utils/lineStoryTime.ts 的 makeMeetingOnlyLineTime）；沒有回 null。一次讀全部見面故事 */
+export async function loadMeetingOnlyLineTime(char: CharacterProfile, realNow = Date.now()): Promise<{ at: (m: Message) => number } | null> {
+    if (makeChatClock(char, realNow)) return null;
+    const { all, joined } = await loadMemoryStories(char);
+    const personaKey = lineViewPersonaKey(char) || undefined;
+    const own = all.filter(story => story.charId === char.id && (story.personaKey || undefined) === personaKey);
+    return makeMeetingOnlyLineTime(char, own, realNow, joined);
 }
 
 type StoryRows = Awaited<ReturnType<typeof DB.getDateStories>>;
@@ -74,6 +91,27 @@ export async function loadLineMemoryTime(char: CharacterProfile, realNow = Date.
 }
 
 /**
+ * 角色私聊來的記憶（`source.kind === 'pair'`、refId 是 `pair~A~B`）照那一對的時鐘（utils/pairSettings.ts 的 pairClockFor，
+ * 照那一對的牆上時間）。那一對沒有時鐘（兩人都照現實）回 undefined＝照這條線原本那把（2026-12-31，時間收尾）。
+ * 兩個人的卡從登記表拿（照各自原本那張卡算時間來源）；同一次召回裡同一對只算一次。
+ */
+export function pairMemoryAtLookup(owner: CharacterProfile, realNow = Date.now()): (pairId: string) => ((realMs: number) => number) | undefined {
+    const cache = new Map<string, ((realMs: number) => number) | undefined>();
+    return (pairId) => {
+        if (cache.has(pairId)) return cache.get(pairId);
+        let out: ((realMs: number) => number) | undefined;
+        const ids = parsePairLineId(pairId);
+        if (ids) {
+            const [a, b] = ids.map(id => getRegisteredCharacter<CharacterProfile>(id) ?? (id === owner.id ? owner : undefined));
+            const clock = a && b ? pairClockFor(a, b, realNow) : null;
+            out = clock && !clock.off ? clockWallMap(clock) : undefined;
+        }
+        cache.set(pairId, out);
+        return out;
+    };
+}
+
+/**
  * 一個角色所有記憶照哪把尺（utils/storyTimeMap.ts 的 MemoryNodeTime）：每條照它那條線（`personaKey`）的私聊時鐘，
  * 見面來的（`source.kind === 'date'`）照那場見面。事件盒整合、消化、整理記憶、存前查重用。
  * 整個角色（每條線、每場見面）都沒有時鐘回 undefined＝照現實、一字不差。給角色 id 就自己讀卡。
@@ -97,12 +135,14 @@ export async function loadMemoryNodeTime(charOrId: CharacterProfile | string, re
     for (const key of keys) if (lineOfKey(key)) any = true;
     if (!any) return undefined;
     const identity = (realMs: number) => realMs;
+    const pairAt = pairMemoryAtLookup(char, realNow);
     return {
         at: (node) => {
             const line = lineOfKey(node.personaKey);
             if (!line) return identity;
             const fromStory = node.source?.kind === 'date' && node.source.refId ? line.storyAt(node.source.refId) : undefined;
-            return fromStory ?? line.chatAt;
+            const fromPair = !fromStory && node.source?.kind === 'pair' && node.source.refId ? pairAt(node.source.refId) : undefined;
+            return fromStory ?? fromPair ?? line.chatAt;
         },
         now: (node) => lineOfKey(node.personaKey)?.now ?? realNow,
     };
@@ -116,7 +156,7 @@ export async function loadMemoryNodeTime(charOrId: CharacterProfile | string, re
 export async function chatMemoryTimeFor(char: CharacterProfile, realNow = Date.now()): Promise<StoryTimeMap | undefined> {
     const line = await loadLineMemoryTime(char, realNow);
     if (!line) return undefined;
-    return { now: line.now, at: line.chatAt, atStory: (storyId) => line.storyAt(storyId) };
+    return { now: line.now, at: line.chatAt, atStory: (storyId) => line.storyAt(storyId), atPair: pairMemoryAtLookup(char, realNow) };
 }
 
 /**

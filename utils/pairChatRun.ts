@@ -675,8 +675,16 @@ export async function sendPairMemoriesToPalace(
     /** 這幾條從哪來（他們的故事回寫：kind 'pair'、label 章名） */
     source?: MemorySource,
     queue?: { label: string; key: string; then?: import('./memoryPalace/pendingWrites').PendingThen },
+    /**
+     * 這幾條的故事時鐘（2026-12-31，時間收尾）：總結裡的「今天、今晚」定成故事裡的那天。
+     * 不給照這一對的時鐘（pairClockFor，照 owner 那邊的牆上時間）；兩人都照現實、跟設備同一個時區就是現實，一字不差
+     */
+    clock?: MemoryWriteClock | null,
 ): Promise<string[]> {
     if (!items.length || !owner.memoryPalaceEnabled) return [];
+    const writeClock = clock === undefined
+        ? writeClockOf(memoryWallMap(pairClockFor(owner, partner), resolveCharTimeZone(owner)))
+        : clock || undefined;
     const ids: string[] = [];
     try {
         const [{ resolveDatePalaceConfig }, { importDateStorySummary, newDateSummaryNodeId }, pending] = await Promise.all([
@@ -692,12 +700,13 @@ export async function sendPairMemoriesToPalace(
             const held = queue
                 ? await pending.queuePendingSummary({
                     origin: 'story', label: queue.label, key: `${queue.key}:${owner.id}:${index}`, summary: input, hold: true,
+                    ...(writeClock ? { clock: writeClock } : {}),
                     ...(queue.then ? { then: queue.then } : {}),
                 })
                 : null;
             let r: Awaited<ReturnType<typeof importDateStorySummary>>;
             try {
-                r = await importDateStorySummary(input, config.embedding, config.llm);
+                r = await importDateStorySummary(writeClock ? { ...input, clock: writeClock } : input, config.embedding, config.llm);
             } catch (e) {
                 console.warn(`[${baseTag}] ${owner.name} 的記憶沒送進記憶宮殿`, e);
                 await pending.failPending(held?.id, e);

@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-31";
+var AMSG_BUNDLE_VERSION = "2026-12-31.2";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8697,6 +8697,11 @@ var fireClockNoteSuffix = (clock) => {
   const note = clock?.note?.trim().replace(/。$/, "");
   return note ? `\u3002${note}` : "";
 };
+var scheduleAnchorOf = (c, realNow) => ({
+  realAt: realNow,
+  storyAt: realNow + (c?.storyOffsetMs ?? 0),
+  ...c?.storyFrozen ? { frozen: true } : {}
+});
 var scheduleClockShifts = (c) => !!c && (!!c.storyFrozen || !!c.storyOffsetMs || isFictionalCalendar(c.timeline));
 var scheduleStoryMs = (realMs, c) => realMs + (c?.storyOffsetMs ?? 0);
 var scheduleRealMs = (storyMs, c) => storyMs - (c?.storyOffsetMs ?? 0);
@@ -11053,6 +11058,7 @@ var describeTaskMode = (task) => {
 };
 var isPendingTask = (task, nowMs) => {
   if (task.status !== "scheduled") return false;
+  if (task.storySkipped) return false;
   if (task.recurrenceType !== "none") return true;
   const fireAt = new Date(task.firstSendTime).getTime();
   return Number.isFinite(fireAt) && fireAt + FIRE_GRACE_MS > nowMs;
@@ -17548,7 +17554,10 @@ var runFireScheduleTool = async (stash, scheduleTask, args, nowMs) => {
     expirePolicy: parsed.expirePolicy,
     source: "character",
     status: "scheduled",
-    createdAt: nowMs
+    createdAt: nowMs,
+    // 照故事的鐘排的（聊天設了自己的時間、架空曆法）：跟本機排的一樣記下這一刻的鐘，
+    // 回到手機上之後跳了時間，這條才認得出要跟著挪（utils/amsgStoryShift.ts）
+    ...scheduleClockShifts(stash.tz) ? { timeBasis: "story", storyAnchor: scheduleAnchorOf(stash.tz, nowMs) } : {}
   };
   if (!stash.scheduledTasks.some((t) => t.taskUuid === record.taskUuid)) {
     stash.scheduledTasks.push(record);

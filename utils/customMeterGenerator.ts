@@ -69,7 +69,8 @@ async function buildPersonaAndHistoryBlock(char: CharacterProfile, user: UserPro
   // 跟私聊回覆同一把尺；不然心聲會拿現實時間算「多久沒聯絡」（2026-12-15 Liora 回報）
   const realNow = Date.now();
   const clock = makeChatClock(char, realNow);
-  const historyTimeOpts = clock ? await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({})) : undefined;
+  // 私聊照現實時，自己設了時間的見面那幾則也照那場的時間（utils/lineStoryTimeLoad.ts）
+  const historyTimeOpts = await chatHistoryTimeOptionsFor(char, realNow).catch(() => ({}));
   const view = await recallForMeter(char, historyMessages, user, clock ? realNow : undefined);
   const baseContext = ContextBuilder.buildCoreContext(
     view,

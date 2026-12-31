@@ -76,6 +76,8 @@ import {
   fireClockIsReal,
   firePackCalendar,
   renderSelfLogBlock,
+  scheduleAnchorOf,
+  scheduleClockShifts,
   unpackStateValue,
   fireUserClockTzId,
 } from '../../../utils/amsgFirePack';
@@ -1422,6 +1424,9 @@ export const runFireScheduleTool = async (
     source: 'character',
     status: 'scheduled',
     createdAt: nowMs,
+    // 照故事的鐘排的（聊天設了自己的時間、架空曆法）：跟本機排的一樣記下這一刻的鐘，
+    // 回到手機上之後跳了時間，這條才認得出要跟著挪（utils/amsgStoryShift.ts）
+    ...(scheduleClockShifts(stash.tz) ? { timeBasis: 'story' as const, storyAnchor: scheduleAnchorOf(stash.tz, nowMs) } : {}),
   };
 
   // 冪等：同一輪裡兩次調到同一個 uuid 不重複記帳。

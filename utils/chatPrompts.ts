@@ -630,7 +630,7 @@ export const ChatPrompts = {
         })();
 
         // 9. 最近的朋友圈（單一貼文池，utils/momentsContext.ts）：fire_pack 不帶，到點渲染時早就不是那幾篇了
-        const momentsPromise: Promise<string> = forFirePack ? Promise.resolve('') : getMomentsContextForChar(char.id, userProfile.name)
+        const momentsPromise: Promise<string> = forFirePack ? Promise.resolve('') : getMomentsContextForChar(char.id, userProfile.name, char)
             .catch(e => {
                 console.error('Failed to inject moments context:', e);
                 return '';

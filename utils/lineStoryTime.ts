@@ -57,6 +57,37 @@ export function makeLineStoryTime(
     };
 }
 
+/**
+ * 私聊照現實、這條線上有見面自己設了時間（2026-12-31，時間收尾；Liora 12-21：見面設在 12/5、私聊照現實，
+ * 私聊記錄上那場見面的話卻標成現實的 12/18）：那場見面的話照那場的時鐘放，其餘照現實。
+ * 私聊設了時間的走 makeLineStoryTime；這條線上沒有自己設了時間的見面回 null（呼叫端照原本的路走，一字不差）。
+ * 時間「關閉」的見面當成私聊的（現實）。
+ */
+export function makeMeetingOnlyLineTime(
+    char: CharacterProfile,
+    stories: DateStory[] | null | undefined,
+    realNow = Date.now(),
+    joined?: Array<{ story: DateStory; host: CharacterProfile }>,
+): { at: (m: TimedMessage) => number } | null {
+    if (makeChatClock(char, realNow)) return null;
+    const byStory = new Map<string, (realMs: number) => number>();
+    const add = (story: DateStory, owner: CharacterProfile) => {
+        if (byStory.has(story.id)) return;
+        const clock = makeDateClock(owner, story, realNow);
+        if (clock && !clock.off) byStory.set(story.id, clock.map);
+    };
+    for (const story of stories || []) add(story, char);
+    for (const { story, host } of joined || []) add(story, host);
+    if (!byStory.size) return null;
+    return {
+        at: (m) => {
+            const storyId = (m.metadata as { dateStoryId?: unknown } | null | undefined)?.dateStoryId;
+            const map = typeof storyId === 'string' ? byStory.get(storyId) : undefined;
+            return map ? map(m.timestamp) : m.timestamp;
+        },
+    };
+}
+
 /** 「真實用戶消息」：跟 amsg2ExpireGuard 的定義一樣（主動消息的隱藏提示不算） */
 const isRealUserMessage = (m: { role: string; metadata?: unknown }): boolean =>
     m.role === 'user' && !(m.metadata as { proactiveHint?: unknown } | null | undefined)?.proactiveHint;

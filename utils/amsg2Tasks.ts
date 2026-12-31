@@ -170,6 +170,8 @@ export const findTaskByShortId = (
 /** 待觸發 = 還會響的任務：循環任務恆真；一次性任務觸發點（含寬限）未過。 */
 export const isPendingTask = (task: ActiveMsg2TaskRecord, nowMs: number): boolean => {
   if (task.status !== 'scheduled') return false;
+  // 跳時間跳過了這一刻：雲端那條已經取消，不算排著（不佔名額、不進排程現狀，見 utils/amsgStoryShift.ts）
+  if (task.storySkipped) return false;
   if (task.recurrenceType !== 'none') return true;
   const fireAt = new Date(task.firstSendTime).getTime();
   return Number.isFinite(fireAt) && fireAt + FIRE_GRACE_MS > nowMs;
@@ -224,6 +226,7 @@ export const describeTaskProgress = (
   remoteStatus?: string,
 ): string => {
   if (isPendingTask(task, nowMs)) return '待觸發';
+  if (task.storySkipped) return '跳時間跳過了';
   if (knownRemoteUuids === null) return '已到點';
   if (!knownRemoteUuids.has(task.taskUuid)) return '已觸發';
   return remoteStatus === 'failed' ? '發送失敗' : '已到點·待處理';
@@ -237,7 +240,7 @@ export const getPendingTasks = (
 
 /** 這個任務的觸發有沒有可能被防穿幫閘作廢（fixed / force 永遠照發）。 */
 export const canExpire = (task: ActiveMsg2TaskRecord): boolean =>
-  task.status === 'scheduled' && task.mode !== 'fixed' && task.expirePolicy === 'expire';
+  task.status === 'scheduled' && !task.storySkipped && task.mode !== 'fixed' && task.expirePolicy === 'expire';
 
 /** 有沒有還會響的 AI 任務（amsgStateSync 的同步門用：fixed 不需要 fire_pack）。 */
 export const hasActiveAiTask = (
@@ -643,7 +646,9 @@ export const pruneFiredTasks = (
   nowMs: number,
 ): ActiveMsg2TaskRecord[] => {
   if (knownRemoteUuids === null) return tasks;
+  // 跳時間跳過的那幾條遠端本來就沒有了，它們留不留由 pruneStaleTasks 的 48 小時管
   return tasks.filter((task) => Boolean(task.lastError)
+    || Boolean(task.storySkipped)
     || isPendingTask(task, nowMs)
     || knownRemoteUuids.has(task.taskUuid));
 };
@@ -699,6 +704,8 @@ export const pruneStaleTasks = (
   nowMs: number,
 ): ActiveMsg2TaskRecord[] =>
   tasks.filter((t) => {
+    // 跳時間跳過的：48 小時內時間倒回來還會再排上，過了就出清單
+    if (t.storySkipped) return t.storySkipped.at > nowMs - 48 * 3600_000;
     if (t.recurrenceType !== 'none') return true;
     const fireAt = new Date(t.firstSendTime).getTime();
     return !Number.isFinite(fireAt) || fireAt > nowMs - 48 * 3600_000;

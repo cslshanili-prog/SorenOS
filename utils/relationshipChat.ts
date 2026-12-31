@@ -14,7 +14,7 @@ import type { ChatLine } from '../types';
 
 import { CharacterProfile, PhoneContact, UserProfile, ConvTopic, PhoneEvidence, type Message } from '../types';
 import { ContextBuilder } from './context';
-import { describeClockNote, type DateClock } from './dateStoryTime';
+import { describeClockNote, memoryTimeOf, type DateClock } from './dateStoryTime';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { DB } from './db';
 import { safeResponseJson } from './safeApi';
@@ -293,6 +293,12 @@ async function recentContextText(
 }
 
 /**
+ * 角色之間說話時記憶上的日期照哪把尺（2026-12-31，時間收尾）：這一對的時鐘（pairClockFor），照說話那位那邊的牆上時間；
+ * 這一對照現實、說話那位跟設備同一個時區時是 undefined＝照現實、一字不差。明寫進召回，不讓它退回說話那位跟你私聊的時鐘
+ */
+export const pairRecallTime = (speaker: CharacterProfile, clock?: DateClock | null) => memoryTimeOf(clock, resolveCharTimeZone(speaker));
+
+/**
  * 按需注入記憶宮殿，query=對方的人名（用戶指定的輸入契約），返回 buildCoreContext 結果。
  * 記憶宮殿關閉時自動跳過（injectMemoryPalace 內部已 guard）。
  */
@@ -309,7 +315,10 @@ async function buildSpeakerContext(
         if (speaker.memoryPalaceEnabled) {
             const recent = await loadCharacterContextMessages(speaker);
             // 對方的名字只拿來照人找、關鍵詞比對，不進向量化那段（同一位角色對誰都問同一段話，向量能共用）
-            await injectMemoryPalace(speaker, recent, otherName, user.name, { hintIsPerson: true });
+            // 角色之間（給了這一對的時鐘，沒設也是 null）照這一對；查手機跟配角對聊沒給，照說話那位跟你私聊的時鐘（injectMemoryPalace 自己讀）
+            await injectMemoryPalace(speaker, recent, otherName, user.name, clock !== undefined
+                ? { hintIsPerson: true, storyTime: pairRecallTime(speaker, clock) }
+                : { hintIsPerson: true });
         }
     } catch {
         /* 記憶宮殿失敗不阻塞對話 */
@@ -376,11 +385,11 @@ export async function speakerCloudBase(speaker: CharacterProfile, user: UserProf
 }
 
 /** 用對方名字召回的記憶宮殿兩段（buildSpeakerContext 那一次 injectMemoryPalace 的結果；在副本上跑，不動角色本身） */
-export async function speakerPalaceFor(speaker: CharacterProfile, recentMsgs: Message[], otherName: string, userName: string): Promise<{ palace: string; plates: string }> {
+export async function speakerPalaceFor(speaker: CharacterProfile, recentMsgs: Message[], otherName: string, userName: string, clock?: DateClock | null): Promise<{ palace: string; plates: string }> {
     const copy = { ...speaker };
     try {
         // 跟上面 buildSpeakerContext 同一種召回（hintIsPerson），雲端名片和本機私訊才一致
-        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName, { hintIsPerson: true });
+        if (speaker.memoryPalaceEnabled) await injectMemoryPalace(copy, recentMsgs, otherName, userName, { hintIsPerson: true, storyTime: pairRecallTime(speaker, clock) });
     } catch {
         /* 記憶宮殿失敗不阻塞 */
     }

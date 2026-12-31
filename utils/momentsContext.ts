@@ -3,6 +3,11 @@ import { DB } from './db';
 import { actorDisplayName, buildFriendGraph, momentFeedFor, visibleComments, visibleLikes, type FriendGraph } from './momentsPool';
 import { buildPersonaKnowledge } from './momentsPersona';
 import { distinctPersonaNote } from './personaSpeaker';
+import { makeChatClock } from './dateStoryTime';
+import { resolveCharTimeZone } from './timezone';
+import { calendarParts, resolveCharCalendar } from './worldCalendar';
+import { resolveTimeAwareness } from './timeAwareness';
+import { getRegisteredCharacter } from './charNameRegistry';
 
 /**
  * 私聊 prompt 的「最近的朋友圈」（路線圖第 6 項第二批）：角色看得到的最近幾篇，加上它自己在上面的互動，
@@ -39,10 +44,33 @@ export const MOMENTS_CONTEXT_WINDOW_MS = 3 * 24 * 3600_000;
 export const MOMENTS_CONTEXT_MAX_POSTS = 5;
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+const pad2 = (n: number) => String(n).padStart(2, '0');
 const stamp = (ts: number) => {
     const d = new Date(ts);
-    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
+
+/** 每篇前面標的時間；回 null＝不標 */
+export type MomentStamp = ((ts: number) => string) | null;
+
+/**
+ * 每篇前面的時間照看的人那條線（2026-12-31，時間收尾）：跟私聊記錄的時間戳同一套——
+ * 私聊設了時間就照私聊的時鐘換算（時間停著時每篇都會變成同一刻，不標）、照角色那邊的時區、世界曆法寫月日；
+ * 時間感知粗略只標月日、不知道不標。貼文池是現實時間的，「最近三天」照舊照現實挑。
+ * 私聊沒設時間、角色跟設備同一個時區、不在架空曆法的世界、精確那檔時，跟以前一字不差。
+ */
+export function momentStampFor(char: Parameters<typeof makeChatClock>[0] & Parameters<typeof resolveTimeAwareness>[0], realNow = Date.now()): MomentStamp {
+    const level = resolveTimeAwareness(char);
+    if (level === 'none') return null;
+    const clock = makeChatClock(char, realNow);
+    if (clock?.frozen) return null;
+    const tz = resolveCharTimeZone(char as CharacterProfile, new Date(realNow));
+    const timeline = resolveCharCalendar(char as CharacterProfile);
+    return (ts: number) => {
+        const p = calendarParts(clock ? clock.map(ts) : ts, tz, timeline);
+        return level === 'coarse' ? `${p.month}/${p.day}` : `${p.month}/${p.day} ${pad2(p.hour)}:${pad2(p.minute)}`;
+    };
+}
 
 /** 純函數：把角色看得到的最近幾篇整理成一段提示詞；沒有就回空字串。 */
 export function buildMomentsContextForChar(params: {
@@ -52,8 +80,11 @@ export function buildMomentsContextForChar(params: {
     graph: FriendGraph;
     userName: string;
     now: number;
+    /** 每篇前面的時間（momentStampFor）；不給照設備的時間標月日時分，給 null 不標 */
+    stampOf?: MomentStamp;
 }): string {
     const { charId, posts, characters, graph, userName, now } = params;
+    const stampOf = params.stampOf === undefined ? stamp : params.stampOf;
     const recent = momentFeedFor(charId, posts, graph)
         .filter(p => now - p.createdAt <= MOMENTS_CONTEXT_WINDOW_MS)
         .slice(0, MOMENTS_CONTEXT_MAX_POSTS);
@@ -75,16 +106,21 @@ export function buildMomentsContextForChar(params: {
             likes.length ? `讚：${likes.join('、')}` : '',
             comments.length ? `留言：${comments.join('／')}` : '',
         ].filter(Boolean).join('；');
-        return `- [${stamp(p.createdAt)}] ${who}${photos}：「${clip(p.content || '（只有照片）', 80)}」${extra ? `（${extra}）` : ''}`;
+        return `- ${stampOf ? `[${stampOf(p.createdAt)}] ` : ''}${who}${photos}：「${clip(p.content || '（只有照片）', 80)}」${extra ? `（${extra}）` : ''}`;
     });
     const personaNote = distinctPersonaNote(otherPersonaNames, userName, '朋友圈裡');
     return `\n### 【最近的朋友圈】\n（你滑朋友圈看到的最近幾篇，還有大家在上面的互動，「你」就是你自己。聊天時自然想得起來就好，不用主動逐條提起。）${personaNote ? `\n${personaNote}` : ''}\n${lines.join('\n')}\n`;
 }
 
-/** chatPrompts 用：讀池子、套登記的朋友關係。還沒登記（例如測試環境）就回空字串。 */
-export async function getMomentsContextForChar(charId: string, userName: string): Promise<string> {
+/**
+ * chatPrompts 用：讀池子、套登記的朋友關係。還沒登記（例如測試環境）就回空字串。
+ * `viewer` 給這次聊天那條線上的樣子（時間照那條線的私聊時鐘標）；不給照登記表裡的角色（主線）。
+ */
+export async function getMomentsContextForChar(charId: string, userName: string, viewer?: CharacterProfile): Promise<string> {
     if (!registered) return '';
     const posts = await DB.getAllMomentPosts();
     if (posts.length === 0) return '';
-    return buildMomentsContextForChar({ charId, posts, ...registered, userName, now: Date.now() });
+    const now = Date.now();
+    const char = viewer ?? getRegisteredCharacter<CharacterProfile>(charId);
+    return buildMomentsContextForChar({ charId, posts, ...registered, userName, now, ...(char ? { stampOf: momentStampFor(char, now) } : {}) });
 }

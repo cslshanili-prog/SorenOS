@@ -162,6 +162,9 @@ import {
   charApiFallbackFor, clearCharApiStays, describeCharFallback, setCharApiRedirect, type CharApiFallback, type CharApiOwner,
 } from '../utils/apiFailover';
 import { runScheduleAutoTick } from '../utils/scheduleAutoRun';
+import { hasStoryTasks, runAmsgStoryShift } from '../utils/amsgStoryShiftRun';
+import { pruneStaleTasks } from '../utils/amsg2Tasks';
+import { storyShiftToastText } from '../utils/amsgStoryShift';
 import { meetingApiOf } from '../utils/dateStoryApi';
 import { migrateTrajectoryMomentsToPool, MOMENT_CREATED_EVENT } from '../utils/momentsStore';
 import { appReturn } from '../utils/appLaunch';
@@ -3416,6 +3419,39 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   groupsRef.current = groups;
   const realtimeConfigRef = useRef(realtimeConfig);
   realtimeConfigRef.current = realtimeConfig;
+
+  // 跳時間之後照故事排的主動消息跟著挪（utils/amsgStoryShift.ts，2026-12-31 時間收尾 b）：跳轉、改時間設定、
+  // 世界改了時間都會動到角色或世界，過幾秒看一次；平常每 5 分鐘也看一次（雲端暫停時補做）
+  useEffect(() => {
+    if (!isDataLoaded || !hasStoryTasks(characters)) return;
+    const tick = () => {
+      if (isBackupRunning()) return;
+      void runAmsgStoryShift({
+        characters: charactersRef.current,
+        userFor: userForChar,
+        groups: groupsRef.current,
+        realtimeConfig: realtimeConfigRef.current,
+        apiConfig: apiConfigRef.current,
+        saveTasks: (view, fn) => updateLineRef.current(view, prev => ({
+          activeMsg2Config: {
+            ...(prev.activeMsg2Config ?? { enabled: true }),
+            tasks: pruneStaleTasks(fn(prev.activeMsg2Config?.tasks ?? []), Date.now()),
+            lastSyncedAt: Date.now(),
+          },
+        })),
+      }).then(outcomes => {
+        if (document.visibilityState !== 'visible') return;
+        for (const o of outcomes.slice(0, 3)) {
+          const text = storyShiftToastText(o.name, o.tally);
+          if (text) addToast(text, o.tally.failed ? 'error' : 'info');
+        }
+      }).catch(e => console.warn('[主動消息·跟著故事挪] 失敗', e));
+    };
+    const first = window.setTimeout(tick, 4_000);
+    const timer = window.setInterval(tick, 5 * 60_000);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDataLoaded, characters, characterGroups]);
 
   // 羈絆改了（路線、階段、此刻的我們都進提示詞）：相關角色的雲端上下文重傳（plans/bond-batch1.md 2.2）
   useEffect(() => {

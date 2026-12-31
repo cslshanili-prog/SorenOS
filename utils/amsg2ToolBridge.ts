@@ -33,7 +33,7 @@ import { type AmsgLimits, checkSelfScheduleRules, resolveAmsgLimits } from './am
 import {
   buildScheduleParameters, buildSendAtExample, MIN_SCHEDULE_LEAD_MS, resolveSendAtMs, scheduleClockNote,
 } from './amsgFireSchedule';
-import { type AmsgScheduleClock, formatScheduleShort, scheduleClockShifts } from './amsgFirePack';
+import { type AmsgScheduleClock, formatScheduleShort, scheduleAnchorOf, scheduleClockShifts } from './amsgFirePack';
 import { charScheduleClock, charScheduleTz } from './amsgScheduleClock';
 
 // ─── OpenAI tools schema ───
@@ -381,8 +381,8 @@ async function handleSchedule(args: Record<string, any>, deps: Amsg2ToolDeps): P
     source: selfScheduled ? 'character' : (replaced?.source ?? 'user'),
     status: 'scheduled',
     createdAt: Date.now(),
-    // 照故事的鐘排的：面板照故事時間顯示、編輯時時間框照故事填
-    ...(shifted ? { timeBasis: 'story' as const } : {}),
+    // 照故事的鐘排的：面板照故事時間顯示、編輯時時間框照故事填；記下這一刻的鐘，之後跳時間跟著挪
+    ...(shifted ? { timeBasis: 'story' as const, storyAnchor: scheduleAnchorOf(scheduleClock, clockNow) } : {}),
   };
   // 並清單的規則（替換成功才移除舊記錄；遠端取消失敗則保留舊記錄並標錯，短 id 還在、
   // 角色和用戶都還能再取消一次）與設置面板共用 applyScheduledTask。
