@@ -246,6 +246,54 @@ export async function shareBlobOnTap(blob: Blob, fileName: string, shareTitle = 
 }
 
 /**
+ * 一次分享好幾張圖（年度報告的「按板塊保存」）：原生寫進暫存資料夾一起分享；網頁先試 Web Share 一次帶全部，
+ * 不收（Chromium 一次最多 10 個、合計 50 MB，超了 canShare 照樣說可以、到 share 才拒絕）就一張張下載。
+ * 要緊跟著點的那一下叫，圖要先準備好。
+ */
+export async function shareOrDownloadImages(files: File[], shareTitle: string): Promise<'shared' | 'downloaded' | 'cancelled'> {
+    if (!files.length) throw new Error('沒有要存的圖');
+    armViewportReset();
+    try {
+        if (Capacitor.isNativePlatform()) {
+            const uris: string[] = [];
+            for (const file of files) {
+                await Filesystem.writeFile({ path: file.name, data: await blobToBase64(file), directory: Directory.Cache });
+                uris.push((await Filesystem.getUri({ path: file.name, directory: Directory.Cache })).uri);
+            }
+            try {
+                await Share.share({ title: shareTitle, files: uris });
+                return 'shared';
+            } catch (error) {
+                if (isShareCancelled(error)) return 'cancelled';
+                throw error;
+            }
+        }
+        try {
+            if (typeof navigator.share === 'function' && navigator.canShare?.({ files })) {
+                await navigator.share({ title: shareTitle, files });
+                return 'shared';
+            }
+        } catch (error) {
+            if (isShareCancelled(error)) return 'cancelled';
+            console.warn('Web Share Images', error);
+        }
+        for (const file of files) {
+            const url = URL.createObjectURL(file);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = file.name;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            // 連著點太快，有的瀏覽器只下得到最後一張
+            await new Promise(resolve => setTimeout(resolve, 300));
+        }
+        return 'downloaded';
+    } finally { settleViewportReset(); }
+}
+
+/**
  * 強制拉起分享的文件導出：原生（Capacitor Share）→ Web Share API → 瀏覽器下載兜底。
  *
  * SullyOS 常被包成移動端 WebView / 原生殼，這類環境裡 `<a download>` 往往不觸發任何東西，

@@ -30,6 +30,8 @@ import { buildReplySnapshotContent } from '../../utils/applyAssistantPostProcess
 import { reactionsOf } from '../../utils/chatReactions';
 import { stripLeakedSourceTags } from '../../utils/sanitize';
 import TokenImg from '../os/TokenImg';
+import YearReviewChatCardView from '../yearReview/YearReviewChatCard';
+import { parseYearReviewCard } from '../../utils/yearReview/chatCard';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
 import McdCard from './McdCard';
 import MallOrderCard from './MallOrderCard';
@@ -3569,6 +3571,12 @@ const MessageItem = React.memo(({
 
         if (scoreData?.type === 'qixi_event_card') {
             return commonLayout(<QixiEventCardView card={scoreData} timestamp={m.timestamp} interactionProps={interactionProps} />);
+        }
+
+        // 年度報告（特別時光）：點開整頁看全文
+        const yearCard = parseYearReviewCard(scoreData);
+        if (yearCard) {
+            return commonLayout(<YearReviewChatCardView card={yearCard} interactionProps={interactionProps} selectionMode={selectionMode} />);
         }
 
         // Guidebook End Card

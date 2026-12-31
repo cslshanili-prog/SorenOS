@@ -81,3 +81,14 @@
 - 合影 `YearPhotoScene.tsx`＋`YearPhotoEditor.tsx`，純邏輯 `utils/yearReview/photo.ts`：TA 的形象是小小窩／彼方／520 三處的 Q 版（各處先看自己存的，沒有看工坊留的），你的形象是這位角色 520 時捏的你、彼方裡的你、和別人 520 時捏的你（最多 8 套，小號不另列）；可以不出鏡。封面站著大的那張，其餘每頁（末頁除外）上面站一排小的，**不趴在數字上**；點一下小人會動。「現在捏一個」：TA 開 QQ捏人工坊（`ChibiStudio`），你開彼方的捏人器（`CreatorIframe` 的 `mode="user"`，存成彼方裡的你），捏好的那套自動穿上。選的形象只在這次報告用，不改原本的、不存。
 - 配樂 `YearReviewMusic.tsx`：素材庫 `bgm/新年总结/` 兩首隨機一首（檔名照素材庫寫簡體），音量 0.32、淡入淡出、靜音記在 `year_review_bgm_muted_v1`，切到背景就停。第一次翻開的指引 `YearReviewGuide.tsx`（翻頁、合影、打開看看）。
 - 順手修：七夕的配樂一直沒聲音——`components/events/qixi/QixiBGM.tsx` 的檔名被轉成繁體，素材庫裡是簡體，九首都 404；改回簡體（加了註解），測試跟著改。
+
+### 第 4 批（2026-12-31 做完）：點評、評論、分享、角色記得
+
+- 點評請求 `utils/yearReview/ai.ts`：選了人才打、一次請求寫完（開場白、各頁一句、三個關鍵詞、稱號、年度回憶、寄語），JSON 逐欄驗、寄語缺了算格式不對，**只有格式不對才重試**（最多兩次）。用角色的對話模型（`resolveCharacterChatApi`，`meta` 帶角色讓備援退一層）、系統是核心上下文（照這條線的私聊時鐘與世界曆法、帶羈絆與好感段不帶分數）＋說話語言＋最後的 `bondFinalLock`，思考標籤照 `thinkTags` 拆；材料是 `copy.ts` 的 `yearReviewMaterial` 加今年和 TA 的關鍵日子的記憶（`pickKeyDayMemories`，上限 9000 字）。結果五種：成功、沒配 API、請求失敗、格式不對、中途離開；沒寫成時報告照寫死的文案看，頂端一行說為什麼、能重試。
+- 會話 `YearReviewSession.tsx`：選人 → 讀和 TA 的那幾頁 → 「TA 正在寫給你的話」（可以不等）→ 翻頁。寫成了存進以前的報告（`history.ts` 的 `addYearReviewRecord`，存下就不重算）、在背景寫進 TA 的記憶；最後一頁「換一個人點評」重選人，舊的那份留著。重試、換人時寫過的評論帶過去。封鎖中的主線不列進「發給 TA」。
+- 評論 `YearReviewReply.tsx`：每頁一則（封面、末頁以外），全螢幕頁寫，最多 500 字，存在那份報告的 `replies`（`saveYearReviewReplies`；自己看的報告寫了第一則才存進以前的報告）；角色不當場回，發給 TA 或存圖時才帶。
+- 角色記得 `utils/yearReview/memory.ts`：一份報告一條（id 照年份＋角色，換人或重寫蓋掉舊的），第一人稱、帶稱號、關鍵詞、寄語的頭兩句。開了宮殿照這條線的寫入時鐘存（`lineMemoryWriteClock`），先排待存記憶當保險（`origin: 'year-review'`），存好放行、沒存成照退避重試；沒設 Embedding 直接排著等；沒開宮殿寫一條每日記憶。
+- 分享 `YearReviewSharePage.tsx`（整頁，不用半窗）：存成圖片（`capturePage.ts`：`html2canvas` 1.4.1、3 倍、雪景搬進截圖、動畫停在最後一格；先生成好、按「儲存」才分享，`shareBlobOnTap`）、複製文字、發給 TA（前三位＋全部）。具體內容預設收著、開關「露出具體內容」；寫過評論多一個「帶上評論」。最後一頁「導出年度海報」直接進存圖（`utils/yearReview/renderPoster.ts` 照海報的 SVG 畫 1080 × 1620、手辦疊上去，別網域的圖用 CORS 再讀一次、讀不到就不畫那位）、「發送整份報告」。
+- 按板塊保存 `YearReviewBatchPage.tsx`：報告在底下一頁頁翻、每頁截一張，小圖 420 寬；兩個開關（露出具體內容、帶上評論）只重做受影響的那幾頁；全選、點失敗的那張重試；存是 `utils/shareExport.ts` 的 `shareOrDownloadImages`（原生一起分享、網頁先試 Web Share、不行一張張下載）。
+- 聊天卡片 `utils/yearReview/chatCard.ts`＋`YearReviewChatCard.tsx`：`score_card`＋`metadata.scoreCard.type = 'year_review_card'`，寫成你傳的一則、不觸發回覆、不跳去聊天，放主線。卡面是一小塊（頁數、評論幾則），點開整頁讀全文。角色讀的是 `summary`：私聊歷史（`chatPrompts`，點評是 TA 寫的會點明）、記憶整理（`messageFormat`）各一支明寫的分支，近期群聊那段寫「[年度報告]」。
+- 埋點見 `docs/analytics.md` 的「特別時光 · 年度報告」：生成、重試、再生成、評論、記憶、按板塊保存、分享（只報方式與結果）。
