@@ -13,6 +13,7 @@ import { clockInTz, meetingActorTz, meetingClockTz, meetingPlaceOf } from './mee
 import { storyClockFor, storyLineChar } from './dateStory';
 import { writeClockOf, type MemoryNodeTime, type MemoryWriteClock, type StoryTimeMap } from './storyTimeMap';
 import { DB } from './db';
+import { emitSystemLog } from './systemLogStore';
 import { lineArgOf, lineFor, lineKey, lineView, lineViewPersonaKey } from './chatLine';
 import { makeLineMemoryTime, makeLineStoryTime, makeMeetingOnlyLineTime, needsLineStories, type LineMemoryTime, type LineStoryTime } from './lineStoryTime';
 
@@ -164,7 +165,16 @@ export async function chatMemoryTimeFor(char: CharacterProfile, realNow = Date.n
  * 每則訊息照它自己的時鐘（見面的照那場見面），一條記憶照它的來源挑尺。都沒設回 undefined＝照現實、一字不差。
  */
 export async function lineMemoryWriteClock(char: CharacterProfile, realNow = Date.now()): Promise<MemoryWriteClock | undefined> {
-    const line = await loadLineMemoryTime(char, realNow);
+    let line: LineMemoryTime | null;
+    try {
+        line = await loadLineMemoryTime(char, realNow);
+    } catch (error) {
+        // 讀見面那邊出事：私聊的時鐘照樣要在（2026-12-31，以前整把尺一起不見，整理進宮殿就照現實寫了）
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[lineMemoryWriteClock] ${char.name} 讀見面的時間失敗，只照私聊的時鐘：${message}`);
+        emitSystemLog({ type: 'error', source: '記憶的故事時間', message: `${char.name}：讀見面的時間失敗，這次只照私聊的時鐘寫`, detail: message.slice(0, 300) });
+        line = makeLineMemoryTime(char, [], realNow);
+    }
     if (!line) return undefined;
     return {
         timeOf: (m) => line.at(m as { timestamp: number; metadata?: Message['metadata'] }),

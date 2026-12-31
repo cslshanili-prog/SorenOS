@@ -16,6 +16,8 @@ export interface ArchiveDayView {
     dateText: string;
     /** 這一天的對話原文，每則的時刻照故事裡的 */
     rawLog: string;
+    /** 這一天第一則在故事裡的時刻（牆上時間）：存下來的那一條記成 storyDate（utils/memoryFragmentDate.ts）；沒有時鐘＝沒有 */
+    storyAt?: number;
 }
 
 export function archiveDayView(
@@ -27,9 +29,11 @@ export function archiveDayView(
 ): ArchiveDayView {
     if (!clock) return { dateText: realDateStr, rawLog: dayMsgs.map(lineOf).join('\n') };
     const story = dayMsgs.map(m => (m.timestamp > 0 ? { ...m, timestamp: clock.timeOf(m) } : m));
-    const keys = story.filter(m => m.timestamp > 0).map(m => getLocalDateKey(new Date(m.timestamp))).sort();
+    const stamps = story.filter(m => m.timestamp > 0).map(m => m.timestamp);
+    const keys = stamps.map(t => getLocalDateKey(new Date(t))).sort();
     const first = keys[0];
     const last = keys[keys.length - 1];
     const dateText = !first ? realDateStr : first === last ? first : `${first}～${last}`;
-    return { dateText, rawLog: story.map(lineOf).join('\n') };
+    const storyAt = stamps.length ? Math.min(...stamps) : undefined;
+    return { dateText, rawLog: story.map(lineOf).join('\n'), ...(storyAt !== undefined ? { storyAt } : {}) };
 }

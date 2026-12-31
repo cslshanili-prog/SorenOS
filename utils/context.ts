@@ -57,6 +57,7 @@ import { giftOrdersOfLine } from './bond/giftOrderRegistry';
 import { lineFor, lineKey } from './chatLine';
 import { getLocalDateKey } from './localDate';
 import { storyDateLabel, type StoryTimeMap } from './storyTimeMap';
+import { fragmentDateLabel } from './memoryFragmentDate';
 import { basicsLines } from './birthday';
 import { bondEntriesOf } from './bond/entryRegistry';
 import { bondIdForChar } from './bond/model';
@@ -219,7 +220,7 @@ export const ContextBuilder = {
                     memorySection += `**本月詳細記錄 [${dateLabel(currentMonthKey)}]**:\n`;
                     currentMonthLogs.forEach(m => {
                         const label = fragmentLineLabel(char, m);
-                        memorySection += `- ${dateLabel(m.date)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
+                        memorySection += `- ${fragmentDateLabel(m, memoryTime, memoryCalendar)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
                     });
                     memorySection += `\n`;
                 }
@@ -470,7 +471,7 @@ export const ContextBuilder = {
                     details += `\n> 詳細回憶 [${storyDateLabel(monthKey, timeOptions?.memoryTime, memoryCalendar)}]:\n`;
                     logs.forEach(m => {
                         const label = fragmentLineLabel(char, m, user);
-                        details += `  - ${storyDateLabel(m.date, timeOptions?.memoryTime, memoryCalendar)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
+                        details += `  - ${fragmentDateLabel(m, timeOptions?.memoryTime, memoryCalendar)} (${m.mood || 'rec'})${label ? ` ${label}` : ''}: ${m.summary}\n`;
                     });
                 }
             });

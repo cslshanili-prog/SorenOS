@@ -13,7 +13,8 @@ interface MemoryArchivistProps {
     userName: string;
     onRefine: (year: string, month: string, summary: string, formattedPrompt?: string) => Promise<void>;
     onDeleteMemories: (ids: string[]) => void;
-    onUpdateMemory: (id: string, newSummary: string) => void | Promise<void>;
+    /** storyDate：編輯框改了故事裡的日期才帶（'' ＝回到照時間設定算）；沒帶＝日期沒動 */
+    onUpdateMemory: (id: string, newSummary: string, storyDate?: string) => void | Promise<void>;
     linkedMemoryEnabled?: boolean;
     onToggleActiveMonth: (year: string, month: string) => void;
     onUpdateRefinedMemory: (year: string, month: string, newContent: string) => void;
@@ -26,33 +27,48 @@ interface MemoryArchivistProps {
     /** 可選：傳入歸檔模板列表 + 默認選中 id，用於重總結前讓用戶選模板（避開和內部月度精煉模板 state 同名） */
     forceArchiveTemplates?: { id: string; name: string; content: string }[];
     forceArchiveDefaultPromptId?: string;
+    /**
+     * 這一條在故事裡是哪天（YYYY-MM-DD；utils/memoryFragmentDate.ts 的 fragmentStoryDay）。
+     * 給了就照故事的日子分天、顯示，編輯框能改；沒給＝照現實那天（date），跟以前一樣
+     */
+    storyDayOf?: (m: MemoryFragment) => string;
+    /** 不看手動改的、照時間設定算出來是哪天（編輯框「照時間設定算」那顆用） */
+    computedStoryDayOf?: (m: MemoryFragment) => string;
+    /** 日期鍵怎麼寫給人看（架空曆法的世界照世界的寫法）；沒給＝原樣 */
+    dayLabel?: (dayKey: string) => string;
 }
 
-const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemories, activeMemoryMonths, charName, userName, onRefine, onDeleteMemories, onUpdateMemory, linkedMemoryEnabled, onToggleActiveMonth, onUpdateRefinedMemory, onDeleteRefinedMemory, onForceArchiveDate, forceArchiveTemplates, forceArchiveDefaultPromptId }) => {
-    // 每個日期的"強制重總結"運行狀態
+const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemories, activeMemoryMonths, charName, userName, onRefine, onDeleteMemories, onUpdateMemory, linkedMemoryEnabled, onToggleActiveMonth, onUpdateRefinedMemory, onDeleteRefinedMemory, onForceArchiveDate, forceArchiveTemplates, forceArchiveDefaultPromptId, storyDayOf, computedStoryDayOf, dayLabel }) => {
+    // 這一條照哪天分（故事裡的那天；沒給照現實）、日期怎麼寫
+    const dayOf = (m: MemoryFragment) => (storyDayOf ? storyDayOf(m) : m.date);
+    const labelOf = (day: string) => (dayLabel ? dayLabel(day) : day);
+    // 每個日期的"強制重總結"運行狀態（照分組的日期鍵）
     const [forcingDate, setForcingDate] = useState<string | null>(null);
-    // 重總結前彈出模板選擇器：把 date 存起來打開 modal
-    const [forcePickerDate, setForcePickerDate] = useState<string | null>(null);
+    // 重總結前彈出模板選擇器：分組的鍵＋那一組的現實日期（重新總結照現實那天讀原文）
+    const [forcePickerDate, setForcePickerDate] = useState<{ key: string; dates: string[] } | null>(null);
     const [forcePickerPromptId, setForcePickerPromptId] = useState<string>(forceArchiveDefaultPromptId || '');
 
-    const openForcePicker = (date: string) => {
-        if (!onForceArchiveDate || forcingDate) return;
+    const runForce = async (key: string, dates: string[], promptId?: string) => {
+        if (!onForceArchiveDate) return;
+        setForcingDate(key);
+        try { for (const date of dates) await onForceArchiveDate(date, promptId); } finally { setForcingDate(null); }
+    };
+    const openForcePicker = (key: string, dates: string[]) => {
+        if (!onForceArchiveDate || forcingDate || dates.length === 0) return;
         // 如果沒有模板數據，就退回到原行為——直接跑
         if (!forceArchiveTemplates || forceArchiveTemplates.length === 0) {
-            setForcingDate(date);
-            onForceArchiveDate(date).finally(() => setForcingDate(null));
+            void runForce(key, dates);
             return;
         }
         setForcePickerPromptId(forceArchiveDefaultPromptId || forceArchiveTemplates[0].id);
-        setForcePickerDate(date);
+        setForcePickerDate({ key, dates });
     };
     const confirmForcePicker = async () => {
         if (!forcePickerDate || !onForceArchiveDate) return;
-        const date = forcePickerDate;
+        const { key, dates } = forcePickerDate;
         const promptId = forcePickerPromptId;
         setForcePickerDate(null);
-        setForcingDate(date);
-        try { await onForceArchiveDate(date, promptId); } finally { setForcingDate(null); }
+        await runForce(key, dates, promptId);
     };
     const [viewState, setViewState] = useState<{
         level: 'root' | 'year' | 'month';
@@ -63,13 +79,23 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
     const [isManageMode, setIsManageMode] = useState(false);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [editMemory, setEditMemory] = useState<MemoryFragment | null>(null);
+    // 編輯框裡故事的日期：打開時照現在顯示的那天；'' ＝回到照時間設定算
+    const [editDay, setEditDay] = useState('');
+    const [editDayOriginal, setEditDayOriginal] = useState('');
     const [savingMemory, setSavingMemory] = useState(false);
     const [memorySaveError, setMemorySaveError] = useState('');
     useEffect(() => { setMemorySaveError(''); }, [editMemory?.id]);
+    const openEditMemory = (mem: MemoryFragment) => {
+        const day = storyDayOf ? dayOf(mem) : '';
+        setEditDay(day);
+        setEditDayOriginal(day);
+        setEditMemory(mem);
+    };
     const saveEditedMemory = async () => {
         if (!editMemory || savingMemory) return;
         setSavingMemory(true); setMemorySaveError('');
-        try { await onUpdateMemory(editMemory.id, editMemory.summary); setEditMemory(null); }
+        const dayChanged = !!storyDayOf && editDay !== editDayOriginal;
+        try { await onUpdateMemory(editMemory.id, editMemory.summary, dayChanged ? editDay : undefined); setEditMemory(null); }
         catch (error) { setMemorySaveError(error instanceof Error ? error.message : '保存失敗，請重試'); }
         finally { setSavingMemory(false); }
     };
@@ -118,7 +144,8 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
         if (!viewState.selectedYear || !viewState.selectedMonth) return;
         setIsRefining(true);
         const monthMems = tree[viewState.selectedYear][viewState.selectedMonth];
-        const combinedText = monthMems.map(m => `${m.date}: ${m.summary} (${m.mood || '無'})`).join('\n');
+        // 每條前面的日期照故事裡的那天寫（沒有時間設定＝現實那天，跟以前一樣）
+        const combinedText = monthMems.map(m => `${labelOf(dayOf(m))}: ${m.summary} (${m.mood || '無'})`).join('\n');
 
         // Build formatted prompt if a template is selected
         let formattedPrompt: string | undefined;
@@ -244,8 +271,10 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
         const rawMemories = tree[viewState.selectedYear]?.[viewState.selectedMonth] || [];
         const isActive = activeMemoryMonths.includes(key);
 
+        // 照故事裡的那天分天（月份資料夾照舊是現實的月份：月度精煉、激活都照它）
         const groupedByDay: Record<string, MemoryFragment[]> = {};
-        rawMemories.forEach(m => { if (!groupedByDay[m.date]) groupedByDay[m.date] = []; groupedByDay[m.date].push(m); });
+        rawMemories.forEach(m => { const day = dayOf(m); if (!groupedByDay[day]) groupedByDay[day] = []; groupedByDay[day].push(m); });
+        const dayGroups = Object.entries(groupedByDay).sort(([a], [b]) => b.localeCompare(a));
 
         return (
             <div className="space-y-6 animate-fade-in pb-8">
@@ -317,18 +346,23 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
                             本月沒有日度記錄
                         </div>
                     )}
-                    {Object.entries(groupedByDay).map(([date, dayMemories]) => (
+                    {dayGroups.map(([date, dayMemories]) => {
+                        // 這一組在現實裡是哪幾天：重新總結照它讀原文；跟故事的日子不一樣時標出來
+                        const realDates = [...new Set(dayMemories.map(m => m.date))].sort();
+                        const realNote = realDates.some(d => d !== date) ? `現實 ${realDates.join('、')}` : '';
+                        return (
                         <div key={date} className="relative pl-8 pb-8 last:pb-0 border-l-[2px] border-slate-100 last:border-l-0 last:border-image-source-none">
                             <div className="absolute left-[-2px] top-0 bottom-0 w-[2px] bg-slate-100"></div>
                             <div className="absolute left-[-7px] top-0 w-3.5 h-3.5 bg-slate-300 rounded-full border-4 border-slate-50 z-10"></div>
                             <div className="mb-3 -mt-1.5 flex items-center gap-2">
-                                <span className="text-xs font-bold text-slate-500 font-mono tracking-tight">{date}</span>
+                                <span className="text-xs font-bold text-slate-500 font-mono tracking-tight">{labelOf(date)}</span>
+                                {realNote && <span className="text-[9px] text-slate-400 font-normal">{realNote}</span>}
                                 {dayMemories.length > 1 && <span className="text-[9px] px-1.5 py-0.5 bg-slate-100 rounded-md text-slate-400 font-normal">{dayMemories.length} 記錄</span>}
                                 {onForceArchiveDate && (
                                     <button
-                                        onClick={(e) => { e.stopPropagation(); openForcePicker(date); }}
+                                        onClick={(e) => { e.stopPropagation(); openForcePicker(date, realDates); }}
                                         disabled={forcingDate === date}
-                                        title={`從原始聊天重新總結 ${date}（忽略已隱藏狀態）`}
+                                        title={`從原始聊天重新總結 ${realDates.join('、')}（忽略已隱藏狀態）`}
                                         className="ml-auto text-[10px] font-normal text-slate-400 hover:text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5 transition-colors disabled:opacity-50"
                                     >
                                         {forcingDate === date ? '總結中…' : '重新總結'}
@@ -348,7 +382,7 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
                                             {/* Explicit Edit Button - Visible always on desktop, touchable on mobile */}
                                             {!isManageMode && (
                                                 <button 
-                                                    onClick={(e) => { e.stopPropagation(); setEditMemory(mem); }}
+                                                    onClick={(e) => { e.stopPropagation(); openEditMemory(mem); }}
                                                     className="absolute top-2 right-2 p-1.5 text-slate-300 hover:text-primary bg-transparent hover:bg-slate-50 rounded-full transition-colors z-10"
                                                     title="編輯"
                                                 >
@@ -366,7 +400,8 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
                                 ))}
                             </div>
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
             </div>
         );
@@ -393,7 +428,31 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
             {viewState.level === 'month' && <><div className="mb-4 flex items-center gap-2"><button onClick={handleBack} className="p-1.5 bg-white rounded-full text-slate-400 hover:text-slate-600 shadow-sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4"><path fillRule="evenodd" d="M17 10a.75.75 0 0 1-.75.75H5.612l4.158 3.96a.75.75 0 1 1-1.04 1.08l-5.5-5.25a.75.75 0 0 1 0-1.08l5.5-5.25a.75.75 0 1 1 1.04 1.08L5.612 9.25H16.25A.75.75 0 0 1 17 10Z" clipRule="evenodd" /></svg></button><h3 className="text-sm font-medium text-slate-600">本月記憶 (點擊眼睛圖標激活詳細回憶)</h3></div>{renderMemories()}</>}
 
             <Modal isOpen={!!editMemory} title="編輯記憶" onClose={() => { if (!savingMemory) setEditMemory(null); }} footer={<button disabled={savingMemory || !editMemory?.summary.trim()} onClick={() => void saveEditedMemory()} className="w-full py-3 bg-primary text-white font-bold rounded-2xl disabled:opacity-50">{savingMemory ? '保存中…' : '保存修改'}</button>}>
-                {editMemory && <div className="space-y-3"><div className="text-xs text-slate-400">日期: {editMemory.date}</div>{linkedMemoryEnabled && editMemory.palaceMemoryId && <p className="text-xs text-violet-600">此條關聯記憶宮殿。修改正文會同步修改宮殿並更新向量，可能產生 Embedding API 費用。</p>}<textarea disabled={savingMemory} value={editMemory.summary} onChange={e => setEditMemory({...editMemory, summary: e.target.value})} className="w-full h-40 bg-slate-100 rounded-xl p-3 text-sm resize-none focus:outline-primary"/>{memorySaveError && <p role="alert" className="text-xs text-red-500">{memorySaveError}</p>}</div>}
+                {editMemory && <div className="space-y-3">{storyDayOf ? (() => {
+                    // 故事裡的日期能改（存在 storyDate）；現實那天照舊（重新總結、月份照它）
+                    const computed = computedStoryDayOf ? computedStoryDayOf(editMemory) : editMemory.date;
+                    const shown = editDay || computed;
+                    return (
+                        <div className="space-y-1.5">
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs text-slate-500 shrink-0">故事裡的日期</span>
+                                <input
+                                    type="date"
+                                    disabled={savingMemory}
+                                    value={editDay}
+                                    onChange={e => setEditDay(e.target.value)}
+                                    className="flex-1 min-w-0 bg-slate-100 rounded-lg px-2 py-1.5 text-sm text-slate-700 focus:outline-primary"
+                                />
+                                {editDay !== computed && (
+                                    <button type="button" disabled={savingMemory} onClick={() => setEditDay(computed)} className="shrink-0 text-[11px] text-primary px-2 py-1 rounded-lg bg-primary/5">照時間設定算</button>
+                                )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 leading-relaxed">
+                                {dayLabel && shown ? `${dayLabel(shown)}・` : ''}現實裡是 {editMemory.date}（整理那天）。這裡只改神經鏈接這一條的日期{editMemory.palaceMemoryId ? '，記憶宮殿那條的日期要在宮殿裡改' : ''}。
+                            </div>
+                        </div>
+                    );
+                })() : <div className="text-xs text-slate-400">日期: {editMemory.date}</div>}{linkedMemoryEnabled && editMemory.palaceMemoryId && <p className="text-xs text-violet-600">此條關聯記憶宮殿。修改正文會同步修改宮殿並更新向量，可能產生 Embedding API 費用。</p>}<textarea disabled={savingMemory} value={editMemory.summary} onChange={e => setEditMemory({...editMemory, summary: e.target.value})} className="w-full h-40 bg-slate-100 rounded-xl p-3 text-sm resize-none focus:outline-primary"/>{memorySaveError && <p role="alert" className="text-xs text-red-500">{memorySaveError}</p>}</div>}
             </Modal>
             
             <Modal isOpen={showDeleteConfirm} title="確認刪除" onClose={() => setShowDeleteConfirm(false)} footer={<div className="flex gap-2 w-full"><button onClick={() => setShowDeleteConfirm(false)} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-2xl">取消</button><button onClick={performDelete} className="flex-1 py-3 bg-red-500 text-white font-bold rounded-2xl shadow-lg shadow-red-200">確認刪除</button></div>}>
@@ -442,7 +501,7 @@ const MemoryArchivist: React.FC<MemoryArchivistProps> = ({ memories, refinedMemo
             >
                 <div className="space-y-3">
                     <p className="text-xs text-slate-500 leading-relaxed">
-                        即將從原始聊天重新總結 <b className="text-slate-700">{forcePickerDate}</b> 這一天。
+                        即將從原始聊天重新總結 <b className="text-slate-700">{forcePickerDate?.dates.join('、')}</b> {(forcePickerDate?.dates.length || 0) > 1 ? '這幾天（現實的日子）' : '這一天'}。
                         此操作忽略隱藏起點，直接讀當天全部原始消息。選擇你想用的提示詞風格：
                     </p>
                     <div className="space-y-1.5 max-h-[40vh] overflow-y-auto">

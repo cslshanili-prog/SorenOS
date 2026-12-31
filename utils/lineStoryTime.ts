@@ -14,6 +14,7 @@ import type { CharacterProfile, DateStory, Message } from '../types';
 import { clockWall, clockWallMap, isDefaultStoryTime, makeChatClock, makeDateClock, tzWallMap, type DateClock } from './dateStoryTime';
 import { lineChatTime, type LineTimeChar } from './worldTime';
 import { resolveCharTimeZone } from './timezone';
+import { emitSystemLog } from './systemLogStore';
 
 type TimedMessage = Pick<Message, 'timestamp'> & { metadata?: Message['metadata'] | null };
 
@@ -135,13 +136,22 @@ export interface LineMemoryTime {
     at: (m: TimedMessage) => number;
 }
 
+/** 時鐘算不出來：寫進錯誤記錄（不帶設定內容），那一段照現實或私聊的時鐘走 */
+function reportLineClockError(char: Pick<CharacterProfile, 'name'>, what: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[lineStoryTime] ${char.name} ${what}算不出時鐘：${message}`);
+    emitSystemLog({ type: 'error', source: '記憶的故事時間', message: `${char.name}：${what}算不出時鐘，這一段照現實的時間寫`, detail: message.slice(0, 300) });
+}
+
 export function makeLineMemoryTime(
     char: CharacterProfile,
     stories: DateStory[] | null | undefined,
     realNow = Date.now(),
     joined?: Array<{ story: DateStory; host: CharacterProfile }>,
 ): LineMemoryTime | null {
-    const chat = makeChatClock(char, realNow);
+    // 一份讀不懂的設定（或一場見面）不能讓整條線的時鐘不見（2026-12-31，Liora：自訂時間的私聊整理進宮殿成了現實那天）
+    let chat: DateClock | null = null;
+    try { chat = makeChatClock(char, realNow); } catch (error) { reportLineClockError(char, '私聊的時間設定', error); }
     // 記憶那邊用設備的時區排日期：每把鐘換成照它那個時區讀的牆上時間（dateStoryTime.ts 的 clockWallMap，
     // 2026-12-28 角色在舊金山、自定義 12/12，寫進宮殿成了 12/13）。照現實的那段照角色那邊的牆上時間
     // （tzWallMap：角色在跟設備不同的時區才換，同一個時區就是現實的時刻）
@@ -152,7 +162,13 @@ export function makeLineMemoryTime(
     let storyClock = false;
     const add = (story: DateStory, owner: CharacterProfile) => {
         if (byStory.has(story.id)) return;
-        const clock = makeDateClock(owner, story, realNow);
+        let clock: DateClock | null;
+        try { clock = makeDateClock(owner, story, realNow); } catch (error) {
+            // 這場見面的時間讀不懂：它的話照私聊的時鐘，其餘照常
+            reportLineClockError(char, `見面「${story.title || story.id}」的時間設定`, error);
+            byStory.set(story.id, chatAt);
+            return;
+        }
         // 明確設了「真實」＝現實的時刻；時間「關閉」當成私聊的（同 makeLineStoryTime）
         if (clock && !clock.off) storyClock = true;
         byStory.set(story.id, clock ? (clock.off ? chatAt : clockWallMap(clock)!) : identity);
