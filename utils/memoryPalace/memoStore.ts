@@ -8,6 +8,7 @@
  * 牆上手寫、私聊長按「記到記事牆」走 `addManualMemo`，也是它）。牆上改、釘、刪、恢復在檔尾（第 2 批）。
  */
 import { openDB } from '../db';
+import { memoryCalendarFor } from '../memoryCalendar';
 import { parseLocalDateKey } from '../localDate';
 import {
     applyMemoStateUpdate, cleanMemoText, dropKnownDuplicates, implicitStateUpdates, knownPromiseTag, memoKey, memoShortDate, memoWallOn,
@@ -286,11 +287,13 @@ export function knownMemoRefs(
 ): KnownMemoRef[] {
     const now = opts.now ?? Date.now();
     return pickKnownMemos(memos, windowText, opts).map(memo => {
-        const promise = knownPromiseTag(memo, now);
+        // 架空曆法的世界：日期照時間線寫，跟這次請求的行首同一套（utils/memoryCalendar.ts）
+        const calendar = memoryCalendarFor(memo.charId);
+        const promise = knownPromiseTag(memo, now, calendar);
         return {
             id: memo.id,
             text: memo.text,
-            date: memoShortDate(opts.dateOf ? opts.dateOf(memo) : memo.at, now),
+            date: memoShortDate(opts.dateOf ? opts.dateOf(memo) : memo.at, now, calendar),
             ...(opts.ownerId ? { ownerId: opts.ownerId } : {}),
             ...(promise ? { promise } : {}),
         };

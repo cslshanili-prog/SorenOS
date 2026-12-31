@@ -19,6 +19,7 @@ import { MemoryNodeDB, EventBoxDB } from './db';
 import { recordRecallReceipt } from './recallReceipts';
 import { formatMemoryDateWithDistance, formatMemorySpanWithDistance, memorySpan } from './memoryDate';
 import { storyAtFor, type StoryTimeMap } from '../storyTimeMap';
+import { memoryCalendarFor, type MemoryCalendar } from '../memoryCalendar';
 import { memoryContentForRecall } from './relativeTime';
 import { displayMemoryContent, memorySourceText, stripSourcePrefix } from './sourceLabel';
 import { getCharNameById } from '../charNameRegistry';
@@ -85,7 +86,7 @@ export async function expandAndFormat(
     const MAX_OUTPUT_ITEMS = maxOutputItems;
     // 0. 加載便利貼置頂記憶（pinnedUntil > now，不佔 15 條名額）
     const now = Date.now();
-    const dates = recallDates(now, storyTime);
+    const dates = recallDates(now, storyTime, memoryCalendarFor(charId));
     const allCharNodes = await MemoryNodeDB.getByCharId(charId);
     const pinnedNodes = allCharNodes.filter(n => n.pinnedUntil && n.pinnedUntil > now && !n.archived);
     const pinnedIds = new Set(pinnedNodes.map(n => n.id));
@@ -290,22 +291,26 @@ interface RecallDates {
     content: (node: MemoryNode, fallbackAt?: number) => string;
 }
 
-export function recallDates(realNow: number, storyTime?: StoryTimeMap): RecallDates {
+/**
+ * calendar：角色所在世界的曆法（utils/memoryCalendar.ts，2026-12-31）——架空曆法的世界日期照時間線寫、
+ * 年份寫法的世界換年份；跟有沒有時鐘無關（照現實的架空世界「現在是」也是時間線的日子）。沒有＝公元、一字不差。
+ */
+export function recallDates(realNow: number, storyTime?: StoryTimeMap, calendar?: MemoryCalendar): RecallDates {
     if (!storyTime) {
         return {
-            day: ts => formatMemoryDateWithDistance(ts, realNow),
-            span: (start, end) => formatMemorySpanWithDistance(start, end, realNow),
-            content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt),
+            day: ts => formatMemoryDateWithDistance(ts, realNow, calendar),
+            span: (start, end) => formatMemorySpanWithDistance(start, end, realNow, calendar),
+            content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, undefined, calendar),
         };
     }
     const { now } = storyTime;
     return {
-        day: (ts, node) => formatMemoryDateWithDistance(storyAtFor(storyTime, node?.source)(ts), now),
+        day: (ts, node) => formatMemoryDateWithDistance(storyAtFor(storyTime, node?.source)(ts), now, calendar),
         span: (start, end, node) => {
             const at = storyAtFor(storyTime, node?.source);
-            return formatMemorySpanWithDistance(at(start), at(end), now);
+            return formatMemorySpanWithDistance(at(start), at(end), now, calendar);
         },
-        content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, storyAtFor(storyTime, node.source)),
+        content: (node, fallbackAt) => memoryContentForRecall(node, fallbackAt, storyAtFor(storyTime, node.source), calendar),
     };
 }
 

@@ -18,6 +18,7 @@ import type { MemoryScene } from './scenes';
 import { matchPerson, personKey } from '../personMatch';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
 import { formatMemoryDateWithDistance } from './memoryDate';
+import { memoryCalendarFor, memoryKeyWorldYmd, memoryWorldYmd, memoryWorldYmdToStory, type MemoryCalendar } from '../memoryCalendar';
 import { mentionsPersona } from './personRecall';
 
 // ─── 型別 ──────────────────────────────────────────────
@@ -222,24 +223,39 @@ const validDayKey = (y: number, m: number, d: number): string | undefined => {
     return getLocalDateKey(dt);
 };
 
+/** 照這套曆法寫的那一天（模型照行首寫的）→ 公元的 YYYY-MM-DD；日子不存在回 undefined */
+const worldDayKey = (y: number, m: number, d: number, calendar: MemoryCalendar): string | undefined => {
+    if (!calendar) return validDayKey(y, m, d);
+    if (!validDayKey(y, m, d)) return undefined;
+    const p = memoryWorldYmdToStory({ year: y, month: m, day: d }, calendar);
+    return validDayKey(p.year, p.month, p.day);
+};
+
 /**
  * 模型寫的那一天 → YYYY-MM-DD（故事裡的日子，跟對話行首的日期同一套）。
  * 只寫月日的照 anchor 那年；比 anchor 早一個多月就當說的是明年。讀不懂回 undefined。
+ * calendar：架空曆法的世界行首寫的是時間線的日子，模型照它寫回來，這裡換回公元存（utils/memoryCalendar.ts）。
  */
-export function parseDueDateKey(raw: unknown, anchorDayKey?: string): string | undefined {
+export function parseDueDateKey(raw: unknown, anchorDayKey?: string, calendar?: MemoryCalendar): string | undefined {
     if (typeof raw !== 'string') return undefined;
     const t = raw.trim();
     const full = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/.exec(t);
-    if (full) return validDayKey(+full[1], +full[2], +full[3]);
+    if (full) return worldDayKey(+full[1], +full[2], +full[3], calendar);
     const md = /^(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/.exec(t);
     if (!md) return undefined;
     const anchor = anchorDayKey ? parseLocalDateKey(anchorDayKey) : null;
-    const year = anchor ? anchor.getFullYear() : new Date().getFullYear();
-    const key = validDayKey(year, +md[1], +md[2]);
+    const anchorWorld = anchorDayKey ? memoryKeyWorldYmd(anchorDayKey, calendar) : null;
+    const year = anchorWorld ? anchorWorld.year : memoryWorldYmd(ymdNow(), calendar).year;
+    const key = worldDayKey(year, +md[1], +md[2], calendar);
     if (!key || !anchor) return key;
     const at = parseLocalDateKey(key);
-    return at && anchor.getTime() - at.getTime() > 35 * DAY_MS ? validDayKey(year + 1, +md[1], +md[2]) : key;
+    return at && anchor.getTime() - at.getTime() > 35 * DAY_MS ? worldDayKey(year + 1, +md[1], +md[2], calendar) : key;
 }
+
+const ymdNow = () => {
+    const d = new Date();
+    return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
+};
 
 /** 還沒做到的約定 */
 export const memoPromisePending = (memo: Pick<MemoryMemo, 'status' | 'promise'>): boolean =>
@@ -252,10 +268,10 @@ export function memoPromiseOverdue(memo: Pick<MemoryMemo, 'status' | 'promise'>,
 }
 
 /** 說好什麼時候：「年底前（12/31）」「12/31」「下雪時」；都沒寫回空字串 */
-export function memoDueText(promise: Pick<MemoPromise, 'due' | 'dueDateKey'> | undefined, nowMs: number): string {
+export function memoDueText(promise: Pick<MemoPromise, 'due' | 'dueDateKey'> | undefined, nowMs: number, calendar?: MemoryCalendar): string {
     if (!promise) return '';
     const date = promise.dueDateKey ? parseLocalDateKey(promise.dueDateKey) : null;
-    const dateText = date ? memoShortDate(date.getTime(), nowMs) : '';
+    const dateText = date ? memoShortDate(date.getTime(), nowMs, calendar) : '';
     const due = promise.due || '';
     if (due && dateText) return due.includes(dateText) ? due : `${due}（${dateText}）`;
     return due || dateText;
@@ -272,17 +288,17 @@ export function memoSettledAt(promise: Pick<MemoPromise, 'settledAt' | 'settledD
 }
 
 /** 約定狀態那一句（給模型看、牆上也用）：還沒做到，說好年底前（12/31）／做到了（12/28）／沒做成；不是約定回空字串 */
-export function memoPromiseText(memo: Pick<MemoryMemo, 'status' | 'promise'>, nowMs: number, todayKey?: string): string {
+export function memoPromiseText(memo: Pick<MemoryMemo, 'status' | 'promise'>, nowMs: number, todayKey?: string, calendar?: MemoryCalendar): string {
     const p = memo.promise;
     if (!p) return '';
     if (p.state === 'pending') {
-        const due = memoDueText(p, nowMs);
+        const due = memoDueText(p, nowMs, calendar);
         const overdue = todayKey ? memoPromiseOverdue(memo, todayKey) : false;
         return `還沒做到${due ? `，說好${due}` : ''}${overdue ? '，已經過了說好的時間' : ''}`;
     }
     if (p.state === 'done') {
         const at = memoSettledAt(p);
-        return `做到了${at ? `（${memoShortDate(at, nowMs)}）` : ''}`;
+        return `做到了${at ? `（${memoShortDate(at, nowMs, calendar)}）` : ''}`;
     }
     return '沒做成';
 }
@@ -352,8 +368,8 @@ export interface KnownMemoRef {
 }
 
 /** 一條記事在已有清單裡要標的約定狀態（不是約定回 undefined） */
-export function knownPromiseTag(memo: Pick<MemoryMemo, 'kind' | 'status' | 'promise'>, nowMs: number): KnownMemoRef['promise'] {
-    if (memo.promise) return { state: memo.promise.state, text: memoPromiseText(memo, nowMs) };
+export function knownPromiseTag(memo: Pick<MemoryMemo, 'kind' | 'status' | 'promise'>, nowMs: number, calendar?: MemoryCalendar): KnownMemoRef['promise'] {
+    if (memo.promise) return { state: memo.promise.state, text: memoPromiseText(memo, nowMs, undefined, calendar) };
     if (memo.kind === 'promise') return { state: 'untracked', text: '約定' };
     return undefined;
 }
@@ -510,6 +526,11 @@ export interface MemoParseContext {
     people?: ReadonlyArray<MemoPerson>;
     /** 故事的時鐘（記 storyDateKey） */
     timeOf?: (m: Message) => number;
+    /**
+     * 行首寫的是哪套曆法（utils/memoryCalendar.ts；模型寫回來的說好那天照它換回公元）。
+     * 沒有這個欄位＝照這個角色的世界找；明寫 undefined＝公元（好幾個人一起寫、世界不同時）
+     */
+    calendar?: MemoryCalendar;
     /** storyDateKey 照誰那邊的鐘（好幾個人的見面各在各的地方：每個人照自己那邊）；不給照 timeOf */
     dayOf?: (m: Message) => number;
     /** 這次附上的已有記事（K 編號照這個排） */
@@ -524,6 +545,10 @@ export interface ParsedMemo {
 }
 
 /** 模型寫的 from（"M12"、12）→ 這次請求裡的那則訊息 */
+/** 解析時照哪套曆法：明寫了照明寫的（可以是公元），沒寫照這個角色的世界 */
+const memoParseCalendar = (ctx: { calendar?: MemoryCalendar }, charId: string | undefined): MemoryCalendar =>
+    ('calendar' in ctx ? ctx.calendar : memoryCalendarFor(charId));
+
 function messageOfFrom(raw: unknown, ctx: Pick<MemoParseContext, 'messages'>): Message | undefined {
     const fromRaw = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? `M${raw}` : '';
     const fromIdx = /^M?(\d+)$/i.test(fromRaw) ? parseInt(fromRaw.replace(/^M/i, ''), 10) : -1;
@@ -555,14 +580,14 @@ function knownOfRef(raw: unknown, known: ReadonlyArray<KnownMemoRef> | undefined
     return idx >= 0 && idx < known.length ? known[idx] : undefined;
 }
 
-/** 模型寫的 todo／due／due_date → 約定（不是要去做的事回 undefined）；anchorDayKey 是答應的那天 */
-export function promiseOfItem(item: any, anchorDayKey: string): MemoPromise | undefined {
+/** 模型寫的 todo／due／due_date → 約定（不是要去做的事回 undefined）；anchorDayKey 是答應的那天（公元），calendar 是世界的曆法 */
+export function promiseOfItem(item: any, anchorDayKey: string, calendar?: MemoryCalendar): MemoPromise | undefined {
     const state = memoPromiseStateOf(item?.todo);
     if (!state) return undefined;
     const promise: MemoPromise = { state };
     const due = cleanMemoDue(item.due);
     if (due) promise.due = due;
-    const dueDateKey = parseDueDateKey(item.due_date ?? item.dueDate, anchorDayKey);
+    const dueDateKey = parseDueDateKey(item.due_date ?? item.dueDate, anchorDayKey, calendar);
     if (dueDateKey && dueDateKey >= anchorDayKey) promise.dueDateKey = dueDateKey;
     return promise;
 }
@@ -663,7 +688,7 @@ export function parseMemoItems(items: ReadonlyArray<any>, ctx: MemoParseContext)
         const source = sourceOf(scene, fromMsg);
         if (source) memo.source = source;
         if (kind === 'promise') {
-            const promise = promiseOfItem(item, memo.storyDateKey || getLocalDateKey(new Date(at)));
+            const promise = promiseOfItem(item, memo.storyDateKey || getLocalDateKey(new Date(at)), memoParseCalendar(ctx, ctx.charId));
             if (promise) {
                 if (promise.state !== 'pending') {
                     promise.settledAt = at;
@@ -709,7 +734,7 @@ export const isMemoStateItem = (item: any): boolean =>
 /** 讀出已經記得的約定的狀態更新；K# 對不到、同一條寫了好幾次的只留最後一次 */
 export function parseMemoStateUpdates(
     items: ReadonlyArray<any>,
-    ctx: Pick<MemoParseContext, 'messages' | 'scenes' | 'timeOf' | 'known'>,
+    ctx: Pick<MemoParseContext, 'messages' | 'scenes' | 'timeOf' | 'known'> & { charId?: string; calendar?: MemoryCalendar },
 ): MemoStateUpdate[] {
     const byId = new Map<string, MemoStateUpdate>();
     for (const item of items) {
@@ -728,7 +753,7 @@ export function parseMemoStateUpdates(
         if (hit[1] === 'pending') {
             const due = cleanMemoDue(item.due);
             if (due) update.due = due;
-            const dueDateKey = parseDueDateKey(item.due_date ?? item.dueDate, dayKey);
+            const dueDateKey = parseDueDateKey(item.due_date ?? item.dueDate, dayKey, memoParseCalendar(ctx, ctx.charId ?? ref.ownerId));
             if (dueDateKey && (!dayKey || dueDateKey >= dayKey)) update.dueDateKey = dueDateKey;
         } else {
             if (anchor && ctx.timeOf && dayKey) update.dateKey = dayKey;
@@ -1023,6 +1048,8 @@ export interface MemoBlockOptions {
     lineLabel?: (memo: MemoryMemo) => string;
     /** 故事裡的今天（約定過了說好的時間沒有；沒給照 now 那天） */
     todayKey?: string;
+    /** 角色所在世界的曆法（utils/memoryCalendar.ts）：日期照時間線寫；沒有＝公元 */
+    calendar?: MemoryCalendar;
 }
 
 export const MEMO_BLOCK_HEADING = '### 你記得的小事（記事牆）';
@@ -1038,8 +1065,8 @@ export function formatMemoBlock(picks: ReadonlyArray<MemoRecallPick>, opts: Memo
         const at = opts.storyAt ? opts.storyAt(memo) : memo.at;
         const label = opts.lineLabel?.(memo) || '';
         const prev = previousOf(memo);
-        const state = memoPromiseText(memo, opts.now, todayKey);
-        return `- [${formatMemoryDateWithDistance(at, opts.now)}]${label ? ` ${label}` : ''} ${memo.text}${state ? `〔${state}〕` : ''}${prev ? `（以前：${prev.text}）` : ''}${memo.kind === 'thought' ? '〔我想到的〕' : ''}`;
+        const state = memoPromiseText(memo, opts.now, todayKey, opts.calendar);
+        return `- [${formatMemoryDateWithDistance(at, opts.now, opts.calendar)}]${label ? ` ${label}` : ''} ${memo.text}${state ? `〔${state}〕` : ''}${prev ? `（以前：${prev.text}）` : ''}${memo.kind === 'thought' ? '〔我想到的〕' : ''}`;
     };
     // 還沒做到的約定另外列在後面、照說好的時間排（plans/memory-memos.md 第 4 批）；沒有的時候一字不差
     const pending = picks.filter(p => memoPromisePending(p.memo)).map(p => p.memo).sort(pendingPromiseOrder(todayKey));
@@ -1061,12 +1088,14 @@ export function joinMemoBlock(palace: string, memoBlock: string): string {
     return `${palace}\n\n${memoBlock}`;
 }
 
-/** 牆上、已有清單用的短日期：今年 M/D，不是今年 YYYY/M/D */
-export function memoShortDate(ms: number, nowMs: number): string {
+/** 牆上、已有清單用的短日期：今年 M/D，不是今年 YYYY/M/D；calendar 給了照時間線的日子（給模型看的才給） */
+export function memoShortDate(ms: number, nowMs: number, calendar?: MemoryCalendar): string {
     const d = new Date(ms);
     const now = new Date(nowMs);
     if (Number.isNaN(d.getTime())) return '';
-    return d.getFullYear() === now.getFullYear()
-        ? `${d.getMonth() + 1}/${d.getDate()}`
-        : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    const at = memoryWorldYmd({ year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() }, calendar);
+    const nowYear = memoryWorldYmd({ year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() }, calendar).year;
+    return at.year === nowYear
+        ? `${at.month}/${at.day}`
+        : `${at.year}/${at.month}/${at.day}`;
 }

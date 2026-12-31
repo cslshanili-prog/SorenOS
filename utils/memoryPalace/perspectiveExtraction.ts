@@ -11,6 +11,7 @@
  */
 
 import type { Message } from '../../types';
+import { memoryCalendarFor, memoryClockStamp, type MemoryCalendar } from '../memoryCalendar';
 import type { MemoryNode } from './types';
 import type { LightLLMConfig } from './pipeline';
 import { safeFetchJson } from '../safeApi';
@@ -100,12 +101,10 @@ export interface PerspectiveResult {
     memoUpdatesByOwner?: Record<string, MemoStateUpdate[]>;
 }
 
-const pad2 = (n: number) => String(n).padStart(2, '0');
-function stamped(message: Message, body: string, timeOf?: (m: Message) => number): string {
+function stamped(message: Message, body: string, timeOf?: (m: Message) => number, calendar?: MemoryCalendar): string {
     const ts = message.timestamp;
     if (!ts || ts <= 0) return body;
-    const d = new Date(timeOf ? timeOf(message) : ts);
-    return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
+    return `[${memoryClockStamp(timeOf ? timeOf(message) : ts, calendar)}] ${body}`;
 }
 
 /** 這段原文切成場景、打包成窗（純邏輯，測試看得到） */
@@ -120,15 +119,28 @@ export function planPerspectiveWindows(input: Pick<PerspectiveInput, 'messages' 
     return packSceneWindows(scenes, input.windowChars);
 }
 
+/**
+ * 一次寫好幾個人時行首照哪套曆法（utils/memoryCalendar.ts）：大家在同一套曆法（同一個世界、或都沒設）才照它，
+ * 不一樣就照公元——行首只有一份，模型回的日期也照同一份換回去。
+ */
+export function perspectiveCalendar(owners: ReadonlyArray<{ id: string }>): MemoryCalendar {
+    const all = owners.map(o => memoryCalendarFor(o.id));
+    if (all.length === 0) return undefined;
+    const first = JSON.stringify(all[0] ?? null);
+    return all.every(c => JSON.stringify(c ?? null) === first) ? all[0] : undefined;
+}
+
 export function buildPerspectiveConversation(
     scenes: MemoryScene[], lineOf: (m: Message) => string, timeOf?: (m: Message) => number, tagMessages?: boolean,
+    /** 世界的曆法（同一場的人都在同一個世界時才給；utils/memoryCalendar.ts）：行首與場景時間照時間線寫 */
+    calendar?: MemoryCalendar,
 ): string {
     // tagMessages：記事牆開著時每則帶 [M#]（記事的 from 照它找回是哪一則；沒開一字不差）
     let index = 0;
     return scenes.map(scene => [
-        sceneHeader(scene, true, timeOf),
+        sceneHeader(scene, true, timeOf, true, calendar),
         ...scene.messages.map(m => {
-            const line = stamped(m, clipMessageText(lineOf(m)), timeOf);
+            const line = stamped(m, clipMessageText(lineOf(m)), timeOf, calendar);
             if (!tagMessages) return line;
             const tag = `[M${index++}]`;
             return m.timestamp && m.timestamp > 0 ? line.replace(/^(\[[^\]]+\]) /, `$1 ${tag} `) : `${tag} ${line}`;
@@ -139,6 +151,7 @@ export function buildPerspectiveConversation(
 /** 這一窗要附的已有記事：每個人各挑一部分（同一條線的事都在 knownByOwner 裡挑好了） */
 export function perspectiveKnownMemos(
     scenes: MemoryScene[], owners: PerspectiveOwner[], memos: NonNullable<PerspectiveInput['memos']>, userLabel?: string, now = Date.now(),
+    calendar: MemoryCalendar = perspectiveCalendar(owners),
 ): KnownMemoRef[] {
     const windowText = scenes.flatMap(scene => scene.messages.map(m => m.content || '')).join('\n');
     const out: KnownMemoRef[] = [];
@@ -150,9 +163,9 @@ export function perspectiveKnownMemos(
             cap: KNOWN_MEMO_CAP_MULTI, names: [owner.name, ...(userLabel ? [userLabel] : [])],
         });
         for (const memo of picked) {
-            const promise = knownPromiseTag(memo, now);
+            const promise = knownPromiseTag(memo, now, calendar);
             out.push({
-                id: memo.id, text: memo.text, date: memoShortDate(memos.dateOf ? memos.dateOf(memo) : memo.at, now), ownerId: owner.id,
+                id: memo.id, text: memo.text, date: memoShortDate(memos.dateOf ? memos.dateOf(memo) : memo.at, now, calendar), ownerId: owner.id,
                 ...(promise ? { promise } : {}),
             });
         }
@@ -264,6 +277,8 @@ function ownerOf(item: any, owners: PerspectiveOwner[]): PerspectiveOwner | unde
 export function parsePerspectiveReply(
     keep: any[], scenes: MemoryScene[], input: Pick<PerspectiveInput, 'owners' | 'userLabel' | 'people' | 'timeOf' | 'dayOfFor'> & { memos?: PerspectiveInput['memos'] },
     known?: KnownMemoRef[],
+    /** 行首照哪套曆法寫的（模型回的日期照它換回公元）；不給照 perspectiveCalendar(owners) */
+    calendar: MemoryCalendar = perspectiveCalendar(input.owners),
 ): {
     byOwner: Record<string, MemoryNode[]>; topics: Record<string, string>; memosByOwner: Record<string, ParsedMemo[]>;
     memoUpdatesByOwner: Record<string, MemoStateUpdate[]>;
@@ -314,6 +329,7 @@ export function parsePerspectiveReply(
             people: input.people,
             ...(input.timeOf ? { timeOf: input.timeOf } : {}),
             ...(input.dayOfFor?.(owner.id) ? { dayOf: input.dayOfFor(owner.id) } : {}),
+            calendar,
         });
     }
     for (const owner of input.owners) {
@@ -333,13 +349,14 @@ export function parsePerspectiveReply(
             known: ownKnown,
             ...(input.timeOf ? { timeOf: input.timeOf } : {}),
             ...(input.dayOfFor?.(owner.id) ? { dayOf: input.dayOfFor(owner.id) } : {}),
+            calendar,
         });
         for (const p of parsed) if (p.replacesId === '') delete p.replacesId;
         if (parsed.length) memosByOwner[owner.id] = parsed;
     }
     if (stateItems.length && known?.length) {
         const ownerOfRef = new Map(known.map(k => [k.id, k.ownerId]));
-        for (const u of parseMemoStateUpdates(stateItems, { messages: callMessages, scenes, known, ...(input.timeOf ? { timeOf: input.timeOf } : {}) })) {
+        for (const u of parseMemoStateUpdates(stateItems, { messages: callMessages, scenes, known, ...(input.timeOf ? { timeOf: input.timeOf } : {}), calendar })) {
             const ownerId = ownerOfRef.get(u.memoId);
             if (ownerId && input.owners.some(o => o.id === ownerId)) (memoUpdatesByOwner[ownerId] ||= []).push(u);
         }
@@ -356,11 +373,12 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
     if (input.messages.length === 0 || input.owners.length === 0) return result;
     const windows = planPerspectiveWindows(input);
     const baseSystem = input.memos ? '' : buildSystemPrompt(input);
+    const calendar = perspectiveCalendar(input.owners);
 
     const callOnce = async (callScenes: MemoryScene[]) => {
         const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
         // 記事牆開著：每一窗照原文附各人已經記得的小事
-        const known = input.memos ? perspectiveKnownMemos(scenes, input.owners, input.memos, input.userLabel) : undefined;
+        const known = input.memos ? perspectiveKnownMemos(scenes, input.owners, input.memos, input.userLabel, Date.now(), calendar) : undefined;
         const system = input.memos ? buildSystemPrompt(input, known) : baseSystem;
         const data = await safeFetchJson(
             `${input.llm.baseUrl.replace(/\/+$/, '')}/chat/completions`,
@@ -371,7 +389,7 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
                     model: input.llm.model,
                     messages: [
                         { role: 'system', content: system },
-                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf, input.timeOf, !!input.memos)}` },
+                        { role: 'user', content: `對話內容：\n${buildPerspectiveConversation(scenes, input.lineOf, input.timeOf, !!input.memos, calendar)}` },
                     ],
                     temperature: 0.4,
                     max_tokens: 16000,
@@ -390,7 +408,7 @@ export async function extractPerspectives(input: PerspectiveInput): Promise<Pers
     };
 
     const absorb = (keep: any[], scenes: MemoryScene[], known?: KnownMemoRef[]) => {
-        const { byOwner, topics, memosByOwner, memoUpdatesByOwner } = parsePerspectiveReply(keep, scenes, input, known);
+        const { byOwner, topics, memosByOwner, memoUpdatesByOwner } = parsePerspectiveReply(keep, scenes, input, known, calendar);
         for (const [id, nodes] of Object.entries(byOwner)) (result.byOwner[id] ||= []).push(...nodes);
         for (const [id, memos] of Object.entries(memosByOwner)) ((result.memosByOwner ||= {})[id] ||= []).push(...memos);
         for (const [id, ups] of Object.entries(memoUpdatesByOwner)) ((result.memoUpdatesByOwner ||= {})[id] ||= []).push(...ups);

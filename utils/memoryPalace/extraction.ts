@@ -14,6 +14,7 @@ import { buildSARMemoryBoundaryInstruction, buildStoryMirrorBoundaryInstruction,
 import { readRecallRuntimeSnapshot } from './trace';
 import { hasRelativeTime, hasMatchingRelativeSource } from './relativeTime';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
+import { memoryCalendarFor, memoryClockStamp, memoryWorldYmdToStory, type MemoryCalendar } from '../memoryCalendar';
 import { matchPerson, personKey } from '../personMatch';
 import { ENTITY_RULE, MEMORY_MOODS, MEMORY_ROOMS, VA_RULE_LINES, parseMemoryEntities, roomRuleLines } from './classifyRules';
 import {
@@ -96,16 +97,15 @@ export type MessageTimeOf = (m: Message) => number;
  * 一則訊息送給模型的那一行（不含 [M#] 編號）；切場景、算字數都用它。
  * timeOf：故事的時鐘，行首寫故事裡的時刻（2026-12-21 Liora：見面設在 12/5，記憶卻寫成現實那天）
  */
-export function extractionLineText(m: Message, charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean): string {
-    const pad2 = (n: number) => String(n).padStart(2, '0');
+export function extractionLineText(m: Message, charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean, calendar?: MemoryCalendar): string {
     const clipped = clipMessageText(formatMessageForPrompt(m, charName, userLabel));
     // 記事牆開著時，角色回覆後面接當時的心聲（只拿來寫「我想到的」，plans/memory-memos.md 1.2）
     const voice = innerVoice ? innerVoiceOf(m) : '';
     const body = voice ? `${clipped}\n〔心聲〕${voice}` : clipped;
     const ts = m.timestamp;
     if (!ts || ts <= 0) return body;
-    const d = new Date(timeOf ? timeOf(m) : ts);
-    return `[${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}] ${body}`;
+    // 架空曆法的世界行首寫時間線的日子（utils/memoryCalendar.ts），跟「現在是」同一套；沒有曆法一字不差
+    return `[${memoryClockStamp(timeOf ? timeOf(m) : ts, calendar)}] ${body}`;
 }
 
 export interface ScenePlanOptions {
@@ -119,12 +119,17 @@ export interface ScenePlanOptions {
     timeOf?: MessageTimeOf;
     /** 角色回覆後面接〔心聲〕（記事牆開著、只有一個人的整理才帶，plans/memory-memos.md 1.2） */
     innerVoice?: boolean;
+    /**
+     * 行首、場景時間照哪套曆法寫（utils/memoryCalendar.ts；模型回的 date 照它換回公元）。
+     * 沒有這個欄位＝整理時照這個角色的世界找；明寫 undefined＝公元
+     */
+    calendar?: MemoryCalendar;
 }
 
 /** 一批訊息切成場景（照 id 排好的） */
 export function planExtractionScenes(messages: Message[], charName: string, userLabel: string, options: ScenePlanOptions = {}): MemoryScene[] {
     return splitIntoScenes(messages, {
-        textOf: m => extractionLineText(m, charName, userLabel, options.timeOf, options.innerVoice),
+        textOf: m => extractionLineText(m, charName, userLabel, options.timeOf, options.innerVoice, options.calendar),
         override: options.sceneOverride,
         maxChars: options.windowChars,
         labelFor: options.sceneLabels
@@ -139,20 +144,20 @@ export function planExtractionWindows(messages: Message[], charName: string, use
 }
 
 /** 照場景排的對話原文；每則帶 [時間] [M#]，M 編號在這一次請求裡連續（補齊過往的記事也用這一份，memoBackfill.ts） */
-export function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean, countHint = true): string {
+export function buildConversationText(scenes: MemoryScene[], charName: string, userLabel: string, timeOf?: MessageTimeOf, innerVoice?: boolean, countHint = true, calendar?: MemoryCalendar): string {
     // [YYYY-MM-DD HH:MM]：沒有它模型看不到日期，跨日的記憶會被壓到同一天。
     // [M#]：漏網的相對時間靠它找回說那句話的那天（plans/memory-palace-cleanup.md 2.1）。
     let index = 0;
     return scenes.map(scene => {
         const lines = scene.messages.map(m => {
-            const line = extractionLineText(m, charName, userLabel, timeOf, innerVoice);
+            const line = extractionLineText(m, charName, userLabel, timeOf, innerVoice, calendar);
             const tagged = m.timestamp && m.timestamp > 0
                 ? line.replace(/^(\[[^\]]+\]) /, `$1 [M${index}] `)
                 : `[M${index}] ${line}`;
             index += 1;
             return tagged;
         });
-        return `${sceneHeader(scene, false, timeOf, countHint)}\n${lines.join('\n')}`;
+        return `${sceneHeader(scene, false, timeOf, countHint, calendar)}\n${lines.join('\n')}`;
     }).join('\n\n');
 }
 
@@ -189,6 +194,8 @@ export interface ParseContext {
      * 不給照 timeOf
      */
     dayOf?: MessageTimeOf;
+    /** 行首照哪套曆法寫的（模型回的 date 照它換回公元）；沒有這個欄位＝照這個角色的世界找，明寫 undefined＝公元 */
+    calendar?: MemoryCalendar;
 }
 
 /** 這一場的來源欄位（時間、範圍都照本機原文，不信模型） */
@@ -217,6 +224,8 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
 
     // 允許 LLM 寫出的 date 略微越界（夜聊跨零點等），但要擋住完全不合理的（寫錯年月）
     const dayMs = 24 * 60 * 60 * 1000;
+    // 架空曆法的世界：行首寫的是時間線的日子，模型照它寫 date，先換回公元那天
+    const calendar = 'calendar' in ctx ? ctx.calendar : memoryCalendarFor(ctx.charId);
 
     /** 解析 LLM 寫的 date 字段 → 該日 12:00 本地時間。失敗 / 越界則回到那一場（沒有場景就整批）的中點。 */
     const resolveCreatedAt = (raw: unknown, scene: MemoryScene | undefined): number => {
@@ -230,7 +239,9 @@ export function parseMemoryNodesFromBuffer(parsed: any[], ctx: ParseContext): Me
         const norm = s.replace(/[年\/]/g, '-').replace(/[月日]/g, '');
         const parts = norm.split('-').map(p => parseInt(p, 10));
         if (parts.length < 3 || parts.some(n => Number.isNaN(n))) return midTime;
-        const [y, m, d] = parts;
+        if (parts[1] < 1 || parts[1] > 12 || parts[2] < 1 || parts[2] > 31) return midTime;
+        const story = calendar ? memoryWorldYmdToStory({ year: parts[0], month: parts[1], day: parts[2] }, calendar) : null;
+        const [y, m, d] = story ? [story.year, story.month, story.day] : parts;
         if (y < 1900 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return midTime;
         // 用消息時間戳的本地時區表徵"該日中午"——避免 UTC 解析跨日漂移
         const ts = new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
@@ -650,6 +661,8 @@ export async function extractMemoriesFromBuffer(
 
     const includeEntities = readRecallRuntimeSnapshot().featureFlagsSnapshot.recallRouter;
     const userLabel = userName || '用戶';
+    // 角色所在世界的曆法（utils/memoryCalendar.ts）：行首、場景時間照時間線寫，模型回的日期照它換回公元
+    const calendar: MemoryCalendar = 'calendar' in options ? options.calendar : memoryCalendarFor(charId);
     const allScenes = options.scenes?.length
         ? options.scenes
         : planExtractionScenes(messages, charName, userLabel, options);
@@ -686,7 +699,7 @@ export async function extractMemoriesFromBuffer(
     const callOnce = async (callScenes: MemoryScene[]) => {
         const scenes = callScenes.map((scene, i) => ({ ...scene, index: i + 1 }));
         const callMessages = scenes.flatMap(scene => scene.messages);
-        const conversationText = buildConversationText(scenes, charName, userLabel, options.timeOf, options.innerVoice);
+        const conversationText = buildConversationText(scenes, charName, userLabel, options.timeOf, options.innerVoice, true, calendar);
         const sarMemoryBoundary = buildSARMemoryBoundaryInstruction(conversationText);
         const storyBoundary = buildStoryMirrorBoundaryInstruction(conversationText, charName);
 
@@ -760,6 +773,7 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
         const memories = parseMemoryNodesFromBuffer(keep, {
             charId, charName, userLabel, messages: call.callMessages, scenes: call.scenes, includeEntities, people: options.people,
             ...(options.timeOf ? { timeOf: options.timeOf } : {}),
+            calendar,
         });
         result.memories.push(...memories);
 
@@ -771,11 +785,13 @@ pinDays 僅在需要置頂時才寫，大多數記憶不需要。
                 ...(memoOpts.charAliases ? { charAliases: memoOpts.charAliases } : {}),
                 ...(memoOpts.userAliases ? { userAliases: memoOpts.userAliases } : {}),
                 ...(options.timeOf ? { timeOf: options.timeOf } : {}),
+                calendar,
             });
             (result.memos ||= []).push(...memos);
             const updates = parseMemoStateUpdates(keep, {
                 messages: call.callMessages, scenes: call.scenes, known: memoOpts.known,
                 ...(options.timeOf ? { timeOf: options.timeOf } : {}),
+                charId, calendar,
             });
             if (updates.length) (result.memoUpdates ||= []).push(...updates);
         }

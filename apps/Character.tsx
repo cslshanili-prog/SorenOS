@@ -15,6 +15,7 @@ import { DB } from '../utils/db';
 import { ContextBuilder } from '../utils/context';
 import { chatMemoryTimeFor, lineMemoryWriteClock } from '../utils/lineStoryTimeLoad';
 import { storyDateLabel } from '../utils/storyTimeMap';
+import { resolveCharCalendar } from '../utils/worldCalendar';
 import { describeClockNote, makeChatClock } from '../utils/dateStoryTime';
 import { archiveDayView } from '../utils/archiveStoryTime';
 import { resolveCharacterChatApi } from '../utils/characterApi';
@@ -553,8 +554,10 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
       // 這條線設了故事時間：每日碎片行首的日期、這個月寫成故事裡的（存的月份 key 照舊是現實的）
       const refineTime = await chatMemoryTimeFor(editView || formData).catch(() => undefined);
       const monthKey = `${year}-${month}`;
-      const monthText = storyDateLabel(monthKey, refineTime);
-      const storyRawText = refineTime ? rawText.split('\n').map(line => storyDateLabel(line, refineTime)).join('\n') : rawText;
+      // 架空曆法的世界：日期照時間線寫（utils/memoryCalendar.ts），沒有曆法一字不差
+      const refineCalendar = resolveCharCalendar(editView || formData);
+      const monthText = storyDateLabel(monthKey, refineTime, refineCalendar);
+      const storyRawText = refineTime || refineCalendar ? rawText.split('\n').map(line => storyDateLabel(line, refineTime, refineCalendar)).join('\n') : rawText;
       const storyPrompt = formattedPrompt && monthText !== monthKey ? formattedPrompt.split(monthKey).join(monthText) : formattedPrompt;
 
       // Build lightweight character identity context (no memories - we're generating those)

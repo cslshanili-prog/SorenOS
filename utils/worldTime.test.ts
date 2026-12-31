@@ -201,6 +201,18 @@ describe('年份寫法（民國、年號）', () => {
         expect(eraCalendar({ style: 'custom', label: '昭和', start: Number.NaN })).toBeUndefined();
     });
 
+    it('畫面上只有公元／自己寫：舊資料的民國攤成自己寫、照舊生效（2026-12-31）', async () => {
+        const { eraCalendar, eraEditFields, formatEpochYear } = await import('./worldCalendar');
+        expect(eraEditFields(undefined)).toEqual({ label: '', start: '' });
+        expect(eraEditFields({ style: 'roc' })).toEqual({ label: '民國 {年} 年', start: '1912' });
+        expect(eraEditFields({ style: 'custom', label: '星曆 {年} 年', start: 2000 })).toEqual({ label: '星曆 {年} 年', start: '2000' });
+        expect(eraEditFields({ style: 'custom', label: '' })).toEqual({ label: '', start: '' });
+        // 攤開來存回去，寫出來的跟原本一樣
+        const f = eraEditFields({ style: 'roc' });
+        const asCustom = eraCalendar({ style: 'custom', label: f.label, start: Number(f.start) })!;
+        expect(formatEpochYear(asCustom, 1931)).toBe(formatEpochYear(eraCalendar({ style: 'roc' })!, 1931));
+    });
+
     it('世界設了年份寫法：成員的曆法是它；架空曆法的世界照架空', async () => {
         const { resolveCharCalendar } = await import('./worldCalendar');
         setWorld({ era: { style: 'roc' } });

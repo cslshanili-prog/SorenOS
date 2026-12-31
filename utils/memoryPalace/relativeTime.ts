@@ -1,5 +1,6 @@
 import type { MemoryNode } from './types';
 import { addLocalDays, getLocalDateKey, parseLocalDateKey } from '../localDate';
+import { memoryCalendarFor, memoryKeyText, memoryKeyWorldYmd, memoryMonthText, memoryYearText, type MemoryCalendar } from '../memoryCalendar';
 
 /** Strict opt-in. Missing, malformed and old config all preserve the original text. */
 export function relativeTimeEnabled(): boolean {
@@ -35,7 +36,7 @@ function expressions(content: string) {
         if (/[\d零〇一二两兩三四五六七八九十百千万萬点點.]/.test(before)) return false;
         if (before === '大' && /^(前天|[后後]天)$/.test(match[0])) return false;
         if (match[0] === '上週' && /^[一二三四五六日天末]/.test(after)) return false;
-        if (/^\s*[（(〔【]\s*(?:\d{4}年|\d{1,2}[月./-])/.test(after)) return false;
+        if (/^\s*[（(〔【]\s*(?:\d{4}年|\d{1,2}[月./-]|約?[^）)〕】\d]{1,8}?\s*\d{1,6}\s*年\s*\d{1,2}\s*月)/.test(after)) return false;
         return true;
     });
 }
@@ -55,33 +56,41 @@ export function hasMatchingRelativeSource(content: string, source: string): bool
     return matches.length > 0 && matches.every(match => source.includes(match[0]));
 }
 
-function chineseDate(key: string): string {
+function chineseDate(key: string, calendar?: MemoryCalendar): string {
+    if (calendar) {
+        const text = memoryKeyText(key, calendar);
+        if (text) return text;
+    }
     const [y, m, d] = key.split('-').map(Number);
     return `${y}年${m}月${d}日`;
 }
 
-/** 一段文字裡每個相對時間照參照日（YYYY-MM-DD）換算成的日期；不看開關、不看節點狀態。 */
-export function relativeTimeLabels(content: string, key: string): RelativeTimeAnnotation[] {
+/**
+ * 一段文字裡每個相對時間照參照日（YYYY-MM-DD，公元）換算成的日期；不看開關、不看節點狀態。
+ * calendar：角色所在世界的曆法（utils/memoryCalendar.ts），日期照時間線寫；沒有＝公元、一字不差。
+ */
+export function relativeTimeLabels(content: string, key: string, calendar?: MemoryCalendar): RelativeTimeAnnotation[] {
     const anchor = parseLocalDateKey(key);
     if (!anchor) return [];
+    const world = memoryKeyWorldYmd(key, calendar) ?? { year: anchor.getFullYear(), month: anchor.getMonth() + 1, day: anchor.getDate() };
     const dayOffsets: Record<string, number> = { 昨天: -1, 昨晚: -1, 前天: -2, 今天: 0, 今晚: 0, 明天: 1, 明晚: 1, 後天: 2, 上週: -7 };
     return expressions(content).flatMap(match => {
         const expression = match[0];
         let label: string;
         if (expression in dayOffsets) {
-            label = chineseDate(addLocalDays(key, dayOffsets[expression])) + (expression === '上週' ? '前後' : '');
+            label = chineseDate(addLocalDays(key, dayOffsets[expression]), calendar) + (expression === '上週' ? '前後' : '');
         } else if (expression === '去年') {
-            label = `${anchor.getFullYear() - 1}年`;
+            label = memoryYearText(world.year - 1, calendar);
         } else {
             const months = expression === '上個月' || expression.endsWith('個月前');
             const amount = expression === '上個月' ? 1 : readNumber(expression.replace(months ? /[个個]月前$/ : /天前$/, ''));
             if (amount === null || !Number.isSafeInteger(amount) || amount < 0 || amount > 9999) return [];
             if (months) {
                 // Month precision only; avoid March 31 -> March 3 rollover when subtracting February.
-                const date = new Date(anchor.getFullYear(), anchor.getMonth() - amount, 1);
+                const date = new Date(world.year, world.month - 1 - amount, 1);
                 if (date.getFullYear() < 1) return [];
-                label = `${date.getFullYear()}年${date.getMonth() + 1}月`;
-            } else label = chineseDate(addLocalDays(key, -amount));
+                label = memoryMonthText(date.getFullYear(), date.getMonth() + 1, calendar);
+            } else label = chineseDate(addLocalDays(key, -amount), calendar);
         }
         return [{ start: match.index!, end: match.index! + expression.length, expression, label }];
     });
@@ -107,9 +116,9 @@ const approximateLabel = (a: RelativeTimeAnnotation) => (a.expression === '今�
  * 把相對時間直接換成日期（「TA昨天加班」→「TA2026年12月1日加班」）。
  * approximate：參照日只是記憶日期、不是說那句話的那天，換出來的日期加「約」。
  */
-export function absolutizeRelativeTime(content: string, key: string, approximate = false): string {
+export function absolutizeRelativeTime(content: string, key: string, approximate = false, calendar?: MemoryCalendar): string {
     let out = content;
-    for (const a of relativeTimeLabels(content, key).reverse()) {
+    for (const a of relativeTimeLabels(content, key, calendar).reverse()) {
         const exact = a.label + (PART_OF_DAY[a.expression] || '');
         const text = approximate && a.expression !== '今天' && !a.label.endsWith('前後') ? `約${exact}` : exact;
         out = out.slice(0, a.start) + text + out.slice(a.end);
@@ -118,9 +127,9 @@ export function absolutizeRelativeTime(content: string, key: string, approximate
 }
 
 /** 保留原字、後面補日期（「昨天〔2026年12月1日〕」），外部搬家這種不能動原文的用。 */
-export function annotateRelativeTime(content: string, key: string, approximate = false): string {
+export function annotateRelativeTime(content: string, key: string, approximate = false, calendar?: MemoryCalendar): string {
     let out = content;
-    for (const a of relativeTimeLabels(content, key).reverse()) {
+    for (const a of relativeTimeLabels(content, key, calendar).reverse()) {
         out = out.slice(0, a.end) + `〔${approximate ? approximateLabel(a) : a.label}〕` + out.slice(a.end);
     }
     return out;
@@ -149,6 +158,8 @@ export function settleRelativeTime(
     mode: 'replace' | 'annotate',
     fallbackAt?: number,
     at?: (realMs: number) => number,
+    /** 角色所在世界的曆法：換成的日期照時間線寫（不給照這條記憶的角色那個世界找；沒有＝公元） */
+    calendar: MemoryCalendar = memoryCalendarFor(node.charId),
 ): MemoryNode {
     if (!node.content || !hasRelativeTime(node.content)) return node;
     const anchor = node.relativeTimeAnchor;
@@ -161,8 +172,8 @@ export function settleRelativeTime(
     if (!key) return node;
     const approximate = !anchorKey;
     const content = mode === 'replace'
-        ? absolutizeRelativeTime(node.content, key, approximate)
-        : annotateRelativeTime(node.content, key, approximate);
+        ? absolutizeRelativeTime(node.content, key, approximate, calendar)
+        : annotateRelativeTime(node.content, key, approximate, calendar);
     if (content === node.content) return node;
     const next: MemoryNode = { ...node, content };
     if (mode === 'replace') delete next.relativeTimeAnchor;
@@ -178,6 +189,8 @@ export function memoryContentForRecall(
     fallbackAt?: number,
     /** 故事的時鐘（utils/storyTimeMap.ts）：〔〕裡換算的日期照故事裡的那天；沒給照現實 */
     at?: (realMs: number) => number,
+    /** 角色所在世界的曆法：〔〕裡的日期照時間線寫（不給照這條記憶的角色那個世界找；沒有＝公元） */
+    calendar: MemoryCalendar = memoryCalendarFor(node.charId),
 ): string {
     if (!node.content || !hasRelativeTime(node.content)) return node.content || '';
     const anchorKey = node.relativeTimeAnchor?.dateKey;
@@ -188,11 +201,11 @@ export function memoryContentForRecall(
         const storyKey = at
             ? (written && parseLocalDateKey(written) ? written : nodeDateKey(at(anchorDay.getTime() + 12 * 3600_000)))
             : anchorKey;
-        return annotateRelativeTime(node.content, storyKey || anchorKey);
+        return annotateRelativeTime(node.content, storyKey || anchorKey, false, calendar);
     }
     const realAt = fallbackAt ?? node.createdAt;
     const key = nodeDateKey(at && Number.isFinite(realAt) && realAt > 0 ? at(realAt) : realAt);
-    return key ? annotateRelativeTime(node.content, key, true) : node.content;
+    return key ? annotateRelativeTime(node.content, key, true, calendar) : node.content;
 }
 
 export function memoryContentWithDates(node: MemoryNode, enabled = relativeTimeEnabled()): string {

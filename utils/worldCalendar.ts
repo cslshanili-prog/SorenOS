@@ -26,6 +26,16 @@ export const DEFAULT_EPOCH_LABEL = '第三紀元 {年} 年';
 export const ROC_ERA_LABEL = '民國 {年} 年';
 export const ROC_ERA_START = 1912;
 
+/**
+ * 畫面上的年份寫法只有「公元／自己寫」（2026-12-31 拿掉「民國」那顆，Liora：有些用戶很敏感）。
+ * 舊資料存的 `style: 'roc'` 照舊讀得到（eraCalendar），編輯時攤成自己寫的寫法與元年；用戶改了才存成 custom。
+ */
+export const eraEditFields = (era: Pick<WorldEra, 'style' | 'label' | 'start'> | null | undefined): { label: string; start: string } => {
+    if (!era) return { label: '', start: '' };
+    if (era.style === 'roc') return { label: ROC_ERA_LABEL, start: String(ROC_ERA_START) };
+    return { label: era.label || '', start: era.start ? String(era.start) : '' };
+};
+
 /** 年份寫法換成時間線（沒填好回 undefined＝公元） */
 export const eraCalendar = (era: Pick<WorldEra, 'style' | 'label' | 'start'> | null | undefined): WorldTimeline | undefined => {
     if (!era) return undefined;

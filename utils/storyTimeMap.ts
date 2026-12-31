@@ -8,7 +8,7 @@
  * 一律不晚於「現在」。2026-12-16 第一版曾讓時間停著時「照現實間隔往回推」，Liora 實測把十幾個小時前見面裡的事說成十天前，拿掉了。
  * 沒有時鐘（真實＋流動、時間關閉）就是 undefined，輸出跟以前一字不差。
  */
-import { getLocalDateKey } from './localDate';
+import { memoryDayStamp, memoryMonthStamp, type MemoryCalendar } from './memoryCalendar';
 
 export interface StoryTimeMap {
     /** 故事裡的現在 */
@@ -29,21 +29,25 @@ export function storyAtFor(
     return (realMs: number) => Math.min(at(realMs), time.now);
 }
 
-/** 記憶上的日期（每日總結的 2026-12-05、2026/12/5、2026年12月5日；月度總結的 2026-11，後面可以帶備註）換成故事裡的日期；看不懂或沒有時鐘原樣回。 */
-export function storyDateLabel(text: string, time: StoryTimeMap | undefined): string {
-    if (!time) return text;
+/**
+ * 記憶上的日期（每日總結的 2026-12-05、2026/12/5、2026年12月5日；月度總結的 2026-11，後面可以帶備註）換成故事裡的日期；
+ * 看不懂、或沒有時鐘也沒有曆法時原樣回。calendar：角色所在世界的曆法（utils/memoryCalendar.ts），架空的照時間線寫日期戳。
+ */
+export function storyDateLabel(text: string, time: StoryTimeMap | undefined, calendar?: MemoryCalendar): string {
+    if (!time && !calendar) return text;
+    const at = time ? storyAtFor(time) : (ms: number) => ms;
     const day = text.match(/^(\s*)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)([\s\S]*)$/);
     if (day) {
         const real = new Date(Number(day[2]), Number(day[3]) - 1, Number(day[4]), 12).getTime();
         if (!Number.isFinite(real)) return text;
-        return `${day[1]}${getLocalDateKey(new Date(storyAtFor(time)(real)))}${day[5]}`;
+        return `${day[1]}${memoryDayStamp(at(real), calendar)}${day[5]}`;
     }
     const month = text.match(/^(\s*)(\d{4})[-/年](\d{1,2})月?(?![\d/-])([\s\S]*)$/);
     if (month) {
         const real = new Date(Number(month[2]), Number(month[3]) - 1, 15, 12).getTime();
         if (!Number.isFinite(real)) return text;
-        const d = new Date(storyAtFor(time)(real));
-        return `${month[1]}${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}${month[4]}`;
+        const d = new Date(at(real));
+        return `${month[1]}${memoryMonthStamp(d.getFullYear(), d.getMonth() + 1, calendar)}${month[4]}`;
     }
     return text;
 }

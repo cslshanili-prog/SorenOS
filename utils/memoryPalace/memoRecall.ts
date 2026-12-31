@@ -10,6 +10,7 @@ import type { Message } from '../../types';
 import type { StoryTimeMap } from '../storyTimeMap';
 import { storyAtFor } from '../storyTimeMap';
 import { getLocalDateKey, parseLocalDateKey } from '../localDate';
+import { memoryCalendarFor } from '../memoryCalendar';
 import { getRegisteredCharacter } from '../charNameRegistry';
 import { MemoDB, MemoVectorDB, memoWallEnabled, vectorsForModel } from './memoStore';
 import { formatMemoBlock, selectMemosForRecall, type MemoRecallPick, type MemoryMemo } from './memos';
@@ -119,6 +120,7 @@ export async function recallMemos(req: MemoRecallRequest): Promise<MemoRecallRes
         all: memos,
         now,
         todayKey,
+        calendar: memoryCalendarFor(req.char.id),
         ...(req.storyTime ? { storyAt: (memo: MemoryMemo) => memoRecallAt(memo, req.storyTime) } : {}),
         ...(req.lineLabels ? { lineLabel: (memo: MemoryMemo) => memoryLineLabel(memo, req.lineLabels) } : {}),
     });

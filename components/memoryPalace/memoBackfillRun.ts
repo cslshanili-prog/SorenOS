@@ -17,6 +17,7 @@ import { charAliases } from '../../utils/charIdentity';
 import { resolveCharacterChatApi } from '../../utils/characterApi';
 import { memoryLightOr } from '../../utils/dateSummary';
 import { getLocalDateKey } from '../../utils/localDate';
+import { memoryCalendarFor, memoryDayStamp } from '../../utils/memoryCalendar';
 import { lineMemoryWriteClock, loadMemoryNodeTime } from '../../utils/lineStoryTimeLoad';
 import { handledByMeetingPalace, isSecondaryDateMirror, meetingStoryIdOf, witnessedBy } from '../../utils/meetingCastMeta';
 import { isMessageSemanticallyRelevant } from '../../utils/messageFormat';
@@ -295,7 +296,7 @@ async function runRange(
                 });
                 const prompt = buildRangeMemoPrompt({
                     scenes, charName: lineChar.name, userLabel: user.name, charContext, known,
-                    ...(timeOf ? { timeOf } : {}), innerVoice: true,
+                    ...(timeOf ? { timeOf } : {}), innerVoice: true, calendar: memoryCalendarFor(char.id),
                 });
                 const items = await callModel(api, prompt, char, signal, '記事牆補齊（原文）');
                 run.requests++;
@@ -362,9 +363,11 @@ async function runMemories(
         const personaKey = batch[0]?.personaKey;
         const lineChar = memoLineChar(char, personaKey);
         const user = memoLineUser(deps.userProfileBase, char, personaKey);
+        // 架空曆法的世界：日期照時間線寫（模型寫回來的說好那天照同一套換回公元）
+        const calendar = memoryCalendarFor(char.id);
         const entries: MemoryMemoEntry[] = batch.map(node => {
             const source = memoryEntrySource(node, nameOf);
-            return { node, date: getLocalDateKey(new Date(storyMsOf(node))), ...(source ? { sourceText: source } : {}) };
+            return { node, date: memoryDayStamp(storyMsOf(node), calendar), ...(source ? { sourceText: source } : {}) };
         });
         const existing = await MemoDB.getByCharId(char.id).catch(() => []);
         const known = knownMemoRefs(existing, batch.map(n => n.content || '').join('\n'), {

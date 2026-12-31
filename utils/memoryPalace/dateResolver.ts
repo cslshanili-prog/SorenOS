@@ -15,6 +15,7 @@
  */
 
 import { includesAnyScript } from '../scriptKey';
+import { memoryCalendarShift, normalizeEpochYears, type MemoryCalendar } from '../memoryCalendar';
 
 export interface DateRange {
     /** 區間起點（毫秒時間戳，含） */
@@ -46,12 +47,28 @@ function cnNumToInt(s: string): number | null {
     return null;
 }
 
+/** 本地的那天（年份小於 100 也照字面，不被 Date 當成 19xx；架空曆法的年份可能很小） */
+function localDay(y: number, m0: number, d: number): Date {
+    const dt = new Date(2000, 0, 1, 0, 0, 0, 0);
+    dt.setFullYear(y, m0, d);
+    return dt;
+}
+
 function startOfDay(y: number, m0: number, d: number): number {
-    return new Date(y, m0, d, 0, 0, 0, 0).getTime();
+    return localDay(y, m0, d).getTime();
 }
 
 function daysInMonth(y: number, m0: number): number {
-    return new Date(y, m0 + 1, 0).getDate();
+    return localDay(y, m0 + 1, 0).getDate();
+}
+
+/** 這一刻往後（負數往前）挪幾個本地日，時分不動 */
+function shiftLocalDays(ms: number, days: number): number {
+    if (!days) return ms;
+    const d = new Date(ms);
+    const out = localDay(d.getFullYear(), d.getMonth(), d.getDate() + days);
+    out.setHours(d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+    return out.getTime();
 }
 
 /** 把日級定位成 [當天 00:00, 次日 00:00) */
@@ -88,7 +105,25 @@ function resolveNearestPastMonth(targetMonth1: number, now: Date): number {
 
 // ─── 主解析 ────────────────────────────────────────────
 
-export function resolveDateReferences(query: string, now: Date = new Date()): DateRange[] {
+/**
+ * now：「今天」是哪天——角色那邊故事裡的今天（記憶那頭的牆上時間，utils/storyTimeMap.ts 的 StoryTimeMap.now）；不給照現在。
+ * calendar：角色所在世界的曆法（utils/memoryCalendar.ts）。架空曆法的世界說的「3019 年 3 月」「去年」是時間線上的日子，
+ * 照時間線算完再挪回公元；年份寫法（民國 20 年）先換成公元年。區間都是記憶那頭的牆上時間（跟 storyAtFor 換過的同一套）。
+ * 沒有曆法時輸出跟以前一模一樣。
+ */
+export function resolveDateReferences(query: string, now: Date = new Date(), calendar?: MemoryCalendar): DateRange[] {
+    const delta = memoryCalendarShift(calendar);
+    const fictional = !!calendar && calendar.kind !== 'era';
+    if (calendar) query = normalizeEpochYears(query, calendar);
+    if (delta) now = new Date(shiftLocalDays(now.getTime(), delta));
+    const ranges = resolveWorldDateReferences(query, now, fictional);
+    return delta
+        ? ranges.map(r => ({ ...r, start: shiftLocalDays(r.start, -delta), end: shiftLocalDays(r.end, -delta) }))
+        : ranges;
+}
+
+/** 照這套曆法的日子解析（now 已經是這套曆法的今天）；fictional：兩位數的年份不當成 20xx */
+function resolveWorldDateReferences(query: string, now: Date, fictional: boolean): DateRange[] {
     const ranges: DateRange[] = [];
     const seenLabels = new Set<string>();
     const push = (r: DateRange | null) => {
@@ -136,7 +171,7 @@ export function resolveDateReferences(query: string, now: Date = new Date()): Da
     // 4) 絕對年月日：2024年12月15日 / 24年12月15號 / 2024-12-15 / 2024/12/15
     for (const m of query.matchAll(/(\d{2,4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号號]?/g)) {
         let y = parseInt(m[1], 10);
-        if (y < 100) y += 2000;
+        if (y < 100 && !fictional) y += 2000;
         const mm = parseInt(m[2], 10);
         const dd = parseInt(m[3], 10);
         if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= daysInMonth(y, mm - 1)) {
@@ -155,7 +190,7 @@ export function resolveDateReferences(query: string, now: Date = new Date()): Da
     // 5) 絕對年月：2024年12月 / 24年12月
     for (const m of query.matchAll(/(\d{2,4})\s*年\s*(\d{1,2})\s*月(?![\d日号號])/g)) {
         let y = parseInt(m[1], 10);
-        if (y < 100) y += 2000;
+        if (y < 100 && !fictional) y += 2000;
         const mm = parseInt(m[2], 10);
         if (mm >= 1 && mm <= 12) {
             push(monthRange(y, mm - 1, m[0]));
@@ -203,7 +238,7 @@ export function resolveDateReferences(query: string, now: Date = new Date()): Da
     };
     for (const [kw, off] of Object.entries(dayOffsets)) {
         if (includesAnyScript(query, kw)) {
-            const target = new Date(curY, curM0, curD + off);
+            const target = localDay(curY, curM0, curD + off);
             push(dayRange(target.getFullYear(), target.getMonth(), target.getDate(), kw));
         }
     }
