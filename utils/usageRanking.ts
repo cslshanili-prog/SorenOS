@@ -27,8 +27,8 @@ export const DELETED_GROUP_LABEL = '已刪除的群聊';
 
 type Named = { id: string; name: string; altOf?: string };
 
-/** 小號 → 本人；本人不在了就照小號自己 */
-function ownerResolver(characters: Named[]) {
+/** 小號 → 本人；本人不在了就照小號自己（年度報告挑點評角色、數 TA 跟誰聊也用它） */
+export function ownerResolver(characters: Named[]) {
     const byId = new Map(characters.map(c => [c.id, c]));
     return (id: string) => {
         const owner = byId.get(id)?.altOf;

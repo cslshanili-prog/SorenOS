@@ -447,14 +447,19 @@ export interface CharacterYearSummary {
     firstPrivateAt: number | null;
 }
 
-/** 某一年裡只算跟一個角色的那部分，算法跟 summarizeUsage 的 objects 一樣，不含群聊。 */
-export function summarizeCharacterYear(stats: UsageStats, charId: string, year: number, options: SummarizeOptions = {}): CharacterYearSummary {
+/**
+ * 某一年裡只算跟一個角色的那部分，算法跟 summarizeUsage 的 objects 一樣，不含群聊。
+ * 給好幾個 id（本人＋小號）就當成同一個人算：條數加起來、同一天只算一天、第一次取最早的。
+ */
+export function summarizeCharacterYear(stats: UsageStats, charId: string | string[], year: number, options: SummarizeOptions = {}): CharacterYearSummary {
+    const ids = Array.isArray(charId) ? charId : [charId];
+    const firsts = ids.map(id => stats.firstPrivateAt[id]).filter((at): at is number => typeof at === 'number');
     const summary: CharacterYearSummary = {
         messages: 0, userChars: 0, assistantChars: 0, chatDays: 0, months: new Array(12).fill(0), streak: null,
-        firstPrivateAt: stats.firstPrivateAt[charId] ?? null,
+        firstPrivateAt: firsts.length ? Math.min(...firsts) : null,
     };
-    const ownKeys = new Set([`c:${charId}`]);
-    for (const [storyId, host] of Object.entries(options.storyHost || {})) if (host === charId) ownKeys.add(`s:${storyId}`);
+    const ownKeys = new Set(ids.map(id => `c:${id}`));
+    for (const [storyId, host] of Object.entries(options.storyHost || {})) if (ids.includes(host)) ownKeys.add(`s:${storyId}`);
     let run: NonNullable<CharacterYearSummary['streak']> | null = null;
     for (const dateKey of Object.keys(stats.cells).filter(key => Number(key.slice(0, 4)) === year).sort()) {
         const cells = Object.entries(stats.cells[dateKey]).filter(([key]) => ownKeys.has(key)).map(([, cell]) => cell);
