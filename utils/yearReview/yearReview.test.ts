@@ -123,6 +123,20 @@ describe('和 TA 的記憶', () => {
         expect(p.words).not.toContain('小周');
         expect(p.recalled).toMatchObject({ total: 5, top: { count: 4, text: '記憶 a' } });
     });
+
+    it('翻出來的次數不算角色之間私下聊的、他們的故事（2026-12-31，Liora 看到兩萬多次）', () => {
+        const p = buildYearReviewPalace({
+            year: 2026, name: '小周', userName: '我', links: 0, boxes: [], anticipations: [],
+            nodes: [
+                node('a', at(2026, 1, 2), { accessCount: 3 }),
+                node('pair', at(2026, 1, 3), { accessCount: 900, source: { kind: 'pair', refId: 'pair~c1~c2' } }),
+                node('old-pair', at(2026, 1, 4), { accessCount: 500, tags: ['角色私聊'], content: '〔這是你跟「阿澈」私下聊的〕聊了貓' }),
+                node('story', at(2026, 1, 5), { accessCount: 300, tags: ['角色故事'] }),
+                node('date', at(2026, 1, 6), { accessCount: 7, source: { kind: 'date', refId: 's1' } }),
+            ],
+        });
+        expect(p.recalled).toMatchObject({ total: 10, top: { count: 7, text: '記憶 date' } });
+    });
 });
 
 describe('只有過一次的事', () => {
@@ -309,6 +323,65 @@ describe('寫死的文案與頁序', () => {
         expect(closed.plainText).toContain('穩定偏好');
         expect(buildYearReviewPage('affinity', numbers, null, { ...ctx, open: true }).plainText).toContain('吵了一架');
         expect(buildYearReviewPage('taYear', numbers, null, ctx).plainText).toContain('阿澈：15 則');
+    });
+
+    const julian = (over: Partial<YearReviewNumbers> = {}) => baseNumbers({
+        meet: { encounters: 53, calls: 9, callSeconds: 4 * 3600 + 17 * 60 },
+        withChar: {
+            id: 'c1', name: 'Julian Sterling', messages: 738, userChars: 20000, charChars: 30000, chatDays: 40,
+            first: null, months: Array(12).fill(1), streak: null, meet: { encounters: 3, calls: 0, callSeconds: 0 },
+        },
+        ...over,
+    });
+
+    it('見面與電話照跟 TA 的寫，所有角色加起來另起一行（2026-12-31，Julian 只見過 3 場卻寫 53 面）', () => {
+        const ctx = { userName: '小明', charName: 'Julian Sterling' };
+        const meet = buildYearReviewPage('meet', julian(), null, ctx);
+        expect(meet.title).toBe('除了打字，你和 Julian Sterling 還');
+        expect(meet.blocks[0].big).toBe('見了 3 面');
+        expect(meet.blocks[1].big).toBe('你們還沒有打過電話');
+        expect(meet.blocks[2].lines[0]).toBe('算上所有角色，這一年你一共見了 53 面、打了 9 通電話。');
+        // 有見面紀錄時照它（被找去的多人見面也算），演的那場另寫
+        const withMeetings = julian({ meetings: { meetings: 4, group: 1, plays: 2, completed: 0, companion: null, longest: null } });
+        const m2 = buildYearReviewPage('meet', withMeetings, null, ctx);
+        expect(m2.blocks[0]).toMatchObject({ big: '見了 4 面', lines: ['另外還一起演了 2 場戲。'] });
+        // 只跟 TA 見過面、打過電話：沒有加起來那行
+        const only = julian({ meet: { encounters: 3, calls: 0, callSeconds: 0 } });
+        expect(buildYearReviewPage('meet', only, null, ctx).blocks).toHaveLength(2);
+        // 舊快照沒有跟 TA 的數字：照當時的總數，標明是大家的
+        const old = julian();
+        delete (old.withChar as any).meet;
+        expect(buildYearReviewPage('meet', old, null, ctx).title).toBe('除了打字，這一年你和大家還');
+    });
+
+    it('見面那頁不再重複場次：只說那幾場裡的事，沒得說就不出', () => {
+        const ctx = { userName: '小明', charName: 'Julian Sterling' };
+        const bare = julian({ meetings: { meetings: 3, group: 0, plays: 0, completed: 0, companion: null, longest: null } });
+        expect(yearReviewPageIds(bare, null)).not.toContain('meetings');
+        const rich = julian({ meetings: { meetings: 3, group: 1, plays: 0, completed: 2, companion: { name: '阿澈', count: 1 }, longest: null } });
+        expect(yearReviewPageIds(rich, null)).toContain('meetings');
+        const page = buildYearReviewPage('meetings', rich, null, ctx);
+        expect(page.title).toBe('那 3 場見面裡');
+        expect(page.plainText).toContain('其中 1 場還有別人在。');
+        expect(page.plainText).toContain('阿澈，1 場');
+    });
+
+    it('想起的次數說明為什麼很大；生活紀錄寫明是整支手機的', () => {
+        const ctx = { userName: '小明', charName: '小周' };
+        const numbers = baseNumbers({
+            withChar: { id: 'c1', name: '小周', messages: 9, userChars: 1, charChars: 1, chatDays: 1, first: null, months: Array(12).fill(0), streak: null },
+            palace: {
+                name: '小周', memories: 3, links: 0, milestone: null, words: [], wordCounts: [], wordLinks: [],
+                recalled: { total: 25950, top: { count: 957, text: '一起看海', at: at(2026, 12, 3) } }, story: null, stories: 0,
+                wishes: { fulfilled: 0, items: [], waiting: 0 },
+            },
+            life: { items: [{ key: 'momentPosts', count: 296, allTime: false }] },
+        });
+        const recalled = buildYearReviewPage('recalled', numbers, null, ctx);
+        expect(recalled.title).toBe('到現在，小周翻出你們的記憶');
+        expect(recalled.plainText).toContain('一次會翻出好幾件');
+        expect(recalled.plainText).toContain('翻出來最多的一件，957 次');
+        expect(buildYearReviewPage('life', numbers, null, ctx).plainText).toContain('整支手機一起留下的');
     });
 
     it('點評疊在頁上；給模型的材料不放封面和寄語、具體內容露出來', () => {

@@ -20,6 +20,10 @@ import { isPairLineId } from './pairLine';
 import { isDateMirror, isMeetingRow, meetingStoryIdOf } from './meetingCastMeta';
 import { isPlayThreadId, PLAY_THREAD_PREFIX } from './meetingCast';
 import { isBondOpen } from './bond/openState';
+import { stripThinkTags } from './thinkTags';
+import { applyRegexScripts, REGEX_PLACEMENT } from './meetingPreset/regex';
+import type { MeetingRegexScript } from './meetingPreset/types';
+import { isLegacyTheaterRow, legacyTheaterBody } from './legacyTheaterMeta';
 
 // ─── 訊息累加 ───
 
@@ -55,7 +59,7 @@ const SEGMENT_SIZE = 5000;
 const PAGE_SIZE = 2000;
 export const USAGE_STATS_KEY = 'usage_stats_v1';
 /** 每條訊息的算法變了就加一：指紋只看行數和編號，不換版本，舊段會一直沿用舊算法的結果。 */
-export const USAGE_CACHE_VERSION = 1;
+export const USAGE_CACHE_VERSION = 2;
 
 interface UsageCache {
     version?: number;
@@ -99,7 +103,62 @@ export function originalText(m: Message): string {
     return (marker === -1 ? m.content : m.content.slice(0, marker)).trim();
 }
 
-const textLength = (m: Message) => Array.from(originalText(m)).length;
+/**
+ * 字數只算說出口的話（2026-12-31，Liora：只見過兩三場的角色顯示「說了 250 萬字」）。
+ * 見面的原文裡存著狀態欄、裝飾卡片的 HTML、預設的思考鏈，以前整串照算。現在：
+ * - 見面（含演的那場）先套那場預設「只改送出」的正則，跟私聊讀見面訊息時看到的同一份（utils/meetingHistoryView.ts），
+ *   深度當成很久以前的一則；從劇情搬過來的舊段落只取正文和場景頭。
+ * - 再拿掉思考標籤、程式碼區塊、HTML 註解、style／script，標籤本身拿掉、裡面的字留著，
+ *   [[…]] 這類動作標記也不算；空白不算字。
+ */
+export interface UsageTextOptions {
+    /** 這則見面訊息要跑的「只改送出」正則；不給＝不跑 */
+    meetingScripts?: (m: Message) => MeetingRegexScript[] | undefined;
+}
+
+const OLD_MESSAGE_DEPTH = 999;
+
+/** 拿掉不是話的部分，回剩下的字；空白收成一格（英文照它分詞，數字數時不算空白） */
+export function stripNonSpeech(text: string): string {
+    return stripThinkTags(text)
+        .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+        .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+        .replace(/<(style|script|head|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+        .replace(/<\/?[a-zA-Z][\w:-]*(?:\s[^<>]*)?\/?>/g, ' ')
+        .replace(/\[\[[^\]\n]{0,300}\]\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/** 這則說出口的字（照上面那套）；不是文字訊息回空字串 */
+export function spokenText(m: Message, options: UsageTextOptions = {}): string {
+    let text = originalText(m);
+    if (!text) return '';
+    if (isMeetingRow(m) || isPlayThreadId(m.charId)) {
+        if (m.role === 'assistant' && isLegacyTheaterRow(m)) text = legacyTheaterBody(text);
+        else {
+            const scripts = options.meetingScripts?.(m);
+            if (scripts?.length) {
+                text = applyRegexScripts(text, scripts, {
+                    placement: m.role === 'user' ? REGEX_PLACEMENT.userInput : REGEX_PLACEMENT.aiOutput,
+                    stage: 'prompt',
+                    depth: OLD_MESSAGE_DEPTH,
+                });
+            }
+        }
+    }
+    return stripNonSpeech(text);
+}
+
+/** 英文、數字一個詞算一個字（不然說英文的角色一個字母算一字，字數比說中文的多好幾倍）；其餘一個字元算一個 */
+const LATIN_WORD = /[A-Za-z0-9\u00C0-\u024F]+(?:['’.\-][A-Za-z0-9\u00C0-\u024F]+)*/g;
+export function countSpokenChars(text: string): number {
+    let words = 0;
+    const rest = text.replace(LATIN_WORD, () => { words++; return ' '; }).replace(/\s+/g, '');
+    return words + Array.from(rest).length;
+}
+
+const textLength = (m: Message, options?: UsageTextOptions) => countSpokenChars(spokenText(m, options));
 
 const msOfDay = (timestamp: number) => timestamp - new Date(timestamp).setHours(0, 0, 0, 0);
 
@@ -110,7 +169,7 @@ export function usageObjectKey(m: Message): string {
     return `c:${m.charId}`;
 }
 
-export function addUsageMessage(stats: UsageStats, m: Message) {
+export function addUsageMessage(stats: UsageStats, m: Message, textOptions?: UsageTextOptions) {
     if (!countsInUsage(m)) return;
     const date = new Date(m.timestamp);
     const year = String(date.getFullYear());
@@ -134,7 +193,7 @@ export function addUsageMessage(stats: UsageStats, m: Message) {
         return;
     }
     const category = categoryOf(m);
-    const chars = textLength(m);
+    const chars = textLength(m, textOptions);
     add(cell, 'total');
     add(cell, category);
     if (m.role === 'user') { add(cell, 'user'); add(cell, 'userChars', chars); }
@@ -193,6 +252,45 @@ export function mergeUsageStats(target: UsageStats, source: UsageStats) {
     }
 }
 
+/**
+ * 見面訊息照哪份預設的正則：訊息上寫的 datePresetName ＞ 同一場前面寫過的 ＞ 那個角色現在的見面預設。
+ * 跟 meetingScriptsResolver 同一套，只是邊掃邊記（統計一頁一頁讀，拿不到整場）。讀不到預設就不跑正則。
+ */
+export async function loadUsageTextOptions(): Promise<UsageTextOptions> {
+    try {
+        const [presets, characters, profile, { resolveDatePresetId }] = await Promise.all([
+            DB.getMeetingPresets(), DB.getAllCharacters(), DB.getUserProfile(), import('./presetBinding'),
+        ]);
+        if (!presets.length) return {};
+        const byName = (name: string) => presets.find(p => p.doc?.name === name || p.name === name);
+        const exists = (id: string) => presets.some(p => p.id === id);
+        const chars = new Map(characters.map(c => [c.id, c]));
+        const storyPreset = new Map<string, string>();
+        const fallback = new Map<string, MeetingRegexScript[] | undefined>();
+        const fallbackFor = (charId: string) => {
+            if (!fallback.has(charId)) {
+                const char = chars.get(charId);
+                const id = char ? resolveDatePresetId(char, profile || {}, exists) : undefined;
+                fallback.set(charId, id ? presets.find(p => p.id === id)?.doc?.regexScripts : undefined);
+            }
+            return fallback.get(charId);
+        };
+        return {
+            meetingScripts: m => {
+                const own = typeof m.metadata?.datePresetName === 'string' ? m.metadata.datePresetName : '';
+                const storyId = meetingStoryIdOf(m) ?? (isPlayThreadId(m.charId) ? m.charId.slice(PLAY_THREAD_PREFIX.length) : undefined);
+                if (own && storyId) storyPreset.set(storyId, own);
+                const name = own || (storyId ? storyPreset.get(storyId) : undefined);
+                const record = name ? byName(name) : undefined;
+                if (record) return record.doc?.regexScripts;
+                return isPlayThreadId(m.charId) ? undefined : fallbackFor(m.charId);
+            },
+        };
+    } catch {
+        return {};
+    }
+}
+
 const currentTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || '';
 
 async function readCache(): Promise<UsageCache | null> {
@@ -242,6 +340,7 @@ export async function refreshUsageStats(options: {
         return true;
     });
     const total = stale.reduce((sum, f) => sum + f.count, 0);
+    const textOptions = stale.length ? await loadUsageTextOptions() : {};
     let read = 0;
     options.onProgress?.({ read, total });
     for (const { segment } of stale) {
@@ -252,7 +351,7 @@ export async function refreshUsageStats(options: {
         for (;;) {
             if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
             const page = await DB.getMessagesInIdRange(after, end, PAGE_SIZE);
-            for (const message of page) addUsageMessage(stats, message);
+            for (const message of page) addUsageMessage(stats, message, textOptions);
             count += page.length;
             read += page.length;
             if (page.length) after = page[page.length - 1].id;

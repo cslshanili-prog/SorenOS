@@ -114,6 +114,11 @@ export interface YearReviewWithChar {
     /** 12 個月各月則數 */
     months: number[];
     streak: { days: number; from: string; to: string } | null;
+    /**
+     * 跟 TA 見面的場次（TA 那條線上的，演的那場也算）、跟 TA 打的電話。
+     * 2026-12-31 以前存的快照沒有：那時「見面與電話」那頁寫的是跟所有角色加起來的。
+     */
+    meet?: { encounters: number; calls: number; callSeconds: number };
 }
 
 /** 說過話的日子照則數從少到多排，前三分之一算 1，中間算 2，最多的算 3。 */
@@ -159,11 +164,19 @@ export function ownIds(characters: Named[], charId: string): string[] {
 export function addCharacterNumbers(numbers: YearReviewNumbers, stats: UsageStats, char: Named, ids: string[], storyHost: Record<string, string> = {}): YearReviewNumbers {
     const { messages, userChars, assistantChars, chatDays, months, streak, firstPrivateAt } = summarizeCharacterYear(stats, ids, numbers.year, { storyHost });
     if (!messages) return numbers;
+    const meet = { encounters: 0, calls: 0, callSeconds: 0 };
+    for (const o of summarizeUsage(stats, numbers.year, { storyHost }).objects) {
+        if (o.kind !== 'character' || !ids.includes(o.id)) continue;
+        meet.encounters += o.encounters;
+        meet.calls += o.calls;
+        meet.callSeconds += o.callSeconds;
+    }
     return {
         ...numbers,
         withChar: {
             id: char.id, name: char.name, messages, userChars, charChars: assistantChars, chatDays, months, streak,
             first: firstPrivateAt === null ? null : { at: firstPrivateAt, daysAgo: daysBetween(firstPrivateAt, numbers.computedAt) },
+            meet,
         },
     };
 }

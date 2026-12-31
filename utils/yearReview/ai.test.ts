@@ -11,7 +11,7 @@ vi.mock('../memoryPalace/db', async importOriginal => ({
 }));
 
 import {
-    buildYearReviewMaterial, buildYearReviewPrompt, generateYearReviewAi, parseYearReviewAi, pickKeyDayMemories,
+    buildYearReviewMaterial, buildYearReviewPrompt, clipByWidth, generateYearReviewAi, parseYearReviewAi, pickKeyDayMemories,
     YEAR_REVIEW_COMMENT_KEYS, YEAR_REVIEW_PROMPT_MARKER,
 } from './ai';
 import type { YearReviewNumbers } from './numbers';
@@ -52,16 +52,31 @@ describe('parseYearReviewAi', () => {
     it('陣列截到 3 個，去空白、限長度，月份不對的回憶丟掉，不認得的鍵丟掉', () => {
         const parsed = parseYearReviewAi(JSON.stringify({
             ...full,
-            comments: { total: 'x'.repeat(200), whatever: '亂寫的' },
+            comments: { total: '好'.repeat(200), topChar: 'x'.repeat(200), whatever: '亂寫的' },
             title: '  一個非常非常非常非常非常非常非常非常長的稱號  ',
             memories: [{ month: '3月', text: ' a ' }, { month: 13, text: 'b' }, { month: 5, text: 'c' }, { month: 7, text: 'd' }, { month: 9, text: 'e' }],
-            keywords: Array.from({ length: 5 }, (_, i) => ({ word: `詞${i}`, reason: 'x'.repeat(100) })),
+            keywords: Array.from({ length: 5 }, (_, i) => ({ word: `詞${i}`, reason: '理'.repeat(100) })),
         }))!;
         expect(parsed.memories).toEqual([{ month: 3, text: 'a' }, { month: 5, text: 'c' }, { month: 7, text: 'd' }]);
         expect(parsed.keywords).toHaveLength(3);
-        expect(parsed.keywords[0].reason).toHaveLength(60);
+        expect(parsed.keywords[0].reason).toBe(`${'理'.repeat(59)}…`);
         expect(Array.from(parsed.title)).toHaveLength(20);
-        expect(parsed.comments).toEqual({ total: 'x'.repeat(120) });
+        expect(parsed.title.endsWith('…')).toBe(true);
+        // 英文一個字母算半格：200 個字母只有 100 格，不截
+        expect(parsed.comments).toEqual({ total: `${'好'.repeat(119)}…`, topChar: 'x'.repeat(200) });
+    });
+
+    it('英文點評照寬度截、不切半個字（2026-12-31，Julian 的點評被切成 "just having fu"）', () => {
+        const julian = "Fifty-three times face to face and nine calls that ran four hours. Not bad at all for two people who claim they're just having fun.";
+        expect(clipByWidth(julian, 120)).toBe(julian);
+        const long = `${julian} ${julian}`;
+        const cut = clipByWidth(long, 120);
+        expect(cut.endsWith('…')).toBe(true);
+        // 截在詞與詞之間
+        const head = cut.slice(0, -1);
+        expect(long.startsWith(head)).toBe(true);
+        expect(/[A-Za-z]/.test(long[head.length])).toBe(false);
+        expect(clipByWidth('一句中文的點評', 120)).toBe('一句中文的點評');
     });
 });
 

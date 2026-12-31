@@ -32,7 +32,7 @@ export const YEAR_REVIEW_PAGE_NAMES: Record<YearReviewPageId, string> = {
     cover: '封面', firstDay: '初遇', total: '這一年說了多少', topChar: '最常聊的人',
     withChar: '和 TA 說了多少', firstTalk: '第一次和 TA 說話', bestMonth: '和 TA 說話最多的月份', hours: '時間習慣',
     lights: '亮著燈的日子', phrases: '口頭禪', habits: '你們的小習慣', apart: '你沒來的那幾天', meet: '見面與電話',
-    meetings: '和 TA 見面', memory: '記憶', links: '記憶連成的網', recalled: '想起你們的事', story: '最長的一個故事',
+    meetings: '和 TA 見面', memory: '記憶', links: '記憶連成的網', recalled: '翻出你們的記憶', story: '最長的一個故事',
     wishes: '盼著的事', memos: '記事牆', affinity: '好感度', bond: '羈絆', taYear: 'TA 的這一年',
     once: '只有過一次的事', life: '生活紀錄', achievements: '年度成就', keywords: '年度關鍵詞', letter: '寄語', summary: '彙總卡',
 };
@@ -92,7 +92,7 @@ export function yearReviewPageIds(numbers: YearReviewNumbers, ai: YearReviewAi |
         wishes: remembered && !!palace && palace.wishes.fulfilled + palace.wishes.waiting > 0,
         phrases: !!chat?.phrases, habits: !!chat?.habits.length, apart: !!chat?.apart, once: !!numbers.once?.length,
         lights: !!numbers.lights, achievements: !!numbers.achievements?.length, keywords: !!ai, letter: !!ai,
-        meetings: !!withChar && !!meetings && meetings.meetings + meetings.plays > 0,
+        meetings: !!withChar && !!meetings && (withChar.meet ? meetingDetailsShown(meetings) : meetings.meetings + meetings.plays > 0),
         memos: !!withChar && !!m && m.noted + m.promisesDone + m.promisesPending > 0,
         affinity: !!withChar && !!numbers.affinity,
         bond: !!withChar && !!numbers.bondSpace,
@@ -203,6 +203,21 @@ function onceText({ key, title, who }: YearReviewOnce, open: boolean): string {
     const named = open && title ? `，叫「${title}」` : '';
     if (key === 'letter') return `${who ? `給 ${who} ` : ''}${ONCE_TEXT.letter}${named}`;
     return `${who ? `和 ${who} ` : ''}${ONCE_TEXT[key]}${named}`;
+}
+
+/** 見面那頁的兩項：最常一起來的、話最多的一場 */
+function meetingItems(m: NonNullable<YearReviewNumbers['meetings']>, open: boolean, anyDay: (at: number) => string): PageBody['items'] {
+    const items: PageBody['items'] = [];
+    if (m.companion) items.push({ label: '最常一起來的', value: `${m.companion.name}，${fmt(m.companion.count)} 場` });
+    if (m.longest) {
+        items.push({ label: '話最多的一場', value: `${open && m.longest.title ? `「${m.longest.title}」，` : ''}${anyDay(m.longest.at)}，${fmt(m.longest.messages)} 段` });
+    }
+    return items;
+}
+
+/** 場次寫在見面與電話那頁之後，見面那頁還有沒有東西可說 */
+function meetingDetailsShown(m: NonNullable<YearReviewNumbers['meetings']>): boolean {
+    return m.meetings > 0 && !!(m.group || m.completed || m.companion || m.longest);
 }
 
 export const ONLY_YOURS = '只有你們知道';
@@ -364,36 +379,62 @@ function pageBody(id: YearReviewPageId, n: YearReviewNumbers, ai: YearReviewAi |
         }
 
         case 'meet': {
-            const m = n.meet;
-            return page('除了打字，你們還', {
-                blocks: [
-                    m.encounters > 0 ? block({ big: `見了 ${fmt(m.encounters)} 面` }) : block({ big: '你們還沒有見過面' }),
-                    m.calls > 0
-                        ? block({ big: `打了 ${fmt(m.calls)} 通電話`, lines: m.callSeconds > 0 ? [`一共 ${durationText(m.callSeconds)}。`] : [] })
-                        : block({ big: '你們還沒有打過電話' }),
-                ],
-                speech: speak(ai?.comments.meet),
-            });
+            const all = n.meet;
+            const callBlock = (calls: number, seconds: number) => (calls > 0
+                ? block({ big: `打了 ${fmt(calls)} 通電話`, lines: seconds > 0 ? [`一共 ${durationText(seconds)}。`] : [] })
+                : block({ big: '你們還沒有打過電話' }));
+            const mine = n.withChar?.meet;
+            // 2026-12-31 以前存的快照沒有跟 TA 的數字：照當時寫的，是所有角色加起來的，標明白
+            if (!mine || !n.withChar) {
+                return page(n.withChar ? '除了打字，這一年你和大家還' : '除了打字，你們還', {
+                    blocks: [
+                        all.encounters > 0 ? block({ big: `見了 ${fmt(all.encounters)} 面` }) : block({ big: '你們還沒有見過面' }),
+                        callBlock(all.calls, all.callSeconds),
+                    ],
+                    speech: speak(ai?.comments.meet),
+                });
+            }
+            // 場次跟下一頁同一份：有見面紀錄就照它（被找去的多人見面也算），演的那場分開說
+            const real = n.meetings ? n.meetings.meetings : mine.encounters;
+            const plays = n.meetings ? n.meetings.plays : 0;
+            const meetBlock = real > 0
+                ? block({ big: `見了 ${fmt(real)} 面`, lines: plays ? [`另外還一起演了 ${fmt(plays)} 場戲。`] : [] })
+                : block({ big: '你們還沒有真的見過面', lines: plays ? [`倒是一起演過 ${fmt(plays)} 場戲。`] : [] });
+            const blocks = [meetBlock, callBlock(mine.calls, mine.callSeconds)];
+            if (all.encounters !== mine.encounters || all.calls !== mine.calls) {
+                const parts = [all.encounters > 0 ? `見了 ${fmt(all.encounters)} 面` : '', all.calls > 0 ? `打了 ${fmt(all.calls)} 通電話` : ''].filter(Boolean);
+                if (parts.length) blocks.push(block({ lines: [`算上所有角色，這一年你一共${parts.join('、')}。`] }));
+            }
+            return page(`除了打字，你和 ${ta} 還`, { blocks, speech: speak(ai?.comments.meet) });
         }
 
         case 'meetings': {
             const m = n.meetings;
             if (!m) return page('');
+            // 見面與電話那頁已經寫了場次（新的快照）：這頁只說那幾場裡的事
+            if (n.withChar?.meet) {
+                if (!meetingDetailsShown(m)) return page('');
+                const detail = [
+                    m.group ? `其中 ${fmt(m.group)} 場還有別人在。` : '',
+                    m.completed ? `走到完結的有 ${fmt(m.completed)} 場。` : '',
+                ].filter(Boolean);
+                return page(`那 ${fmt(m.meetings)} 場見面裡`, {
+                    blocks: detail.length ? [block({ lines: detail })] : [],
+                    items: meetingItems(m, open, anyDay),
+                    secret: !!m.longest?.title,
+                    speech: speak(ai?.comments.meetings),
+                });
+            }
             const lines = [
                 m.group ? `其中 ${fmt(m.group)} 場還有別人在。` : '',
                 m.completed ? `走到完結的有 ${fmt(m.completed)} 場。` : '',
                 m.meetings && m.plays ? `另外還一起演了 ${fmt(m.plays)} 場戲。` : '',
             ].filter(Boolean);
-            const items: PageBody['items'] = [];
-            if (m.companion) items.push({ label: '最常一起來的', value: `${m.companion.name}，${fmt(m.companion.count)} 場` });
-            if (m.longest) {
-                items.push({ label: '話最多的一場', value: `${open && m.longest.title ? `「${m.longest.title}」，` : ''}${anyDay(m.longest.at)}，${fmt(m.longest.messages)} 段` });
-            }
             return page(`這一年，你和 ${ta} 見了`, {
                 blocks: [m.meetings
                     ? block({ big: `${fmt(m.meetings)} 場`, lines })
                     : block({ big: `${fmt(m.plays)} 場戲`, lines: ['你們今年沒有真的見面，倒是一起演過戲。'] })],
-                items,
+                items: meetingItems(m, open, anyDay),
                 secret: !!m.longest?.title,
                 speech: speak(ai?.comments.meetings),
             });
@@ -431,11 +472,15 @@ function pageBody(id: YearReviewPageId, n: YearReviewNumbers, ai: YearReviewAi |
         case 'recalled': {
             const r = n.palace?.recalled;
             if (!r) return page('');
-            return page(`到現在，${n.palace!.name} 想起你們的事`, {
+            const name = n.palace!.name;
+            return page(`到現在，${withLatinGap(name)}翻出你們的記憶`, {
                 blocks: [
-                    block({ big: `${fmt(r.total)} 次` }),
                     block({
-                        lead: `想起得最多的一件，${fmt(r.top.count)} 次`,
+                        big: `${fmt(r.total)} 次`,
+                        lines: [`每次聊天、見面、想找你之前，${withLatinGap(name)}都會先在記憶宮殿裡翻一翻，一次會翻出好幾件，所以這個數字會很大。`],
+                    }),
+                    block({
+                        lead: `翻出來最多的一件，${fmt(r.top.count)} 次`,
                         big: open ? r.top.text : ONLY_YOURS_THING,
                         lines: r.top.at === null ? [] : [`記於 ${anyDay(r.top.at)}`],
                     }),
@@ -550,7 +595,8 @@ function pageBody(id: YearReviewPageId, n: YearReviewNumbers, ai: YearReviewAi |
         case 'life': {
             const { items } = n.life;
             return page('聊天之外，這一年還留下了', {
-                blocks: items.length ? [] : [block({ lines: ['聊天之外的這些功能，這一年還沒有用過。'] })],
+                // 這頁是整支手機的數，不分是跟誰（2026-12-31，Liora 以為是跟 TA 的）
+                blocks: [block({ lines: [items.length ? '這些是整支手機一起留下的，不分是跟誰。' : '聊天之外的這些功能，這一年還沒有用過。'] })],
                 items: items.map(item => ({ label: LIFE_ROWS[item.key].label, value: LIFE_ROWS[item.key].value(fmt(item.count)) })),
                 speech: speak(ai?.comments.life),
             });

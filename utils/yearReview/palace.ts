@@ -7,6 +7,7 @@
  */
 import { AnticipationDB, EventBoxDB, MemoryLinkDB, MemoryNodeDB } from '../memoryPalace/db';
 import type { Anticipation, EventBox, MemoryNode } from '../memoryPalace/types';
+import { memorySourceKind } from '../memoryPalace/sourceLabel';
 import { isYearReviewMemory } from './memoryNote';
 
 export interface YearReviewPalace {
@@ -24,7 +25,10 @@ export interface YearReviewPalace {
     wordCounts: number[];
     /** 一起出現過的兩個詞，數字是 words 的下標 */
     wordLinks: [number, number][];
-    /** 想起的次數只有累計值，分不了年 */
+    /**
+     * 「被翻出來」的次數只有累計值，分不了年。每次聊天、見面、主動找你之前召回一次就把候選的每一件 +1，
+     * 所以數字很大；角色私聊、他們的故事（你不在的那些）不算。
+     */
     recalled: { total: number; top: { count: number; text: string; at: number | null } } | null;
     story: { name: string; from: number; to: number; pieces: number; /** 每段在起止之間的位置，0 到 1 */ marks: number[] } | null;
     /** 這一年的事歸成了幾個故事 */
@@ -120,8 +124,10 @@ export function buildYearReviewPalace(src: {
     const nodes = src.nodes.filter(node => !node.mergedInto && !node.redoneIn && !isYearReviewMemory(node));
     const own = nodes.filter(node => isOwn(node, year)).sort((a, b) => a.createdAt - b.createdAt);
     const reached = MILESTONES.find(count => own.length >= count);
-    const total = nodes.reduce((sum, node) => sum + (node.accessCount || 0), 0);
-    const top = nodes.reduce<MemoryNode | null>((best, node) => ((node.accessCount || 0) > (best?.accessCount || 0) ? node : best), null);
+    // 想起的次數只算跟你有關的：角色之間私下聊的、他們的故事不算（2026-12-31，Liora 回報「想起你們的事」大得離譜）
+    const aboutYou = nodes.filter(node => memorySourceKind(node) !== 'pair');
+    const total = aboutYou.reduce((sum, node) => sum + (node.accessCount || 0), 0);
+    const top = aboutYou.reduce<MemoryNode | null>((best, node) => ((node.accessCount || 0) > (best?.accessCount || 0) ? node : best), null);
     // 摘要是幾百字的整段，改用那一盒的名字；沒有名字就還用摘要的開頭
     const topBox = top?.isBoxSummary ? src.boxes.find(box => box.id === top.eventBoxId && box.name && !UNNAMED_BOX.test(box.name)) : undefined;
     const fulfilled = src.anticipations
