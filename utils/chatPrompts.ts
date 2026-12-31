@@ -7,7 +7,6 @@ import { dateToStoryOf, formatToStoryContent } from './companionToStoryMeta';
 import { privateGroupContextWindow } from './groupChat/topicBoxes';
 import { buildGroupOthersKnownNote, membersKnownPeople } from './groupChat/knownPeople';
 import { isOnlinePaused } from './dateOffline';
-import { isImageFeatureOff } from './imageStyle';
 import { buildMemoryLineLabels } from './memoryPalace/lineLabels';
 import { sarPublicContext } from './vrWorld/kanataPublicContext';
 import { kanataTitleContext } from './vrWorld/kanataTitle';
@@ -82,6 +81,7 @@ import { buildInnerStateBlock } from './customMeterContext';
 import { FOOD_DELIVER_MIN } from './mallOrders';
 import { buildCharDecidesPrompt, buildResumeAfterNoReplyNote, resolveReadNoReply } from './readNoReply';
 import { buildLibraryPhotoBlock, pickCharLibraryPhotos } from './libraryPrompt';
+import { charPhotoSendOn, sendPhotoActionLine } from './sendPhoto';
 import { formatLibraryFileRecord } from './libraryShare';
 import { mirrorSceneNote } from './storyMirrorMeta';
 
@@ -205,9 +205,10 @@ export interface PromptBuildOptions {
     /**
      * 「系統設置 → API 配置 → 生圖」的配置。只有 charImageGenEnabled + charImageSendEnabled 都開、
      * 且 baseUrl/model 配完整時，才會教角色 `[[ACTION:SEND_PHOTO|畫面描述]]` 這個動作
-     * （見下方「可用動作」）；執行側在 utils/chatParser.ts。調用方（chatRequestPayload）
-     * 只在本地/前台聊天路徑傳這個字段——主動消息 2.0 的 fire_pack 模板（activeMsgClient.ts）
-     * 故意不傳，避免雲端 worker 生成的正文裡出現一個客戶端接不住的標籤。
+     * （見下方「可用動作」；寫法與 `|照著:編號`、`|有你` 在 utils/sendPhoto.ts）；執行側在
+     * utils/chatParser.ts 的 settleSendPhotoCommands。會處理這個標籤的路都傳（2026-12-31 起）：
+     * 前台私聊、即時對話、背景延遲回覆／本機主動消息（OSContext），以及主動消息 2.0 的 fire_pack
+     * 模板（worker 把標籤原樣送回，收件時 activeMsgRuntime 照樣生成）。
      */
     imageGenConfig?: ImageGenApiConfig;
     /**
@@ -764,7 +765,10 @@ export const ChatPrompts = {
                 const libraryImages = await DB.getGalleryImages();
                 // 關係線：角色認識好幾張卡時，別條線上拿到的照片標清楚是在哪邊
                 const photoLineLabels = await buildMemoryLineLabels(char).catch(() => undefined);
-                volatileState += buildLibraryPhotoBlock(pickCharLibraryPhotos(libraryImages, char), char.id, userProfile.name, photoLineLabels);
+                // 能現拍時多教 |照著:編號（utils/sendPhoto.ts）：要拍「畫面裡有這張照片」的新畫面就照著它畫，不是把原圖再傳一次
+                volatileState += buildLibraryPhotoBlock(pickCharLibraryPhotos(libraryImages, char), char.id, userProfile.name, photoLineLabels, {
+                    canShoot: charPhotoSendOn(promptOptions?.imageGenConfig),
+                });
             } catch (error) {
                 console.warn('[ChatPrompts] 讀資料庫照片失敗，這輪不帶', error);
             }
@@ -853,11 +857,7 @@ ${uname} 的化身正掛在《彼方》的【${roomName}】${act ? `，狀態寫
         const scheduleMessageTagEnabled = !forFirePack
             && !(timelyByWorker && isAmsg2EnabledForChar(char))
             && !isOnlinePaused(char);
-        const imageGenCfg = promptOptions?.imageGenConfig;
-        const photoSendEnabled = !!(
-            imageGenCfg?.charImageGenEnabled && imageGenCfg?.charImageSendEnabled
-            && imageGenCfg?.baseUrl && imageGenCfg?.model
-        ) && !isImageFeatureOff(imageGenCfg, 'chatPhoto');
+        const photoSendEnabled = charPhotoSendOn(promptOptions?.imageGenConfig);
 
         // 規則管「怎麼說話」，不替角色決定感情深淺（2026-10-11）：下面幾條的例子以前都默認你們很親，
         // 慢熱、對頭、剛認識的角色會一路被推成同一個深情伴侶。不寫「別太愛用戶」這類禁語——會反過來激活它。
@@ -900,7 +900,7 @@ ${uname} 的化身正掛在《彼方》的【${roomName}】${act ? `，狀態寫
    - **【重要】\`[[記錄:...]]\` 是系統日誌**: 歷史裡以 \`[[記錄:\` 開頭的標籤是已經發生的事實（誰轉給誰、什麼狀態；購物中心卡片什麼狀態），只供你瞭解，**嚴禁**在回覆裡照抄輸出。你要做動作時只能用 \`[[ACTION:...]]\`。
    - 調取記憶: \`[[RECALL: YYYY-MM]]\`，請注意，當用戶提及具體某個月份時，或者當你想仔細想某個月份的事情時，歡迎你隨時使該動作
    - **添加紀念日／約定**: 如果你覺得今天是個值得紀念的日子（或者你們約定了某天），你可以**主動**把它加進行事曆、讓自己記住。單獨起一行輸出: \`[[ACTION:ADD_EVENT | 標題(Title) | YYYY-MM-DD]]\`。
-${photoSendEnabled ? `   - **發照片**: 如果你想在聊天裡發一張照片/自拍/圖片給對方，單獨起一行輸出: \`[[ACTION:SEND_PHOTO|畫面描述]]\`。畫面描述用簡短的關鍵詞描述你想發的畫面（場景、你在做什麼、表情、構圖），系統會照這段描述直接生成圖片發出去——描述本身不會展示給對方看，只管寫清楚要生成什麼畫面就行。視場景自然地用，別一句話一張圖地刷屏。` : ''}
+${photoSendEnabled ? sendPhotoActionLine(userProfile.name, { library: !!promptOptions?.libraryPhotos }) : ''}
 ${scheduleMessageTagEnabled ? `   - **定時發送消息**: 如果你想在未來某個時間主動發消息（比如晚安、早安或提醒），請單獨起一行輸出: \`[schedule_message | YYYY-MM-DD HH:MM:SS | fixed | 消息內容]\`，分行可以多輸出很多該類消息。` : ''}
 ${notionEnabled ? `   - **翻閱日記(Notion)**: 你的記憶本身是完整可靠的，回憶過去優先靠記憶和 \`[[RECALL]]\`，**不需要**靠翻日記來"想起"事情。只有當你**自己**特別想重溫那天日記裡寫下的心情、措辭或私密小細節時，才翻閱: \`[[READ_DIARY: 日期]]\`。支持格式: \`昨天\`、\`前天\`、\`3天前\`、\`1月15日\`、\`2024-01-15\`。` : ''}${feishuEnabled ? `
    - **翻閱日記(飛書)**: 同上——回憶優先靠記憶和 \`[[RECALL]]\`，只有你自己想重溫那天日記的內容時才用: \`[[FS_READ_DIARY: 日期]]\`。支持格式同上。` : ''}${notionNotesEnabled ? `

@@ -77,6 +77,12 @@ interface GalleryImage {
 6. **雲端也帶**（2026-11-09）：fire_pack（`activeMsgClient.ts` 打包時傳 `libraryPhotos: true`）和即時對話（`timelyByWorker`）都帶「你手邊的照片」。worker 的透傳清單（`SOREN_PASSTHROUGH_TAG_RE`）放行 `SEND_SAVED_PHOTO`，以 `soren_tag` 原樣送回，收件時跟本機回覆走同一份後處理（`applyAssistantPostProcessing` → `parseAndExecuteActions` → `settleSavedPhotoCommands`）。`AMSG_BUNDLE_VERSION` 推到 2026-11-09：舊 Worker 會把標籤剝掉，設定頁會提示重新部署
    - fire_pack 裡是打包那一刻的清單：編號從 id 算，到點才傳也對得上；那段時間被刪掉、或不再分配給它的，收件時找不到就不發
    - 資料庫改了描述、分配，或上傳、生成、刪除，都會對所有開了主動消息的角色打髒（`markAmsgStateDirtyForAll`），雲端那份跟著刷新
+7. **現拍還是傳現成的**（2026-12-31，網友回報：資料庫上線後角色很少現拍，答應「裱框掛上牆拍給你看」卻只把原本那張合照再傳一次）：
+   - 兩段教法合起來寫（`utils/sendPhoto.ts` 的 `sendPhotoActionLine`／`libraryPhotoGuide`，能現拍時「你手邊的照片」那段換寫法）：此刻的畫面、新的狀態一律現拍，就算畫面裡要出現一張以前的照片也是現拍一張新的；只有想讓你看那張照片本身才 `SEND_SAVED_PHOTO`；說了「拍給你看」就在同一則裡真的拍
+   - 現拍可以接選項：`[[ACTION:SEND_PHOTO|畫面描述|照著:編號]]`（最多 2 張，逗號隔開）照著資料庫的照片畫，那張整張當參考圖送（不裁，最長邊 1024）；`|有你` 畫面裡有你，照這條線那張身份卡的參考圖（沒設就不鎖）與特徵畫。解析在 `parseSendPhotoBody`，認不出來的段落接回描述
+   - 執行一律 `ChatParser.settleSendPhotoCommands`：編號在落佔位卡時就換成資料庫 id，存在 `metadata.photoRefs`（卡片和成圖都有），補生成、重試、氣泡上的「重新生成」照同一份；生成在 `utils/charPhotoPaint.ts` 的 `paintCharPhoto`，參考圖順序是照片 → 角色的臉（照原本非自拍不帶的規矩）→ 你的臉，參考圖說明換成 `photoReferenceNote`（照真的送出去的張數講）。沒有照著也沒有你時，提示詞、參考圖、說明跟以前一字不差
+   - 圖片預覽的那行多寫「照著資料庫的 N 張照片畫」（`ImageGenRecord.photos`，那幾張真的送出去才記）；退成只送一張時臉沒送出去就不算鎖上
+   - 以前只有前台私聊教現拍；現在背景延遲回覆／本機主動消息（OSContext，落好卡就往下走、生成在後頭跑）和主動消息 2.0 到點那則（fire_pack 模板照 localStorage 的生圖設定教）也教、也接。Worker 的透傳本來就放行帶選項的 `SEND_PHOTO`，不用更新 Worker
 
 ## 分批
 

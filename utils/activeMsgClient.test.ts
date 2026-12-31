@@ -981,7 +981,21 @@ describe('buildFirePack 的時區參照系與模板（①）', () => {
     // 第 12 個位置參數是 promptOptions（見 chatPrompts.buildSystemPrompt 簽名）。
     // 這個開關一次性關掉時間塊 / 真實世界感知 / 日程 / 音樂 / 剛打完電話 / 群聊相對時間 /
     // 生活記錄代記 / [schedule_message] 教學，清單見 ChatPrompts.PromptBuildOptions。
-    expect(systemPromptSpy.mock.calls[0][11]).toEqual({ forFirePack: true });
+    // 資料庫的照片清單照帶（libraryPhotos），生圖設定照全局的（決定教不教現拍 SEND_PHOTO）
+    expect(systemPromptSpy.mock.calls[0][11]).toMatchObject({ forFirePack: true, libraryPhotos: true });
+  });
+
+  it('生圖開著時模板教現拍（SEND_PHOTO），標籤由 worker 原樣送回', async () => {
+    localStorage.setItem('os_api_config', JSON.stringify({
+      baseUrl: '', apiKey: '', model: '',
+      imageGenConfig: { charImageGenEnabled: true, charImageSendEnabled: true, baseUrl: 'https://img.test/v1', model: 'm' },
+    }));
+    try {
+      await pack(baseChar());
+      expect((systemPromptSpy.mock.calls[0][11] as { imageGenConfig?: unknown })?.imageGenConfig).toMatchObject({ charImageSendEnabled: true, model: 'm' });
+    } finally {
+      localStorage.removeItem('os_api_config');
+    }
   });
 
   it('聊天語言：模板帶說話語言與夾雜，不帶雙語標籤（譯文收件後在本機補）', async () => {

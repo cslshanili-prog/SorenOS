@@ -3798,6 +3798,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   thinkingChain: { enabled: !!(char as any).showThinkingChain, customPrompt: (char as any).thinkingChainCustomPrompt },
                   visionApiConfig: currentApiConfig.visionApi,
                   libraryPhotos: true,
+                  // 現拍（SEND_PHOTO）這條路也教、也接（下面 settleSendPhotoCommands），跟前台一樣
+                  imageGenConfig: currentApiConfig.imageGenConfig,
               });
               const systemPrompt = payload.systemPrompt;
               const apiMessages = payload.cleanedApiMessages;
@@ -3914,6 +3916,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   charName: char.name,
                   onCharDaifuAccept: ledger.onCharDaifuAccept,
                   onCharGiftSend: ledger.onCharGiftSend,
+              });
+              // 現拍（SEND_PHOTO）：落好「照片生成中」的卡就往下走，生成在後頭跑（沒生成好的回到 App 時補）
+              aiContent = await ChatParser.settleSendPhotoCommands(aiContent, lineReadArg, {
+                  imageGenConfig: currentApiConfig.imageGenConfig, charName: char.name, awaitGeneration: false,
               });
               // 資料庫的現成照片（SEND_SAVED_PHOTO）：同理，不單獨處理就被 sanitize 剝掉
               aiContent = await ChatParser.settleSavedPhotoCommands(aiContent, lineReadArg);

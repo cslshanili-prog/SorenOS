@@ -1,9 +1,9 @@
 
 import { SEND_SAVED_PHOTO_RE, resolveLibraryPhotoCode } from './libraryPrompt';
-import { isImageFeatureOff } from './imageStyle';
+import { charPhotoSendOn, extractSendPhotoCommands, type PhotoRefs } from './sendPhoto';
 import { DB } from './db';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { CharacterProfile, CharPlaylistSong, ChatLine, ImageGenApiConfig, MallProduct } from '../types';
+import { CharacterProfile, CharPlaylistSong, ChatLine, GalleryImage, ImageGenApiConfig, MallProduct } from '../types';
 
 /** 關係線：私聊訊息寫在這條線上（主線不帶 personaKey）。見 utils/chatLine.ts。 */
 const onThisLine = <T extends { personaKey?: string }>(msg: T, line: ChatLine): T =>
@@ -257,6 +257,94 @@ export const ChatParser = {
             }
         }
         return content;
+    },
+
+    /**
+     * `[[ACTION:SEND_PHOTO|畫面描述(|照著:編號)(|有你)]]`：角色現拍一張照片（寫法在 utils/sendPhoto.ts）。
+     * 教沒教在 chatPrompts.ts（看生圖開關、配置）；這裡看到標籤就照 imageGenConfig 決定真生成還是
+     * 靜默剝掉——沒傳等於沒接生圖，標籤不能原樣漏進氣泡。
+     * 先落「照片生成中」的佔位卡再生成（utils/pendingPhoto.ts），照著的編號在這裡就換成資料庫 id
+     * 存在卡上（之後清單變了、重試、重新生成都照同一份）；生成途中切走或失敗的，卡片留著回到 App 時補。
+     * 一張一張來（生圖要花錢，不併發）。awaitGeneration: false＝落好卡就回去，生成在後頭跑
+     * （背景延遲回覆、雲端收件那幾條路）。
+     */
+    settleSendPhotoCommands: async (
+        content: string,
+        charIdOrLine: string | ChatLine,
+        opts: {
+            imageGenConfig?: ImageGenApiConfig;
+            charName?: string;
+            addToast?: (msg: string, type: 'info' | 'success' | 'error') => void;
+            messageTimestamp?: number;
+            persist?: (msg: Parameters<typeof DB.saveMessage>[0]) => Promise<number>;
+            awaitGeneration?: boolean;
+        } = {},
+    ): Promise<string> => {
+        const { commands, content: stripped } = extractSendPhotoCommands(content);
+        if (!commands.length) return content;
+        const line: ChatLine = typeof charIdOrLine === 'string' ? { charId: charIdOrLine } : charIdOrLine;
+        const charId = line.charId;
+        const cfg = opts.imageGenConfig;
+        if (!charPhotoSendOn(cfg)) {
+            console.warn('[ChatParser] 角色想發圖，但生圖未開啟/未配置完整，已忽略標籤', { charId });
+            return stripped;
+        }
+        const basePersist = opts.persist ?? ((msg: Parameters<typeof DB.saveMessage>[0]) => DB.saveMessage({
+            ...msg, ...(opts.messageTimestamp ? { timestamp: opts.messageTimestamp } : {}),
+        } as Parameters<typeof DB.saveMessage>[0]));
+        const persist = (msg: Parameters<typeof DB.saveMessage>[0]) => basePersist(onThisLine(msg, line));
+        const name = opts.charName || '角色';
+        const toast = opts.addToast || (() => {});
+
+        const wantsLibrary = commands.some(cmd => cmd.refCodes.length > 0);
+        let char: CharacterProfile | undefined;
+        let images: GalleryImage[] = [];
+        if (wantsLibrary) {
+            try {
+                [char, images] = await Promise.all([DB.getCharacter(charId).then(c => c || undefined), DB.getGalleryImages()]);
+            } catch (error) {
+                console.warn('[ChatParser] 讀資料庫照片失敗，這次照著的照片不帶:', error);
+            }
+        }
+
+        const queued: number[] = [];
+        for (const cmd of commands) {
+            if (!cmd.description) continue;
+            const libraryImageIds: string[] = [];
+            for (const code of cmd.refCodes) {
+                const photo = char ? resolveLibraryPhotoCode(images, char, code) : null;
+                if (!photo) {
+                    console.warn('[ChatParser] 角色想照著資料庫的照片拍，但編號對不上，這張不帶', { charId, code });
+                    continue;
+                }
+                if (!libraryImageIds.includes(photo.id)) libraryImageIds.push(photo.id);
+            }
+            const refs: PhotoRefs = {
+                ...(libraryImageIds.length ? { libraryImageIds } : {}),
+                ...(cmd.withUser ? { withUser: true } : {}),
+            };
+            try {
+                queued.push(await createPendingPhoto(persist, charId, cmd.description, undefined, refs));
+            } catch (error) {
+                console.warn('[ChatParser] 角色發圖失敗:', error);
+                toast(`${name} 想發張照片，但生成失敗了`, 'error');
+            }
+        }
+
+        const generate = async () => {
+            for (const pendingId of queued) {
+                try {
+                    const ok = await fulfillPendingPhoto(pendingId, cfg);
+                    if (!ok) toast(`${name} 的照片還沒生成好，回到 App 時會自動再試`, 'info');
+                } catch (error) {
+                    console.warn('[ChatParser] 角色發圖失敗:', error);
+                    toast(`${name} 想發張照片，但生成失敗了`, 'error');
+                }
+            }
+        };
+        if (opts.awaitGeneration === false) void generate();
+        else await generate();
+        return stripped;
     },
 
     /**
@@ -595,35 +683,8 @@ export const ChatParser = {
             content = content.replace('[[ACTION:POKE]]', '').trim();
         }
 
-        // SEND_PHOTO — 角色自主發圖。教沒教這個動作在 chatPrompts.ts（取決於生圖開關+配置是否
-        // 齊全）；這裡只要看到標籤就按 imageGenConfig 有沒有傳、配得全不全來決定真生成還是
-        // 靜默剝掉——沒傳等於「沒接生圖」，避免標籤原樣漏進氣泡裡。
-        const photoMatches = [...content.matchAll(/\[\[ACTION:SEND_PHOTO\s*\|\s*(.*?)\s*\]\]/g)];
-        if (photoMatches.length > 0) {
-            for (const m of photoMatches) content = content.replace(m[0], '').trim();
-            const canGenerate = !!(
-                imageGenConfig?.charImageGenEnabled && imageGenConfig?.charImageSendEnabled
-                && imageGenConfig?.baseUrl && imageGenConfig?.model
-            ) && !isImageFeatureOff(imageGenConfig, 'chatPhoto');
-            if (canGenerate) {
-                // 先落「照片生成中」的佔位卡再生成（utils/pendingPhoto.ts）：生成途中切走、失敗的，
-                // 卡片留著，回到 App 時自動補。挨個順序來——生圖要花錢，不併發搶速度。
-                for (const m of photoMatches) {
-                    const description = m[1].trim();
-                    if (!description) continue;
-                    try {
-                        const pendingId = await createPendingPhoto(persist, charId, description);
-                        const ok = await fulfillPendingPhoto(pendingId, imageGenConfig);
-                        if (!ok) addToast(`${charName} 的照片還沒生成好，回到 App 時會自動再試`, 'info');
-                    } catch (error) {
-                        console.warn('[ChatParser] 角色發圖失敗:', error);
-                        addToast(`${charName} 想發張照片，但生成失敗了`, 'error');
-                    }
-                }
-            } else {
-                console.warn('[ChatParser] 角色想發圖，但生圖未開啟/未配置完整，已忽略標籤', { charId });
-            }
-        }
+        // SEND_PHOTO — 角色自主發圖：見 ChatParser.settleSendPhotoCommands（前台這裡等生成跑完）
+        content = await ChatParser.settleSendPhotoCommands(content, line, { imageGenConfig, charName, addToast, persist });
 
         // SEND_SAVED_PHOTO — 角色傳資料庫裡現成的照片：見 ChatParser.settleSavedPhotoCommands
         content = await ChatParser.settleSavedPhotoCommands(content, line, { persist });

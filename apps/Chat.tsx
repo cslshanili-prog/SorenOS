@@ -6,7 +6,6 @@ import { charSubtitle } from '../utils/charIdentity';
 import { ensureSpaceOpen } from '../utils/bond/store';
 import EmojiExportDialog from '../components/chat/EmojiExportDialog';
 import { canGenerateFor, isImageFeatureOff } from '../utils/imageStyle';
-import { looksLikeSelfieDescription } from '../utils/imageGeneration';
 import { isPrimaryLine, lineArgOf, lineKey, lineMsgFields, lineOf, lineScheduleId, lineView, lineViewPersonaKey } from '../utils/chatLine';
 import { CalendarBlank, GearSix } from '@phosphor-icons/react';
 import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallback } from 'react';
@@ -44,7 +43,8 @@ import { extractWebpageContent, detectFirstUrl, detectXhsShortUrl, extractXhsSha
 import { isVideoShareUrl, parseVideoShareUrl } from '../utils/videoParser';
 import { isDevDebugAvailable } from '../utils/devDebug';
 import { isImageValue, migrateDataUrlToRef, putImageBlob, useBlobRefUrl, getBlobForRef, deleteBlobRefIfUnreferenced } from '../utils/blobRef';
-import { generateImage, buildCharacterImagePrompt, resolveCharacterReferenceImage, imageGenRecord } from '../utils/imageGeneration';
+import { paintCharPhoto } from '../utils/charPhotoPaint';
+import { photoRefsOf } from '../utils/sendPhoto';
 import { globalPersonaKey, personaNameForKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../utils/userPersona';
 import { ensureRealBalanceState, applyRealBalanceDelta, formatMoney, MONEY_SYMBOL } from '../utils/realBalance';
 import { buildReplySnapshotContent } from '../utils/applyAssistantPostProcessing';
@@ -3297,13 +3297,17 @@ const Chat: React.FC = () => {
         }
         setRegeneratingImageId(msg.id);
         try {
-            const prompt = buildCharacterImagePrompt(char, description);
-            const referenceBlob = await resolveCharacterReferenceImage(char, { description, forceReference: overrides?.forceReference });
-            const result = await generateImage(imageGenConfig, prompt, referenceBlob || undefined, { feature: 'chatPhoto', char, hasPerson: looksLikeSelfieDescription(description), styleId: overrides?.styleId, apiId: overrides?.apiId });
+            // 當時照著的資料庫照片、畫面裡有沒有你（metadata.photoRefs）照原樣帶（utils/charPhotoPaint.ts）
+            const { result, record: imageGen } = await paintCharPhoto({
+                config: imageGenConfig, char, description, refs: photoRefsOf(msg.metadata),
+                ...(msg.personaKey ? { personaKey: msg.personaKey } : {}),
+                ...(overrides?.forceReference ? { forceReference: true } : {}),
+                ...(overrides?.styleId !== undefined ? { styleId: overrides.styleId } : {}),
+                ...(overrides?.apiId ? { apiId: overrides.apiId } : {}),
+            });
             if (result.apiFallbackFrom) addToast(`「${result.apiFallbackFrom}」沒回應，這張改用全域那組 API`, 'info');
             const nextContent = await migrateDataUrlToRef(result.dataUrl);
             const oldContent = msg.content;
-            const imageGen = imageGenRecord(char.imageGenCharConfig, !!referenceBlob, result);
             const nextMetadata = { ...(msg.metadata || {}), imagePrompt: description, imageGen };
             await DB.replaceMessageFields(msg.id, { content: nextContent, metadata: nextMetadata });
             setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, content: nextContent, metadata: nextMetadata } : m));
