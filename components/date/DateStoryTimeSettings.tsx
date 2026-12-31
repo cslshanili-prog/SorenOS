@@ -3,7 +3,7 @@ import type { CharacterProfile, DateStory, DateStoryTime } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
 import { formatStoryClock, isDefaultStoryTime, storyTimeIsOwn } from '../../utils/dateStoryTime';
 import { charWorldTime, followsWorldTime, lineChatTime } from '../../utils/worldTime';
-import { templateFromTime, timeModeView } from '../../utils/timeModeEdit';
+import { backfillOption, templateFromTime, timeModeView } from '../../utils/timeModeEdit';
 import { resolveCharTimeZone, tzShortLabel } from '../../utils/timezone';
 import { isApartMeeting, meetingClockTz } from '../../utils/meetingPlace';
 import { resolveCharCalendar } from '../../utils/worldCalendar';
@@ -71,9 +71,9 @@ const DateStoryTimeSettings: React.FC<Props> = ({ char, story, updateCharacter, 
             <p className="text-[11px] text-slate-400 mt-1 mb-3 leading-relaxed">{story ? '這場故事' : '下一場故事'}裡是幾點。自定義的時間是{whose}。{apart ? '大家各在各的地方，其他人當地幾點照這個換。' : ''}{story ? '完結後開新的故事也沿用這個設定，改了才變。' : ''}</p>
             <div className="space-y-3">
                 {followingChat && (
-                    <p className="text-[10px] text-slate-400 leading-relaxed">沒另外設，跟著私聊的時間走{viaWorld ? `（私聊跟著世界「${viaWorld.name}」的時間）` : ''}；在這裡改了就不跟。</p>
+                    <p className="text-[10px] text-slate-400 leading-relaxed">沒另外設，跟著私聊的時間走{viaWorld ? `（私聊跟著世界「${viaWorld.name}」的時間）` : ''}；在這裡改了就不跟。{!template && backfillOption(chatNow, { tz, timeline, realNow })?.on === false ? `${viaWorld ? '世界' : '私聊'}的時間是後來才改的，那以前聊的要照故事時間往前推，到${viaWorld ? '神經鏈接「世界與分組」' : '私聊的時間設定'}勾。` : ''}</p>
                 )}
-                <TimeModeFields value={saved} onChange={save} tz={tz} timeline={timeline} allowOff template={template}
+                <TimeModeFields value={saved} onChange={save} tz={tz} timeline={timeline} allowOff template={template} hideBackfill={followingChat}
                     {...(placeTz ? { fieldTz: placeTz, fieldNote: `照${tzShortLabel(placeTz)}的時間填。` } : {})}
                     {...(template && followingChat && chatNow ? { liveValue: chatNow } : {})}
                     nowLabel={story ? '故事裡現在是' : followingChat ? '跟著私聊，現在是' : '下一場從'}

@@ -25,9 +25,13 @@ export const jumpsOf = (time: Pick<DateStoryTime, 'jumps'> | null | undefined): 
 
 export const hasJumps = (time: Pick<DateStoryTime, 'jumps'> | null | undefined): boolean => jumpsOf(time).length > 0;
 
+/** 一段的時鐘：靜止停在 to，流動從 to 跟著現實走（往前推也是同一條線） */
+const segmentAt = (jump: StoryTimeJump, realMs: number): number => (jump.frozen ? jump.to : jump.to + (realMs - jump.at));
+
 /**
  * 把跳轉疊到原本的時鐘上：realMs 落在哪一次跳轉之後，就照那次跳到的時刻算；
  * 設定在那次跳轉之後改過（anchorAt 比較晚、realMs 也過了 anchorAt），照新的設定。
+ * 第一段帶 `backfill`（以前的也照這段往前推，utils/timeModeEdit.ts）時，比它早的也照那一段。
  */
 export const segmentedMap = (
     base: (realMs: number) => number,
@@ -39,9 +43,9 @@ export const segmentedMap = (
         if (jump.at <= realMs) pick = jump;
         else break;
     }
-    if (!pick) return base(realMs);
+    if (!pick) return jumps[0]?.backfill && jumps[0].kind !== 'real' ? segmentAt(jumps[0], realMs) : base(realMs);
     if (anchorAt !== undefined && anchorAt > pick.at && anchorAt <= realMs) return base(realMs);
-    return pick.frozen ? pick.to : pick.to + (realMs - pick.at);
+    return segmentAt(pick, realMs);
 };
 
 /**

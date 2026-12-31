@@ -15,7 +15,11 @@
  * - 下一場見面的範本（`template`，還沒開始、沒有以前的訊息）照舊直接改起點，開場時才從開場那刻起算
  * - 見面的「關閉」（沒有時間）照舊改起點；從關閉打開時從那一刻起照新的設定
  *
- * 畫面在 components/common/TimeModeFields.tsx（私聊、見面、群聊、角色私聊共用）。
+ * 以前的也照故事時間往前推（2027-01-01，Liora：聊了一陣子才設自訂時間，之前聊的還照現實那天記進記憶）：
+ * 第一段（不是切回現實的）可以帶 `backfill`，比它早、原本還照現實的訊息改照那段往前推（`backfillOption`／`setBackfill`）。
+ * 是旗標不是改起點，隨時能關掉；只在那段之前原本照現實（或世界剛設時間、起點就是現實那刻）時給。
+ *
+ * 畫面在 components/common/TimeModeFields.tsx（私聊、見面、群聊、角色私聊、世界共用）。
  */
 
 import type { DateStoryTime, StoryTimeJump, WorldTimeline } from '../types';
@@ -64,6 +68,7 @@ export const jumpCount = (time: DateStoryTime | null | undefined): number => jum
 export const nowFieldText = (now: number, tz?: string, timeline?: WorldTimeline): string => calendarWallNow(tz, timeline, now);
 
 const REAL_FLOWING: DateStoryTime = { source: 'real', flow: 'flowing' };
+const MINUTE = 60_000;
 
 /** 範本（下一場）從幾點開始 */
 const templateStart = (value: DateStoryTime, ctx: TimeEditContext): number => {
@@ -123,6 +128,51 @@ export const templateFromTime = (value: DateStoryTime | null | undefined, ctx: O
     return view.flow === 'frozen' ? { source: 'real', flow: 'frozen' } : undefined;
 };
 
+/**
+ * 第一段之前原本是不是照現實：真實＋流動；或自定義＋流動、起點就是那一刻的現實（世界剛設時間時就是這樣存的，
+ * utils/worldTime.ts），自定義沒填也當真實。真實＋靜止、自定義填了別的時間＝那段本來就是故事的時間，不給往前推
+ */
+const baseFollowsReality = (time: DateStoryTime, ctx: Pick<TimeEditContext, 'tz' | 'timeline'>): boolean => {
+    if (time.flow === 'frozen') return false;
+    if (time.source === 'real') return true;
+    if (time.source !== 'custom') return false;
+    if (!time.customStart) return true;
+    if (time.anchorAt === undefined) return false;
+    const start = worldWallClockToTimestamp(time.customStart, ctx.tz, ctx.timeline);
+    return Number.isFinite(start) && Math.abs(start - time.anchorAt) < 2 * MINUTE;
+};
+
+/** 「以前的也照故事時間往前推」那一格：哪一段、開著沒 */
+export interface BackfillOption {
+    /** 第一段：比它早的訊息（現實的 jump.at 以前）就是會被往前推的那些 */
+    jump: StoryTimeJump;
+    on: boolean;
+}
+
+/**
+ * 給不給「以前的也照故事時間往前推」：有第一段、它不是切回現實的、它之前原本照現實（已經開著的照樣給，才關得掉）。
+ * 範本（下一場還沒開始）、時間關閉不給。
+ */
+export const backfillOption = (value: DateStoryTime | null | undefined, ctx: TimeEditContext): BackfillOption | null => {
+    if (!value || ctx.template || value.source === 'off') return null;
+    const first = jumpsOf(value)[0];
+    if (!first || first.kind === 'real') return null;
+    if (!first.backfill && !baseFollowsReality(value, ctx)) return null;
+    return { jump: first, on: !!first.backfill };
+};
+
+/** 開／關「以前的也照故事時間往前推」（只動第一段的旗標）；沒有第一段或沒變回 null */
+export const setBackfill = (value: DateStoryTime | undefined, on: boolean): DateStoryTime | null => {
+    const all = jumpsOf(value);
+    if (!value || !all.length || !!all[0].backfill === on) return null;
+    const [first, ...rest] = all;
+    const { backfill: _old, ...plain } = first;
+    return { ...value, jumps: [on ? { ...plain, backfill: true } : plain, ...rest] };
+};
+
+/** 這段往前推之後，某個現實時刻在故事裡是幾點（畫面上舉例用） */
+export const backfillStoryAt = (jump: StoryTimeJump, realMs: number): number => (jump.frozen ? jump.to : jump.to + (realMs - jump.at));
+
 /** 拿掉這次打開設定之後改出來的段（還沒人看過，再改就併成一筆） */
 const withoutDraftSegments = (value: DateStoryTime | undefined, keep: readonly string[] | undefined): DateStoryTime | undefined => {
     if (!value || !keep) return value;
@@ -143,9 +193,12 @@ const appendSegment = (value: DateStoryTime | undefined, target: Target, ctx: Ti
     // 跟原樣一樣（照欄位顯示到分鐘比：流動了幾秒又切回靜止，不留一筆）
     const sameMinute = nowFieldText(prev.now, fieldTzOf(ctx), ctx.timeline) === nowFieldText(target.to, fieldTzOf(ctx), ctx.timeline);
     if (prev.source === target.source && prev.flow === target.flow && sameMinute) return base;
+    // 這次打開才改出來的第一段勾了「以前的也往前推」，再改一次時換成新的這段，勾選跟著過來
+    const carryBackfill = target.source === 'custom' && !!jumpsOf(value)[0]?.backfill && !jumpsOf(base).length;
     const jump: StoryTimeJump = {
         id: newJumpId(), at: ctx.realNow, from: prev.now, to: target.to,
         frozen: target.flow === 'frozen', by: 'user', kind: target.source === 'real' ? 'real' : 'setting',
+        ...(carryBackfill ? { backfill: true } : {}),
     };
     return withJump(base, jump);
 };
