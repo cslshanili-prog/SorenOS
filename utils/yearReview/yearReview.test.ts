@@ -5,7 +5,7 @@ import { buildYearReviewAchievements } from './achievements';
 import { pickBookComparison, bookComparisonText, YEAR_REVIEW_BOOKS } from './books';
 import { buildYearReviewChat, type ChatLine } from './chat';
 import { pickPhrases } from './phrases';
-import { buildYearReviewPage, buildYearReviewPages, yearReviewMaterial, yearReviewPageIds } from './copy';
+import { buildYearReviewPage, buildYearReviewPages, yearReviewMaterial, yearReviewPageIds, withLatinGap } from './copy';
 import { dayLights, type YearReviewNumbers } from './numbers';
 import { bondOnceItems, pickOnce } from './once';
 import {
@@ -280,6 +280,8 @@ describe('寫死的文案與頁序', () => {
         const text = pages.map(p => p.plainText).join('\n');
         expect(text).toContain('Soren 2026 年度報告 · 封面');
         expect(text).toContain('小明和 Soren 的這一年');
+        expect(withLatinGap('Liora')).toBe('Liora ');
+        expect(withLatinGap('小明')).toBe('小明');
         expect(text).not.toMatch(/超過了|糯米机|糯米機|条消息|说/);
         expect(pages.find(p => p.id === 'meet')!.blocks[0].big).toBe('你們還沒有見過面');
     });

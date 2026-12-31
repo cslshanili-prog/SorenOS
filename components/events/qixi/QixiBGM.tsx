@@ -3,23 +3,24 @@ import { attachAudioMirrorFallback } from '../../../utils/assetUrl';
 
 export type QixiBGMGroup = 'fall' | 'explore' | 'otherSide' | 'bridge';
 
+// 這些是素材倉庫（SullyOS-assets）裡的檔名，照倉庫寫簡體；轉成繁體會 404，沒有配樂。
 export const QIXI_BGM_GROUPS: Record<QixiBGMGroup, string[]> = {
     fall: [
-        'bgm/qixi/01/02_0_褪色客廳.mp3',
-        'bgm/qixi/01/1_0_褪色客廳.mp3',
+        'bgm/qixi/01/02_0_褪色客厅.mp3',
+        'bgm/qixi/01/1_0_褪色客厅.mp3',
     ],
     explore: [
-        'bgm/qixi/02/01_0_舊鐘房間.mp3',
-        'bgm/qixi/02/02_0_舊鐘房間.mp3',
+        'bgm/qixi/02/01_0_旧钟房间.mp3',
+        'bgm/qixi/02/02_0_旧钟房间.mp3',
     ],
     otherSide: [
-        'bgm/qixi/03/01_0_鵲橋月色.mp3',
-        'bgm/qixi/03/03_0_月下雙向.mp3',
+        'bgm/qixi/03/01_0_鹊桥月色.mp3',
+        'bgm/qixi/03/03_0_月下双向.mp3',
     ],
     bridge: [
-        'bgm/qixi/04/01_0_鵲橋釋然.mp3',
-        'bgm/qixi/04/02_0_鵲橋釋然.mp3',
-        'bgm/qixi/04/03_0_風鈴之約.mp3',
+        'bgm/qixi/04/01_0_鹊桥释然.mp3',
+        'bgm/qixi/04/02_0_鹊桥释然.mp3',
+        'bgm/qixi/04/03_0_风铃之约.mp3',
     ],
 };
 

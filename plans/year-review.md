@@ -71,3 +71,13 @@
 - 寫死的文案與頁序 `copy.ts`：29 頁（`YEAR_REVIEW_PAGE_ORDER`），照資料決定出哪幾頁（`yearReviewPageIds`）；每頁的大數字、說明、收著的內容（`secret`，點了才露）、複製用的純文字（開頭 `Soren 2026 年度報告 · 頁名`）。上游的「神經網」頁改叫「記憶連成的網」（`links`），因為神經鏈接是 Soren 的角色 App。點評疊在頁上（`YEAR_REVIEW_PAGE_COMMENT` 對應 `ai.ts` 的 `YearReviewCommentKey`），沒點評照寫死的文案也能看。給模型的材料 `yearReviewMaterial`：每頁的數字與具體內容（不放封面、關鍵詞、寄語、彙總卡），第 4 批的點評請求用。
 - 歷史 `history.ts`：新表 `year_reviews`（DB v93，進備份、存儲用量算聊天），存下的那份不重算；壞掉的那列跳過。評論 `saveYearReviewReplies` 同一個交易讀改寫。
 - 其他：`MemoryLinkDB.countBySourceIds`、`summarizeCharacterYear` 收好幾個 id（小號併進本人）、`ownerResolver` 匯出。
+
+### 第 3 批（2026-12-31 做完）：畫面（`components/yearReview/`）
+
+- 入口：特別時光最上面一張卡（`components/ValentineEvent.tsx` 的 `SpecialMomentsApp`，會話整頁蓋過大廳）；開機的開場頁 `YearReviewIntro.tsx`（雪夜畫面 `YearReviewIntroArt.tsx`）排在 `PhoneShell` 彈窗鏈裡版本更新之後、七夕／520／備份提醒之前，只在桌面、解鎖、開機動畫跑完時出，開著或該出時後面的提醒讓位；「去看看」用 `utils/appLaunch.ts` 的 `yearReviewLaunch` 帶字條開特別時光，直接進報告。
+- 會話 `YearReviewSession.tsx`：讀統計（有進度條）→ 誰來陪你看（照今年聊的則數排、預設第一名、小號不列；「自己看」只看數字）→ 選形象 → 讀和 TA 的那幾頁（`collectYearReviewCharacter`，可取消；讀不出來就照這一年的數字看）→ 翻頁。以前的報告能打開、刪掉（`ConfirmDialog`）；**這一批的報告不存進歷史**（存是第 4 批跟點評一起）。返回鍵：會話只向 OSContext 登記一次，裡面一層層（選形象、捏人、指引）在 `yearBack.ts` 排隊，最上面那層先接。
+- 翻頁 `YearReviewReport.tsx`：點左右半邊、左右滑（50 px）、鍵盤左右鍵；分段進度條、頁碼；收著的內容每頁重新收起（「記憶連成的網」「口頭禪」一直露著）；寄語的信往後翻先拆；末頁獎章點一下換一枚；看到最後一頁發一次 `看完年度报告`。沒有點評、評論、分享、海報（第 4 批）。
+- 每頁的畫面 `YearReviewPageView.tsx`（29 頁照 `copy.ts`），動畫 `YearMotion.tsx`（數字從個位滾上去、燈一天一天亮、信封）、`YearNeuralNet.tsx`（記憶連成的網，點一個詞看看）、`YearMedal.tsx`、末頁海報 `YearReviewPoster.tsx`、整頁雪景 `YearSnowBackdrop.tsx`（四個章節的底與樹、小屋、紙飛機），樣式 `yearReview.css`。字多的那頁雪景收到底下（照實際留白量，`ResizeObserver`）。
+- 合影 `YearPhotoScene.tsx`＋`YearPhotoEditor.tsx`，純邏輯 `utils/yearReview/photo.ts`：TA 的形象是小小窩／彼方／520 三處的 Q 版（各處先看自己存的，沒有看工坊留的），你的形象是這位角色 520 時捏的你、彼方裡的你、和別人 520 時捏的你（最多 8 套，小號不另列）；可以不出鏡。封面站著大的那張，其餘每頁（末頁除外）上面站一排小的，**不趴在數字上**；點一下小人會動。「現在捏一個」：TA 開 QQ捏人工坊（`ChibiStudio`），你開彼方的捏人器（`CreatorIframe` 的 `mode="user"`，存成彼方裡的你），捏好的那套自動穿上。選的形象只在這次報告用，不改原本的、不存。
+- 配樂 `YearReviewMusic.tsx`：素材庫 `bgm/新年总结/` 兩首隨機一首（檔名照素材庫寫簡體），音量 0.32、淡入淡出、靜音記在 `year_review_bgm_muted_v1`，切到背景就停。第一次翻開的指引 `YearReviewGuide.tsx`（翻頁、合影、打開看看）。
+- 順手修：七夕的配樂一直沒聲音——`components/events/qixi/QixiBGM.tsx` 的檔名被轉成繁體，素材庫裡是簡體，九首都 404；改回簡體（加了註解），測試跟著改。
