@@ -1962,6 +1962,54 @@ export const DB = {
   },
 
   /**
+   * 訊息表照主鍵每 size 個編號一段，給每段現有幾行、最大的編號，只走主鍵、不讀行。
+   * 使用統計（utils/usageStats.ts）拿它判斷哪一段變過。游標進到一段就直接跳到下一段開頭，
+   * 編號中間的大片空洞不會一段一段空轉。表不存在當空的。
+   */
+  getMessageSegmentFingerprints: async (size: number): Promise<{ segment: number; count: number; maxId: number }[]> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_MESSAGES)) return [];
+      return new Promise((resolve, reject) => {
+          const transaction = db.transaction(STORE_MESSAGES, 'readonly');
+          const store = transaction.objectStore(STORE_MESSAGES);
+          const segments: { segment: number; count: number; maxId: number }[] = [];
+          const cursorRequest = store.openKeyCursor();
+          cursorRequest.onsuccess = () => {
+              const cursor = cursorRequest.result;
+              // 數字鍵排在字串鍵前面，碰到不是數字的鍵就到頭了
+              if (!cursor || typeof cursor.key !== 'number') return;
+              const segment = Math.floor(cursor.key / size);
+              const range = IDBKeyRange.bound(segment * size, (segment + 1) * size, false, true);
+              const entry = { segment, count: 0, maxId: cursor.key };
+              segments.push(entry);
+              const countRequest = store.count(range);
+              countRequest.onsuccess = () => { entry.count = countRequest.result || 0; };
+              const lastRequest = store.openKeyCursor(range, 'prev');
+              lastRequest.onsuccess = () => { if (lastRequest.result) entry.maxId = lastRequest.result.key as number; };
+              cursor.continue((segment + 1) * size);
+          };
+          transaction.oncomplete = () => resolve(segments);
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error || new Error('getMessageSegmentFingerprints aborted'));
+      });
+  },
+
+  /**
+   * 照主鍵讀一頁訊息：編號大於 afterId、小於 beforeId，最多 limit 條，由小到大。
+   * 不看記憶水位線，表裡有的都讀出來。表不存在回空頁。
+   */
+  getMessagesInIdRange: async (afterId: number, beforeId: number, limit: number): Promise<Message[]> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_MESSAGES)) return [];
+      return new Promise((resolve, reject) => {
+          const transaction = db.transaction(STORE_MESSAGES, 'readonly');
+          const request = transaction.objectStore(STORE_MESSAGES).getAll(IDBKeyRange.bound(afterId, beforeId, true, true), limit);
+          request.onsuccess = () => resolve(request.result || []);
+          request.onerror = () => reject(request.error);
+      });
+  },
+
+  /**
    * 通用整行寫回（引用改寫用，見 utils/blobDedupe.ts）。傳進來的必須是從同一張表讀出、
    * 原地改過的行——引用面那 7 張表都是 inline keyPath，put(row) 自帶主鍵，不會另起新行。
    * 一頁一個事務：中途失敗時先前提交的頁不回滾，但引用改寫是冪等的（同一份 mapping
