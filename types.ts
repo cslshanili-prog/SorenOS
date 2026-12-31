@@ -6172,6 +6172,7 @@ export interface FullBackupData {
     memoryPendingWrites?: any[];  // 待存記憶（寫好了卻沒存進去的，背景自動再存，plans/memory-palace-detail.md 5.6）
     memoryMemos?: any[];  // 記事牆（一句話的小事，plans/memory-memos.md；向量不進備份，還原後重算）
     memoryMemoRuns?: any[];  // 記事牆補齊過往的紀錄（plans/memory-memos.md 第 3 批；從記憶補看過哪幾條、能撤回）
+    yearReviews?: any[];  // 年度報告的歷史（plans/year-review.md；一份一列，型別在 utils/yearReview/history.ts）
     memoryPalaceHighWaterMarks?: Record<string, number>; // charId → lastProcessedMsgId
     memoryPalaceFlags?: Record<string, string>; // mp_personality_tried_* / mp_first_archive_notice_* 等 UI 標記
     cloudBackupConfig?: CloudBackupConfig;

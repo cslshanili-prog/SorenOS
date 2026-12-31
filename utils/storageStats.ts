@@ -142,6 +142,7 @@ const STORE_CATEGORY: Record<string, StorageCategoryKey> = {
     memory_memos: 'memory',
     memory_memo_vectors: 'memory',
     memory_memo_runs: 'memory',
+    year_reviews: 'chat',
     affinity_records: 'memory',
     affinity_events: 'memory',
 };

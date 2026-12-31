@@ -6305,7 +6305,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               'handbook', 'trackers', 'tracker_entries', 'hotnews_snapshots',
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
               'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'memory_memos', 'memory_memo_runs',
-              'daily_schedule', 'memory_batches',
+              'daily_schedule', 'memory_batches', 'year_reviews',
               'pixel_home_assets', 'pixel_home_layouts',
               // 「彼方」虛擬世界各房間 store —— 早期導出清單漏了，導致備份不含房間數據
               // 劇院的 vr_scripts(投稿劇本) / vr_plays(角色演過的話劇) / vr_presets(寫作風格預設)
@@ -6637,7 +6637,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           const noImageStores = new Set([
               'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
               'room_plates', 'digest_reports', 'memory_tidy_runs', 'memory_pending_writes', 'memory_memos', 'memory_memo_runs', 'affinity_records', 'affinity_events',
-              'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
+              'year_reviews', 'bank_transactions', 'scheduled_messages', 'memory_batches', 'hotnews_snapshots',
               'character_groups',
               'story_theaters', 'story_theater_presets',
               'life_records', 'med_plans', 'life_record_settings'
@@ -6706,6 +6706,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               memory_pending_writes: 'memoryPendingWrites',
               memory_memos: 'memoryMemos',
               memory_memo_runs: 'memoryMemoRuns',
+              year_reviews: 'yearReviews',
               daily_schedule: 'dailySchedules',
               memory_batches: 'memoryBatches',
               pixel_home_assets: 'pixelHomeAssets',
@@ -7021,6 +7022,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   case 'memory_pending_writes': backupData.memoryPendingWrites = processedData; break;
                   case 'memory_memos': backupData.memoryMemos = processedData; break;
                   case 'memory_memo_runs': backupData.memoryMemoRuns = processedData; break;
+                  case 'year_reviews': backupData.yearReviews = processedData; break;
                   case 'daily_schedule': backupData.dailySchedules = processedData; break;
                   case 'memory_batches': backupData.memoryBatches = processedData; break;
                   case 'pixel_home_assets': backupData.pixelHomeAssets = processedData; break;

@@ -52,7 +52,8 @@ const DB_NAME = 'AetherOS_Data';
 // v90：記憶宮殿的待存記憶 memory_pending_writes（寫好了卻沒存進去的記憶先放這裡、背景自動再存，見 plans/memory-palace-detail.md 5.6）。
 // v91：記憶宮殿的記事牆 memory_memos（一句話的小事）＋ memory_memo_vectors（記事的向量，不進備份，見 plans/memory-memos.md）。
 // v92：記事牆補齊過往的紀錄 memory_memo_runs（從原文、從記憶補寫記事，能接著補、能撤回，見 plans/memory-memos.md 第 3 批）。
-const DB_VERSION = 92;
+// v93：年度報告的歷史 year_reviews（一份報告一列：數字快照、點評、你在各頁寫的話，見 plans/year-review.md）。
+const DB_VERSION = 93;
 
 const STORE_CHARACTERS = 'characters';
 const STORE_CHAR_GROUPS = 'character_groups'; // 角色分組定義（角色通過 groupId 指向；與群聊 groups 無關）
@@ -80,6 +81,7 @@ const STORE_MEMORY_TIDY_RUNS = 'memory_tidy_runs'; // v87：記憶宮殿的整�
 const STORE_MEMORY_PENDING_WRITES = 'memory_pending_writes'; // v90：記憶宮殿的待存記憶（plans/memory-palace-detail.md 5.6）
 const STORE_MEMORY_MEMOS = 'memory_memos'; // v91：記事牆（plans/memory-memos.md）
 const STORE_MEMORY_MEMO_RUNS = 'memory_memo_runs'; // v92：記事牆補齊過往的紀錄（plans/memory-memos.md 第 3 批）
+const STORE_YEAR_REVIEWS = 'year_reviews'; // v93：年度報告的歷史（plans/year-review.md）
 const STORE_MEMORY_MEMO_VECTORS = 'memory_memo_vectors'; // v91：記事的向量（不進備份，還原後重算）
 const STORE_AFFINITY_RECORDS = 'affinity_records'; // v88：好感度系統的關係紀錄（plans/affinity.md）
 const STORE_AFFINITY_EVENTS = 'affinity_events'; // v88：好感度系統的事件帳
@@ -576,6 +578,10 @@ export const openDB = (): Promise<IDBDatabase> => {
       if (!db.objectStoreNames.contains(STORE_MEMORY_MEMO_RUNS)) {
           const memoRunStore = db.createObjectStore(STORE_MEMORY_MEMO_RUNS, { keyPath: 'id' });
           memoRunStore.createIndex('charId', 'charId', { unique: false });
+      }
+      // ─── 年度報告的歷史（v93） ─────
+      if (!db.objectStoreNames.contains(STORE_YEAR_REVIEWS)) {
+          db.createObjectStore(STORE_YEAR_REVIEWS, { keyPath: 'id' });
       }
 
       // ─── v48 一次性強制清空記憶宮殿（EventBox 體系，舊 boxId 數據不兼容） ───
@@ -4733,7 +4739,7 @@ export const DB = {
           STORE_WORLDS, STORE_WORLD_EPISODES,
           'memory_nodes', 'memory_vectors', 'memory_links', 'topic_boxes', 'anticipations', 'event_boxes',
           'room_plates', 'digest_reports', 'memory_tidy_runs', STORE_MEMORY_PENDING_WRITES, STORE_MEMORY_MEMOS, STORE_MEMORY_MEMO_RUNS,
-          'memory_batches', 'pixel_home_assets', 'pixel_home_layouts'
+          'memory_batches', 'pixel_home_assets', 'pixel_home_layouts', STORE_YEAR_REVIEWS
       ].filter(name => db.objectStoreNames.contains(name));
 
       const hasStore = (storeName: string) => availableStores.includes(storeName);
@@ -4825,6 +4831,7 @@ export const DB = {
           data.memoryPendingWrites !== undefined,
           data.memoryMemos !== undefined,
           data.memoryMemoRuns !== undefined,
+          data.yearReviews !== undefined,
           data.memoryBatches !== undefined,
           data.dailySchedules !== undefined,
           data.handbooks !== undefined,
@@ -5383,6 +5390,10 @@ export const DB = {
           await clearAndAdd(STORE_MEMORY_MEMO_RUNS, data.memoryMemoRuns, '記事牆補齊紀錄', false);
           data.memoryMemoRuns = undefined as any;
       }, data.memoryMemoRuns?.length || 0);
+      await runSection('年度報告', data.yearReviews !== undefined, async () => {
+          await clearAndAdd(STORE_YEAR_REVIEWS, data.yearReviews, '年度報告', false);
+          data.yearReviews = undefined as any;
+      }, data.yearReviews?.length || 0);
       await runSection('記憶批次', data.memoryBatches !== undefined, async () => {
           await clearAndAdd('memory_batches', data.memoryBatches, '記憶批次', false);
           data.memoryBatches = undefined as any;

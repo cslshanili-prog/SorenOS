@@ -555,6 +555,25 @@ export const MemoryLinkDB = {
     getByTargetId: (targetId: string) =>
         getAllByIndex<MemoryLink>(STORE_MEMORY_LINKS, 'targetId', targetId),
 
+    /** 從這幾條記憶連出去的線一共幾條：走 sourceId 索引只數不讀（年度報告「記憶連成的網」那頁用）。 */
+    countBySourceIds: async (sourceIds: string[]): Promise<number> => {
+        if (!sourceIds.length) return 0;
+        const db = await openDB();
+        if (!db.objectStoreNames.contains(STORE_MEMORY_LINKS)) return 0;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_MEMORY_LINKS, 'readonly');
+            const index = tx.objectStore(STORE_MEMORY_LINKS).index('sourceId');
+            let total = 0;
+            for (const id of sourceIds) {
+                const request = index.count(IDBKeyRange.only(id));
+                request.onsuccess = () => { total += request.result; };
+            }
+            tx.oncomplete = () => resolve(total);
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    },
+
     /** 獲取與某節點相關的所有鏈接（source 或 target） */
     getByNodeId: async (nodeId: string): Promise<MemoryLink[]> => {
         const [asSource, asTarget] = await Promise.all([
