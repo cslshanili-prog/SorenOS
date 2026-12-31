@@ -24,9 +24,10 @@ import { buildMemberTimeline, DEFAULT_MEMBER_TIMELINE_CAP } from './timeline';
 import { distinctGroupPersonaSection, groupMessagePersonaKey, makeUserLineLabeler } from './memberPersona';
 import { focalKnownKey, memberPresence } from './presence';
 import { buildKnownPeopleNote, membersKnownPeople } from './knownPeople';
-import { buildDirectorInstruction, buildEmojiContextStr, buildGroupHistoryBlock, buildRoundRobinInstruction, groupRoundBubbles, withoutGroupStyle, type GroupHistoryBlock } from './prompts';
+import { buildDirectorInstruction, buildEmojiContextStr, buildGroupHistoryBlock, buildRoundRobinInstruction, groupRoundBubbles, withoutGroupStyle, withPresetThinkingRule, type GroupHistoryBlock } from './prompts';
 import { buildGroupTopicContext } from './topicBoxes';
 import { assembleGroupPreset, loadGroupPresetDoc } from '../groupPresetSession';
+import { presetThinkingEntry } from '../presetThinking';
 import { clockWall, describeClockNote } from '../dateStoryTime';
 import { loadLineStoryTime, chatMemoryTimeFor } from '../lineStoryTimeLoad';
 import type { LineStoryTime } from '../lineStoryTime';
@@ -491,10 +492,13 @@ export const buildGroupDirectorRequest = async (env: GroupPromptEnv, args: {
     const prompt = `${context}\n\n${bondNote}${instruction}${htmlPromptExt}\n`;
     // 群聊用了自訂預設（plans/preset-library.md 第 3b 批）：整份照套，兩段文風聽預設的，導演格式鎖最後
     const groupPreset = await loadGroupPresetDoc(group, env.profileBase);
+    // 預設自帶思考條目：「不要寫思考」那句換成寫在最前面那塊標籤裡（utils/presetThinking.ts）
+    const thinking = groupPreset ? presetThinkingEntry(groupPreset.prompts) : null;
+    const presetInstruction = thinking ? withPresetThinkingRule(withoutGroupStyle(instruction), 'director', thinking) : withoutGroupStyle(instruction);
     const messages = groupPreset
         ? assembleGroupPreset({
             doc: groupPreset, mode: 'director', scene: header, members: memberText,
-            task: buildGroupUserMessageContent(`${bondNote}${withoutGroupStyle(instruction)}${htmlPromptExt}\n`, args.history),
+            task: buildGroupUserMessageContent(`${bondNote}${presetInstruction}${htmlPromptExt}\n`, args.history),
             memberNames: groupMembers.map(m => m.name), userName: env.groupUserProfile.name,
         })
         : [{ role: "user", content: buildGroupUserMessageContent(prompt, args.history) }];
@@ -543,10 +547,12 @@ export const buildGroupTurnMessages = (env: GroupPromptEnv, args: {
     });
     const bondNote = groupBondNote(env, args.groupMembers);
     const prompt = `${args.header}${args.memberBlock}\n\n${bondNote}${instruction}${htmlPromptExt}\n`;
+    const thinking = args.groupPreset ? presetThinkingEntry(args.groupPreset.prompts) : null;
+    const presetInstruction = thinking ? withPresetThinkingRule(instruction, 'roundRobin', thinking) : instruction;
     const messages = args.groupPreset
         ? assembleGroupPreset({
             doc: args.groupPreset, mode: 'roundRobin', scene: args.header, members: args.memberBlock,
-            task: buildGroupUserMessageContent(`${bondNote}${instruction}${htmlPromptExt}\n`, args.history),
+            task: buildGroupUserMessageContent(`${bondNote}${presetInstruction}${htmlPromptExt}\n`, args.history),
             memberNames: [args.member.name], userName: env.groupUserProfile.name,
         })
         : [{ role: "user", content: buildGroupUserMessageContent(prompt, args.history) }];

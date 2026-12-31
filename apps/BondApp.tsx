@@ -55,7 +55,7 @@ import { personaOptions } from '../utils/calendarView';
 import { isOnStage } from '../utils/castRole';
 import { loadCalendarEvents } from '../utils/calendarEvents';
 import { spaceBirthdayEvents } from '../utils/calendarBirthdays';
-import { appReturn, bondLaunch, mallLaunch, chatBondRefLaunch, chatJumpLaunch, dateJumpLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { appReturn, bondLaunch, mallLaunch, chatBondRefLaunch, chatJumpLaunch, dateJumpLaunch, dateOpenLaunch, memoryPalaceLaunch, pairChatLaunch } from '../utils/appLaunch';
 import { resolveDateJump } from '../utils/meetingMirrorRun';
 import { bondRefFromDiary, bondRefFromEssay, bondRefFromGift, bondRefFromLetter, bondRefFromCapsule, bondRefFromItem, bondRefFromPact, bondRefFromQuestion, bondRefFromSlip, type BondRefMeta } from '../utils/bond/bondRef';
 import { characterLaunch } from '../utils/characterLaunch';
@@ -318,6 +318,8 @@ const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
             addToast(`切到「${personaNameForKey(userProfileBase, linePersona)}」這張身份卡`, 'info');
         }
         setActiveCharacterId(raw.id);
+        // 見面直接進這個角色，不停在選人頁（羈絆第 4 批留下的小事）
+        if (app === AppID.Date) dateOpenLaunch.request({ charId: raw.id });
         appReturn.set(app, back);
         openApp(app);
     };

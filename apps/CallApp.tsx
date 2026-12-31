@@ -1836,7 +1836,7 @@ ${sentencePlan}`;
     }
     const avatarPerformancePrompt = callMode === 'video' && !highQualityPerformance ? buildAvatarPerformancePrompt(allowedModelActions) : '';
     // 組請求跟角色頁「上下文」統計同一條路（utils/callRequest.ts）
-    const { requestMessages, textOnlyMessages, systemPrompt, baseSystemPrompt, compose: composeMessages } = await buildCallRequest({
+    const { requestMessages, textOnlyMessages, systemPrompt, baseSystemPrompt, compose: composeMessages, presetThinking } = await buildCallRequest({
       char: selectedChar,
       userProfile,
       input,
@@ -1887,6 +1887,7 @@ ${sentencePlan}`;
     const parsed = parseCallAssistantMessage(
       chatData?.choices?.[0]?.message,
       !!selectedChar?.showThinkingChain,
+      presetThinking,
     );
     if (!parsed.text.trim()) throw new Error('文本接口返回為空，或只返回了思考內容');
     const preparedForAudio = prepareCallAssistantReply(parsed);

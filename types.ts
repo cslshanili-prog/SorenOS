@@ -6859,6 +6859,11 @@ export interface BondRecord {
     suggestionDismissed?: boolean;
     /** 角色邀請建立：先不要（這條線不再教 BOND_INVITE） */
     inviteDeclinedAt?: number;
+    /**
+     * 角色發了一張邀請卡、你還沒回（那張卡的訊息 id）：等著的時候不再教、也不收第二張。
+     * 按好／先不要時清掉；卡被刪掉了由 utils/bond/inviteActions.ts 的 settleBondInvitePending 清。
+     */
+    invitePending?: { messageId: number; at: number };
     /** pair：私聊整理時自動留日記（預設開，plans/bond.md 0.3） */
     pairAutoDiary?: boolean;
     /** 角色之間：讀者視角的概覽（plans/bond-batch6.md 第 1 節）；chapter 是寫的時候讀到第幾章 */

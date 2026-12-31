@@ -8,12 +8,15 @@
  *   預設沒有聊天記錄佔位、或把它關了，也照樣補上——群聊沒有這則就沒東西可回。
  * - 最後永遠接一則「輸出格式」：預設裡要小說、要標籤、要思考過程，群聊都以 JSON（導演）或只寫台詞（輪流）為準。
  *   預設的 assistant 預填不送（會頂掉 JSON 的開頭）。
+ *   例外是預設自帶思考條目（utils/presetThinking.ts）：那一塊照預設寫在最前面、用它的標籤包好，標籤外照舊只放 JSON／台詞
+ *   （任務裡「不要寫思考」那句換成 withPresetThinkingRule、格式行多一段），解析時剝掉。
  * - 巨集的 {{char}} 換成成員名字（用「、」接起來），{{user}} 是群裡的你。
  * 沒選預設＝內建，GroupChat 照舊送那一則，一字不差。
  */
 
 import type { GroupProfile, UserProfile } from '../types';
 import { GROUP_STYLE_ATMOSPHERE, GROUP_STYLE_QUALITY } from './groupChat/prompts';
+import { PRESET_THINKING_MARK, presetThinkingEntry, type PresetThinkingEntry } from './presetThinking';
 import { assembleMeetingPreset, type PresetMessage } from './meetingPreset/assemble';
 import type { GroupSorenSlot, MeetingPresetDoc, MeetingPresetGroup, MeetingPresetPrompt, MeetingPresetSlot } from './meetingPreset/types';
 import { DB } from './db';
@@ -26,10 +29,25 @@ export const GROUP_SLOT_LABELS: Record<GroupSorenSlot, string> = {
     groupMembers: '成員檔案（每位成員的設定、記憶、私聊時間線）',
 };
 
-/** 群聊永遠接在最後的格式說明：導演要 JSON、輪流只寫自己的台詞 */
-export const groupFormatLock = (mode: 'director' | 'roundRobin', memberName?: string): string => mode === 'director'
+/**
+ * 群聊永遠接在最後的格式說明：導演要 JSON、輪流只寫自己的台詞。
+ * thinking：預設自帶思考條目＝思考歸預設管（utils/presetThinking.ts）——那一塊寫在最前面、用預設自己的標籤包好，
+ * 標籤外照舊只放 JSON／台詞（群聊解析會把標籤那塊剝掉，utils/groupChat/parse.ts）；沒有時一字不差
+ */
+export const groupFormatLock = (mode: 'director' | 'roundRobin', memberName?: string, thinking?: PresetThinkingEntry | null): string => thinking
+    ? groupThinkingFormatLock(mode, memberName, thinking)
+    : mode === 'director'
     ? '【輸出格式（最後確認）】只輸出上面「輸出格式 (JSON Array)」要求的 JSON 陣列，每個元素是 {"charId": …, "content": …}，陣列之外不寫任何字。前面的設定如果要求別的格式（小說體、旁白、標籤、思考過程、字數），群聊一律以這個 JSON 為準；文風照前面的設定寫進每位成員的 content 裡。'
     : `【輸出格式（最後確認）】只輸出「${memberName || '你'}」自己要在群裡發的話，一行一個氣泡，不加名字前綴、不寫旁白和思考過程。前面的設定如果要求別的格式（小說體、標籤、字數），群聊一律以這條為準；文風照前面的設定。`;
+
+const groupThinkingFormatLock = (mode: 'director' | 'roundRobin', memberName: string | undefined, thinking: PresetThinkingEntry): string => {
+    const open = `<${thinking.tag}>`;
+    const close = `</${thinking.tag}>`;
+    const block = `${PRESET_THINKING_MARK} 預設的「${thinking.name}」要你寫的東西（不管它叫思考、信、分析還是核對），這一輪一律寫在最前面，用 ${open} 開頭、${close} 結尾包起來；兩個標籤都要寫出來，寫完關上標籤。`;
+    return mode === 'director'
+        ? `【輸出格式（最後確認）】${block}關上標籤之後只輸出上面「輸出格式 (JSON Array)」要求的 JSON 陣列，每個元素是 {"charId": …, "content": …}，標籤那塊和陣列之外不寫任何字，那一塊的內容也不要放進 content。前面的設定如果要求別的格式（小說體、旁白、字數），群聊一律以這個為準；文風照前面的設定寫進每位成員的 content 裡。`
+        : `【輸出格式（最後確認）】${block}關上標籤之後只輸出「${memberName || '你'}」自己要在群裡發的話，一行一個氣泡，不加名字前綴、不寫旁白；那一塊的內容、檢查說明、標題、署名，一個字都不能留在標籤外。前面的設定如果要求別的格式（小說體、字數），群聊一律以這條為準；文風照前面的設定。`;
+};
 
 const slot = (id: MeetingPresetSlot, name: string): MeetingPresetPrompt =>
     ({ id, name, enabled: true, role: 'system', content: '', slot: id });
@@ -105,7 +123,7 @@ export const assembleGroupPreset = (input: {
             userName: input.userName,
         },
     });
-    return [...messages, { role: 'system', content: groupFormatLock(input.mode, input.memberNames[0]) }];
+    return [...messages, { role: 'system', content: groupFormatLock(input.mode, input.memberNames[0], presetThinkingEntry(input.doc.prompts)) }];
 };
 
 /** 這個群用哪份自訂預設；null＝內建。沒選、場景也沒設就不碰 DB */

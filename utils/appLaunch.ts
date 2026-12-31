@@ -66,6 +66,11 @@ export const pairChatLaunch = oneShot<{ pairId: string; messageId?: number }>();
 export const chatBondRefLaunch = oneShot<{ charId: string; ref: BondRefMeta }>();
 /** 見面：開那場故事、捲到那則 */
 export const dateJumpLaunch = oneShot<{ charId: string; storyId: string; messageId: number }>();
+/**
+ * 見面：直接進這個角色（跟在選人頁點了 TA 一樣：有進度問接著還是新開、沒有就到三張票那頁），
+ * 不停在選人頁；退出見面時照 appReturn 回原處（羈絆的事件卡「在見面開演」用，線由呼叫端先切好）
+ */
+export const dateOpenLaunch = oneShot<{ charId: string }>();
 
 let returnSlot: { app: AppID; back: () => void } | null = null;
 

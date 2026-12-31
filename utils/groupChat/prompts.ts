@@ -313,6 +313,27 @@ export const GROUP_STYLE_QUALITY = `#### 四、對話質量（沿用私聊標準
 
 `;
 
+/**
+ * 「不要寫思考」那句（導演第七段、各自發言第 9 條）。抽成常數是為了 withPresetThinkingRule 換得準：
+ * 群聊套的預設自帶思考條目時（utils/presetThinking.ts），這句會跟預設打架——預設要先寫那一塊、這句叫它別寫，
+ * 結果那塊寫進 content 變成氣泡。沒有這種條目時一字不差。
+ */
+const DIRECTOR_NO_THINK = '**不要**輸出思考過程、分析、`<thinking>` 之類的標籤';
+const TURN_NO_THINK = '**只寫台詞，不寫思考**：直接輸出你要在群裡發的話，第一行就是你要發的第一句。不要輸出思考過程、分析、`<thinking>` 之類的標籤';
+
+/** 思考歸預設管（群聊套的預設自帶思考條目）：「不要寫思考」那句換成「寫在最前面那塊標籤裡」 */
+export const withPresetThinkingRule = (
+    instruction: string,
+    mode: 'director' | 'roundRobin',
+    entry: { name: string; tag: string },
+): string => {
+    const open = `\`<${entry.tag}>\``;
+    const close = `\`</${entry.tag}>\``;
+    return mode === 'director'
+        ? instruction.replace(DIRECTOR_NO_THINK, `預設「${entry.name}」要你寫的東西，寫在整段輸出最前面、用 ${open} 開頭 ${close} 結尾包好（在 JSON 陣列之前）；content 裡**不要**放那一塊、思考過程或分析`)
+        : instruction.replace(TURN_NO_THINK, `**台詞以外的寫進標籤**：預設「${entry.name}」要你寫的東西寫在最前面、用 ${open} 開頭 ${close} 結尾包好；關上標籤後第一行就是你要發的第一句。標籤外不要輸出思考過程、分析`);
+};
+
 /** 導演指令去掉兩段文風（自訂預設模式用；U 還是 U、互動結構、格式這些照留） */
 export const withoutGroupStyle = (instruction: string): string =>
     instruction.replace(GROUP_STYLE_ATMOSPHERE, '').replace(GROUP_STYLE_QUALITY, '');
@@ -354,7 +375,7 @@ ${GROUP_STYLE_QUALITY}#### 五、互動結構
 ${options?.sideNote?.trim() ? options.sideNote.trim() : '- 這個群不私下找人：不要寫 PRIVATE、DM。'}
 ${options?.allowMemberLeave ? buildLeaveGroupNote() : ''}
 #### 七、只寫台詞，不寫思考
-- content 裡只放角色真的會發在群裡的話。**不要**輸出思考過程、分析、\`<thinking>\` 之類的標籤，也不要寫「讓我看看現在的狀況」「用戶剛才說了…我應該…」這種旁白——要想就在心裡想完，直接寫結果。
+- content 裡只放角色真的會發在群裡的話。${DIRECTOR_NO_THINK}，也不要寫「讓我看看現在的狀況」「用戶剛才說了…我應該…」這種旁白——要想就在心裡想完，直接寫結果。
 - 也不要寫成報告：不要 markdown 標題（# …）、粗體小標（**時間認知**：…）、發言策略清單、「---」分隔線，更不要先寫分析再寫「最終發言／最終輸出」。第一行就是角色要發的第一句話。
 - 記錄裡如果有人這樣寫過，那是系統出錯漏出來的，**不要模仿**。
 
@@ -420,6 +441,6 @@ ${userRule}
 ${qualityRule}
 7. 角色之間可以互相接話、起鬨，不必每句都對著用戶說；也允許你只回應群裡另一位成員剛說的話。但不要因為前面的人採用了某種態度，就自動複製同一種對 U 的態度——按你自己和 U 的關係反應。接著記錄最後那幾句說，像真人群聊你一句我一句；後面還會有人接話，你不用把話說完、也不用替大家總結。別只是把用戶的話原樣再回一遍，說你自己的角度。
 8. 引用回覆（可選）：想針對記錄裡某條具體發言回覆時，在你的內容開頭加 \`[[QUOTE: 原話片段]]\`（片段取原話開頭幾個字即可）。偶爾用，別每條都引用。
-9. **只寫台詞，不寫思考**：直接輸出你要在群裡發的話，第一行就是你要發的第一句。不要輸出思考過程、分析、\`<thinking>\` 之類的標籤，不要寫「讓我看看現在的狀況」「用戶剛才說了…我應該…」這種旁白，也不要寫成報告（# 標題、**粗體小標**、發言策略清單、「---」、先分析再寫「最終發言／最終輸出」）。記錄裡如果有人這樣寫過，那是系統出錯漏出來的，不要模仿。
+9. ${TURN_NO_THINK}，不要寫「讓我看看現在的狀況」「用戶剛才說了…我應該…」這種旁白，也不要寫成報告（# 標題、**粗體小標**、發言策略清單、「---」、先分析再寫「最終發言／最終輸出」）。記錄裡如果有人這樣寫過，那是系統出錯漏出來的，不要模仿。
 10. 紅包（可選）：記錄裡有「拼手氣紅包…還剩 n 份可搶」且你想搶時，單獨一行輸出 \`[[GRAB_PACKET]]\` 並配一句真實反應；看到發給自己的專屬紅包，用 \`[[GRAB_PACKET]]\` 收下或 \`[[RETURN_PACKET]]\` 退回並說明原因。你也可以主動發：拼手氣 \`[[SEND_PACKET: lucky:總額:份數:祝福語]]\`，專屬 \`[[SEND_PACKET: direct:對方名字:金額:祝福語]]\`。搶不搶由你的性格決定，金額別離譜。${options?.allowMemberLeave ? buildLeaveGroupNote() : ''}${options?.sideNote?.trim() ? `\n${options.sideNote.trim()}` : ''}`;
 }
