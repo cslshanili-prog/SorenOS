@@ -54,6 +54,10 @@ import { isPushVapidReady } from '../utils/pushVapid';
 import ErrorLogModal from '../components/settings/ErrorLogModal';
 import ApiCallLogModal from '../components/settings/ApiCallLogModal';
 import StorageUsagePanel from '../components/settings/StorageUsagePanel';
+import UsageLoading from '../components/settings/UsageLoading';
+import type { UsageTab } from '../components/settings/UsageStatsPage';
+// 使用情況頁要掃訊息表、畫一堆卡，打開才載入（照上游）
+const UsageStatsPage = React.lazy(() => import('../components/settings/UsageStatsPage'));
 import McpConnectionConsole from '../components/settings/McpConnectionConsole';
 import { DB } from '../utils/db';
 import { testChatModel } from '../utils/apiConnectionTest';
@@ -771,6 +775,12 @@ const Settings: React.FC = () => {
   const [showAmsg2Modal, setShowAmsg2Modal] = useState(false);
   const [showAmsgCloudData, setShowAmsgCloudData] = useState(false);
   const [showAmsgPendingTasks, setShowAmsgPendingTasks] = useState(false);
+  // 使用情況全螢幕頁：先看統計；存儲用量在備份與恢復裡照舊也有一份
+  const [usagePage, setUsagePage] = useState<UsageTab | null>(null);
+  const openUsage = () => {
+      trackEvent('打开使用情况', { 入口: '设置' });
+      setUsagePage('stats');
+  };
   const amsgPendingCount = countPendingTasks(usePendingTaskGroups(characters));
   const [showVapidModal, setShowVapidModal] = useState(false);
   const [vapidReadyTick, setVapidReadyTick] = useState(0); // 關閉 VAPID 彈窗後刷新頂層徽標
@@ -2445,6 +2455,16 @@ const Settings: React.FC = () => {
             </>}
             </SettingsTabs>
         </SettingsSection>
+
+        {/* 使用情況：聊了多少、跟誰聊得最多、各功能用了多少，加上存儲用量（plans/year-review.md 第 1 批） */}
+        <button type="button" onClick={openUsage}
+            className="w-full bg-[#fffefe] rounded-3xl p-5 shadow-[0_8px_24px_rgba(15,23,42,0.05)] border border-slate-200/80 flex items-center gap-2 text-left active:bg-slate-50">
+            <div className="p-2 bg-amber-100/60 rounded-xl text-amber-600">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6a7.5 7.5 0 1 0 7.5 7.5h-7.5V6Z" /><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 10.5H21A7.5 7.5 0 0 0 13.5 3v7.5Z" /></svg>
+            </div>
+            <span className="min-w-0 flex-1 text-sm font-semibold text-slate-600 tracking-wider">使用情況</span>
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4 text-slate-300 shrink-0" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m9 6 6 6-6 6" /></svg>
+        </button>
 
         {/* API 配置：對話、生圖、識圖、翻譯四頁收成一張卡；副 API 中心另一張（Liora 2026-11-26） */}
         <SettingsSection
@@ -4801,6 +4821,11 @@ const Settings: React.FC = () => {
         onOpenPendingTasks={() => { setShowAmsg2Modal(false); setShowAmsgPendingTasks(true); }}
         pendingTaskCount={amsgPendingCount}
       />
+      {usagePage && (
+        <React.Suspense fallback={<div className="fixed inset-0 z-[70] flex flex-col justify-center bg-slate-50"><UsageLoading text="正在打開" /></div>}>
+          <UsageStatsPage initialTab={usagePage} onClose={() => setUsagePage(null)} />
+        </React.Suspense>
+      )}
       {showAmsgPendingTasks && (
         <AmsgPendingTasksPage onClose={() => { setShowAmsgPendingTasks(false); setShowAmsg2Modal(true); }} addToast={addToast} />
       )}

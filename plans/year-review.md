@@ -18,7 +18,7 @@
 
 1. **沒有「超過了多少人」和「大家的這一年」**：上游的分位點表是上游用戶的統計，Soren 沒有自己的取數，照抄就是假的。年度成就照留（五級的門檻），只是獎章上不寫超過多少人。
 2. **合影用手辦**：Soren 沒有桌寵，形象用 QQ捏人工坊的 Q 版形象（`char.chibiStudio`／`sprites.chibi`／彼方／520 的那幾處），你這邊用 520 捏過的或不出鏡。都是靜態圖，小人留在頂端，不趴柱子（趴姿要分片桌寵）。「現在捏一個」開工坊。
-3. **訊息照 Soren 的存法算**：多人見面的副本（`date_mirror`）不重算，演的那場（演戲線程）算見面，角色私聊（`pair~A~B`）不算你說的話、另外一頁，演後筆記、鏡像、隱藏提示、匯入的不算。讀見面一律過 `isMeetingRow`／`legacyAwareContent`。
+3. **訊息照 Soren 的存法算**：多人見面的副本（`date_mirror`）不重算，演的那場（演戲線程）算見面，角色私聊（`pair~A~B`）不算你說的話、另外一頁，演後筆記、隱藏提示（`metadata.hidden`、主動消息 1.0 的 `proactiveHint`）、系統訊息（分隔線）不算；電話照結束標記（`call-end-popup`）數通數與時長。從別的 App 匯入的照紀錄上的時間算（設備上就是這些紀錄；2026-12-31 開工時改的，原本寫不算）。讀見面一律過 `isMeetingRow`／`meetingStoryIdOf`。
 4. **Soren 多的頁**（只講點評的那位，跟上游「和 TA」那幾頁接在一起）：
    - 好感度：今年從第幾階走到第幾階、記得最清楚的一次變化（好感度事件裡分量最大的那筆）、現在六維裡最高的那項。
    - 羈絆：在一起多少天（路線與階段照實寫）、今年寫了幾封信、送了幾份禮物、約定完成幾次、今年的里程碑。
@@ -43,4 +43,16 @@
 
 ## 進度
 
-（開工後照批記）
+### 第 1 批（2026-12-31 做完）：本機統計＋「使用情況」頁
+
+- `utils/usageStats.ts`（照上游改寫）：訊息表照主鍵每 5000 個編號一段，存「指紋＋這段的累加」在 assets 的 `usage_stats_v1`（`USAGE_CACHE_VERSION`，時區變了、版本換了整表重掃；原地改舊訊息不改指紋，靠「重新統計」）。
+  - 分類：私聊、群聊（`groupId`）、見面（`isMeetingRow` 或演戲線程）、電話（`source: 'call'`）、彼方（`vr_card`）、其他。
+  - 對象鍵：`c:角色`、`g:群`、`s:演的那場的故事 id`（彙總時照 `storyHostMap`＝每個角色身上的 `dateStories` 併回主角）。
+  - 見面場數照 `meetingStoryIdOf` 去重，沒有故事 id 的舊見面數 `isOpening`。
+  - 角色私聊（`pair~A~B`）另外記在 `pairs`（年 × 那一對），不進則數、天數、排行。
+  - 彙總：`summarizeUsage`（全部或某一年）、`summarizeCharacterYear`（跟一個角色的一年，第 2 批的「和 TA」用）、`summarizeDays`（每天亮燈）。
+  - 其餘幾張表 `readFeatureCounts`：記憶宮殿、記事牆（不算被換掉的）、日記、資料庫（只給總數）、記帳、寫歌、朋友圈、紀念日、開著的羈絆空間；一張讀不出來只那項寫「—」。
+- `utils/usageRanking.ts`：刪掉的角色／群併成「已刪除的角色／群聊」一行；**小號併進本人**（本人刪了才照小號自己的名字）；角色私聊排行 `buildPairRanking` 同樣照本人併。
+- DB 多兩個讀法：`getMessageSegmentFingerprints`（只走主鍵）、`getMessagesInIdRange`。
+- 畫面：設定裡「備份與恢復」下面一行「使用情況」，開全螢幕 `components/settings/UsageStatsPage.tsx`（懶載入，佔位 `UsageLoading.tsx`）：統計（時間範圍、總覽、跟誰聊得最多、角色之間聊得最多、各功能、重新統計）＋存儲用量（就是備份與恢復裡那個面板，那邊照舊也有）。
+- 埋點：`打开使用情况`、`切换使用情况时间范围`、`重新统计使用情况`（`docs/analytics.md`）。
