@@ -18,6 +18,13 @@ export interface SorenChangelogEntry {
 /** 更新提醒點「看看更新日誌」：打開使用幫助的更新日誌清單（不是某一篇） */
 export const FAQ_TARGET_CHANGELOG_LIST = 'changelog-list';
 
+export const CHANGELOG_SOREN_2026_12_31 = 'changelog-soren-2026-12-31';
+export const CHANGELOG_SOREN_2026_12_31_TIME = 'changelog-soren-2026-12-31-time';
+export const CHANGELOG_SOREN_2026_12_30 = 'changelog-soren-2026-12-30';
+export const CHANGELOG_SOREN_2026_12_28 = 'changelog-soren-2026-12-28';
+export const CHANGELOG_SOREN_2026_12_26 = 'changelog-soren-2026-12-26';
+export const CHANGELOG_SOREN_2026_12_24 = 'changelog-soren-2026-12-24';
+export const CHANGELOG_SOREN_2026_12_10 = 'changelog-soren-2026-12-10';
 export const CHANGELOG_SOREN_2026_11_28 = 'changelog-soren-2026-11-28';
 export const CHANGELOG_SOREN_2026_11_26 = 'changelog-soren-2026-11-26';
 export const CHANGELOG_SOREN_2026_11_22 = 'changelog-soren-2026-11-22';
@@ -35,6 +42,63 @@ export const CHANGELOG_SOREN_2026_09_30 = 'changelog-soren-2026-09-30';
 export const CHANGELOG_SOREN_2026_09_23 = 'changelog-soren-2026-09-23';
 
 export const SOREN_CHANGELOG_ENTRIES: SorenChangelogEntry[] = [
+    // S5.0（11/28～12/31 這一個月）一共七篇：見面是主打，其餘照主題各一篇
+    {
+        id: CHANGELOG_SOREN_2026_12_31,
+        title: '2026 年 12 月 31 日 · S5.0 見面可以好幾個人',
+        subtitle: '一場見面可以好幾個角色、人可以來去 · 每位照自己認識的你看你、只記得自己在場的事，情緒好感一次評、語音照說話的人、合照 · 好幾個你同場或旁觀 · 演一場戲與演後筆記 · 大家在哪 · 劇情搬進見面，舊劇情自動搬家 · 三張票與直接見面、場景與微調、這一場用哪個模型 · 幫我回覆接住剛才 · 見面記錄一場一列、可合併 · 變快、邊寫邊照最後的樣子、跳轉鈕 · 拍照重洗改圖 · 台詞翻譯、重新生成語音 · 總結改用記憶副 API',
+        date: '2026-12-31',
+        src: 'changelogs/2026-12-31.html',
+        accent: 'from-orange-50 to-rose-50 border-orange-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_31_TIME,
+        title: '2026 年 12 月 31 日 · 時間：故事裡的鐘走到每個角落',
+        subtitle: '時間設定只剩一格「現在是」，流動時寫從幾點起走了多久 · 時間跳轉：見面、私聊、群聊、世界都能跳，見面裡 AI 會自己跳、私聊跟著走 · 世界能設自己的時間和年份寫法，沒設時間的聊天都跟著 · 角色自己的時區優先、所在城市與兩邊的天氣、旅行照故事的日子 · 角色私聊、群聊、電話、日程、情緒、心聲、記憶、朋友圈、主動消息排程都照故事的鐘 · 沒設時間的照舊',
+        date: '2026-12-31',
+        src: 'changelogs/2026-12-31-time.html',
+        accent: 'from-sky-50 to-cyan-50 border-sky-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_30,
+        title: '2026 年 12 月 30 日 · 角色之間與好幾張身份卡',
+        subtitle: '新的朋友：陌生人與小號收進一頁，小號在每天總結後自己想、陌生人帶著由頭來加你（App 關著也會來）· 私下找人預設關、有「多常」、一次一件、一小時有上限、可以全部停下 · 角色私聊能刪改清空、給劇情方向、代說連發，照各自的聊天語言說話並補譯文 · 關係每條線都知道全家 · 跟別張卡剛聊的也記得、情緒寫明是對誰 · 角色現拍能照著資料庫的照片、畫進你',
+        date: '2026-12-30',
+        src: 'changelogs/2026-12-30.html',
+        accent: 'from-emerald-50 to-teal-50 border-emerald-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_28,
+        title: '2026 年 12 月 28 日 · 記憶宮殿與記事牆',
+        subtitle: '記憶照場景一場一場寫、寫得完整，人稱一律是角色自己的「我」、日期不寫「昨天」 · 很像的交給副 API 看，一件事只記一條 · 群聊、角色私聊、見面也照場景寫，好幾個人一次請求寫完 · 看得到來源、跳得回原文、照人找 · 整理舊記憶、照新寫法重整一段 · 總結不再被誤判重複 · 寫好沒存成的進待存記憶 · 記事牆：一句話的小事、約定做到了沒 · 鍵盤開著滑不動、別的時區日期多一天修好了',
+        date: '2026-12-28',
+        src: 'changelogs/2026-12-28.html',
+        accent: 'from-indigo-50 to-violet-50 border-indigo-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_26,
+        title: '2026 年 12 月 26 日 · 好感度：角色怎麼看你',
+        subtitle: '好感度換成系統記：模型只說發生了什麼，分數、上限、階段由程式算，分數不給角色看 · 六個面向、八個共同經歷階段、四檔難度 · 私聊、見面、電話、群聊、角色之間都會記，很久沒來不扣分 · 依戀類型：焦慮型會想多、恐懼迴避型會退半步 · 起點照相處的量和角色卡寫明的前史估 · 紀錄頁多「說明」分頁 · 羈絆的親近與信任併進來 · 第④階一對一升得上去、調低階段降到上限、紀錄可以清',
+        date: '2026-12-26',
+        src: 'changelogs/2026-12-26.html',
+        accent: 'from-rose-50 to-pink-50 border-rose-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_24,
+        title: '2026 年 12 月 24 日 · 備援、主動消息 2.0、思考格式',
+        subtitle: 'API 備援補齊：額度用完也換、上下文裝不下只換那一條、冷卻分整把 Key 和那個模型、連著掛越躲越久（5 到 60 分鐘）· 每條鏈可選「好了就回去」或輪班 · 角色自己設的 API 掛了先退一層 · 向量化、重排也能排鏈 · 看得出換了誰 · 主動消息 2.0 設定頁改版：引導、三個分頁、能力表、排著的任務、總開關、人格模擬與夢境交給雲端 · 聊天的消息排期常駐 · 預設自帶思考條目時思考不再漏成氣泡',
+        date: '2026-12-24',
+        src: 'changelogs/2026-12-24.html',
+        accent: 'from-slate-50 to-zinc-100 border-slate-200',
+    },
+    {
+        id: CHANGELOG_SOREN_2026_12_10,
+        title: '2026 年 12 月 10 日 · 拾光改版、名片與行事曆',
+        subtitle: '拾光改成從你們的聊天寫片段（群聊、TA 的一天、朋友圈、心聲多角度，好幾天一次寫、不重複）· 角色之間讓 AI 補齊過往 · 紀念日小卡 · 角色名片分頁移到左上、設定在卡裡改 · 角色頁「上下文」看每次送出去的東西 · 生日、國籍、性別 · 神經鏈接大圖卡面 · 行事曆一次排一週、先預覽再套用、突發事件、日程能逐段改 · 私聊按表情 · 動作描寫不進氣泡 · 查手機 App 一次裝給好幾人 · 備份進度視窗與 iPhone 修正',
+        date: '2026-12-10',
+        src: 'changelogs/2026-12-10.html',
+        accent: 'from-amber-50 to-yellow-50 border-amber-200',
+    },
     {
         id: CHANGELOG_SOREN_2026_11_28,
         title: '2026 年 11 月 28 日 · S4.9 羈絆',

@@ -2962,7 +2962,7 @@ const GroupChat: React.FC = () => {
                         <div className="flex items-center justify-between mb-1">
                             <div className="flex-1 pr-3">
                                 <div className="text-xs font-bold text-slate-700">成員之間可以私訊</div>
-                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">預設關。成員會自己去私訊同一個世界、或關係清單上的角色（不一定在這個群），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句。群裡只有你看得到一行小字，那段在訊息列表「角色私聊」，有未讀數字。一輪最多一位成員、一條。</p>
+                                <p className="text-[9px] text-slate-500 mt-0.5 leading-tight">預設關。成員會自己去私訊自己的朋友（關係清單上有對方，或通訊錄裡是好友；不一定在這個群），可能是告狀、爆料、對質、分享；對方會回、可能來回幾句。群裡只有你看得到一行小字，那段在訊息列表「角色私聊」，有未讀數字。一輪最多一位成員、一條。</p>
                             </div>
                             <div
                                 role="switch" aria-checked={sideSwitchOn(activeGroup?.sideDmOff)} aria-label="成員之間可以私訊"

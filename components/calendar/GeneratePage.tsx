@@ -271,7 +271,7 @@ const GeneratePage: React.FC<GeneratePageProps> = ({ person, userProfile, api, h
                                                 className={`rounded-xl px-1 py-2 text-[11.5px] font-bold border ${incidents.display === d ? 'bg-amber-400 border-amber-400 text-white' : 'bg-white border-amber-100 text-slate-500'}`}>{INCIDENT_DISPLAY_LABELS[d]}</button>
                                         ))}
                                     </div>
-                                    <div className="text-[11px] leading-relaxed text-slate-400">重大事件全螢幕：大事跳一張卡（帶小劇場），小插曲跳橫幅；最多橫幅：都只跳橫幅；只進行事曆：不跳，在行事曆裡看。時間到跳出來的那部分下一版加上，現在先排進日程、行事曆看得到、角色知道。</div>
+                                    <div className="text-[11px] leading-relaxed text-slate-400">重大事件全螢幕：大事跳一張卡（帶小劇場），小插曲跳橫幅；最多橫幅：都只跳橫幅；只進行事曆：不跳，在行事曆裡看。通話、見面中大事也只跳橫幅；App 關著時錯過的，回來收成一張「你不在的時候」。</div>
                                 </div>
                                 {onSaveCharIncident && (
                                     <div className="space-y-2 rounded-xl bg-white/80 p-3">
