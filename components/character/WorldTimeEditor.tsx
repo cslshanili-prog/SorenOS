@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { CharacterGroup, CharacterProfile, DateStoryTime, WorldEra, WorldTimeline } from '../../types';
+import type { CharacterGroup, CharacterProfile, DateStoryTime, WorldTimeline } from '../../types';
 import { useOS } from '../../context/OSContext';
 import { COMMON_TIMEZONES, charTimeZoneLabel, deviceTimeZone, resolveCharTimeZone, tzPlaceLabel, tzShortLabel } from '../../utils/timezone';
 import LocationFields from '../common/LocationFields';
 import TimeModeFields from '../common/TimeModeFields';
 import TimeJumpPanel from '../common/TimeJumpPanel';
-import { DEFAULT_EPOCH_LABEL, calendarWallNow, eraCalendar, formatCalendarText, worldCalendar } from '../../utils/worldCalendar';
+import { DEFAULT_EPOCH_LABEL, calendarWallNow, eraCalendar, eraEditFields, formatCalendarText, worldCalendar } from '../../utils/worldCalendar';
 import { clockFromTime, formatStoryClock } from '../../utils/dateStoryTime';
 import { jumpCount } from '../../utils/timeModeEdit';
 import { jumpsOf, newJumpId, withJump, withoutJump } from '../../utils/timeJump';
@@ -21,7 +21,7 @@ import { trackEvent } from '../../utils/analytics';
  * - 現實曆法：選這個世界預設在哪個時區。是預設值：成員自己開了自定義時區的照自己的（同一個世界的人可能四散各地），
  *   沒開的才跟這裡；沒設＝各看各的
  * - 自定義（2026-12-30）：這個世界「現在是」幾點（照世界的時區填，沒設照設備），流動或靜止、可以跳轉；世界裡沒自己設
- *   時間的聊天都跟著（utils/worldTime.ts）。年份可以寫成民國、年號（utils/worldCalendar.ts 的 eraCalendar）
+ *   時間的聊天都跟著（utils/worldTime.ts）。年份可以寫成自己填的年號（utils/worldCalendar.ts 的 eraCalendar）
  * - 架空曆法：年份寫法（{年} 換成數字）＋對應點（現實的某天＝時間線裡的某天）＋要不要寫星期；時區不看
  * - 所在城市（plans/location-weather.md）：這個世界預設在哪座城，成員的天氣照它查；成員自己填了的照自己的。架空曆法也能填
  *   （城市填倫敦、地名填霧都，角色只看得到霧都）
@@ -287,25 +287,25 @@ const WorldCustomTime: React.FC<{ world: CharacterGroup; time: DateStoryTime; on
     );
 };
 
-/** 年份寫法：公元／民國／自己寫年號 */
+/** 年份寫法：公元／自己寫（舊資料的民國照它原本的寫法攤成自己寫，見 eraEditFields） */
 const EraField: React.FC<{ world: CharacterGroup; onChange: (patch: Patch) => void }> = ({ world, onChange }) => {
-    const style: 'ad' | WorldEra['style'] = world.era?.style ?? 'ad';
-    const [label, setLabel] = useState(world.era?.style === 'custom' ? world.era.label || '' : '');
-    const [start, setStart] = useState(world.era?.style === 'custom' && world.era.start ? String(world.era.start) : '');
+    const style: 'ad' | 'custom' = world.era ? 'custom' : 'ad';
+    const [label, setLabel] = useState(() => eraEditFields(world.era).label);
+    const [start, setStart] = useState(() => eraEditFields(world.era).start);
     useEffect(() => {
-        setLabel(world.era?.style === 'custom' ? world.era.label || '' : '');
-        setStart(world.era?.style === 'custom' && world.era.start ? String(world.era.start) : '');
+        const f = eraEditFields(world.era);
+        setLabel(f.label);
+        setStart(f.start);
     }, [world.id, world.era?.style, world.era?.label, world.era?.start]);
     const commitCustom = (nextLabel = label, nextStart = start) => {
         const n = Number(nextStart);
         onChange({ era: { style: 'custom', label: nextLabel.trim(), ...(Number.isFinite(n) && nextStart.trim() ? { start: Math.trunc(n) } : {}) } });
     };
-    const pick = (v: 'ad' | WorldEra['style']) => {
+    const pick = (v: 'ad' | 'custom') => {
         if (v === style) return;
         if (v === 'ad') onChange({ era: undefined });
-        else if (v === 'roc') onChange({ era: { style: 'roc' } });
-        else commitCustom(label || '昭和 {年} 年', start || '1926');
-        trackEvent('改世界年份写法', { 写法: v === 'ad' ? '公元' : v === 'roc' ? '民国' : '自己写' });
+        else commitCustom();
+        trackEvent('改世界年份写法', { 写法: v === 'ad' ? '公元' : '自己写' });
     };
     const cal = eraCalendar(world.era);
     const sample = cal ? formatCalendarText(Date.UTC(1931, 2, 25, 12), 'UTC', cal, { time: false }) : '';
@@ -314,7 +314,7 @@ const EraField: React.FC<{ world: CharacterGroup; onChange: (patch: Patch) => vo
             <div className="flex items-center justify-between gap-3">
                 <span className="text-[11px] text-slate-500 font-bold">年份寫法</span>
                 <div role="radiogroup" aria-label="年份寫法" className="flex rounded-full bg-slate-100 p-1 text-[12px]">
-                    {([['ad', '公元'], ['roc', '民國'], ['custom', '自己寫']] as const).map(([v, text]) => (
+                    {([['ad', '公元'], ['custom', '自己寫']] as const).map(([v, text]) => (
                         <button key={v} type="button" role="radio" aria-checked={style === v} onClick={() => pick(v)} className={pill(style === v)}>{text}</button>
                     ))}
                 </div>
@@ -323,12 +323,12 @@ const EraField: React.FC<{ world: CharacterGroup; onChange: (patch: Patch) => vo
                 <div className="grid gap-2" style={{ gridTemplateColumns: 'minmax(0,1fr) 6.5rem' }}>
                     <div>
                         <label className="text-[10px] font-bold text-slate-400 block mb-1">怎麼寫（{'{年}'} 換成第幾年）</label>
-                        <input value={label} onChange={e => setLabel(e.target.value)} onBlur={() => commitCustom()} aria-label="年號寫法" placeholder="昭和 {年} 年"
+                        <input value={label} onChange={e => setLabel(e.target.value)} onBlur={() => commitCustom()} aria-label="年號寫法" placeholder="星曆 {年} 年"
                             className="w-full bg-white border border-slate-200/60 rounded-xl px-2.5 py-1.5 text-[12px] text-slate-700 outline-none" />
                     </div>
                     <div>
                         <label className="text-[10px] font-bold text-slate-400 block mb-1">元年是公元</label>
-                        <input value={start} onChange={e => setStart(e.target.value.replace(/[^\d-]/g, ''))} onBlur={() => commitCustom()} aria-label="元年是公元哪一年" inputMode="numeric" placeholder="1926"
+                        <input value={start} onChange={e => setStart(e.target.value.replace(/[^\d-]/g, ''))} onBlur={() => commitCustom()} aria-label="元年是公元哪一年" inputMode="numeric" placeholder="2000"
                             className="w-full bg-white border border-slate-200/60 rounded-xl px-2.5 py-1.5 text-[12px] text-slate-700 tabular-nums outline-none" />
                     </div>
                 </div>
