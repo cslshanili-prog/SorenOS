@@ -38,6 +38,7 @@ export const CARD_STRIPPED_FIELDS = [
   'thinkingChainCustomColors',
   'thinkingChainCustomPrompt',
   'thinkingChainCustomCss',
+  'thinkingChainPrefill',    // 先替模型寫好思考開頭：看接收方自己的模型收不收預填
   'chatCollaborationEnabled', // 用戶在本機選擇的日常聊天注意力模式
 
   // 3) 語言 / 語音 / 組織類本地偏好

@@ -38,7 +38,7 @@ export const INSIGHT_GROUP_NOTES: Partial<Record<InsightGroupKey, string>> = {
     worldbook: '常駐的條目每次都帶；靠關鍵詞的條目只在最近的聊天提到時才帶（下面逐條列）。',
     you: '你的身份卡、印象、羈絆、關係清單、羈絆的關係底線。',
     memory: '門牌、記憶庫（月度總結和開著的日度記憶）、情緒底色；見面、電話、群聊另外列出 TA 親歷的近期群聊和角色私聊，見面、電話再加上 TA 認識的別張身份卡那邊最近聊、還沒整理進記憶的（私聊裡這幾段算在實時狀態）。記憶宮殿的召回是每一輪照你說的話現撈的，這裡沒算；記事牆只算釘起來的、還沒做到的約定、最近三天記下的和別張身份卡那邊提到現在這張卡的，跟這一輪有關的那些也是現撈的。',
-    history: '讀到的那段聊天原文（照記憶水位線或你設的條數），格式化成送出去的樣子。',
+    history: '讀到的那段聊天原文（照記憶水位線或你設的條數），格式化成送出去的樣子。私聊另外在整串最後再引用一次你最後傳的那幾句，講明前面的角色私聊、群聊、記憶都是背景，TA 才不會把那些話當成你剛說的。',
     live: '時間、心情、日程、天氣這些每一輪都會變的。天氣、新聞、Notion 日記要連網，這裡沒算。',
     rules: 'Soren 自己的聊天規則、格式、表情、動作、語音、聊天語言等模式，以及文風收尾。這些跟你的資料無關，字數大致固定。',
     task: '這件事自己的說明與輸出格式。',
@@ -283,6 +283,8 @@ export function summarizeChatInsight(args: {
     bondLock: string;
     /** 預設自帶思考格式時鎖在最後的那一行（utils/presetThinking.ts） */
     thinkingLock?: string;
+    /** 結尾點名這一輪要回的那幾句（utils/replyTurn.ts） */
+    replyTurn?: string;
     /** 送出去的聊天記錄（含插在對話裡的世界書深度條目） */
     historyMessages: Array<{ content: unknown }>;
     worldbook: WorldbookRow[];
@@ -300,6 +302,7 @@ export function summarizeChatInsight(args: {
         { group: 'live', key: 'liveExtras', label: '點單、語境分析、協同文件櫃', text: args.liveExtras },
         { group: 'you', key: 'bondLock', label: '羈絆的關係底線', text: args.bondLock },
         { group: 'rules', key: 'thinkingLock', label: '預設的思考格式（寫在標籤裡）', text: args.thinkingLock || '' },
+        { group: 'history', key: 'replyTurn', label: '這一輪要回的（結尾再點名你最後那幾句）', text: args.replyTurn || '' },
         { group: 'worldbook', key: 'worldbook.depth', label: '世界書 · 插在對話裡（指定深度）', text: '', chars: depthChars },
         { group: 'history', key: 'history', label: '聊天記錄', text: '', chars: historyChars },
     ];

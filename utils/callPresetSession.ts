@@ -131,15 +131,18 @@ const flatten = (content: unknown): string => {
     return '';
 };
 
-/** 照預設拼出這一輪電話要送的 messages */
-export const assembleCallPreset = (input: {
+/**
+ * 照預設拼出這一輪電話要送的 messages。預設有預填（assistant_prefill）時它是最後一則，
+ * 也另外交出來（prefill，同一個物件）：之後補的格式行、關係底線要插在它前面（utils/presetPrefill.ts）。
+ */
+export const assembleCallPresetParts = (input: {
     doc: MeetingPresetDoc;
     slots: Partial<Record<MeetingPresetSlot, string>>;
     /** 通話記錄（已插好世界書深度條目；視訊快照那則是帶圖的多段內容） */
     history: Array<{ role: string; content: unknown }>;
     char: CharacterProfile;
     userName: string;
-}): PresetMessage[] => {
+}): { messages: PresetMessage[]; prefill?: PresetMessage } => {
     const history = input.history.map(message => ({
         role: (message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user') as MeetingPromptRole,
         content: (Array.isArray(message.content) ? message.content : String(message.content ?? '')) as string | unknown[],
@@ -150,7 +153,7 @@ export const assembleCallPreset = (input: {
     };
     const lastUser = last('user');
     const affinity = affinityMacroValues(input.char);
-    const messages = assembleMeetingPreset({
+    const { messages, prefill } = assembleMeetingPreset({
         doc: input.doc,
         slots: input.slots,
         history,
@@ -170,10 +173,17 @@ export const assembleCallPreset = (input: {
             timeZone: resolveCharTimeZone(input.char),
             ...(affinity ? { affinity } : {}),
         },
-    }).messages;
+    });
     // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
-    return withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity));
+    return {
+        messages: withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity), prefill ?? null),
+        ...(prefill ? { prefill } : {}),
+    };
 };
+
+/** 同 assembleCallPresetParts，只要 messages（預填在最後） */
+export const assembleCallPreset = (input: Parameters<typeof assembleCallPresetParts>[0]): PresetMessage[] =>
+    assembleCallPresetParts(input).messages;
 
 /** 這個角色電話用哪份自訂預設；null＝內建。沒選、場景也沒設就不碰 DB */
 export const loadCallPresetDoc = async (

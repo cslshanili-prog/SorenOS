@@ -378,6 +378,11 @@ export interface AmsgFirePackChat {
   messages: { role: string; content: AmsgFirePackChatContent }[];
   /** 這份對話消息打包的時刻（epoch ms）。 */
   builtAt: number;
+  /**
+   * 最後一則是預填（assistant，預設的 assistant_prefill 或先寫好的思考開頭）：worker 往最後補的東西
+   * （時效段、假日）插在它前面，收到的回覆先拿掉中轉照抄回來的開頭（utils/presetPrefill.ts）。沒帶＝沒有。
+   */
+  prefillTail?: boolean;
 }
 
 /**
@@ -1109,8 +1114,9 @@ const chatContentOk = (content: unknown): boolean => {
 const chatFieldOk = (chat: unknown): boolean => {
   if (chat === undefined) return true;
   if (!chat || typeof chat !== 'object' || Array.isArray(chat)) return false;
-  const { messages, builtAt } = chat as Partial<AmsgFirePackChat>;
+  const { messages, builtAt, prefillTail } = chat as Partial<AmsgFirePackChat>;
   return typeof builtAt === 'number'
+    && (prefillTail === undefined || typeof prefillTail === 'boolean')
     && Array.isArray(messages) && messages.length > 0
     && messages.every((m) => !!m && typeof m === 'object'
       && typeof (m as { role?: unknown }).role === 'string'

@@ -61,6 +61,11 @@ export interface MeetingTurnPayload {
     messages: ApiMessage[];
     generation?: MeetingPresetGeneration;
     multi?: MeetingMultiTurn;
+    /**
+     * 自訂預設的預填（messages 最後一則，同一個物件）：之後補的關係底線、第一句的說明、重新生成的要求
+     * 一律插在它前面（utils/presetPrefill.ts）。內建規則沒有。
+     */
+    prefill?: ApiMessage;
 }
 
 const multiBase = (env: MeetingTurnEnv, input: {
@@ -123,7 +128,7 @@ export async function buildMeetingTurnPayload(env: MeetingTurnEnv, input: {
         const base = { ...multiBase(env, { story, host, userProfile, allMsgs, emojis, recap, clock }), ...(input.arrival ? { arrival: input.arrival } : {}) };
         if (preset) {
             const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText, model: input.model });
-            return { messages: built.messages, generation: built.generation, multi: multiTurn(env, story, host, userProfile, built.gathered) };
+            return { messages: built.messages, generation: built.generation, ...(built.prefill ? { prefill: built.prefill } : {}), multi: multiTurn(env, story, host, userProfile, built.gathered) };
         }
         const built = await buildMultiSessionPayload({ ...base, userText, variant: input.variant });
         return { messages: built.messages, multi: multiTurn(env, story, host, userProfile, built.gathered) };
@@ -134,7 +139,7 @@ export async function buildMeetingTurnPayload(env: MeetingTurnEnv, input: {
             preset: preset.doc, char: host, userProfile, allMsgs, emojis, userText, useVisionDescriptions: env.vision,
             model: input.model, recap, clock, joinRule: input.joinRule, otherChats,
         });
-        return { messages: built.messages, generation: built.generation };
+        return { messages: built.messages, generation: built.generation, ...(built.prefill ? { prefill: built.prefill } : {}) };
     }
     const built = await DatePrompts.buildSessionPayload({
         char: host, userProfile, allMsgs, emojis, userText, variant: input.variant, useVisionDescriptions: env.vision, recap, clock, joinRule: input.joinRule, otherChats,
@@ -195,7 +200,7 @@ export async function buildMeetingPresetOpeningPayload(env: MeetingTurnEnv, inpu
             ...(isApartMeeting(story) ? { apart: true } : {}),
         });
         const built = await buildMultiMeetingPresetPayload({ ...base, preset: preset.doc, userText: instruction, model: input.model, opening: true });
-        return { messages: built.messages, generation: built.generation, multi: multiTurn(env, story, host, userProfile, built.gathered) };
+        return { messages: built.messages, generation: built.generation, ...(built.prefill ? { prefill: built.prefill } : {}), multi: multiTurn(env, story, host, userProfile, built.gathered) };
     }
     const instruction = buildDateOpeningInstruction({ charName: host.name, userName: userProfile.name, openingMode: input.openingMode, meetup: input.meetup, bridge: input.bridge });
     // 歷史照原樣，尾巴補一則佔位：buildDateHistory 會把它當成本輪拿掉
@@ -205,5 +210,5 @@ export async function buildMeetingPresetOpeningPayload(env: MeetingTurnEnv, inpu
         userText: instruction, useVisionDescriptions: env.vision, model: input.model, clock,
         otherChats: await hostOtherChats(host, userProfile),
     });
-    return { messages: built.messages, generation: built.generation };
+    return { messages: built.messages, generation: built.generation, ...(built.prefill ? { prefill: built.prefill } : {}) };
 }

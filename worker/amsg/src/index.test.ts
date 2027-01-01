@@ -208,10 +208,10 @@ const FIRE_NEXT_SEND_AT = '2026-07-25T12:00:00.000Z';
  *
  * 給了 chatMessages 就是即時對話那種 fire_pack（帶 chat 段），不給就是定時任務那種。
  */
-const makeFireStore = (chatMessages?: Array<{ role: string; content: unknown }>) => {
+const makeFireStore = (chatMessages?: Array<{ role: string; content: unknown }>, chatExtra: Record<string, unknown> = {}) => {
   const rows = new Map<string, string>([
     [AMSG_FIRE_PACK_KEY, firePackValue(null, chatMessages
-      ? { chat: { messages: chatMessages, builtAt: PACK_BUILT_AT } }
+      ? { chat: { messages: chatMessages, builtAt: PACK_BUILT_AT, ...chatExtra } }
       : {})],
     [AMSG_TOOL_PACK_KEY, toolPackValue],
   ]);
@@ -1494,8 +1494,8 @@ describe('雲端思考鏈隨首條 push 回客戶端', () => {
    * 跑一次即時對話的 fire，可以連喂好幾輪（工具循環）；返回最後一輪的 decision。
    * 走即時對話是因為思考鏈只在這條路回傳——定時任務那條見下面單獨一條用例。
    */
-  const instantFire = async (rounds: Round[], extraMeta: Record<string, unknown> = {}, chatMessages = CHAT_MESSAGES) => {
-    const store = makeFireStore(chatMessages);
+  const instantFire = async (rounds: Round[], extraMeta: Record<string, unknown> = {}, chatMessages = CHAT_MESSAGES, chatExtra: Record<string, unknown> = {}) => {
+    const store = makeFireStore(chatMessages, chatExtra);
     const scratch: Record<string, unknown> = {};
     const metadata = {
       charId: CHAR_ID,
@@ -1571,6 +1571,54 @@ describe('雲端思考鏈隨首條 push 回客戶端', () => {
     const payloads = decision.pushPayloads as Array<Record<string, any>>;
     expect(payloads[0].metadata.amsgReasoning).toBe('To Lily\n剛回到公寓。\n爱来自情书');
     expect(payloads.map((p) => p.message)).toEqual(['在的。', '怎麼啦？']);
+  });
+
+  // 預填在最後（utils/presetPrefill.ts，2027-01-02）：時效段插在預填前面；中轉照抄預填時拿掉，
+  // 模型沒思考直接回也不會被當成「只有開頭的思考」吞掉
+  describe('預填（prefillTail）', () => {
+    const prefilled = [
+      ...CHAT_MESSAGES,
+      { role: 'system', content: '[預設的思考格式] 開頭的 <thinking> 已經替你寫好了……' },
+      { role: 'assistant', content: '<thinking>\n' },
+    ];
+
+    it('時效段插在預填前面，預填留在最後', async () => {
+      const store = makeFireStore(prefilled, { prefillTail: true });
+      const result = await amsgHooks.onBeforeFire({
+        task: { id: FIRE_TASK_ID, uuid: TASK_UUID, contactName: 'Nyah', recurrenceType: 'none', nextSendAt: FIRE_NEXT_SEND_AT,
+          metadata: { charId: CHAR_ID, amsgClientTaskId: CLIENT_TASK_ID, amsgMode: 'instant', amsgInstantChat: true } },
+        userId: 'u1', readState: store.readState, writeState: store.writeState, now: NOW, scratch: {},
+      } as any);
+      const messages = fired(result).messages;
+      expect(messages[messages.length - 1]).toEqual({ role: 'assistant', content: '<thinking>\n' });
+      expect(messages[messages.length - 2].role).toBe('system');
+      expect(messages.length).toBeGreaterThan(prefilled.length);
+    });
+
+    it('沒帶旗標（舊客戶端）：照舊補在最後', async () => {
+      const store = makeFireStore(prefilled);
+      const result = await amsgHooks.onBeforeFire({
+        task: { id: FIRE_TASK_ID, uuid: TASK_UUID, contactName: 'Nyah', recurrenceType: 'none', nextSendAt: FIRE_NEXT_SEND_AT,
+          metadata: { charId: CHAR_ID, amsgClientTaskId: CLIENT_TASK_ID, amsgMode: 'instant', amsgInstantChat: true } },
+        userId: 'u1', readState: store.readState, writeState: store.writeState, now: NOW, scratch: {},
+      } as any);
+      const messages = fired(result).messages;
+      expect(messages[messages.length - 1].role).toBe('system');
+    });
+
+    it('模型接著寫了思考：回覆只有結尾標籤，心象放前面那段、正文剝乾淨', async () => {
+      const decision = await instantFire([{ output: '兩封信……\n</thinking>在的。\n怎麼啦？' }], {}, prefilled, { prefillTail: true });
+      const payloads = decision.pushPayloads as Array<Record<string, any>>;
+      expect(payloads[0].metadata.amsgReasoning).toBe('兩封信……');
+      expect(payloads.map((p) => p.message)).toEqual(['在的。', '怎麼啦？']);
+    });
+
+    it('模型沒思考直接回、中轉又照抄了預填：拿掉照抄的開頭，回覆照發', async () => {
+      const decision = await instantFire([{ output: '<thinking>\n在的。\n怎麼啦？' }], {}, prefilled, { prefillTail: true });
+      const payloads = decision.pushPayloads as Array<Record<string, any>>;
+      expect(payloads.map((p) => p.message)).toEqual(['在的。', '怎麼啦？']);
+      expect(JSON.stringify(payloads)).not.toContain('<thinking>');
+    });
   });
 
   it('沒帶格式行：原生思考＋只有結尾那段接在一起，正文一樣剝乾淨', async () => {

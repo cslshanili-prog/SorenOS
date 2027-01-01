@@ -196,7 +196,8 @@ import type { ActiveMsg2TaskRecord } from '../../../types';
 import { createHybridPushTransport, isFcmConfigured, type NativeFcmEnv } from './nativeFcm';
 import { configureSkipDiagnostics, isDebugFlagOn, logSkipDiagnostic } from './skipDiagnostics';
 import { fetchNewsFeeds } from '../../../utils/newsFeeds';
-import { pickThinkingChain } from '../../../utils/thinkTags';
+import { pickThinkingChain, stripThinkTags } from '../../../utils/thinkTags';
+import { appendBeforeFlaggedPrefill, dropEchoedPrefill, flaggedThinkPrefill } from '../../../utils/presetPrefill';
 import { messagesCarryPresetThinking } from '../../../utils/presetThinking';
 
 interface Env extends NativeFcmEnv {
@@ -484,6 +485,11 @@ interface FireStash {
    * 思考歸預設管，回傳的心象只放正文標籤裡的內容，沒寫標籤才退回原生思考。
    */
   presetThinking?: boolean;
+  /**
+   * 即時對話最後一則是打開了思考標籤的預填（fire_pack chat 段 prefillTail）：那則的內容。
+   * 收到的回覆照它拿掉中轉照抄回來的開頭（utils/presetPrefill.ts 的 dropEchoedPrefill）。
+   */
+  thinkPrefill?: string;
   /**
    * Soren 的雲端延遲回覆（任務 metadata.amsgDelayedReply，見 utils/delayedReplyCloud.ts）。
    * 跟即時對話一樣是在回用戶的話，判斷用 isReplyLikeFire。
@@ -2119,6 +2125,7 @@ export const amsgHooks = {
       delayedReply: replyLike && !instant,
       // 預設自帶思考格式：送來的 messages 裡有那一行（utils/presetThinking.ts），心象卡片只放標籤裡的
       presetThinking: instant && !!pack.chat && messagesCarryPresetThinking(pack.chat.messages),
+      thinkPrefill: instant ? flaggedThinkPrefill(pack.chat) : undefined,
       // 下面即時對話那一支起跑（要等請求消息拼完才知道給評估喂什麼）。
       emotionEvalPromise: null,
       emotionLatePending: false,
@@ -2247,7 +2254,9 @@ export const amsgHooks = {
           taskListBlock, mcpBlock, scheduleBlock,
         ],
       });
-      const instantMessages = [
+      // 最後一則是預填（prefillTail）：時效段、假日都插在它前面，預填留在最後（utils/presetPrefill.ts）
+      const prefillTail = pack.chat!.prefillTail === true;
+      let instantMessages = [
         // content 原樣透傳，一個字都不動：帶圖片的消息本地就是結構化分段
         // （`[{type:'text'},{type:'image_url'}]`），上游把這個數組整個丟進
         // /chat/completions 的請求體（amsg-shared 的 buildLlmRequestBody 只做
@@ -2255,8 +2264,8 @@ export const amsgHooks = {
         // 模型收到的就是「[object Object]」而不是那張圖。
         // 每條重新包一層對象只是不把 pack 上那份交出去，content 仍是同一個引用。
         ...pack.chat!.messages.map((m) => ({ role: m.role, content: m.content })),
-        ...(timelyBlock ? [{ role: 'system' as const, content: timelyBlock }] : []),
       ];
+      if (timelyBlock) instantMessages = appendBeforeFlaggedPrefill(instantMessages, [{ role: 'system', content: timelyBlock }], prefillTail);
       // 客戶端打包即時對話時沒把假日那句烤進去（skipUserHoliday），這裡照當天補進用戶資料段；
       // 找不到那段（舊版客戶端）就單獨補一條。
       if (userHoliday) {
@@ -2266,7 +2275,7 @@ export const amsgHooks = {
           const profile = instantMessages[profileIndex];
           instantMessages[profileIndex] = { ...profile, content: insertUserHolidayInProfile(profile.content as string, userHoliday) };
         } else {
-          instantMessages.push({ role: 'system' as const, content: `### 互動對象資訊補充\n${userHoliday}` });
+          instantMessages = appendBeforeFlaggedPrefill(instantMessages, [{ role: 'system', content: `### 互動對象資訊補充\n${userHoliday}` }], prefillTail);
         }
       }
 
@@ -2300,7 +2309,9 @@ export const amsgHooks = {
               return { raw: null, error: '雲端沒有可用的情緒評估 API 憑據' };
             }
             return runAmsgEmotionEval(
-              emotionEvalSpec, evalApi, instantMessages,
+              // 評估看的是聊天本身：最後那則預填不是角色說過的話，拿掉
+              emotionEvalSpec, evalApi, prefillTail && instantMessages[instantMessages.length - 1]?.role === 'assistant'
+                ? instantMessages.slice(0, -1) : instantMessages,
               toolPack.charName || ctx.task.contactName || '角色',
             );
           })();
@@ -2344,7 +2355,12 @@ export const amsgHooks = {
       return handler.llmOutput({ ctx, state: kindFire.state });
     }
 
-    const content = stripReasoningTags(ctx.llmOutputText || '').trim();
+    // 最後一則是打開了思考標籤的預填（fire_pack chat 段的 prefillTail）：中轉照抄回來的開頭先拿掉，
+    // 不然模型沒思考直接回時整段會被當成「只有開頭的思考」吞掉（utils/presetPrefill.ts）。
+    const outputText = dropEchoedPrefill(ctx.llmOutputText || '', getFireStash(ctx.scratch)?.thinkPrefill);
+    // 思考塊跟本機 applyAssistantPostProcessing 一樣最先剝（成對、只有開頭、只有結尾都認）：
+    // 預填之後回覆多半只有結尾標籤，思考裡提到的標籤、時間不能被下面當成這一輪的指令
+    const content = stripThinkTags(stripReasoningTags(outputText)).trim();
 
     // 任務身份直接從 ctx 上讀（sessionId 是給日誌和去重用的不透明串，不拿它切）。
     const taskId = ctx.taskId != null ? String(ctx.taskId) : null;
@@ -2392,7 +2408,7 @@ export const amsgHooks = {
     const nativeReasoning = llmMessage?.reasoning_content ?? llmMessage?.reasoning ?? llmMessage?.thinking;
     const roundReasoning = pickThinkingChain({
       native: typeof nativeReasoning === 'string' ? nativeReasoning : '',
-      rawText: ctx.llmOutputText || '',
+      rawText: outputText,
       presetOwned: stash.presetThinking === true,
     });
     session.finalReasoning = roundReasoning || null;

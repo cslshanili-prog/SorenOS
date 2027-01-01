@@ -14,7 +14,8 @@ import { loadCharacterContextMessages } from './chatContextRange';
 import { injectMemoryPalace } from './memoryPalace/pipeline';
 import { prepareInspectRecall } from './memoryPalace/inspectRecall';
 import { buildCallPromptParts, type CallMode, type CallPromptSegments } from './callPrompt';
-import { assembleCallPreset, buildCallPresetSlots, loadCallPresetDoc } from './callPresetSession';
+import { assembleCallPresetParts, buildCallPresetSlots, loadCallPresetDoc } from './callPresetSession';
+import { appendBeforePrefill } from './presetPrefill';
 import { presetThinkingEntry, presetThinkingLock } from './presetThinking';
 import { EMPTY_OTHER_CHATS, loadOtherChats, otherChatsText, type OtherChatsBlocks } from './otherChatsContext';
 import { resolveCharTimeZone } from './timezone';
@@ -212,8 +213,8 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
     // 選了自訂預設：照預設組（快照那一輪多帶快照說明）；沒選照舊「一則 system＋通話記錄」
     // 羈絆的關係底線（友情、親情）：貼在最後，預設蓋不掉（plans/bond-batch1.md 2.2）
     const bondLock = char ? bondFinalLock(bondForChar(char), userName) : '';
-    const composeInner = (nextMessages: CallMessage[], nextSystemPrompt: string): CallMessage[] => {
-        if (!callPreset || !core || !char) return [{ role: 'system', content: nextSystemPrompt }, ...nextMessages];
+    const composeInner = (nextMessages: CallMessage[], nextSystemPrompt: string): { list: CallMessage[]; prefill?: CallMessage } => {
+        if (!callPreset || !core || !char) return { list: [{ role: 'system', content: nextSystemPrompt }, ...nextMessages] };
         const withSnapshot = nextSystemPrompt !== baseSystemPrompt;
         const slots = buildCallPresetSlots({
             core: core.sections,
@@ -223,16 +224,18 @@ export async function buildCallRequest(req: CallRequestInput): Promise<CallReque
             fixedLine: fixedLineNote,
             others: otherChats,
         });
-        return assembleCallPreset({ doc: callPreset, slots, history: nextMessages, char, userName });
+        const built = assembleCallPresetParts({ doc: callPreset, slots, history: nextMessages, char, userName });
+        return { list: built.messages as CallMessage[], ...(built.prefill ? { prefill: built.prefill as CallMessage } : {}) };
     };
     const compose = (nextMessages: CallMessage[], nextSystemPrompt: string): CallMessage[] => {
-        const list = composeInner(nextMessages, nextSystemPrompt);
+        const { list, prefill } = composeInner(nextMessages, nextSystemPrompt);
         // 格式行在羈絆底線之前（跟私聊一樣），兩行都是預設蓋不掉的
         const tail: CallMessage[] = [
             ...(thinkingLock ? [{ role: 'system', content: thinkingLock }] : []),
             ...(bondLock ? [{ role: 'system', content: bondLock }] : []),
         ];
-        return tail.length ? [...list, ...tail] : list;
+        // 預設有預填時兩行插在它前面，預填留在最後（utils/presetPrefill.ts）
+        return appendBeforePrefill(list, tail, prefill);
     };
     return {
         requestMessages,

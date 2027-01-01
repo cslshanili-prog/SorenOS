@@ -29,7 +29,10 @@ describe('私聊照預設組', () => {
         const payload = await buildChatRequestPayload(input({}));
         expect(payload.flags.chatPresetActive).toBe(false);
         expect(payload.fullMessages[0].content).toContain('### 聊天 App 行為規範');
-        expect(String(payload.fullMessages[payload.fullMessages.length - 1].content)).toContain('### 最後，回到你自己');
+        // 最後一則是「這一輪要回的」（utils/replyTurn.ts），它前面才是易變尾段
+        const n = payload.fullMessages.length;
+        expect(String(payload.fullMessages[n - 1].content)).toContain('[這一輪要回的]');
+        expect(String(payload.fullMessages[n - 2].content)).toContain('### 最後，回到你自己');
     });
 
     it('角色選了一份：主提示在最前面，功能照補，文風不補，實時狀態在聊天記錄後', async () => {
@@ -128,5 +131,92 @@ describe('預設自帶 <thinking> 條目', () => {
         const all = payload.fullMessages.map(m => String(m.content)).join('\n');
         expect(all).toContain('【以下規則僅適用於 THINKING 階段】');
         expect(all).not.toContain('[預設的思考格式]');
+    });
+});
+
+// 這一輪要回的＋預填在最後（utils/replyTurn.ts、utils/presetPrefill.ts，2027-01-02）
+describe('這一輪要回的、預填', () => {
+    const thinkingDoc: any = {
+        ...doc,
+        prompts: [
+            ...doc.prompts,
+            { id: 'letters', name: 'Thinking / 雙信思考引導', enabled: true, role: 'system', content: '<thinking>\n每轮写两封信。\n</thinking>' },
+        ],
+    };
+    // ST 的 assistant_prefill 匯入後存在 doc.assistantPrefill
+    const prefillDoc: any = { ...doc, assistantPrefill: '好的，我接著寫：' };
+    const lastOf = (payload: any) => payload.fullMessages[payload.fullMessages.length - 1];
+
+    it('內建：最後引用用戶這一輪傳的那句，講明上面的是背景', async () => {
+        const payload = await buildChatRequestPayload(input({}));
+        const last = String(lastOf(payload).content);
+        expect(last).toContain('[這一輪要回的]');
+        expect(last).toContain('「在嗎」');
+        expect(last).toContain('角色私聊、群聊、別的聊天、記憶和記事都是背景');
+        expect(payload.inspection?.replyTurn ?? payload.inspection === undefined).toBeTruthy();
+    });
+
+    it('角色上次回覆之後用戶沒傳新的：不補', async () => {
+        const payload = await buildChatRequestPayload({
+            ...input({}),
+            historyMsgs: [
+                { id: 1, charId: 'c-preset', role: 'user', type: 'text', content: '在嗎', timestamp: 1 },
+                { id: 2, charId: 'c-preset', role: 'assistant', type: 'text', content: '在', timestamp: 2 },
+            ] as any[],
+        });
+        expect(payload.fullMessages.map((m: any) => String(m.content)).join('\n')).not.toContain('[這一輪要回的]');
+    });
+
+    it('協同工作只拿上下文（contextOnly）：不點名、不帶預填', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: thinkingDoc, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload({
+            ...input({ chatPresetId: 'p2', thinkingChainPrefill: true }),
+            thinkingChain: { enabled: false, prefill: true },
+            contextOnly: true,
+        });
+        expect(payload.fullMessages.map((m: any) => String(m.content)).join('\n')).not.toContain('[這一輪要回的]');
+        expect(payload.prefill).toBeUndefined();
+        expect(lastOf(payload).role).not.toBe('assistant');
+    });
+
+    it('預設自己的預填留在最後，格式行、這一輪要回的都插在它前面', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p3', name: '預填', doc: { ...prefillDoc, prompts: [...prefillDoc.prompts, thinkingDoc.prompts[3]] }, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload(input({ chatPresetId: 'p3' }));
+        const last = lastOf(payload);
+        expect(last.role).toBe('assistant');
+        expect(String(last.content)).toBe('好的，我接著寫：');
+        expect(payload.prefill).toBe(last);
+        expect(payload.flags.prefilled).toBe(true);
+        expect(payload.flags.thinkPrefilled).toBe(false);
+        const before = payload.fullMessages.slice(0, -1).map((m: any) => String(m.content)).join('\n');
+        expect(before).toContain('[預設的思考格式]');
+        expect(before).toContain('[這一輪要回的]');
+        expect(payload.fullMessages.filter((m: any) => m.role === 'assistant' && m.content === '好的，我接著寫：')).toHaveLength(1);
+    });
+
+    it('預設自帶思考＋開了「先寫好思考開頭」：最後是 <thinking> 預填，格式行改成開頭已經寫好', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: thinkingDoc, createdAt: 0, updatedAt: 0 } as any);
+        const payload = await buildChatRequestPayload({
+            ...input({ chatPresetId: 'p2' }),
+            thinkingChain: { enabled: true, prefill: true },
+        });
+        const last = lastOf(payload);
+        expect(last).toEqual({ role: 'assistant', content: '<thinking>\n' });
+        expect(payload.flags.thinkPrefilled).toBe(true);
+        const lock = String(payload.fullMessages[payload.fullMessages.length - 2].content);
+        expect(lock).toContain('[預設的思考格式]');
+        expect(lock).toContain('已經替你寫好了');
+    });
+
+    it('開關關著、或預設沒有思考條目：不加預填', async () => {
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p2', name: '情书', doc: thinkingDoc, createdAt: 0, updatedAt: 0 } as any);
+        const off = await buildChatRequestPayload({ ...input({ chatPresetId: 'p2' }), thinkingChain: { enabled: true } });
+        expect(off.prefill).toBeUndefined();
+        expect(String(lastOf(off).content)).not.toContain('已經替你寫好了');
+        vi.restoreAllMocks();
+        vi.spyOn(DB, 'getMeetingPreset').mockResolvedValue({ id: 'p1', name: '日月', doc, createdAt: 0, updatedAt: 0 } as any);
+        const none = await buildChatRequestPayload({ ...input({ chatPresetId: 'p1' }), thinkingChain: { enabled: true, prefill: true } });
+        expect(none.prefill).toBeUndefined();
+        expect(lastOf(none).role).toBe('system');
     });
 });

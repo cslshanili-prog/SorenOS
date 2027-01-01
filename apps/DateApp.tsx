@@ -64,6 +64,7 @@ import { incrementDigestRound, runCognitiveDigestion } from '../utils/memoryPala
 import { getRoomLabel } from '../utils/memoryPalace/types';
 import { safeFetchJson } from '../utils/safeApi';
 import { appendDateRerollNote, contentFromDateRaw, dateReplyMeta, readDateReply, type DateReply } from '../utils/dateReply';
+import { appendBeforePrefill } from '../utils/presetPrefill';
 import { beginDateLive, clearDateLive, finishDateLive, pushDateLive, settleDateLive, type DateLiveKind } from '../utils/dateLive';
 import { newDisplaySeed } from '../utils/meetingPreset/seed';
 import { isStreamRejection, markDateStreamUnsupported, shouldStreamDate } from '../utils/dateStream';
@@ -569,7 +570,8 @@ const DateApp: React.FC = () => {
     // 寫完不清，等正式那則落庫換上去（呼叫的地方 settleDateLive）
     // 見面預設串流（utils/dateStream.ts）：中轉不收就當場改成不串流再送一次、記住這組 API
     // bondLock：好幾個人的見面換成在場每一位的關係底線（utils/bond/scene.ts），沒給照主角那條
-    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest, bondLockOverride?: string): Promise<DateReply> => {
+    // prefill：自訂預設的預填（messages 最後一則）；底線插在它前面，預填留在最後（utils/presetPrefill.ts）
+    const callLLMReply = async (messages: ApiMessage[], temperature: number, generation?: MeetingPresetGeneration, signal?: AbortSignal, live?: DateLiveRequest, bondLockOverride?: string, prefill?: ApiMessage): Promise<DateReply> => {
         const target = live?.char ?? char;
         const view = target ? await meetingApiView(target) : null;
         const chatApi = view ? view.api : apiConfig;
@@ -581,7 +583,7 @@ const DateApp: React.FC = () => {
         const bondLock = bondLockOverride !== undefined
             ? bondLockOverride
             : target ? bondFinalLock(bondForChar(target), resolveUserProfileForChar(userProfileBase, target).name) : '';
-        if (bondLock) messages = [...messages, { role: 'system', content: bondLock } as ApiMessage];
+        if (bondLock) messages = appendBeforePrefill(messages, [{ role: 'system', content: bondLock } as ApiMessage], prefill);
         const startedAt = Date.now();
         let firstTokenAt: number | undefined;
         let firstReasoningAt: number | undefined;
@@ -727,12 +729,12 @@ const DateApp: React.FC = () => {
         story?: DateStory | null;
     }): Promise<{ content: string; meta: Record<string, any> }> => {
         const emojis = await DB.getEmojis();
-        const { messages, generation, multi } = await buildMeetingPresetOpeningPayload(turnEnv(), {
+        const { messages, generation, multi, prefill } = await buildMeetingPresetOpeningPayload(turnEnv(), {
             story: input.story ?? null, preset: input.preset, host: input.char, userProfile: input.userProfile, allMsgs: input.msgs, emojis,
             openingMode: input.openingMode, meetup: input.meetup, clock: input.clock, bridge: input.bridge,
             model: (await meetingApiView(input.char)).api.model,
         });
-        const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined, multi?.bondLock);
+        const reply = await callLLMReply(messages, input.temperature, generation, input.signal, input.live ? { ...input.live, char: input.char } : undefined, multi?.bondLock, prefill);
         const env = { charName: multi?.charLabel ?? input.char.name, userName: input.userProfile.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(input.char), ...(typeof reply.seed === 'number' ? { randomSeed: reply.seed } : {}) };
         const content = applyRegexScripts(reply.content, input.preset.doc.regexScripts, { placement: REGEX_PLACEMENT.aiOutput, stage: 'store', env });
         return { content, meta: dateReplyMeta(reply, content, input.preset.doc.name) };
@@ -1667,11 +1669,11 @@ const DateApp: React.FC = () => {
         const { generation, multi } = built;
         // 直接見面、你先開口的那一句：附一段說明（沒有開場、這是第一幕）；按繼續的已經換成起頭的指令
         const messages: ApiMessage[] = directFirst && !isContinueTurn
-            ? [...built.messages, { role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, activeStoryRef.current).name, castLabel, turnYouFor(char, activeStoryRef.current).spectate) }]
+            ? appendBeforePrefill(built.messages, [{ role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, activeStoryRef.current).name, castLabel, turnYouFor(char, activeStoryRef.current).spectate) } as ApiMessage], built.prefill)
             : built.messages;
         // 這則的亂數種子：生成中、存檔、顯示的 {{random}} 都一樣（utils/dateLiveView.ts）
         const seed = newDisplaySeed();
-        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation, undefined, { kind: 'reply', seed, hide: sarModulePlan.requiresEnvelope }, multi?.bondLock);
+        const reply = await callLLMReply(messages, apiConfig.temperature ?? 0.85, generation, undefined, { kind: 'reply', seed, hide: sarModulePlan.requiresEnvelope }, multi?.bondLock, built.prefill);
         try {
             const rawContent = reply.content;
             const parsed = parseSARModuleReply(preset
@@ -1859,12 +1861,12 @@ const DateApp: React.FC = () => {
         });
         const { generation, multi } = rerollBuilt;
         const messages: ApiMessage[] = rerollDirectFirst && !rerollContinue
-            ? [...rerollBuilt.messages, { role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, rerollStory).name, rerollLabel, turnYouFor(char, rerollStory).spectate) }]
+            ? appendBeforePrefill(rerollBuilt.messages, [{ role: 'system', content: buildDirectFirstTurnNote(turnYouFor(char, rerollStory).name, rerollLabel, turnYouFor(char, rerollStory).spectate) } as ApiMessage], rerollBuilt.prefill)
             : rerollBuilt.messages;
         // Reroll 略調高溫度求多樣性，但絕不低於用戶配置的基線（用預設時照預設的溫度）。
         const sarPlan = getSARModuleRuntimePlan(char, dateUserProfile);
         const seed = newDisplaySeed();
-        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation, undefined, { kind: 'reply', seed, hide: sarPlan.requiresEnvelope }, multi?.bondLock);
+        const reply = await callLLMReply(rerollNote ? appendDateRerollNote(messages, rerollNote) : messages, Math.max(apiConfig.temperature ?? 0.85, 0.9), generation, undefined, { kind: 'reply', seed, hide: sarPlan.requiresEnvelope }, multi?.bondLock, rerollBuilt.prefill);
         try {
             const rawContent = reply.content;
             const regexEnv = { charName: multi?.charLabel ?? char.name, userName: dateUserProfile?.name || '', vars: {}, globalVars: {}, affinity: affinityMacroValues(char), randomSeed: seed };

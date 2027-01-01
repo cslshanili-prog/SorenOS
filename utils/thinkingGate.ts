@@ -27,8 +27,14 @@ export const shouldSendThinkingParams = (input: {
   /** 本輪是否注入了主動消息 2.0 的排程工具。 */
   amsg2ToolsInjected: boolean;
   model: string;
+  /**
+   * 這一輪最後一則是預填（預設的 assistant_prefill，或先替模型寫好的思考開頭；utils/presetPrefill.ts）：
+   * 原生思考參數不送——Claude 系開著原生思考時不收 assistant 預填，會整輪打回。
+   */
+  prefilled?: boolean;
 }): boolean => {
   if (!input.thinkingActive) return false;
+  if (input.prefilled) return false;
   if (input.legacyToolModeActive) return false;
   if (input.amsg2ToolsInjected && modelRejectsThinkingWithTools(input.model)) return false;
   return true;

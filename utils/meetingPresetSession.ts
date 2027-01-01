@@ -50,6 +50,8 @@ const flattenContent = (content: unknown): string => {
 export interface MeetingPresetPayload {
     messages: ApiMessage[];
     generation: MeetingPresetGeneration;
+    /** 預設的預填（messages 最後一則，同一個物件）：之後補的東西插在它前面（utils/presetPrefill.ts） */
+    prefill?: ApiMessage;
     /** 只看不送（角色頁「上下文」統計）才有：各段原文，預設實際放了哪些由統計那邊照送出去的字比對 */
     inspection?: {
         core: CoreContextSections;
@@ -147,7 +149,7 @@ export const buildMeetingPresetPayload = async (input: {
 
     const last = (role: string) => [...presetHistory].reverse().find(message => message.role === role)?.content;
     const affinity = affinityMacroValues(char);
-    const { messages: assembled } = assembleMeetingPreset({
+    const { messages: assembled, prefill } = assembleMeetingPreset({
         doc: preset,
         slots,
         history: presetHistory,
@@ -171,11 +173,13 @@ export const buildMeetingPresetPayload = async (input: {
         },
     });
     // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
-    const messages = withAffinityStatusLine(assembled, affinityStatusLine(preset, affinity));
+    const messages = withAffinityStatusLine(assembled, affinityStatusLine(preset, affinity), prefill ?? null);
 
     return {
         messages,
         generation: preset.generation,
+        // 預設的預填（最後一則，同一個物件）：之後補的關係底線、重新生成的要求插在它前面（utils/presetPrefill.ts）
+        ...(prefill ? { prefill: prefill as ApiMessage } : {}),
         ...(input.inspect ? { inspection: { core: sections, slots, history: presetHistory, scan } } : {}),
     };
 };

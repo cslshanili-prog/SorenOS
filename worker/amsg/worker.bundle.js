@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2027-01-01.1";
+var AMSG_BUNDLE_VERSION = "2027-01-02.1";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -8905,8 +8905,8 @@ var chatContentOk = (content) => {
 var chatFieldOk = (chat) => {
   if (chat === void 0) return true;
   if (!chat || typeof chat !== "object" || Array.isArray(chat)) return false;
-  const { messages, builtAt } = chat;
-  return typeof builtAt === "number" && Array.isArray(messages) && messages.length > 0 && messages.every((m) => !!m && typeof m === "object" && typeof m.role === "string" && chatContentOk(m.content));
+  const { messages, builtAt, prefillTail } = chat;
+  return typeof builtAt === "number" && (prefillTail === void 0 || typeof prefillTail === "boolean") && Array.isArray(messages) && messages.length > 0 && messages.every((m) => !!m && typeof m === "object" && typeof m.role === "string" && chatContentOk(m.content));
 };
 var weatherPlaceOk = (p) => p === null || !!p && typeof p === "object" && typeof p.city === "string" && p.city.trim().length > 0 && typeof p.name === "string" && p.name.trim().length > 0 && typeof p.named === "boolean";
 var weatherPlacesOk = (v) => v === void 0 || !!v && typeof v === "object" && weatherPlaceOk(v.char) && weatherPlaceOk(v.user);
@@ -17080,6 +17080,36 @@ var isFcmConfigured = (env) => Boolean(
   env.FCM_PROJECT_ID?.trim() && env.FCM_SERVICE_ACCOUNT_EMAIL?.trim() && env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY?.trim()
 );
 
+// utils/presetPrefill.ts
+function appendBeforeFlaggedPrefill(messages, extra, prefillTail) {
+  if (!extra.length) return messages;
+  const last = messages[messages.length - 1];
+  if (!prefillTail || !last || last.role !== "assistant") return [...messages, ...extra];
+  return [...messages.slice(0, -1), ...extra, last];
+}
+var THINK_OPEN_RE = /<\s*(think|thinking)\b[^>]*>/i;
+var THINK_CLOSE_RE = /<\s*\/\s*(think|thinking)\s*>/i;
+function prefillOpensThink(prefill) {
+  const text = prefill || "";
+  const open = text.search(THINK_OPEN_RE);
+  if (open < 0) return false;
+  const close = text.slice(open).search(THINK_CLOSE_RE);
+  return close < 0;
+}
+function dropEchoedPrefill(reply, prefill) {
+  if (!reply || !prefillOpensThink(prefill)) return reply;
+  const head = (prefill || "").trim();
+  const lead = reply.length - reply.trimStart().length;
+  if (head && reply.slice(lead).startsWith(head)) return reply.slice(lead + head.length).replace(/^\s*\n/, "");
+  return reply;
+}
+function flaggedThinkPrefill(chat) {
+  if (!chat?.prefillTail || !chat.messages?.length) return void 0;
+  const last = chat.messages[chat.messages.length - 1];
+  if (!last || last.role !== "assistant" || typeof last.content !== "string") return void 0;
+  return prefillOpensThink(last.content) ? last.content : void 0;
+}
+
 // utils/presetThinking.ts
 var PRESET_THINKING_MARK = "[\u9810\u8A2D\u7684\u601D\u8003\u683C\u5F0F]";
 function messagesCarryPresetThinking(messages) {
@@ -17972,6 +18002,7 @@ var amsgHooks = {
       delayedReply: replyLike && !instant,
       // 預設自帶思考格式：送來的 messages 裡有那一行（utils/presetThinking.ts），心象卡片只放標籤裡的
       presetThinking: instant && !!pack.chat && messagesCarryPresetThinking(pack.chat.messages),
+      thinkPrefill: instant ? flaggedThinkPrefill(pack.chat) : void 0,
       // 下面即時對話那一支起跑（要等請求消息拼完才知道給評估喂什麼）。
       emotionEvalPromise: null,
       emotionLatePending: false
@@ -18046,24 +18077,25 @@ var amsgHooks = {
           scheduleBlock
         ]
       });
-      const instantMessages = [
+      const prefillTail = pack.chat.prefillTail === true;
+      let instantMessages = [
         // content 原樣透傳，一個字都不動：帶圖片的消息本地就是結構化分段
         // （`[{type:'text'},{type:'image_url'}]`），上游把這個數組整個丟進
         // /chat/completions 的請求體（amsg-shared 的 buildLlmRequestBody 只做
         // `messages: llmMessages`，不看 content 的類型）。這裡但凡 String() 一下，
         // 模型收到的就是「[object Object]」而不是那張圖。
         // 每條重新包一層對象只是不把 pack 上那份交出去，content 仍是同一個引用。
-        ...pack.chat.messages.map((m) => ({ role: m.role, content: m.content })),
-        ...timelyBlock ? [{ role: "system", content: timelyBlock }] : []
+        ...pack.chat.messages.map((m) => ({ role: m.role, content: m.content }))
       ];
+      if (timelyBlock) instantMessages = appendBeforeFlaggedPrefill(instantMessages, [{ role: "system", content: timelyBlock }], prefillTail);
       if (userHoliday) {
         const profileIndex = instantMessages.findIndex((m) => m.role === "system" && typeof m.content === "string" && m.content.includes(USER_PROFILE_HEADING));
         if (profileIndex >= 0) {
           const profile = instantMessages[profileIndex];
           instantMessages[profileIndex] = { ...profile, content: insertUserHolidayInProfile(profile.content, userHoliday) };
         } else {
-          instantMessages.push({ role: "system", content: `### \u4E92\u52D5\u5C0D\u8C61\u8CC7\u8A0A\u88DC\u5145
-${userHoliday}` });
+          instantMessages = appendBeforeFlaggedPrefill(instantMessages, [{ role: "system", content: `### \u4E92\u52D5\u5C0D\u8C61\u8CC7\u8A0A\u88DC\u5145
+${userHoliday}` }], prefillTail);
         }
       }
       if (emotionEvalSpec) {
@@ -18079,9 +18111,10 @@ ${userHoliday}` });
             return { raw: null, error: "\u96F2\u7AEF\u6C92\u6709\u53EF\u7528\u7684\u60C5\u7DD2\u8A55\u4F30 API \u6191\u64DA" };
           }
           return runAmsgEmotionEval(
+            // 評估看的是聊天本身：最後那則預填不是角色說過的話，拿掉
             emotionEvalSpec,
             evalApi,
-            instantMessages,
+            prefillTail && instantMessages[instantMessages.length - 1]?.role === "assistant" ? instantMessages.slice(0, -1) : instantMessages,
             toolPack.charName || ctx.task.contactName || "\u89D2\u8272"
           );
         })();
@@ -18116,7 +18149,8 @@ ${userHoliday}` });
       }
       return handler.llmOutput({ ctx, state: kindFire.state });
     }
-    const content = stripReasoningTags(ctx.llmOutputText || "").trim();
+    const outputText = dropEchoedPrefill(ctx.llmOutputText || "", getFireStash(ctx.scratch)?.thinkPrefill);
+    const content = stripThinkTags(stripReasoningTags(outputText)).trim();
     const taskId = ctx.taskId != null ? String(ctx.taskId) : null;
     if (taskId == null) {
       console.warn("[amsg:agentic] ctx \u4E0A\u6C92\u6709 taskId\uFF0C\u9001\u9054\u6B78\u5C6C\u6703\u5931\u6548", ctx.sessionId);
@@ -18131,7 +18165,7 @@ ${userHoliday}` });
     const nativeReasoning = llmMessage?.reasoning_content ?? llmMessage?.reasoning ?? llmMessage?.thinking;
     const roundReasoning = pickThinkingChain({
       native: typeof nativeReasoning === "string" ? nativeReasoning : "",
-      rawText: ctx.llmOutputText || "",
+      rawText: outputText,
       presetOwned: stash.presetThinking === true
     });
     session.finalReasoning = roundReasoning || null;

@@ -160,8 +160,12 @@ const flatten = (content: unknown): string => {
     return '';
 };
 
-/** 照預設拼出私聊要送的 messages（不含 chatRequestPayload 最後補的 reminder） */
-export const assembleChatPreset = (input: {
+/**
+ * 照預設拼出私聊要送的 messages（不含 chatRequestPayload 最後補的 reminder）。
+ * 預設有預填（ST 的 assistant_prefill）時它是最後一則，也另外交出來（prefill，同一個物件），
+ * 之後往最後補東西要插在它前面（utils/presetPrefill.ts）。
+ */
+export const assembleChatPresetParts = (input: {
     doc: MeetingPresetDoc;
     slots: Partial<Record<MeetingPresetSlot, string>>;
     /** buildMessageHistory 出來、插好世界書深度條目的聊天記錄 */
@@ -169,7 +173,7 @@ export const assembleChatPreset = (input: {
     char: CharacterProfile;
     userName: string;
     model?: string;
-}): PresetMessage[] => {
+}): { messages: PresetMessage[]; prefill?: PresetMessage } => {
     const history = input.history.map(message => ({
         role: (message.role === 'assistant' ? 'assistant' : message.role === 'system' ? 'system' : 'user') as MeetingPromptRole,
         content: (Array.isArray(message.content) ? message.content : String(message.content ?? '')) as string | unknown[],
@@ -180,7 +184,7 @@ export const assembleChatPreset = (input: {
     };
     const lastUser = last('user');
     const affinity = affinityMacroValues(input.char);
-    const { messages } = assembleMeetingPreset({
+    const { messages, prefill } = assembleMeetingPreset({
         doc: input.doc,
         slots: input.slots,
         history,
@@ -203,8 +207,15 @@ export const assembleChatPreset = (input: {
         },
     });
     // 預設寫了好感狀態欄：最後補一句照系統的數字顯示（plans/affinity.md 第 7 節）
-    return withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity));
+    return {
+        messages: withAffinityStatusLine(messages, affinityStatusLine(input.doc, affinity), prefill ?? null),
+        ...(prefill ? { prefill } : {}),
+    };
 };
+
+/** 同 assembleChatPresetParts，只要 messages（預填在最後） */
+export const assembleChatPreset = (input: Parameters<typeof assembleChatPresetParts>[0]): PresetMessage[] =>
+    assembleChatPresetParts(input).messages;
 
 /**
  * 這個角色私聊用哪份自訂預設；null＝內建。
