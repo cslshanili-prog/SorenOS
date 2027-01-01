@@ -59,6 +59,23 @@ describe('splitThinkTags', () => {
         expect(out.blocks).toEqual(['信二', '信一']);
     });
 
+    it('寫歪的標籤（HTML 實體、全形、markdown 跳脫）也認（2027-01-01，網友：信還是漏成氣泡）', () => {
+        expect(splitThinkTags('&lt;thinking&gt;信一\n信二&lt;/thinking&gt;\n你好呀')).toEqual({ visible: '\n你好呀', blocks: ['信一\n信二'] });
+        expect(splitThinkTags('＜thinking＞信一＜／thinking＞你好呀')).toEqual({ visible: '你好呀', blocks: ['信一'] });
+        expect(splitThinkTags('\\<thinking\\>信一\\</thinking\\>你好呀')).toEqual({ visible: '你好呀', blocks: ['信一'] });
+        // 只有結尾被轉成實體：照樣當落單的結尾
+        expect(splitThinkTags('To Lily 信&lt;/thinking&gt;回來了')).toEqual({ visible: '回來了', blocks: ['To Lily 信'] });
+        // 一般文字裡的 &lt; 不動
+        expect(splitThinkTags('a &lt; b，我在想')).toEqual({ visible: 'a &lt; b，我在想', blocks: [] });
+    });
+
+    it('思考包在程式碼區塊裡：拆完剩下的空 ``` 一起拿掉，別的程式碼區塊不動', () => {
+        expect(splitThinkTags('```xml\n<thinking>\n信一\n</thinking>\n```\n你好呀')).toEqual({ visible: '\n你好呀', blocks: ['信一'] });
+        expect(splitThinkTags('<thinking>想</thinking>看這段：\n```js\nconst a = 1;\n```')).toEqual({ visible: '看這段：\n```js\nconst a = 1;\n```', blocks: ['想'] });
+        // 沒有思考的空區塊不動
+        expect(splitThinkTags('```\n\n```')).toEqual({ visible: '```\n\n```', blocks: [] });
+    });
+
     it('沒有標籤：原樣', () => {
         expect(splitThinkTags('普通的一句話 <b>粗體</b>')).toEqual({ visible: '普通的一句話 <b>粗體</b>', blocks: [] });
         expect(stripThinkTags('')).toBe('');
