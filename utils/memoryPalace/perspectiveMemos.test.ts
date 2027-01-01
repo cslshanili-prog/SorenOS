@@ -61,9 +61,16 @@ describe('送出去的字', () => {
 
     it('開著：每則帶 [M#]（接在時間後面）、附每個人已經記得的、教寫記事帶 who', async () => {
         fetchJson.mockResolvedValueOnce(reply([]));
-        await extractPerspectives(baseInput({
-            memos: { knownByOwner: { 'c-lin': [memo({ id: 'k-lin', text: '小雨喜歡相框' })], 'c-zhou': [] } },
-        }));
+        // 已有記事的日期跨年才帶年份（memoShortDate），釘在 12 月底，跨年那天不會自己壞掉
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(at(25, 12));
+        try {
+            await extractPerspectives(baseInput({
+                memos: { knownByOwner: { 'c-lin': [memo({ id: 'k-lin', text: '小雨喜歡相框' })], 'c-zhou': [] } },
+            }));
+        } finally {
+            vi.useRealTimers();
+        }
         const [system, user] = sentOf(0);
         expect(user.content).toMatch(/\[2026-12-24 20:00\] \[M0\] /);
         expect(user.content).toMatch(/\[M2\] /);

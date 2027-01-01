@@ -7629,7 +7629,7 @@ function createSingleUserCloudflareWorker(buildConfig, options = {}) {
 }
 
 // utils/amsgBundleVersion.ts
-var AMSG_BUNDLE_VERSION = "2026-12-31.2";
+var AMSG_BUNDLE_VERSION = "2027-01-01.1";
 
 // utils/amsgTaskKinds.ts
 var AMSG_TASK_KIND_KEY = "amsgKind";
@@ -9354,9 +9354,19 @@ ${OUTPUT_DONE_TODOS}
 
 // utils/thinkTags.ts
 var TAG_TOKEN_RE = /<\s*(\/?)\s*(think|thinking|thought)\b[^<>]*>/gi;
+var ODD_TAG_RE = /\\?(?:&lt;|＜|<)\s*(\/|／)?\s*(think|thinking|thought)\b([^<>＜＞&\n]*?)\\?(?:&gt;|＞|>)/gi;
+var normalizeOddTags = (source) => {
+  if (!/&lt;|＜|\\</.test(source)) return source;
+  return source.replace(ODD_TAG_RE, (_whole, slash, name, rest) => `<${slash ? "/" : ""}${name}${rest}>`);
+};
+var EMPTY_FENCE_RE = /(^|\n)[ \t]*(`{3,}|~{3,})[\w-]*[ \t]*\n(?:[ \t]*\n)*[ \t]*\2[ \t]*(?=\n|$)/g;
 function splitThinkTags(text) {
-  const source = String(text ?? "");
+  const source = normalizeOddTags(String(text ?? ""));
   if (!source.includes("<")) return { visible: source, blocks: [] };
+  const result = splitNormalized(source);
+  return result.blocks.length ? { ...result, visible: result.visible.replace(EMPTY_FENCE_RE, "$1") } : result;
+}
+function splitNormalized(source) {
   const blocks = [];
   let visible = "";
   let segStart = 0;

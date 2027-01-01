@@ -13,6 +13,10 @@
  * - 例外：落單的結尾在全文最後、前面已經有一塊成對的思考——那是多打的一個結尾，只拿掉標籤
  * - 標籤可以帶屬性（`<thinking type="letters">`）；自己關上的 `<thinking/>` 只拿掉標籤本身
  *
+ * 寫歪的標籤也認（2027-01-01，Liora 轉網友：信還是漏成氣泡）：`&lt;thinking&gt;`（被轉成 HTML 實體）、
+ * 全形的 `＜thinking＞`、markdown 跳脫的 `\<thinking\>` 先換回正常的標籤再拆；
+ * 思考包在程式碼區塊裡的，拆完剩下的空 ``` 一起拿掉（不然變成兩個只有 ``` 的氣泡）。
+ *
  * 2026-12-16：延遲自動回覆、本機主動消息那條背景路徑以前只剝 `<think>`，`<thinking>` 整段原樣
  * 變成氣泡；群聊、電話、MCP 前置氣泡、協同、見面重算、Worker 幾條也各寫各的正則、
  * 認不得只有結尾的那種。現在全部走這一份。
@@ -29,9 +33,25 @@ export interface ThinkSplit {
     blocks: string[];
 }
 
+/** 寫歪的思考標籤（HTML 實體、全形括號、markdown 跳脫）換回正常的；別的字不動 */
+const ODD_TAG_RE = /\\?(?:&lt;|＜|<)\s*(\/|／)?\s*(think|thinking|thought)\b([^<>＜＞&\n]*?)\\?(?:&gt;|＞|>)/gi;
+const normalizeOddTags = (source: string): string => {
+    if (!/&lt;|＜|\\</.test(source)) return source;
+    return source.replace(ODD_TAG_RE, (_whole, slash: string | undefined, name: string, rest: string) =>
+        `<${slash ? '/' : ''}${name}${rest}>`);
+};
+
+/** 拆完剩下的空程式碼區塊（思考原本包在裡面） */
+const EMPTY_FENCE_RE = /(^|\n)[ \t]*(`{3,}|~{3,})[\w-]*[ \t]*\n(?:[ \t]*\n)*[ \t]*\2[ \t]*(?=\n|$)/g;
+
 export function splitThinkTags(text: string): ThinkSplit {
-    const source = String(text ?? '');
+    const source = normalizeOddTags(String(text ?? ''));
     if (!source.includes('<')) return { visible: source, blocks: [] };
+    const result = splitNormalized(source);
+    return result.blocks.length ? { ...result, visible: result.visible.replace(EMPTY_FENCE_RE, '$1') } : result;
+}
+
+function splitNormalized(source: string): ThinkSplit {
     const blocks: string[] = [];
     let visible = '';
     let segStart = 0;
