@@ -47,11 +47,13 @@ export function affinityStatusLine(doc: Pick<MeetingPresetDoc, 'prompts'>, value
  * 把那句補進組好的 messages：放在最後，但預設有 assistant 預填（最後一則是 assistant）時插在它前面，
  * 不然預填就不在尾巴了。沒有那句原樣回。
  */
-export function withAffinityStatusLine<T extends { role: string; content: unknown }>(messages: T[], line: string): T[] {
+export function withAffinityStatusLine<T extends { role: string; content: unknown }>(messages: T[], line: string, prefill?: T | null): T[] {
     if (!line) return messages;
     const extra = { role: 'system', content: line } as T;
     const tail = messages[messages.length - 1];
-    return tail?.role === 'assistant'
+    // 給了預設交出來的預填（null＝這份預設沒有預填）：只認那一則，聊天記錄以角色的話結尾時不插進記錄裡
+    const beforeTail = prefill !== undefined ? !!prefill && tail === prefill : tail?.role === 'assistant';
+    return beforeTail
         ? [...messages.slice(0, -1), extra, tail]
         : [...messages, extra];
 }

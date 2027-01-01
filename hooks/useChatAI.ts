@@ -43,6 +43,8 @@ import { toolCallFingerprint } from '../utils/agenticToolFeedback';
 import { buildChatRequestPayload } from '../utils/chatRequestPayload';
 import { acquireChatReply, isChatReplyActive, subscribeChatReplies } from '../utils/chatReplyLock';
 import { withChatContinuation } from '../utils/chatContinuation';
+import { aroundPrefill, appendBeforePrefill, dropEchoedPrefill, previewWithPrefill } from '../utils/presetPrefill';
+import { splitThinkTags } from '../utils/thinkTags';
 import { assertChatHasDialogue } from '../utils/chatRequestGuard';
 import { applyAssistantPostProcessing, type XhsCaches } from '../utils/applyAssistantPostProcessing';
 import {
@@ -658,7 +660,7 @@ export const useChatAI = ({
                 // 即時對話在雲端生成：不帶雙語標籤，譯文收件後在本機補（utils/chatTranslateRun.ts）
                 chatLanguage: instantChatRoute ? chatLanguageForCloud(chatLanguage) : chatLanguage,
                 htmlMode: { enabled: !!(char as any).htmlModeEnabled, customPrompt: (char as any).htmlModeCustomPrompt },
-                thinkingChain: { enabled: !!(char as any).showThinkingChain, customPrompt: (char as any).thinkingChainCustomPrompt },
+                thinkingChain: { enabled: !!(char as any).showThinkingChain, customPrompt: (char as any).thinkingChainCustomPrompt, prefill: !!char.thinkingChainPrefill },
                 visionApiConfig: apiConfig.visionApi,
                 imageGenConfig: apiConfig.imageGenConfig,
                 libraryPhotos: true,
@@ -674,9 +676,10 @@ export const useChatAI = ({
             void consumeEventScene(charForGen).catch(() => {});
             // 在續說補丁和本地/即時對話分流前檢查最終歷史，不能用補出來的 user 掩蓋空上下文。
             assertChatHasDialogue(payload.fullMessages);
+            // 接著說看的是預填前面那串（最後一則預填是我們寫的，不是角色剛說完；utils/presetPrefill.ts）
             const fullMessages = payload.flags.promptBuildSkipped
                 ? payload.fullMessages
-                : withChatContinuation(payload.fullMessages, userProfile.name);
+                : aroundPrefill(payload.fullMessages, payload.prefill, body => withChatContinuation(body, userProfile.name) as typeof body);
             const promptBuildSkipped = payload.flags.promptBuildSkipped;
             if (payload.flags.mcdActive) {
                 console.log(`🍔 [MCD-MiniApp] 注入協同點餐上下文 step=${mcdMiniSnap?.step} cartItems=${mcdMiniSnap?.cart?.length || 0} menuItems=${mcdMiniSnap?.menuMeals ? Object.keys(mcdMiniSnap.menuMeals).length : 0} nutrition=${mcdMiniSnap?.nutritionData ? mcdMiniSnap.nutritionData.length : 0}字`);
@@ -858,6 +861,7 @@ export const useChatAI = ({
                 legacyToolModeActive: !!toolModeActive,
                 amsg2ToolsInjected,
                 model: baseReqBody.model || '',
+                prefilled: !!payload.flags.prefilled,
             })) {
                 const m: string = baseReqBody.model || '';
                 if (/^claude-/i.test(m) && !/-thinking$/i.test(m)) {
@@ -976,7 +980,10 @@ export const useChatAI = ({
                 // 排在今晚的事會被當成本輪就該催的事（「書看到哪了」每輪問一遍的由來）。
                 // 插入點在本輪用戶消息之後，前綴緩存的斷點更靠前，命中率一個 token 都不受影響。
                 // 工具循環的 loopMessages 是 baseReqBody.messages 追加尾巴，前綴沒動，下標照用。
-                return insertAmsg2TaskContextBlock(messages, block, payload.volatileTailIndex);
+                // 沒有易變尾段可插（自訂預設沒放實時狀態）時補在最後——最後一則是預填就插在它前面
+                return payload.volatileTailIndex >= 0
+                    ? insertAmsg2TaskContextBlock(messages, block, payload.volatileTailIndex)
+                    : appendBeforePrefill(messages, [block], payload.prefill);
             };
 
             // 心聲/好感度裡設了「每幾輪對話」節奏的條目：用戶每觸發一次回覆算一輪，本地路徑、
@@ -1015,8 +1022,10 @@ export const useChatAI = ({
                     char,
                     // 雲端要發給模型的就是本地這一份，一個字不改（見 fire_pack 的 chat 段）。
                     chatMessages: (amsg2NoticesBlock
-                        ? [...fullMessages, { role: 'system', content: amsg2NoticesBlock }]
+                        ? appendBeforePrefill(fullMessages, [{ role: 'system', content: amsg2NoticesBlock }], payload.prefill)
                         : fullMessages) as Array<{ role: string; content: unknown }>,
+                    // 最後一則是預填：worker 補時效段、假日時插在它前面，收到的回覆照預填拿掉照抄的開頭
+                    ...(payload.prefill ? { prefillTail: true } : {}),
                     // 憑據用本地這一輪的那份：換成別的等於同一句話由不同模型來答，而用戶看不出來。
                     // model / temperature 取 baseReqBody 的終值而不是 effectiveApi 的原始值：
                     // 上面那段已經按本地規則把 thinking 後綴（claude 系 -thinking）拼好、
@@ -1104,7 +1113,9 @@ export const useChatAI = ({
                 setStreamingThinking(prev => prev === combined ? prev : combined);
             };
             const streamHooks = (streamPreviewEligible || streamThinkingEligible) ? {
-                onDelta: (_delta: string, fullText: string) => {
+                onDelta: (_delta: string, rawFullText: string) => {
+                    // 預填打開了思考標籤：還沒收到結尾以前都當思考看，不閃成氣泡（落庫照 dropEchoedPrefill）
+                    const fullText = payload.flags.thinkPrefilled ? previewWithPrefill(rawFullText, payload.prefill?.content) : rawFullText;
                     if (streamPreviewEligible) {
                         const bubbles = computeStreamPreviewBubbles(fullText);
                         latestStreamPreviewBubbles = bubbles;
@@ -1712,7 +1723,15 @@ export const useChatAI = ({
                 }
                 setMessages(msgs);
             };
-            const rawAiContent = data.choices?.[0]?.message?.content || '';
+            // 預填打開了思考標籤：中轉照抄回來的開頭拿掉（模型沒思考直接回時才不會整段被當成思考）
+            const rawAiContent = dropEchoedPrefill(data.choices?.[0]?.message?.content || '', payload.prefill?.content);
+            if (payload.flags.presetThinking && rawAiContent.trim()) {
+                const split = splitThinkTags(rawAiContent);
+                // 預設要的東西寫完、關上標籤之後什麼都沒寫：這輪不會落下氣泡，說一聲讓人知道可以重擲
+                if (split.blocks.length && !split.visible.trim()) {
+                    addToast(`${char.chatNickname?.trim() || char.name} 這一輪只寫了思考、沒寫回覆，再按一次讓 TA 回`, 'info');
+                }
+            }
             const sarReply = parseSARModuleReply(rawAiContent, sarModulePlan);
             const latestUserMessage = currentMsgs.slice().reverse().find(message => (
                 message.role === 'user' && message.type === 'text'

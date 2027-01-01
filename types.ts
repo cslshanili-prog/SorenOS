@@ -4321,6 +4321,11 @@ export interface CharacterProfile {
   /** 用戶追加的思考提示詞（不替換原生，只在最後追加一段「用戶額外要求」） */
   thinkingChainCustomPrompt?: string;
   /**
+   * 預設自帶思考格式時，先替模型在最後寫好思考的開頭標籤（assistant 預填，utils/presetPrefill.ts）。
+   * 沒設＝關。預設自己有預填就照預設的；點單、瑞幸、MCP 這類工具模式不加。心象關著也照這格。
+   */
+  thinkingChainPrefill?: boolean;
+  /**
    * 心象卡片的自定義 CSS（疊加在任意風格之上，機制同氣泡工坊 customCss）。
    * 選擇器限定以 .sully-psyche 開頭（子元素類：-card / -title / -preview / -body），
    * 由 Chat.tsx 原樣 <style> 注入。
@@ -5989,6 +5994,7 @@ export type LineSettingField =
     | 'allowCharChangeRelationship' | 'tempChatLimits' | 'replyDrafts'
     | 'chatVoiceEnabled' | 'chatVoiceAutoPlay' | 'chatVoiceLang' | 'dateVoiceEnabled' | 'dateVoiceLang' | 'callVoiceLang'
     | 'showThinkingChain' | 'thinkingChainStyle' | 'thinkingChainCustomColors' | 'thinkingChainCustomPrompt' | 'thinkingChainCustomCss'
+    | 'thinkingChainPrefill'
     | 'htmlModeEnabled' | 'htmlModeCustomPrompt' | 'chatCollaborationEnabled' | 'decorationTemplateId';
 export type LineField = LineStateField | LineSettingField;
 /** 主線以外一條線存的值（CharacterProfile.lines[personaKey]）。 */

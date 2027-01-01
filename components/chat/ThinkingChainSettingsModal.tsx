@@ -11,6 +11,8 @@ interface ThinkingChainSettingsValue {
     customPrompt: string;
     /** 疊加在任意風格之上的自定義 CSS，選擇器限定 .sully-psyche 開頭 */
     customCss: string;
+    /** 預設自帶思考格式時，先替模型寫好思考的開頭標籤（角色卡 thinkingChainPrefill） */
+    prefill: boolean;
 }
 
 // 心象卡片自定義 CSS 的作用域白名單（.sully-psyche 及其 -card/-title/-preview/-body 子類）
@@ -358,6 +360,28 @@ const ThinkingChainSettingsModal: React.FC<Props> = ({ isOpen, onClose, value, o
                             className="w-full h-28 bg-slate-50 rounded-xl p-3 text-[12px] resize-none border border-slate-200 focus:outline-none focus:border-indigo-300"
                         />
                         <div className="text-[9.5px] text-slate-400 mt-1">留空 = 僅使用原生提示詞。</div>
+                    </section>
+
+                    {/* 4. 預設自帶思考時：先替模型寫好開頭（心象關著也照這格） */}
+                    <section>
+                        <h3 className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider mb-2">預設自帶思考時</h3>
+                        <div className="flex items-center justify-between cursor-pointer" onClick={() => onChange({ prefill: !value.prefill })}>
+                            <div>
+                                <div className="text-[13px] font-bold text-slate-700">先替 TA 寫好思考的開頭</div>
+                                <div className="text-[10.5px] text-slate-400 mt-0.5 leading-relaxed">
+                                    私聊套的預設自己帶思考格式時，在送出去的最後先寫好 <code>&lt;thinking&gt;</code>（預設用 <code>&lt;think&gt;</code> 就寫那個），模型只能從標籤裡面接著寫，想完關上才寫回覆。模型老是不寫標籤、讓思考或信漏成氣泡時開它。
+                                </div>
+                            </div>
+                            <div className={`shrink-0 ml-3 w-10 h-6 rounded-full p-1 transition-colors flex items-center ${value.prefill ? 'bg-indigo-500' : 'bg-slate-200'}`}>
+                                <div className={`w-4 h-4 bg-white rounded-full shadow-sm transition-transform ${value.prefill ? 'translate-x-4' : ''}`} />
+                            </div>
+                        </div>
+                        <ul className="list-disc pl-4 space-y-0.5 mt-2 text-[10.5px] text-slate-400 leading-relaxed">
+                            <li>只有部分模型／中轉接受最後一則是角色的話（預填）；開了整輪報錯就關掉</li>
+                            <li>開著時不送原生思考參數（Claude 開原生思考不收預填），心象卡片放標籤裡寫的</li>
+                            <li>預設自己有「助手預填」就照預設的，這格不另外寫；點單、瑞幸、MCP 這類工具模式不加</li>
+                            <li>模型沒想、直接寫回覆也沒關係，沒關上標籤的整段照樣當回覆；想完關上卻沒寫回覆的，那輪不會落下氣泡、會跳提示，再按一次就好</li>
+                        </ul>
                     </section>
                 </div>
             </div>

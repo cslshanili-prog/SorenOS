@@ -187,7 +187,8 @@ describe('useChatAI 的分流接縫', () => {
   it('雲端拿到的就是本地要發的那串消息和那份憑據（回執塊只附在末尾，不動原消息）', () => {
     // 基底永遠是 fullMessages；有作廢回執時單獨成塊貼在末尾（雲端到點自己渲染排程
     // 清單和能力簡介，chat 段只補回執這一樣，別和 timely block 撞車）。
-    expect(branchSrc()).toMatch(/\[\.\.\.fullMessages, \{ role: 'system', content: amsg2NoticesBlock \}\]/);
+    // 最後一則是預設的預填時插在它前面（utils/presetPrefill.ts，2027-01-02）。
+    expect(branchSrc()).toMatch(/appendBeforePrefill\(fullMessages, \[\{ role: 'system', content: amsg2NoticesBlock \}\], payload\.prefill\)/);
     expect(branchSrc()).toMatch(/:\s*fullMessages\)/);
     expect(branchSrc()).toMatch(/buildAmsg2NoticesText\(/);
     expect(branchSrc()).toMatch(/baseUrl:\s*effectiveApi\.baseUrl/);

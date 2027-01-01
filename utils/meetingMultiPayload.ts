@@ -721,6 +721,8 @@ export interface MeetingMultiPresetPayload {
     messages: ApiMessage[];
     generation: MeetingPresetGeneration;
     gathered: MeetingGathered;
+    /** 預設的預填（messages 最後一則，同一個物件）：之後補的東西插在它前面（utils/presetPrefill.ts） */
+    prefill?: ApiMessage;
     inspection?: { slots: Partial<Record<MeetingPresetSlot, string>>; history: Array<{ role: string; content: string }> };
 }
 
@@ -802,7 +804,7 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
     // 不帶記憶的戲：好感巨集與狀態欄不給（戲裡的不算數，現實的也不帶）
     const affinityEntries = isFictionMeeting(input.story) && !playCarriesMemory(input.story) ? [] : g.onStage.map(a => ({ name: a.view.name, values: affinityMacroValues(a.view) }));
     const affinity = meetingAffinityMacroValues(affinityEntries);
-    const { messages: assembled } = assembleMeetingPreset({
+    const { messages: assembled, prefill } = assembleMeetingPreset({
         doc: preset,
         slots,
         history: presetHistory,
@@ -825,10 +827,11 @@ export async function buildMultiMeetingPresetPayload(input: MeetingMultiBase & {
             ...(affinity ? { affinity } : {}),
         },
     });
-    const messages = withAffinityStatusLine(assembled, meetingAffinityStatusLine(presetMentionsAffinity(preset), affinityEntries));
+    const messages = withAffinityStatusLine(assembled, meetingAffinityStatusLine(presetMentionsAffinity(preset), affinityEntries), prefill ?? null);
     return {
         messages,
         generation: preset.generation,
+        ...(prefill ? { prefill: prefill as ApiMessage } : {}),
         gathered: g,
         ...(input.inspect ? { inspection: { slots, history: presetHistory } } : {}),
     };

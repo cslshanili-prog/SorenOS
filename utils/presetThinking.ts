@@ -143,14 +143,25 @@ export function presetThinkingEntry(prompts: readonly PromptLike[] | null | unde
 /** 格式行的開頭；worker 照它認出「這一輪思考歸預設管」 */
 export const PRESET_THINKING_MARK = '[預設的思考格式]';
 
-/** 鎖在整串最後的那一行（自訂預設蓋不掉，跟羈絆的關係底線一樣） */
-export function presetThinkingLock(entry: PresetThinkingEntry, userName: string): string {
+/**
+ * 鎖在整串最後的那一行（自訂預設蓋不掉，跟羈絆的關係底線一樣）。
+ * prefilled：最後一則已經替模型寫好了開頭標籤（utils/presetPrefill.ts），改成「接著寫、記得關上」。
+ */
+export function presetThinkingLock(entry: PresetThinkingEntry, userName: string, opts?: { prefilled?: boolean }): string {
     const open = `<${entry.tag}>`;
     const close = `</${entry.tag}>`;
     const who = (userName || '').trim() || '對方';
+    const how = opts?.prefilled
+        ? `這一輪一律寫在回覆正文的最前面：開頭的 ${open} 已經替你寫好了，直接接著寫那一條要的東西，寫完用 ${close} 關上，再寫要發給${who}的訊息。`
+        : `這一輪一律寫在回覆正文的最前面，用 ${open} 開頭、${close} 結尾包起來；兩個標籤都要寫出來，寫完關上標籤，再寫要發給${who}的訊息。`;
     return `${PRESET_THINKING_MARK} 預設的「${entry.name}」要你寫的東西（不管它叫思考、信、分析還是核對），`
-        + `這一輪一律寫在回覆正文的最前面，用 ${open} 開頭、${close} 結尾包起來；兩個標籤都要寫出來，寫完關上標籤，再寫要發給${who}的訊息。`
+        + how
         + `標籤外面只放要發出去的訊息——那一條要求的內容、檢查說明、標題、署名、日期，一個字都不能留在標籤外。`;
+}
+
+/** 「先替模型寫好思考開頭」那則預填的內容：預設用哪個標籤就寫哪個 */
+export function thinkingPrefillText(entry: PresetThinkingEntry): string {
+    return `<${entry.tag}>\n`;
 }
 
 /** 送去的 messages 裡有沒有那一行（worker 用；本機直接有旗標） */

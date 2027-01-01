@@ -3004,6 +3004,8 @@ export const ActiveMsgClient = {
     emotionEval?: AmsgEmotionEvalSpec;
     /** 上一條還沒被認領的即時對話任務，連發兩條時用它頂掉（合併成一起回）。 */
     supersedesUuid?: string;
+    /** chatMessages 最後一則是預填（見 AmsgFirePackChat.prefillTail） */
+    prefillTail?: boolean;
   }): Promise<{ uuid: string; clientTaskId: string }> {
     const { char, chatMessages, api, userProfile, groups, realtimeConfig } = params;
     if (!api.baseUrl || !api.model) throw new Error('即時對話沒發出去：聊天 API 地址或模型沒配齊。');
@@ -3021,7 +3023,10 @@ export const ActiveMsgClient = {
       ...(await buildFirePack(char, userProfile, groups, realtimeConfig, undefined, { templateStub })),
       // 先還原圖片令牌再算體積預算——反過來會讓一份「看著沒超」的包在雲端脹成幾 MB，
       // 而 worker 那邊根本解不開令牌（見 resolveChatMessagesForUpload）。
-      chat: { messages: toFirePackChatMessages(await resolveChatMessagesForUpload(chatMessages)), builtAt: now },
+      chat: {
+        messages: toFirePackChatMessages(await resolveChatMessagesForUpload(chatMessages)), builtAt: now,
+        ...(params.prefillTail ? { prefillTail: true } : {}),
+      },
     };
 
     const clientTaskId = crypto.randomUUID();

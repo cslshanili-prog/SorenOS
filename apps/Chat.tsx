@@ -5392,6 +5392,7 @@ const Chat: React.FC = () => {
                         },
                         customPrompt: (char as any).thinkingChainCustomPrompt || '',
                         customCss: (char as any).thinkingChainCustomCss || '',
+                        prefill: !!char.thinkingChainPrefill,
                     }}
                     onChange={(next) => {
                         const patch: any = {};
@@ -5400,6 +5401,7 @@ const Chat: React.FC = () => {
                         if (next.customColors !== undefined) patch.thinkingChainCustomColors = next.customColors;
                         if (next.customPrompt !== undefined) patch.thinkingChainCustomPrompt = next.customPrompt;
                         if (next.customCss !== undefined) patch.thinkingChainCustomCss = next.customCss;
+                        if (next.prefill !== undefined) patch.thinkingChainPrefill = next.prefill || undefined;
                         if (Object.keys(patch).length) updateCharacter(char.id, patch as any);
                     }}
                 />

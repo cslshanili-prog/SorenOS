@@ -215,6 +215,8 @@ export const buildLiveCollaborationChatContext = async ({
       customPrompt: (char as CharacterProfile & { thinkingChainCustomPrompt?: string }).thinkingChainCustomPrompt,
     },
     stripImages: true,
+    // 這裡只拿 ChatApp 的上下文當快照：不點名「這一輪要回的」、不帶預填（協同自己有這一輪的任務）
+    contextOnly: true,
   });
 
   const fullChatContext: CollaborationContextMessage[] = payload.fullMessages

@@ -45,12 +45,14 @@ import { loadCollaborationFileCabinetBlock } from '../features/collaboration/cha
 import { buildSARUserSurfaceRequest, selectSARUserSurfaceTargets } from './vrWorld/sarUserSurface';
 import { getSARModuleRuntimePlan } from './vrWorld/sarModuleRuntime';
 import { withGlobalWorldbooks } from './globalWorldbooks';
-import { assembleChatPreset, buildChatPresetSlots, loadChatPresetDoc } from './chatPresetSession';
+import { assembleChatPresetParts, buildChatPresetSlots, loadChatPresetDoc } from './chatPresetSession';
 
 import { bondForChar } from './bond/registry';
 import { bondFinalLock } from './bond/prompt';
-import { presetThinkingEntry, presetThinkingLock } from './presetThinking';
+import { presetThinkingEntry, presetThinkingLock, thinkingPrefillText } from './presetThinking';
 import { prepareMeetingHistory } from './meetingHistoryView';
+import { replyTurnNote } from './replyTurn';
+import { endsWithPrefill, prefillOpensThink } from './presetPrefill';
 export { cleanApiMessages, flattenImageContentParts } from './promptMessageCleanup';
 
 export interface UserListeningContext {
@@ -103,7 +105,15 @@ export interface BuildChatPayloadInput {
     /** 聊天語言（角色卡的 chatLanguage，見 utils/chatLanguage.ts）；不給就不加語言段。 */
     chatLanguage?: ChatLanguageConfig;
     htmlMode?: { enabled: boolean; customPrompt?: string };
-    thinkingChain?: { enabled: boolean; customPrompt?: string };
+    /**
+     * prefill：預設自帶思考格式時，先替模型在最後寫好思考的開頭標籤（角色卡 thinkingChainPrefill，預設關）；
+     * 預設自己有預填（assistant_prefill）就照它的，不另外寫。心象關著也照這格。
+     */
+    thinkingChain?: { enabled: boolean; customPrompt?: string; prefill?: boolean };
+    /**
+     * 只拿這一串當上下文、不是要角色回這一輪（協同工作）：不點名「這一輪要回的」、最後不放預填。
+     */
+    contextOnly?: boolean;
     /** 可選識圖 API：開啟後先把圖片持久化轉寫為 [圖片：描述]，主模型只接收文字。 */
     visionApiConfig?: VisionApiConfig;
     /** 生圖 API 配置；開著角色自主發圖時才會教 [[ACTION:SEND_PHOTO|...]]，見 chatPrompts.ts PromptBuildOptions。 */
@@ -145,6 +155,8 @@ export interface ChatPayloadInspection {
     bondLock: string;
     /** 預設自帶思考格式時鎖在最後的那一行（utils/presetThinking.ts）；沒有＝空字串 */
     thinkingLock: string;
+    /** 結尾點名這一輪要回的那幾句（utils/replyTurn.ts）；沒有新訊息＝空字串 */
+    replyTurn: string;
 }
 
 export interface BuildChatPayloadResult {
@@ -165,6 +177,11 @@ export interface BuildChatPayloadResult {
     volatileTailIndex: number;
     /** 本輪記憶召回的脫敏 Trace；Prompt Build 被整體跳過時不存在。 */
     recallTrace?: RecallTrace;
+    /**
+     * fullMessages 最後一則的預填（同一個物件）；之後往最後補的東西用 utils/presetPrefill.ts 插在它前面，
+     * 接著說（withChatContinuation）要看的是它前面那串。dev 合併 system 開關開著時也還是最後一則。
+     */
+    prefill?: { role: string; content: string };
     /** 只看不送時才有 */
     inspection?: ChatPayloadInspection;
     /** 調試用：bilingual / mcd 是否實際注入 */
@@ -182,6 +199,10 @@ export interface BuildChatPayloadResult {
         chatPresetActive?: boolean;
         /** 預設自帶思考格式（utils/presetThinking.ts）：心象卡片只放標籤裡的內容 */
         presetThinking?: boolean;
+        /** 最後一則是預填（prefill）：原生思考參數不送、之後往最後補的要插在它前面 */
+        prefilled?: boolean;
+        /** 預填打開了思考標籤（模型從思考的中間接著寫）：串流預覽先當思考、收到的回覆要拿掉照抄回來的開頭 */
+        thinkPrefilled?: boolean;
     };
 }
 
@@ -533,15 +554,24 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     // 易變狀態貼著生成點注入，時間/情緒/日程反而拿到最強 recency 注意力。
     // 注意：即時對話的 worker 端情緒評估把 messages[0] 當 system、messages[1..]
     // 展平為對話歷史 —— 易變尾段會以「[系統]: …」行出現在歷史末尾，信息不丟。
+    const presetBuilt = chatPreset
+        ? assembleChatPresetParts({
+            doc: chatPreset,
+            slots: buildChatPresetSlots({ segments: parts.segments, core: parts.coreSections, modes: modesBlock, liveExtras }),
+            history: messagesWithWorldbookDepth,
+            char,
+            userName: userProfile?.name || '用戶',
+        })
+        : null;
+    // 預設的預填（assistant_prefill）先拿下來，下面補的東西都放好了才接回最後（utils/presetPrefill.ts）：
+    // 以前 SAR、雙語提醒、思考格式、關係底線都補在它後面，預填成了中間一句沒人接的話
+    const presetPrefill = presetBuilt?.prefill;
+    const presetBody = presetBuilt
+        ? (endsWithPrefill(presetBuilt.messages, presetPrefill) ? presetBuilt.messages.slice(0, -1) : presetBuilt.messages)
+        : [];
     const fullMessages: Array<{ role: string; content: any }> = chatPreset
         ? [
-            ...assembleChatPreset({
-                doc: chatPreset,
-                slots: buildChatPresetSlots({ segments: parts.segments, core: parts.coreSections, modes: modesBlock, liveExtras }),
-                history: messagesWithWorldbookDepth,
-                char,
-                userName: userProfile?.name || '用戶',
-            }),
+            ...presetBody,
             ...(sarModuleBlock ? [{ role: 'system', content: sarModuleBlock.trim() }] : []),
         ]
         : [
@@ -573,14 +603,34 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         ) });
     }
 
+    // 這一輪要回的：引用角色上次回覆之後用戶傳的那幾句，講明上面的角色私聊、群聊、記憶都是背景
+    // （utils/replyTurn.ts）。實時狀態排在聊天記錄後面、動輒好幾萬字，用戶那句一短，模型就會抓
+    // 那些原文裡的某一句當成用戶剛說的。內建與自訂預設都補；沒有新訊息（角色主動開口）就不補。
+    const replyTurn = input.contextOnly ? '' : replyTurnNote(historyMsgsForPrompt, char.name, userProfile?.name || '用戶');
+    if (replyTurn) fullMessages.push({ role: 'system', content: replyTurn });
+
+    // 最後一則的預填：預設自己的 assistant_prefill；沒有的話，預設自帶思考、開了「先寫好思考開頭」就替模型寫好
+    // 開頭標籤（角色卡 thinkingChainPrefill）。點單、瑞幸、MCP 這類工具模式不加——工具來回時預填會卡在中間。
+    // 協同工作只拿這串當上下文，不加。
+    const toolModeActive = mcdActive || luckinActive || luckinChatActive || mcpChatActive;
+    const prefillMsg: { role: string; content: any } | null = input.contextOnly ? null
+        : presetPrefill ? presetPrefill
+        : presetThinking && thinkingChain?.prefill && !toolModeActive
+            ? { role: 'assistant', content: thinkingPrefillText(presetThinking) }
+            : null;
+    const thinkPrefilled = !!prefillMsg && prefillOpensThink(String(prefillMsg.content ?? ''));
+
     // 預設自帶思考格式：鎖一行「那一條的內容寫在標籤裡、標籤外只放訊息」，心象開不開都送
     // （utils/presetThinking.ts）。worker 照這一行認出思考歸預設管，心象卡片只放標籤裡的。
-    const thinkingLock = presetThinking ? presetThinkingLock(presetThinking, userProfile?.name || '用戶') : '';
+    const thinkingLock = presetThinking ? presetThinkingLock(presetThinking, userProfile?.name || '用戶', { prefilled: thinkPrefilled }) : '';
     if (thinkingLock) fullMessages.push({ role: 'system', content: thinkingLock });
 
     // 羈絆的關係底線（友情、親情）：放在整串最後，自訂預設蓋不掉（plans/bond-batch1.md 2.2）
     const bondLock = bondFinalLock(bondForChar(char), userProfile?.name || '用戶');
     if (bondLock) fullMessages.push({ role: 'system', content: bondLock });
+
+    // 預填一定在整串最後（模型只接著最後一則寫）
+    if (prefillMsg) fullMessages.push(prefillMsg);
 
     // Dev 開關：多條 system 合併成開頭一條，A/B 對照中轉適配層對多 system 的計量行為。
     let finalMessages = fullMessages;
@@ -600,8 +650,9 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             : chatPreset ? fullMessages.findIndex(m => typeof m.content === 'string' && m.content.includes('[System: 實時狀態 (Live Context)]'))
             : 1 + messagesWithWorldbookDepth.length,
         recallTrace,
-        ...(input.inspect ? { inspection: { parts, modesBlock, liveExtras, bondLock: bondLock || '', thinkingLock } } : {}),
-        flags: { bilingualActive, mcdActive, luckinActive, luckinChatActive, mcpChatActive, htmlActive, thinkingActive, sarModuleActive: !!sarModuleBlock, promptBuildSkipped: false, chatPresetActive: !!chatPreset, presetThinking: !!presetThinking },
+        ...(prefillMsg ? { prefill: prefillMsg } : {}),
+        ...(input.inspect ? { inspection: { parts, modesBlock, liveExtras, bondLock: bondLock || '', thinkingLock, replyTurn } } : {}),
+        flags: { bilingualActive, mcdActive, luckinActive, luckinChatActive, mcpChatActive, htmlActive, thinkingActive, sarModuleActive: !!sarModuleBlock, promptBuildSkipped: false, chatPresetActive: !!chatPreset, presetThinking: !!presetThinking, prefilled: !!prefillMsg, thinkPrefilled },
     };
 }
 

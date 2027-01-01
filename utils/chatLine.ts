@@ -28,6 +28,7 @@ export const LINE_SETTING_FIELDS = [
     'allowCharChangeRelationship', 'tempChatLimits', 'replyDrafts',
     'chatVoiceEnabled', 'chatVoiceAutoPlay', 'chatVoiceLang', 'dateVoiceEnabled', 'dateVoiceLang', 'callVoiceLang',
     'showThinkingChain', 'thinkingChainStyle', 'thinkingChainCustomColors', 'thinkingChainCustomPrompt', 'thinkingChainCustomCss',
+    'thinkingChainPrefill',
     'htmlModeEnabled', 'htmlModeCustomPrompt', 'chatCollaborationEnabled', 'decorationTemplateId',
 ] as const satisfies readonly LineSettingField[];
 

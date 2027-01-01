@@ -203,6 +203,7 @@ import { assertSupportedSullyBackup } from '../utils/backupImportPolicy';
 import { createBuiltinSullyLive2DConfig, isBuiltinSullyLive2D, upgradeBuiltinSullyLive2DDefaults } from '../utils/builtinSullyLive2D';
 import { normalizeCharacterRoomAssetsInPlace } from '../utils/roomTemplateAssets';
 import { pickThinkingChain, stripThinkTags } from '../utils/thinkTags';
+import { dropEchoedPrefill } from '../utils/presetPrefill';
 import { proactiveHintTime } from '../utils/proactiveHintTime';
 import { resolveTimeAwareness } from '../utils/timeAwareness';
 import { loadLineStoryTime } from '../utils/lineStoryTimeLoad';
@@ -3834,7 +3835,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // translationConfig / mcdMiniSnap 是 chat-app 會話級 UI 狀態，主動消息觸發時
                   // 不存在；保持 undefined 即可，與"用戶當時根本沒在 chat 界面"的語義一致
                   htmlMode: { enabled: !!(char as any).htmlModeEnabled, customPrompt: (char as any).htmlModeCustomPrompt },
-                  thinkingChain: { enabled: !!(char as any).showThinkingChain, customPrompt: (char as any).thinkingChainCustomPrompt },
+                  thinkingChain: { enabled: !!(char as any).showThinkingChain, customPrompt: (char as any).thinkingChainCustomPrompt, prefill: !!char.thinkingChainPrefill },
                   visionApiConfig: currentApiConfig.visionApi,
                   libraryPhotos: true,
                   // 現拍（SEND_PHOTO）這條路也教、也接（下面 settleSendPhotoCommands），跟前台一樣
@@ -3869,7 +3870,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               const reqBody: any = { model: api.model, messages: fullMessages, temperature: 0.85, stream: false };
               // 思考鏈開啟時顯式向後端請求 extended thinking — 與 useChatAI 同步,
               // 不同代理認不同入口,全都試一遍,代理不識別的會自動忽略
-              if (payload.flags.thinkingActive) {
+              // 最後一則是預填時不送（Claude 系開原生思考不收預填，utils/thinkingGate.ts 同一條）
+              if (payload.flags.thinkingActive && !payload.flags.prefilled) {
                   const m: string = reqBody.model || '';
                   if (/^claude-/i.test(m) && !/-thinking$/i.test(m)) {
                       reqBody.model = `${m}-thinking`;
@@ -3888,7 +3890,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               }, 2, 0, { appName: '消息', charId, charName: char.name, purpose: isReply ? '延遲自動回覆' : '主動消息' });
 
               // 5. Process & save response
-              let aiContent = data.choices?.[0]?.message?.content || '';
+              // 預填打開了思考標籤：中轉照抄回來的開頭拿掉（utils/presetPrefill.ts）
+              let aiContent = dropEchoedPrefill(data.choices?.[0]?.message?.content || '', payload.prefill?.content);
               // 思考鏈抽取 — 與 useChatAI 同一套（utils/thinkTags.ts）:reasoning_content 字段 + 主 content 裡的
               // <think>/<thinking>/<thought> 塊（成對、只有開頭、只有結尾都認），掛到本回合首條 assistant 消息的
               // metadata.thinkingChain；預設自帶思考格式時卡片只放標籤裡的內容（像兩封信）

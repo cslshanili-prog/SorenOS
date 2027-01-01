@@ -429,6 +429,8 @@ export interface InstantChatSendResult {
 export const sendInstantChatTurn = async (params: {
   char: CharacterProfile;
   chatMessages: Array<{ role: string; content: unknown }>;
+  /** chatMessages 最後一則是預填（worker 補的東西插在它前面，見 AmsgFirePackChat.prefillTail） */
+  prefillTail?: boolean;
   /** 本地生成這一輪會用的憑據（effectiveApi），雲端必須用同一份。 */
   api: { baseUrl: string; apiKey: string; model: string };
   /** 本地這一輪會發的採樣溫度；開思考時本地不發溫度，這裡也就不傳。 */
@@ -477,6 +479,7 @@ export const sendInstantChatTurn = async (params: {
       realtimeConfig: params.realtimeConfig,
       ...(params.emotionEval ? { emotionEval: params.emotionEval } : {}),
       ...(supersedes ? { supersedesUuid: supersedes.uuid } : {}),
+      ...(params.prefillTail ? { prefillTail: true } : {}),
     });
     // 先記待收再釋放佔位（finally），擋板的兩個信號無縫交接，不留「都不認」的空窗。
     setInstantChatPending(cloudId, uuid, Date.now(), params.char.name);

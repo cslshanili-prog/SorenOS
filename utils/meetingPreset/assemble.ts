@@ -42,6 +42,12 @@ export interface AssembleInput {
 export interface AssembleResult {
     messages: PresetMessage[];
     vars: Record<string, string>;
+    /**
+     * 預設的預填（ST 的 assistant_prefill，已展開巨集）；沒有＝undefined。
+     * 照舊是 messages 的最後一則（同一個物件）：之後要再補東西的地方一律插在它前面
+     * （utils/presetPrefill.ts），不然它就不是最後一則、模型不會接著它寫。
+     */
+    prefill?: PresetMessage;
 }
 
 const SOREN_SLOT_ORDER: MeetingSorenSlot[] = ['soren', 'memory', 'recap', 'emotion', 'time', 'length', 'voice'];
@@ -168,8 +174,9 @@ export const assembleMeetingPreset = (input: AssembleInput): AssembleResult => {
         : [...before, ...sorenExtras, ...sorenAfter, ...after];
     if (input.squashSystem) messages = squashSystemMessages(messages);
 
-    const prefill = doc.assistantPrefill ? expandMacros(doc.assistantPrefill, env).trim() : '';
-    if (prefill) messages.push({ role: 'assistant', content: prefill });
+    const prefillText = doc.assistantPrefill ? expandMacros(doc.assistantPrefill, env).trim() : '';
+    const prefill: PresetMessage | undefined = prefillText ? { role: 'assistant', content: prefillText } : undefined;
+    if (prefill) messages.push(prefill);
 
-    return { messages, vars: env.vars };
+    return { messages, vars: env.vars, ...(prefill ? { prefill } : {}) };
 };
