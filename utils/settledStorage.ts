@@ -17,6 +17,7 @@ import { DB } from './db';
 import { emitSystemLog } from './systemLogStore';
 import { measureLocalStorageEntries } from './localStorageStats';
 import { DONE_MARKS_ASSET } from './doneMarks';
+import { DEVICE_MIRROR_ASSET_ID } from './lsMirror';
 
 /** 排程、「做過了」的記號在資料庫留的那幾份（assets 表）。只管這台設備的時刻，不隨備份搬。 */
 export const SCHEDULE_BACKUP_ASSETS = {
@@ -26,7 +27,7 @@ export const SCHEDULE_BACKUP_ASSETS = {
 } as const;
 /** 最近一次發現存不住（noteStorageTrouble）。放資料庫：錯誤記錄自己也在小設定區，存不住時重開 App 就不見 */
 export const STORAGE_TROUBLE_ASSET = 'storage_trouble_v1';
-const BACKUP_IDS = new Set<string>([...Object.values(SCHEDULE_BACKUP_ASSETS), DONE_MARKS_ASSET, STORAGE_TROUBLE_ASSET]);
+const BACKUP_IDS = new Set<string>([...Object.values(SCHEDULE_BACKUP_ASSETS), DONE_MARKS_ASSET, STORAGE_TROUBLE_ASSET, DEVICE_MIRROR_ASSET_ID]);
 export const isScheduleBackupAssetId = (id: string): boolean => BACKUP_IDS.has(id);
 
 /** 寫完過這麼久還在，就當存住了；之後內容變了是別的分頁改的 */

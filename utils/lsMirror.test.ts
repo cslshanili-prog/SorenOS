@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DB } from './db';
-import { MIRRORED_KEYS, healLocalStorageMirror, snapshotLocalStorageMirror } from './lsMirror';
+import { DEVICE_MIRRORED_KEYS, DEVICE_MIRROR_ASSET_ID, LS_MIRROR_RESTORED_EVENT, MIRRORED_KEYS, healLocalStorageMirror, snapshotLocalStorageMirror } from './lsMirror';
+import { isScheduleBackupAssetId } from './settledStorage';
 
 // localStorage 鏡像：模擬"瀏覽器清了 localStorage 但 IndexedDB 倖存"的用戶現場
 // （主題回初始 / 盲盒收藏冊清空 / API 配置丟失導致「更新這一天」無反應）。
@@ -8,6 +9,7 @@ describe('localStorage IndexedDB 鏡像 (lsMirror)', () => {
     beforeEach(async () => {
         localStorage.clear();
         await DB.saveAssetRaw('ls_mirror_v1', null as any).catch(() => {});
+        await DB.saveAssetRaw(DEVICE_MIRROR_ASSET_ID, null as any).catch(() => {});
     });
 
     it('快照 → localStorage 被清 → 回填恢復', async () => {
@@ -68,5 +70,39 @@ describe('localStorage IndexedDB 鏡像 (lsMirror)', () => {
         for (const k of MIRRORED_KEYS) {
             expect(k).not.toMatch(/wallpaper|font|sprite|image|blob/i);
         }
+    });
+
+    it('只留在這台設備的那份（登入、Key、匿名身份）：清掉會補回、會通知，不跟著備份出去', async () => {
+        localStorage.setItem('os_theme', '{"hue":1}');
+        localStorage.setItem('vr_po_device', 'me-1');
+        localStorage.setItem('sully_music_cfg_v1', '{"cookie":"c"}');
+        await snapshotLocalStorageMirror();
+        localStorage.clear();
+
+        let told = 0;
+        vi.stubGlobal('window', new EventTarget());
+        const onRestored = () => { told++; };
+        window.addEventListener(LS_MIRROR_RESTORED_EVENT, onRestored);
+        const restored = await healLocalStorageMirror();
+        vi.unstubAllGlobals();
+        expect(restored.sort()).toEqual(['os_theme', 'sully_music_cfg_v1', 'vr_po_device']);
+        expect(localStorage.getItem('vr_po_device')).toBe('me-1');
+        expect(told).toBe(1);
+
+        // 跟著備份走的那份裡沒有它們；自己那份備份會跳過
+        const shared = await DB.getAssetRaw('ls_mirror_v1') as { data: Record<string, string> };
+        expect(Object.keys(shared.data)).toEqual(['os_theme']);
+        expect(isScheduleBackupAssetId(DEVICE_MIRROR_ASSET_ID)).toBe(true);
+        expect(DEVICE_MIRRORED_KEYS.filter(k => MIRRORED_KEYS.includes(k))).toEqual([]);
+    });
+
+    it('只設了一樣又自己刪掉：不會復活', async () => {
+        localStorage.setItem('os_theme', '{"hue":1}');
+        localStorage.setItem('mall_api', '{"baseUrl":"https://x"}');
+        await snapshotLocalStorageMirror();
+        localStorage.removeItem('mall_api');
+        await snapshotLocalStorageMirror();
+        expect(await healLocalStorageMirror()).toEqual([]);
+        expect(localStorage.getItem('mall_api')).toBeNull();
     });
 });

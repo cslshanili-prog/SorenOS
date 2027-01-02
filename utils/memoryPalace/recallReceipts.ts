@@ -12,10 +12,14 @@
  *   裡塞了哪些記憶，把這個事實記下來就不必猜。
  *
  * 存儲：localStorage，按 char 分鍵，環形保留最近 RECEIPT_MAX 條。
- * 體積：~600B/條 × 100 ≈ 60KB/角色，可接受。
+ * 體積：最新一條留全部（“記憶鏈接”要看），更早的只留前 RECEIPT_LOOKUP_IDS 個 id——整理記憶時最多就取
+ * 這麼多，留更多也用不到（recallReceiptsTrim.test.ts 鎖著結果跟全留一樣）。一次注入幾條沒有上限，
+ * 全留的話一個角色可以到幾百 KB，十幾個角色就把整個小設定區塞滿（docs/local-settings-area.md）。
  */
 
 const RECEIPT_MAX = 100;
+/** 整理記憶時一次最多取回幾個 id；舊回執也只留這麼多個 */
+export const RECEIPT_LOOKUP_IDS = 5;
 const STORAGE_KEY_PREFIX = 'os_mp_recall_receipts_';
 
 export interface RecallReceipt {
@@ -64,9 +68,13 @@ export function getLatestRecallReceipt(
     return null;
 }
 
+/** 最新一條留全部，更早的只留前 RECEIPT_LOOKUP_IDS 個 */
+const trimOlder = (receipts: RecallReceipt[]): RecallReceipt[] =>
+    receipts.map((r, i) => i === receipts.length - 1 ? r : { ts: r.ts, ids: r.ids.slice(0, RECEIPT_LOOKUP_IDS) });
+
 function writeAll(charId: string, receipts: RecallReceipt[]): void {
     try {
-        localStorage.setItem(storageKey(charId), JSON.stringify(receipts));
+        localStorage.setItem(storageKey(charId), JSON.stringify(trimOlder(receipts)));
     } catch (e) {
         // localStorage 寫滿或無權限：無聲降級，回執只是輔助手段
         console.warn(`[RecallReceipts] write failed for ${charId}:`, e);
@@ -95,13 +103,12 @@ export function recordRecallReceipt(charId: string, ids: string[]): void {
  * @param fromTs 含端
  * @param toTs   含端；可比當前時間稍晚一點（消息時間戳和 receipt 時間戳
  *               不一定嚴格對齊，建議調用方加 ~10 分鐘容差）
- * @param limit  返回上限（默認 50）
+ * 最多回 RECEIPT_LOOKUP_IDS 個。
  */
 export function getReceiptIdsInRange(
     charId: string,
     fromTs: number,
     toTs: number,
-    limit: number = 50,
 ): string[] {
     const list = readAll(charId);
     // 按 ts 倒序遍歷，保證同一 id 取的是"最後一次出現的位次"
@@ -114,13 +121,24 @@ export function getReceiptIdsInRange(
             if (seen.has(id)) continue;
             seen.add(id);
             result.push(id);
-            if (result.length >= limit) return result;
+            if (result.length >= RECEIPT_LOOKUP_IDS) return result;
         }
     }
     return result;
 }
 
-/** 測試/調試用：清空某角色的回執表 */
+/** 開 App 時跑一次：把以前全留的回執修小。久沒聊的角色不會再寫，不主動修就一直佔著。 */
+export function shrinkStoredReceipts(): void {
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+    for (const key of keys) {
+        if (!key?.startsWith(STORAGE_KEY_PREFIX)) continue;
+        const charId = key.slice(STORAGE_KEY_PREFIX.length);
+        const list = readAll(charId);
+        if (list.slice(0, -1).some(r => r.ids.length > RECEIPT_LOOKUP_IDS)) writeAll(charId, list);
+    }
+}
+
+/** 刪角色、測試用：清空某角色的回執表 */
 export function clearReceipts(charId: string): void {
     try {
         localStorage.removeItem(storageKey(charId));
