@@ -3601,6 +3601,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       return () => { window.clearTimeout(first); window.clearInterval(timer); };
   }, [isDataLoaded]);
 
+  // 年度報告以前寫進角色記憶的那一條，開機時清掉（utils/yearReview/memoryCleanup.ts，Liora 2027-01-02）
+  useEffect(() => {
+      if (!isDataLoaded || isBackupRunning() || isRestoreRunning()) return;
+      void import('../utils/yearReview/memoryCleanup').then(({ clearYearReviewMemories }) => clearYearReviewMemories({
+          characters: charactersRef.current,
+          updateCharacter: (id, update) => updateCharacterRef.current(id, update),
+      })).catch(e => console.warn('[YearReview] 清以前寫進記憶的年度報告失敗，下次開機再試', e));
+  }, [isDataLoaded]);
+
   // 待存記憶（plans/memory-palace-detail.md 5.6）：寫好了卻沒存進記憶宮殿的（向量化失敗、宮殿正忙、存到一半關掉），
   // 開機一分鐘後、之後每 2 分鐘照退避再存一次；不重新叫模型寫，設定照當下的解析
   useEffect(() => {

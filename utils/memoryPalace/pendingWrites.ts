@@ -510,6 +510,8 @@ export async function retryPendingPalaceWrites(ctx: PendingRetryContext): Promis
         const now = ctx.now ?? Date.now();
         for (const entry of all) {
             if (ctx.onlyIds && !ctx.onlyIds.includes(entry.id)) { summary.left++; continue; }
+            // 年度報告那條打破第四面牆，2027-01-02 起不再寫進記憶；以前排著的開機時清掉（utils/yearReview/memoryCleanup.ts），清之前也不自動存
+            if (entry.origin === 'year-review' && !ctx.onlyIds) { summary.left++; continue; }
             if (inFlight.has(entry.id) || (!ctx.force && entry.nextAt > now)) { summary.left++; continue; }
             const char = ctx.characters.find(c => c.id === entry.charId);
             if (!char) {
