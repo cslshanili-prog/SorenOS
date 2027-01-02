@@ -85,6 +85,35 @@ describe('開 App 清小設定區', () => {
         expect(list[1].ref).toBe('blobref:b_1');
     });
 
+    it('七夕：玩完的角色刪掉，沒玩完的、又重玩到一半的留著；沒人用的用戶編號刪掉，馬甲名留著', async () => {
+        const { DB } = await import('./db');
+        const { QIXI_DEMO_RECORD_KEY } = await import('./qixiLaunchPopup');
+        const game = (stage: string) => JSON.stringify({ version: 8, stage });
+        const bundle = (contextSignature: string) => JSON.stringify({ version: 19, contextSignature });
+        const record = { content: 'c', timestamp: 1, customData: { version: 8, completed: true, replaySnapshot: { version: 8, game: { stage: 'ending' }, bundle: { contextSignature: 's1' } } } };
+        const chars: [string, string, string, boolean][] = [
+            ['q_done', 'ending', 's1', true], ['q_half', 'scene', 's1', false], ['q_again', 'scene', 's1', true], ['q_regen', 'ending', 's2', true],
+        ];
+        for (const [id, stage, sig, finished] of chars) {
+            await DB.saveCharacter({ id, name: id, ...(finished ? { specialMomentRecords: { [QIXI_DEMO_RECORD_KEY]: record } } : {}) } as never);
+            localStorage.setItem(`sullyos_qixi_dual_layer_v8_${id}`, game(stage));
+            localStorage.setItem(`sullyos_qixi_memory_bundle_v19_${id}`, bundle(sig));
+        }
+        localStorage.setItem('sullyos_qixi_memory_bundle_v18_q_done', JSON.stringify({ version: 18, contextSignature: 'old' }));
+        localStorage.setItem('sullyos_qixi_bgm_muted', '1');
+        localStorage.setItem('spark_user_id', 'u');
+        localStorage.setItem('spark_char_handles', '{"q_done":[{"handle":"h"}]}');
+        const { cleanupLocalSettings } = await import('./localSettingsCleanup');
+        await cleanupLocalSettings();
+        const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).sort();
+        expect(keys).toEqual([
+            'spark_char_handles', 'sullyos_qixi_bgm_muted',
+            ...['q_again', 'q_half', 'q_regen'].map(id => `sullyos_qixi_dual_layer_v8_${id}`),
+            ...['q_again', 'q_half', 'q_regen'].map(id => `sullyos_qixi_memory_bundle_v19_${id}`),
+        ].sort());
+        for (const [id] of chars) await DB.deleteCharacter(id);
+    });
+
     it('圖還是存不進去：原樣留著，不弄丟', async () => {
         vi.doMock('./blobRef', () => ({ migrateDataUrlToRef: async (v: string) => v }));
         const before = JSON.stringify([draft('bad', PNG)]);

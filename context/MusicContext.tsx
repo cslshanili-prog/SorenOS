@@ -14,6 +14,7 @@ import React, {
 import { cachedCall as _cachedCall, invalidate as _invalidateCache, clearAll as _clearAllCache } from '../utils/musicCache';
 import { DB } from '../utils/db';
 import { getProxyWorkerUrl, DEFAULT_PROXY_WORKER, PROXY_WORKER_CHANGED_EVENT } from '../utils/proxyWorker';
+import { LS_MIRROR_RESTORED_EVENT } from '../utils/lsMirror';
 import type { PostProcessMusicHooks } from '../utils/applyAssistantPostProcessing';
 import { resolveRefToDataUrl } from '../utils/blobRef';
 
@@ -405,8 +406,14 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return next.workerUrl === prev.workerUrl ? prev : next;
       });
     };
+    // 設定被瀏覽器清掉、開 App 時才從資料庫補回：這裡掛載得比補回早，要重讀整份（登入也在裡面）
+    const onRestored = () => { setCentralWorkerUrl(getProxyWorkerUrl()); setCfgState(loadCfg()); };
     window.addEventListener(PROXY_WORKER_CHANGED_EVENT, onProxyChanged);
-    return () => window.removeEventListener(PROXY_WORKER_CHANGED_EVENT, onProxyChanged);
+    window.addEventListener(LS_MIRROR_RESTORED_EVENT, onRestored);
+    return () => {
+      window.removeEventListener(PROXY_WORKER_CHANGED_EVENT, onProxyChanged);
+      window.removeEventListener(LS_MIRROR_RESTORED_EVENT, onRestored);
+    };
   }, []);
 
   const effectiveWorkerUrl = resolveMusicWorkerUrl(cfg, centralWorkerUrl);

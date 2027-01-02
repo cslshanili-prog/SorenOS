@@ -140,7 +140,7 @@ sullyos.devDebug.log.v1.<branch>        ← 分類捕獲日誌（各類混存，
 | 捕獲類 `lifecycle` | 捕獲 | 抓頁面前後台/焦點/網絡狀態變化：`visibilitychange`、`focus`/`blur`、`pagehide`/`pageshow`（含 bfcache `persisted` 標記）、`online`/`offline`、`freeze`/`resume`（Chromium 系）。跟 api 類對時間線用——API 報錯前後緊挨著 `visibilitychange → hidden`，基本就是切後台/鎖屏把 fetch 凍死的 | 同上，取消勾選不清日誌 |
 | `exposeLogDetail`<br>（記錄完整內容） | 抓取 | 關（默認）：`messages` 聊天歷史數組整組換成一句 `…共 N 項（已摺疊）`；開：整段存 | 影響**抓取 / 存儲**；要完整須復現前打開，已抓的摺疊版不可還原 |
 
-捕獲日誌：各類**混存在一個數組**裡、每條帶 `category`，全局最多留 **100 條 / 1 MB**（先到先淘汰）。因為長文本在寫入時就摺疊了（見第九節），實際存的是瘦身版、很省空間，1 MB 基本撐不爆、輕鬆存滿 100 條；導出（複製 / 下載）默認導全部、自動帶上當前分支 + commit，並對密鑰字段脫敏。
+捕獲日誌：各類**混存在一個數組**裡、每條帶 `category`，這次開著的時候全局最多留 **100 條 / 100 萬字**（先到先淘汰）；存進 localStorage、重開還看得到的最多 **20 萬字**，從最新的往回放，單獨一條就放不下的跳過（localStorage 在 iPhone 總共只有約 250 萬字，見 [`local-settings-area.md`](./local-settings-area.md)）。長文本在寫入時就摺疊了（見第九節）；要完整的記錄，重開 App 之前先導出；導出（複製 / 下載）默認導全部、自動帶上當前分支 + commit，並對密鑰字段脫敏。
 
 ---
 
