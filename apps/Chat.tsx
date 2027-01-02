@@ -5341,9 +5341,12 @@ const Chat: React.FC = () => {
                             addToast(config.maxIntervalMinutes && config.maxIntervalMinutes > config.intervalMinutes
                                 ? `已啟動主動消息，每 ${formatProactiveRange(config.intervalMinutes, config.maxIntervalMinutes)}之間隨機發一次`
                                 : `已啟動主動消息，每 ${formatProactiveRange(config.intervalMinutes)}發送一次`, 'success');
-                            if (ProactiveChat.isStorageFull()) {
-                                addToast('這台設備的瀏覽器存放區滿了，主動消息改存在資料庫，照常會發；其他小設定可能存不住', 'info');
-                            }
+                            // 等一下再看：iPhone 會先收下、過一下才退回（utils/proactiveChat.ts）
+                            setTimeout(() => {
+                                if (ProactiveChat.isStorageFull()) {
+                                    addToast('這台設備的瀏覽器存放區存不住新東西，主動消息改存在資料庫，照常會發；其他小設定可能存不住', 'info');
+                                }
+                            }, 1500);
                         } else {
                             stopProactiveChat();
                             addToast('已關閉主動消息', 'info');

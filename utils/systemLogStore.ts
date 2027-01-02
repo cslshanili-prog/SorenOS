@@ -102,7 +102,8 @@ function safeStorage(): Storage | undefined {
  * 發一個事件，OSContext 收到照 appendSystemLog 併進去、存進本機。沒有 window（測試、Worker）就什麼都不做。
  */
 export const SYSTEM_LOG_EVENT = 'soren:system-log';
-export type SystemLogInput = Pick<SystemLog, 'type' | 'source' | 'message'> & { detail?: string };
+/** quiet：只記下、不跳紅膠囊（進來就當已讀） */
+export type SystemLogInput = Pick<SystemLog, 'type' | 'source' | 'message'> & { detail?: string; quiet?: boolean };
 
 export function emitSystemLog(input: SystemLogInput): void {
     if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent === 'undefined') return;
@@ -119,5 +120,9 @@ export function readSystemLogInput(raw: unknown): SystemLogInput | null {
     if (!v || typeof v !== 'object') return null;
     if (v.type !== 'error' && v.type !== 'network' && v.type !== 'system') return null;
     if (typeof v.source !== 'string' || !v.source.trim() || typeof v.message !== 'string' || !v.message.trim()) return null;
-    return { type: v.type, source: v.source, message: v.message, ...(typeof v.detail === 'string' && v.detail ? { detail: v.detail } : {}) };
+    return {
+        type: v.type, source: v.source, message: v.message,
+        ...(typeof v.detail === 'string' && v.detail ? { detail: v.detail } : {}),
+        ...(v.quiet === true ? { quiet: true } : {}),
+    };
 }
