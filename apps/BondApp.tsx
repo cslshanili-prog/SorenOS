@@ -3,7 +3,7 @@
  * 第 1 批：空間清單（我和 TA／他們之間）、「我們」首頁、路線設定、天數、此刻的我們、建立空間。
  * 第 2 批：拾光分頁（時間線、片刻、記憶的編輯刪除，plans/bond-batch2.md）。心意、約定、珍藏之後陸續出現（還沒做的不顯示）。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import { useOS } from '../context/OSContext';
 import { AppID, type BondEntry, type BondRecord, type BondSource, type CalendarEvent, type CharacterProfile } from '../types';
@@ -69,6 +69,7 @@ import {
 import type { StorySide } from '../utils/bond/storyExtract';
 import { BondStoryComposePage, BondStoryEditPage, BondStoryListPage, BondStoryReadPage, PairStoryHome } from '../components/bond/BondStoryPages';
 import { trackEvent } from '../utils/analytics';
+import { runYearBack, YearBackContext, type YearBackPush } from '../components/yearReview/yearBack';
 
 type Page =
     | { page: 'list' }
@@ -136,10 +137,24 @@ type Page =
 const JournalApp = React.lazy(() => import('./JournalApp'));
 
 /** entry 'journal'：從桌面的「交換日記」圖示進來，直接開現在這個角色、這張身份卡的心意日記 */
-/** 外層掛淺色／深色（plans/bond-look.md） */
+/**
+ * 外層掛淺色／深色（plans/bond-look.md），並接系統的返回（Android 返回手勢、瀏覽器的上一頁）：
+ * 系統只有一格，這裡登記一次，裡面一層層用年度報告那套 yearBack 排隊；BondHeader 自己會排，
+ * 按系統返回就等於按畫面上那顆返回。沒有頂欄的頁和蓋在上面的小視窗自己呼叫 useYearBack。
+ */
 const BondApp: React.FC<{ entry?: 'journal' }> = ({ entry }) => {
-    const { theme } = useOS();
-    return <BondThemeRoot osDark={theme?.darkMode}><BondAppInner entry={entry} /></BondThemeRoot>;
+    const { theme, registerBackHandler } = useOS();
+    const backStack = useRef<(() => boolean)[]>([]);
+    const pushBack = useCallback<YearBackPush>(handler => {
+        backStack.current = [...backStack.current, handler];
+        return () => { backStack.current = backStack.current.filter(h => h !== handler); };
+    }, []);
+    useEffect(() => registerBackHandler(() => runYearBack(backStack.current)), [registerBackHandler]);
+    return (
+        <YearBackContext.Provider value={pushBack}>
+            <BondThemeRoot osDark={theme?.darkMode}><BondAppInner entry={entry} /></BondThemeRoot>
+        </YearBackContext.Provider>
+    );
 };
 
 const BondAppInner: React.FC<{ entry?: 'journal' }> = ({ entry }) => {

@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Feather, GearSix, Plus, Sparkle, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile, DiaryEntry } from '../../types';
 import { BondHeader, SectionLabel } from './bondUi';
+import { useYearBack } from '../yearReview/yearBack';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { charAsk } from './heartRun';
@@ -92,6 +93,7 @@ export const BondHeartPage: React.FC<{
     const [diaryVersion, setDiaryVersion] = useState(0);
     const diaries = useBondDiaries(space, diaryVersion);
     const [deletingDiary, setDeletingDiary] = useState<DiaryEntry | null>(null);
+    useYearBack(() => { setDeletingDiary(null); return true; }, !!deletingDiary);
     const name = space.rightName;
     const [asking, setAsking] = useState(false);
 
