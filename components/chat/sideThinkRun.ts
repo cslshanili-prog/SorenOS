@@ -34,7 +34,8 @@ import { pairClockFor, pairSettingsFor } from '../../utils/pairSettings';
 import { resolveTimeAwareness } from '../../utils/timeAwareness';
 import type { StoryTimeMap } from '../../utils/storyTimeMap';
 import {
-    buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
+    alreadyThoughtUpTo, buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, lastMsgIdOf, markSideThought,
+    markThoughtUpTo, nextChain, noteThinking,
     parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf, sideThinkReady,
     SIDE_THINK_HISTORY, type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
 } from '../../utils/sideThink';
@@ -76,6 +77,8 @@ export interface SideThinkPrep {
     allowDm: boolean;
     api: { baseUrl: string; apiKey: string; model: string };
     messages: Array<{ role: 'system' | 'user'; content: string }>;
+    /** 想到哪一則為止（之後沒人再說話就不再想，sideThink.ts 的 alreadyThoughtUpTo） */
+    upTo: number;
 }
 
 /** 這一段在哪裡、讀什麼、能找誰（各場合不同的那一半） */
@@ -241,10 +244,12 @@ export async function prepareSideThink(args: Parameters<typeof sideThinkInputs>[
     const { sv } = inputs;
     const lastAt = sv.recent.length ? Math.max(...sv.recent.map(m => m.timestamp || 0)) : 0;
     if (!sideThinkDue(line, { now, lastAt, viewing: sv.viewing })) return null;
+    const upTo = lastMsgIdOf(sv.recent);
+    if (alreadyThoughtUpTo(sideThinkKeyOf(line), upTo)) return 'skip';
     // 「現在是」照這一段的時鐘（跟你私聊照那條線、角色之間照那一對），也照時間感知三檔
     const prompt = buildSideThinkPrompt({ ...inputs.prompt, nowText: sideNowTextFor(sideNowSpecOf(sv.view), sv.clock ? sv.clock.now : now) });
     return {
-        char, line, targets: inputs.targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm, api: inputs.api,
+        char, line, targets: inputs.targets, allowPrivate: sv.allowPrivate, allowDm: sv.allowDm, api: inputs.api, upTo,
         messages: [
             // 說話語言接在核心後面：想一想寫出去的私訊照它寫（雲端 thinkCoreTemplate 同一個位置）
             { role: 'system', content: `${ContextBuilder.buildCoreContext(sv.view, sv.user, true, undefined, undefined, sideCoreTimeOptions(sv))}${speakingLanguageBlock(sv.view.chatLanguage)}` },
@@ -330,6 +335,7 @@ export interface GroupSideThinkPrep {
     allowDm: boolean;
     api: { baseUrl: string; apiKey: string; model: string };
     messages: Array<{ role: 'system' | 'user'; content: string }>;
+    upTo: number;
 }
 
 /**
@@ -365,6 +371,8 @@ export async function prepareGroupSideThink(args: {
     const { recent, history } = await groupHistoryOf(group, characters, profileBase);
     const lastAt = recent.length ? Math.max(...recent.map(m => m.timestamp || 0)) : 0;
     if (!sideThinkDue(line, { now, lastAt, viewing: isViewingGroup(group.id) })) return null;
+    const upTo = lastMsgIdOf(recent);
+    if (alreadyThoughtUpTo(sideThinkKeyOf(line), upTo)) return 'skip';
     const api = globalAmsgApi(args.apiConfig) || args.apiConfig;
     if (!api.baseUrl || !api.apiKey) return null;
     const users = members.map(m => resolveUserProfileForChar(profileBase, m.speaker));
@@ -382,7 +390,7 @@ export async function prepareGroupSideThink(args: {
 ${ContextBuilder.buildCoreContext(m.speaker, users[i], true, undefined, { headerOverride: `[Group Member Profile: ${m.speaker.name}]` }, timeOptions)}${speakingLanguageBlock(m.speaker.chatLanguage)}
 <<< 角色檔案 END >>>`).join('\n\n');
     return {
-        group, members, allowPrivate, allowDm, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },
+        group, members, allowPrivate, allowDm, upTo, api: { baseUrl: api.baseUrl, apiKey: api.apiKey, model: api.model },
         messages: [
             { role: 'system', content: `以下是群「${group.name}」裡剛說過話的成員，各自的檔案。\n\n${profiles}` },
             { role: 'user', content: prompt },
@@ -403,6 +411,7 @@ async function runGroupSideThink(args: {
     const { prep, line, now } = args;
     const key = sideThinkKeyOf(line);
     let raw = '';
+    const doneThinking = noteThinking(`群「${prep.group.name}」`, now);
     try {
         const data = await safeFetchJson(`${prep.api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
@@ -414,6 +423,8 @@ async function runGroupSideThink(args: {
         console.warn('[聊完想一想:群聊] 沒想成', e);
         trackEvent('角色聊完想找人', { 结果: '失败', 场合: '群聊', 跑在: '本机' });
         return;
+    } finally {
+        doneThinking();
     }
     // 想的這段時間名單可能變了（拉黑、下戲）：照現在的角色卡解析
     const members = prep.members.map(m => ({ ...m, speaker: args.characters.find(c => c.id === m.speaker.id) || m.speaker }));
@@ -467,6 +478,7 @@ export async function runDueSideThink(args: {
                 if (gp === 'skip') { markSideThought(key, now); continue; }
                 if (!gp) continue;
                 markSideThought(key, now);
+                markThoughtUpTo(key, gp.upTo);
                 await runGroupSideThink({ ...args, line, prep: gp, now });
                 return line;
             }
@@ -477,7 +489,9 @@ export async function runDueSideThink(args: {
             if (!prep) continue;
             // 先記想過了（請求失敗也不重來，免得一直打）
             markSideThought(key, now);
+            markThoughtUpTo(key, prep.upTo);
             let raw = '';
+            const doneThinking = noteThinking(char.name, now);
             try {
                 const data = await safeFetchJson(`${prep.api.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
                     method: 'POST',
@@ -489,6 +503,8 @@ export async function runDueSideThink(args: {
                 console.warn('[聊完想一想] 沒想成', e);
                 trackEvent('角色聊完想找人', { 结果: '失败', 场合: sceneLabel(line), 跑在: '本机' });
                 return line;
+            } finally {
+                doneThinking();
             }
             // 想的這段時間名單可能變了（拉黑、下戲）：照現在的名單解析
             const fresh = args.characters.find(c => c.id === char.id) || char;

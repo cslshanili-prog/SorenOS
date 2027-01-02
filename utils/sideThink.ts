@@ -7,12 +7,13 @@
  * 一段只想一次。跑法在 components/chat/sideThinkRun.ts，送出去照舊走 utils/sideMessageRun.ts。
  *
  * 這裡放：時機判斷、這一段的登記（localStorage）、最近私下找過誰的紀錄、提示詞、解析。
- * 「這一段想過了」另外記一份在 utils/doneMarks.ts：登記表在手機上可能存不住，只靠它會每 30 秒重想一次。
+ * 「這一段想過了」「想到哪一則為止」另外記在 utils/doneMarks.ts：登記表在手機上可能存不住，只靠它會每 30 秒重想一次。
  */
 import type { CharacterProfile } from '../types';
 import { doneMarksReady, isDone, markDone } from './doneMarks';
 import { extractJson } from './safeApi';
 import { noteStorageTrouble } from './settledStorage';
+import { emitSystemLog } from './systemLogStore';
 import { resolvePrivateTarget } from './sideMessage';
 import { rollSideRound, sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX, type SideRoll, type SideRoundSettings } from './sideRate';
 import {
@@ -196,6 +197,41 @@ export function markSideThought(key: string, now: number, thought?: string): voi
     if (now >= prev.replyAt) markDone(thoughtId(key, prev.replyAt));
 }
 
+/**
+ * 最後一道擋（2027-01-02）：那裡從上次想過之後沒有人再說話，就不再想第二次。
+ * 不看登記表，記的是「想到哪一則為止」，登記表不管因為什麼壞掉都擋得住。
+ */
+const thoughtUpToId = (key: string, lastMsgId: number): string => `think-upto:${key}@${lastMsgId}`;
+export const lastMsgIdOf = (recent: Array<{ id: number }>): number => recent.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
+export const markThoughtUpTo = (key: string, lastMsgId: number): void => markDone(thoughtUpToId(key, lastMsgId));
+let repeatLogged = false;
+export function alreadyThoughtUpTo(key: string, lastMsgId: number): boolean {
+    if (!isDone(thoughtUpToId(key, lastMsgId))) return false;
+    if (!repeatLogged) {
+        repeatLogged = true;
+        emitSystemLog({ type: 'system', source: '私下找人', message: '沒有新訊息的一段又被排進來想，已經擋下、沒有打 API', quiet: true });
+    }
+    return true;
+}
+
+// ─── 正在想、剛剛想了幾次（訊息列表頂端那條用；只在記憶體，這次開著的算） ───
+
+let thinkingName = '';
+const thinksInMemory: number[] = [];
+/** 開始打「想一想」那次 API（name：哪位、哪個群）；回傳的在收到結果後叫 */
+export function noteThinking(name: string, now: number): () => void {
+    thinkingName = name;
+    thinksInMemory.push(now);
+    if (thinksInMemory.length > 200) thinksInMemory.shift();
+    ping();
+    return () => { thinkingName = ''; ping(); };
+}
+/** 此刻誰正在想（沒有＝空字串） */
+export const sideThinkingNow = (): string => thinkingName;
+/** 最近 windowMs 內想了幾次要不要找人；按過「全部停下」的從那之後算 */
+export const sideThinksWithin = (now: number, windowMs: number): number =>
+    thinksInMemory.filter(at => now - at < windowMs && at > stoppedInMemory).length;
+
 // ─── 你的私聊：這一段有沒有輪到（第 10 節） ───
 
 const ROLL_KEY = 'soren_side_roll_v1';
@@ -343,7 +379,9 @@ export function sideLogFor(charId: string, now: number, limit = 8): SideLogEntry
 }
 
 /** 只給測試：清掉記憶體那幾份 */
-export const __resetSideMemory = (): void => { logInMemory.length = 0; stoppedInMemory = 0; };
+export const __resetSideMemory = (): void => {
+    logInMemory.length = 0; stoppedInMemory = 0; thinksInMemory.length = 0; thinkingName = ''; repeatLogged = false;
+};
 
 // ─── 解析 ───
 

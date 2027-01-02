@@ -265,6 +265,7 @@ Liora 開了群聊的私下找人，讓群聊一輪後：十幾個角色私聊�
 ### 11.2 全部停下、全部關掉
 
 - 訊息列表頂端（`components/chat/SideActivityBar.tsx`，掛在 `ChatHub` 的消息分頁）：最近 15 分鐘有人私下找過人、私訊還在來回（`sideMessageRun.ts` 的 `runningSideDms`）、或雲端還有在等的（`sideCloud.ts` 的 `sideCloudWaiting`）就出現，寫出幾次、幾段。
+  2027-01-02 起光是在想也出現（以前 TA 每次想完都決定不找人，API 一直打、這條卻不在）：正在打想一想那次請求時、或 15 分鐘內想了 2 次以上（`sideThink.ts` 的 `noteThinking`／`sideThinksWithin`，只記在記憶體）。
 - **全部停下**（`sideThink.ts` 的 `stopAllSide`＋`sideCloud.ts` 的 `cancelSideCloudQueue`）：還沒想的登記全部當想過，記下停下的時間（localStorage `soren_side_stop_v1`）；跑到一半的私訊來回在下一回合前看這個時間停下、不再登記被找的人接著想（`sideStoppedSince`）；想一想做下一個動作前也看；還沒交出去的雲端任務取消計時、交出去的撤掉，撤不掉的結果回來時 `replyAt` 早於停下的時間就整串不落。開關不動，之後新的回覆照常。
 - **全部關掉**：置中確認後，把每個角色的「允許 TA 私下找別人」、每個群的兩個開關、每段角色私聊的兩個開關都存成關，再全部停下。
 - 埋點 `停下私下找人`（动作：停下／全部关掉）。
@@ -292,3 +293,8 @@ Liora 開了群聊的私下找人，讓群聊一輪後：十幾個角色私聊�
 - **雲端**：任務的時間那段帶時鐘（`sideCloudCard.ts` 的 `thinkCoreTemplate` 收 `clock`，流動的記「跟現實差多少」、停著的記「停在哪一刻」，跟 `buildSideEdge` 同一個做法），「現在是」照同一份寫（`sideCloudChain.ts` 的 `sideCloudNowText`；`time` 是 null＝時間感知不知道，兩樣都不寫）；被私訊的人在雲端接著想時，時間那段和「現在是」照名片上那一對的時間（`edgeThinkTime`：差值與那句話用那一對的，等級、時區、曆法用自己的）。任務和名片的 `tz` 留給還沒更新的 Worker。
 - 沒設時間、精確那檔：送出去的字一字不差。
 - 測試 `utils/sideThinkClock.test.ts`：三檔、私聊時鐘流動／停住、角色私聊照那一對，本機和雲端（交出去 3 分鐘後到點）逐字一樣。`AMSG_BUNDLE_VERSION` 升到 `2026-12-24`。
+
+## 13. 同一段只想一次，擋兩層（2027-01-02，Liora 回報每 30 秒打一次 API）
+
+- 「這一段想過了」以前只記在登記表（localStorage），手機存不住時每個 30 秒 tick 都重想：改成另外記在 `utils/doneMarks.ts`（記憶體＋資料庫），見 `docs/local-settings-area.md` 第 5 條。
+- 再加一層不看登記表的：記下「想到哪一則訊息為止」（`markThoughtUpTo`／`alreadyThoughtUpTo`，鍵帶那裡最後一則的 id），之後沒有人再說話就不再想，登記表不管因為什麼壞掉都擋得住；擋到會在錯誤記錄留一筆「私下找人」。私聊、被私訊、角色私聊、群聊四個場合都過它。

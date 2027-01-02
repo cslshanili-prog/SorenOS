@@ -98,9 +98,42 @@ describe('小設定區存不住時，聊完想一想一段也只打一次 API', 
         const full = fullStorage();
         await tick(run, T0 + 3 * MIN, 3);
         full.mockRestore();
+        chatMsgs.push({ id: 2, charId: 'Julian', role: 'assistant', type: 'text', content: '在', timestamp: T0 + 10 * MIN } as Message);
         side.noteSideThinkReply('Julian', '', T0 + 10 * MIN);
         await tick(run, T0 + 14 * MIN, 3);
         expect(fetchJson).toHaveBeenCalledTimes(2);
+    });
+
+    it('不管登記表因為什麼壞掉：沒有人再說話，同一段就不想第二次；有新訊息照常想', async () => {
+        const { run, side } = await reopen();
+        for (let i = 0; i < 6; i += 1) {
+            // 每輪都被當成「剛回了你」重新登記
+            side.noteSideThinkReply('Julian', '', T0 + i * 5 * MIN);
+            await tick(run, T0 + i * 5 * MIN + 4 * MIN, 1);
+        }
+        expect(fetchJson).toHaveBeenCalledTimes(1);
+
+        chatMsgs.push({ id: 2, charId: 'Julian', role: 'assistant', type: 'text', content: '在', timestamp: T0 + 40 * MIN } as Message);
+        side.noteSideThinkReply('Julian', '', T0 + 40 * MIN);
+        await tick(run, T0 + 44 * MIN, 1);
+        expect(fetchJson).toHaveBeenCalledTimes(2);
+    });
+
+    it('光是在想、沒找人也算得出來：正在想的是誰、這陣子想了幾次；按「全部停下」就歸零', async () => {
+        const { run, side } = await reopen();
+        let during = '';
+        fetchJson.mockImplementationOnce(async () => {
+            during = side.sideThinkingNow();
+            return { choices: [{ message: { content: '{"thought":"不找了","actions":[]}' } }] };
+        });
+        side.noteSideThinkReply('Julian', '', T0);
+        await tick(run, T0 + 4 * MIN, 1);
+        expect(during).toBe('Julian');
+        expect(side.sideThinkingNow()).toBe('');
+        expect(side.sideThinksWithin(T0 + 5 * MIN, 15 * MIN)).toBe(1);
+        expect(side.sideActsWithin(T0 + 5 * MIN, 15 * MIN)).toBe(0);
+        side.stopAllSide(T0 + 5 * MIN);
+        expect(side.sideThinksWithin(T0 + 5 * MIN, 15 * MIN)).toBe(0);
     });
 
     it('「全部停下」和一小時的上限也照樣算數', async () => {
