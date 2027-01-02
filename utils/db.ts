@@ -1,4 +1,5 @@
 import { toMountedWorldbook } from './worldbook';
+import { arrangeMounted, sortWorldbooks, type WorldbookArrangement } from './worldbookOrder';
 import { dropGiftOrderFromRegistry, putGiftOrderInRegistry } from './bond/giftOrderRegistry';
 import { dropDiaryFromRegistry, putDiaryInRegistry } from './bond/diaryRegistry';
 import { lineViewPersonaKey } from './userPersona';
@@ -3236,7 +3237,7 @@ export const DB = {
           const transaction = db.transaction(STORE_WORLDBOOKS, 'readonly');
           const store = transaction.objectStore(STORE_WORLDBOOKS);
           const request = store.getAll();
-          request.onsuccess = () => resolve(request.result || []);
+          request.onsuccess = () => resolve(sortWorldbooks(request.result || []));
           request.onerror = () => reject(request.error);
       });
   },
@@ -3284,6 +3285,48 @@ export const DB = {
                       const next = { ...char, mountedWorldbooks: updates === null
                           ? mounted.filter(book => !targets.has(book.id))
                           : mounted.map(book => replacements.get(book.id) || book) };
+                      changedCharacters.push(next);
+                      charactersStore.put(next);
+                  }
+              };
+          };
+          tx.oncomplete = () => resolve({ books, characters: changedCharacters });
+          tx.onerror = () => reject(tx.error || new Error('世界書保存失敗'));
+          tx.onabort = () => reject(tx.error || new Error('世界書保存已撤銷'));
+      });
+  },
+
+  // 搬動、複製條目（utils/worldbookOrder.ts 算好要寫什麼）：庫和掛載緩存同一個事務。
+  // 不動 updatedAt：內容沒改。
+  arrangeWorldbooks: async (plan: WorldbookArrangement): Promise<{ books: Worldbook[]; characters: CharacterProfile[] }> => {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+          const tx = db.transaction([STORE_WORLDBOOKS, STORE_CHARACTERS], 'readwrite');
+          const library = tx.objectStore(STORE_WORLDBOOKS);
+          const charactersStore = tx.objectStore(STORE_CHARACTERS);
+          const patches = new Map(plan.patches.map(item => [item.id, item.patch]));
+          const books: Worldbook[] = [];
+          const changedCharacters: CharacterProfile[] = [];
+          const request = library.getAll();
+          request.onsuccess = () => {
+              const changed = new Map<string, ReturnType<typeof toMountedWorldbook>>();
+              for (const book of request.result as Worldbook[]) {
+                  const patch = patches.get(book.id);
+                  if (!patch) continue;
+                  const next = { ...book, ...patch };
+                  books.push(next);
+                  library.put(next);
+                  if (next.category !== book.category) changed.set(next.id, toMountedWorldbook(next));
+              }
+              for (const book of plan.add) { books.push(book); library.put(book); }
+              if (!plan.reordered.length) return;
+              const chars = charactersStore.getAll();
+              chars.onsuccess = () => {
+                  for (const char of chars.result as CharacterProfile[]) {
+                      const mounted = char.mountedWorldbooks || [];
+                      const arranged = arrangeMounted(mounted, changed, plan.reordered);
+                      if (arranged === mounted) continue;
+                      const next = { ...char, mountedWorldbooks: arranged };
                       changedCharacters.push(next);
                       charactersStore.put(next);
                   }

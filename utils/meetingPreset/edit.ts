@@ -1,5 +1,5 @@
 /**
- * 預設管理頁的編輯動作（純函式，回傳新的 doc）：條目新增／刪除／上下移、正則上下移、複製預設。
+ * 預設管理頁的編輯動作（純函式，回傳新的 doc）：條目新增／複製／刪除／上下移、正則複製／上下移、複製預設。
  *
  * 條目的送出順序是 doc.prompts 的順序；分組（doc.groups）只管介面怎麼分區，畫面上同一區的順序照
  * group.promptIds。上下移先跟「同一區的鄰居」換位置，doc.prompts 和 promptIds 一起換，兩邊不會走樣；
@@ -7,8 +7,10 @@
  * 整組也能上下移（moveGroup）：兩組換位置，送出順序裡兩組佔的位置照新的先後重填，其他條目不動。
  */
 
-import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord } from './types';
+import { copyNameFor } from '../copyName';
+import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingRegexScript } from './types';
 
+const makeRegexId = () => `rx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 const makePromptId = () => `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 /** 不在任何分組裡的條目，畫面上歸到「未分組／全部條目」那區 */
@@ -171,7 +173,7 @@ export const moveRegexScriptTo = (doc: MeetingPresetDoc, scriptId: string, toInd
 export const addPrompt = (doc: MeetingPresetDoc, sectionId: string): { doc: MeetingPresetDoc; prompt: MeetingPresetPrompt } => {
     const prompt: MeetingPresetPrompt = { id: makePromptId(), name: '新條目', enabled: true, role: 'system', content: '' };
     const chatIndex = doc.prompts.findIndex(p => p.slot === 'chatHistory');
-    // 聊天記錄不算：新條目預設送在聊天記錄前面，要放後面再用排序移
+    // 聊天記錄不算：新條目預設送在聊天記錄前面，要放後面再拖過去
     const ids = sectionPromptIds(doc, sectionId).filter(id => id !== doc.prompts[chatIndex]?.id);
     const last = ids[ids.length - 1];
     const lastIndex = last ? doc.prompts.findIndex(p => p.id === last) : -1;
@@ -187,6 +189,32 @@ export const addPrompt = (doc: MeetingPresetDoc, sectionId: string): { doc: Meet
 
 /** 資料位置（聊天記錄、角色描述這些）不能刪，只能關 */
 export const canDeletePrompt = (prompt: MeetingPresetPrompt): boolean => !prompt.slot;
+
+/** 資料位置也不能複製：同一份資料會送兩次 */
+export const canCopyPrompt = canDeletePrompt;
+
+/** 複製一條，排在原本那條正下方（同一組、送出順序也緊接著）；內容、角色、位置、開關都一樣。不能複製就回 null */
+export const copyPrompt = (doc: MeetingPresetDoc, promptId: string): { doc: MeetingPresetDoc; prompt: MeetingPresetPrompt } | null => {
+    const at = doc.prompts.findIndex(p => p.id === promptId);
+    const source = doc.prompts[at];
+    if (!source || !canCopyPrompt(source)) return null;
+    const prompt: MeetingPresetPrompt = {
+        ...source,
+        ...(source.inChat ? { inChat: { ...source.inChat } } : {}),
+        id: makePromptId(),
+        name: copyNameFor(source.name, doc.prompts.map(p => p.name)),
+    };
+    return {
+        doc: {
+            ...doc,
+            prompts: [...doc.prompts.slice(0, at + 1), prompt, ...doc.prompts.slice(at + 1)],
+            groups: doc.groups.map(g => (g.promptIds.includes(promptId)
+                ? { ...g, promptIds: g.promptIds.flatMap(id => (id === promptId ? [id, prompt.id] : [id])) }
+                : g)),
+        },
+        prompt,
+    };
+};
 
 export const removePrompt = (doc: MeetingPresetDoc, promptId: string): MeetingPresetDoc => {
     const target = doc.prompts.find(p => p.id === promptId);
@@ -206,6 +234,21 @@ export const moveRegexScript = (doc: MeetingPresetDoc, scriptId: string, directi
     const regexScripts = [...doc.regexScripts];
     [regexScripts[at], regexScripts[to]] = [regexScripts[to], regexScripts[at]];
     return { ...doc, regexScripts };
+};
+
+/** 複製一條正則，排在原本那條正下方 */
+export const copyRegexScript = (doc: MeetingPresetDoc, scriptId: string): { doc: MeetingPresetDoc; script: MeetingRegexScript } | null => {
+    const at = doc.regexScripts.findIndex(r => r.id === scriptId);
+    const source = doc.regexScripts[at];
+    if (!source) return null;
+    const script: MeetingRegexScript = {
+        ...source,
+        trimStrings: [...source.trimStrings],
+        placement: [...source.placement],
+        id: makeRegexId(),
+        scriptName: copyNameFor(source.scriptName, doc.regexScripts.map(r => r.scriptName)),
+    };
+    return { doc: { ...doc, regexScripts: [...doc.regexScripts.slice(0, at + 1), script, ...doc.regexScripts.slice(at + 1)] }, script };
 };
 
 /** 複製一份：深拷貝，名字加「（副本）」 */

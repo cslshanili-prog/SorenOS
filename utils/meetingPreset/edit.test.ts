@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPrompt, duplicatePresetDoc, keepSameRegexScripts, moveGroup, moveGroupTo, movePrompt, movePromptTo, moveRegexScript, moveRegexScriptTo, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
+import { addPrompt, copyPrompt, copyRegexScript, duplicatePresetDoc, keepSameRegexScripts, moveGroup, moveGroupTo, movePrompt, movePromptTo, moveRegexScript, moveRegexScriptTo, removePrompt, sectionOrder, sectionPromptIds, UNGROUPED_SECTION_ID } from './edit';
 import { buildStPreset, stPresetFileName } from './stExport';
 import { parseStPreset } from './stImport';
 import type { MeetingPresetDoc, MeetingPresetPrompt, MeetingPresetRecord, MeetingRegexScript } from './types';
@@ -103,6 +103,27 @@ describe('預設編輯 · 條目', () => {
         expect(movePromptTo(doc, 'h2', 'head', 'h3')).toBe(doc);
         expect(movePromptTo(doc, 'h2', 'head', 'h2')).toBe(doc);
         expect(movePromptTo(doc, 'h2', 'nope', null)).toBe(doc);
+    });
+
+    it('複製條目：同一組、送出順序都緊接在原本那條後面，設定照抄；資料佔位不能複製', () => {
+        const doc = makeDoc();
+        const { doc: once, prompt: copy } = copyPrompt(doc, 'b')!;
+        expect(copy).toMatchObject({ name: 'b（副本）', enabled: true, role: 'system', content: 'b 的內容', inChat: { depth: 2, order: 50 } });
+        expect(copy.inChat).not.toBe(doc.prompts[2].inChat);
+        expect(once.prompts.map(p => p.name)).toEqual(['a', 'x', 'b', 'b（副本）', '角色', '記憶', '聊天記錄']);
+        expect(sectionPromptIds(once, 'g1')).toEqual(['a', 'b', copy.id]);
+        expect(copyPrompt(once, copy.id)!.prompt.name).toBe('b（副本 2）');
+        // 沒分組的照樣留在未分組
+        const loose = copyPrompt(doc, 'x')!;
+        expect(sectionPromptIds(loose.doc, UNGROUPED_SECTION_ID).slice(0, 2)).toEqual(['x', loose.prompt.id]);
+        expect(copyPrompt(doc, 'chatHistory')).toBeNull();
+        expect(copyPrompt(doc, '沒有')).toBeNull();
+    });
+
+    it('複製正則：排在原本那條後面', () => {
+        const { doc, script } = copyRegexScript(makeDoc(), 'r1')!;
+        expect(doc.regexScripts.map(r => r.scriptName)).toEqual(['r1', 'r1（副本）', 'r2', 'r3']);
+        expect(script.id).not.toBe('r1');
     });
 
     it('拖拉：整組拖到第幾組、正則拖到第幾條', () => {
