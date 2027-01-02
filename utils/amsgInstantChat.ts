@@ -29,6 +29,8 @@ import { cloudApiCallLogId, recordCloudApiCall, settleCloudApiCall } from './api
 import { announceEmotionDone } from './chatGenEvents';
 import { dispatchAmsgResult } from './amsgResults';
 import { DB } from './db';
+import { isDone, markDone } from './doneMarks';
+import { noteStorageTrouble } from './settledStorage';
 import type { AmsgEmotionEvalSpec } from '../worker/amsg/src/emotionEval';
 
 const HEADER = '[AmsgInstantChat]';
@@ -54,6 +56,9 @@ export interface AmsgInstantChatPending {
 
 type PendingMap = Record<string, AmsgInstantChatPending>;
 
+/** 這一輪銷過帳了（utils/doneMarks.ts）：localStorage 存不住時帳會自己長回來，不認它的話每分鐘報一次失敗 */
+const closedId = (uuid: string): string => `instant:${uuid}`;
+
 const readPendingMap = (): PendingMap => {
   try {
     const parsed = JSON.parse(localStorage.getItem(AMSG_INSTANT_CHAT_PENDING_LS_KEY) || '{}');
@@ -62,6 +67,10 @@ const readPendingMap = (): PendingMap => {
     for (const [charId, value] of Object.entries(parsed as Record<string, unknown>)) {
       const record = value as Partial<AmsgInstantChatPending> | null;
       if (record && typeof record.uuid === 'string' && typeof record.acceptedAt === 'number') {
+        if (isDone(closedId(record.uuid))) {
+          noteStorageTrouble('即時對話', '存不住新東西', '「這一輪收過了」改看資料庫那份');
+          continue;
+        }
         // charName 的形狀防禦是「防 localStorage 損壞/手改」，不是兼容什麼舊記錄——
         // 這個 key 與寫入方同一次發佈上線，缺名就按空串補齊。
         result[charId] = {
@@ -115,8 +124,10 @@ export const setInstantChatPending = (
 export const clearInstantChatPending = (charId: string): boolean => {
   const map = readPendingMap();
   if (!map[charId]) return false;
+  const { uuid } = map[charId];
   delete map[charId];
   writePendingMap(map);
+  markDone(closedId(uuid));
   announcePendingChanged(charId);
   return true;
 };

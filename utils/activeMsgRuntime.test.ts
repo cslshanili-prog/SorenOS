@@ -2337,6 +2337,26 @@ describe('即時對話的待收記錄（走真庫）', () => {
     expect(systemMsgs[0].content).not.toContain('到點');
   }, 20000);
 
+  // 2027-01-02：手機的 localStorage 收下刪除又退回，帳自己長回來，同一輪的失敗說明每分鐘洗一條。
+  it('銷了帳又自己長回來（localStorage 存不住）→ 說明只落一條，不再點名', async () => {
+    const charId = 'char-instant-rollback';
+    await DB.saveCharacter({ id: charId, name: '即時角色' } as any);
+    setInstantChatPending(charId, 'uuid-rollback', Date.now());
+    const stored = localStorage.getItem(AMSG_INSTANT_CHAT_PENDING_LS_KEY)!;
+    vi.spyOn(ActiveMsgClient, 'readClientStateValue').mockResolvedValue(null);
+    const status = vi.spyOn(ActiveMsgClient, 'getRemoteTaskStatus').mockResolvedValue({ state: 'gone' });
+
+    for (let i = 0; i < 4; i += 1) {
+      await runInstantChatStatusCheck();
+      localStorage.setItem(AMSG_INSTANT_CHAT_PENDING_LS_KEY, stored);
+    }
+
+    const notes = (await DB.getRecentMessagesByCharId(charId, 50)).filter((m) => m.role === 'system');
+    expect(notes).toHaveLength(1);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(listInstantChatPendings()).toEqual([]);
+  }, 20000);
+
   // 查失敗原因要去雲端點名讀一份 chat_fail 留痕，這中間用戶看指示燈不動又發了一條
   // 是很自然的事。結論回來時不認 uuid 的話，銷掉的是新那一輪的帳：「正在輸入」當場
   // 熄滅，聊天流裡還多一條它其實沒失敗的說明。

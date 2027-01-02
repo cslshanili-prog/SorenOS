@@ -136,8 +136,13 @@ const LAST_DIGEST_KEY = (charId: string) => `mp_lastDigest_${charId}`;
 // 每按一次清一小段（斷點續傳）。此前消化尾聲會自動跑最多 10 批——上千條記憶的
 // 用戶會在毫無預期時看到一長串"回填第 N 批"，嚇人且失控，已撤掉。
 
+/** 這次開著數到幾：localStorage 存不住時照這份，不然歸零沒記住、之後每聊一輪都消化一次 */
+const roundsInMemory = new Map<string, number>();
+
 /** 獲取當前已累積的輪數 */
 export function getDigestRoundCount(charId: string): number {
+    const mine = roundsInMemory.get(charId);
+    if (mine !== undefined) return mine;
     try {
         return parseInt(localStorage.getItem(ROUND_KEY(charId)) || '0', 10);
     } catch { return 0; }
@@ -146,12 +151,14 @@ export function getDigestRoundCount(charId: string): number {
 /** 累加一輪，返回是否達到自動消化閾值 */
 export function incrementDigestRound(charId: string): boolean {
     const current = getDigestRoundCount(charId) + 1;
+    roundsInMemory.set(charId, current);
     try { localStorage.setItem(ROUND_KEY(charId), String(current)); } catch {}
     return current >= AUTO_DIGEST_ROUNDS;
 }
 
 /** 重置輪數計數器（消化完成後調用） */
 function resetDigestRounds(charId: string): void {
+    roundsInMemory.set(charId, 0);
     try { localStorage.setItem(ROUND_KEY(charId), '0'); } catch {}
 }
 
