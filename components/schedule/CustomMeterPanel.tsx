@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { ArrowsClockwise, PencilSimple, Trash } from '@phosphor-icons/react';
+import { ArrowsClockwise, DotsThree, PencilSimple, Trash, X } from '@phosphor-icons/react';
 import { CharacterCustomMeter } from '../../types';
 import { convertMeterValue, formatMeterValue } from '../../utils/customMeterContext';
 
@@ -35,6 +35,9 @@ function hslToHex(h: number, s: number, l: number): string {
     return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
 }
 
+/** 選單、確認打開時自己捲到看得見的地方（寫在元件外，重畫時才不會一直捲） */
+const keepInView = (node: HTMLElement | null) => node?.scrollIntoView({ block: 'nearest' });
+
 const genId = () => `cm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 type AutoMode = 'manual' | 'hours' | 'turns';
@@ -68,7 +71,8 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
     const [newRange, setNewRange] = useState<MeterRangeForm>('bipolar');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
-    const [confirmingDelete, setConfirmingDelete] = useState(false);
+    /** 哪張卡的「⋯」開著、走到哪一步（選單／問要不要刪） */
+    const [menu, setMenu] = useState<{ id: string; step: 'menu' | 'delete' } | null>(null);
     const [editTitle, setEditTitle] = useState('');
     const [editPrompt, setEditPrompt] = useState('');
     const [editAutoMode, setEditAutoMode] = useState<AutoMode>('manual');
@@ -113,13 +117,12 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
 
     const handleDelete = (id: string) => {
         onChange(entriesRef.current.filter(e => e.id !== id));
-        setEditingId(null);
-        setConfirmingDelete(false);
+        setMenu(null);
     };
 
     const startEdit = (entry: CharacterCustomMeter) => {
+        setMenu(null);
         setEditingId(entry.id);
-        setConfirmingDelete(false);
         setEditTitle(entry.title);
         setEditPrompt(entry.prompt);
         const form = autoUpdateToForm(entry.autoUpdate);
@@ -263,40 +266,51 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
                                     <button onClick={saveEdit} className="flex-1 py-1.5 bg-pink-500 text-white text-[11px] font-bold rounded-lg active:scale-95 transition-transform">保存</button>
                                     <button onClick={() => setEditingId(null)} className="flex-1 py-1.5 bg-slate-100 text-slate-500 text-[11px] font-bold rounded-lg active:scale-95 transition-transform">取消</button>
                                 </div>
-                                {/* 刪除只放在編輯裡、再問一次：以前垃圾桶跟鉛筆擠在一起，一誤按整條就沒了（Liora 2027-01-02） */}
-                                {confirmingDelete ? (
-                                    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5" role="alertdialog" aria-label="確定刪除">
-                                        <p className="text-[11px] leading-relaxed text-red-600">刪掉「{entry.title}」？標題、提示詞和現在的內容會一起消失，救不回來。</p>
-                                        <div className="mt-2 flex gap-2">
-                                            <button onClick={() => setConfirmingDelete(false)} className="flex-1 py-2 bg-white border border-slate-200 text-slate-600 text-[11px] font-bold rounded-lg active:scale-95 transition-transform">先不刪</button>
-                                            <button onClick={() => handleDelete(entry.id)} className="flex-1 py-2 bg-red-500 text-white text-[11px] font-bold rounded-lg active:scale-95 transition-transform">確定刪除</button>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <button onClick={() => setConfirmingDelete(true)} className="mx-auto mt-1 flex items-center gap-1 px-3 py-1.5 text-[11px] text-slate-400 hover:text-red-400 transition-colors">
-                                        <Trash size={12} weight="bold" />刪除這條
-                                    </button>
-                                )}
                             </div>
                         ) : (
                             <>
                                 <div className="flex items-center justify-between gap-2 mb-1.5">
                                     <span className="text-xs font-bold" style={{ color: entry.color }}>{entry.title}</span>
-                                    <div className="flex items-center gap-2 -mr-1.5 -my-1 shrink-0 text-slate-400">
+                                    <div className="flex items-center gap-1 -mr-2 -my-1.5 shrink-0 text-slate-400">
                                         <button
                                             onClick={() => regenerate(entry)}
                                             disabled={busyId === entry.id}
                                             aria-label="重新生成"
                                             title="重新生成"
-                                            className="w-8 h-8 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors disabled:opacity-50"
+                                            className="w-9 h-9 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors disabled:opacity-50"
                                         >
                                             <ArrowsClockwise size={14} weight="bold" className={busyId === entry.id ? 'animate-spin' : ''} />
                                         </button>
-                                        <button onClick={() => startEdit(entry)} aria-label="編輯" title="編輯" className="w-8 h-8 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors">
-                                            <PencilSimple size={14} weight="bold" />
+                                        {/* 編輯、刪除收在「⋯」裡：以前垃圾桶跟鉛筆擠在一起，誤按整條就沒了；搬進編輯表單又沒人找得到（Liora 2027-01-02） */}
+                                        <button
+                                            onClick={() => setMenu(menu?.id === entry.id ? null : { id: entry.id, step: 'menu' })}
+                                            aria-label={menu?.id === entry.id ? '收回' : '更多'}
+                                            aria-expanded={menu?.id === entry.id}
+                                            className="w-9 h-9 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors"
+                                        >
+                                            {menu?.id === entry.id ? <X size={14} weight="bold" /> : <DotsThree size={20} weight="bold" />}
                                         </button>
                                     </div>
                                 </div>
+                                {menu?.id === entry.id && (menu.step === 'menu' ? (
+                                    <div key="menu" ref={keepInView} className="mb-2 flex gap-2">
+                                        <button onClick={() => startEdit(entry)} className="flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-white border border-slate-200 text-slate-600 text-xs font-bold rounded-xl active:scale-95 transition-transform">
+                                            <PencilSimple size={14} weight="bold" />編輯
+                                        </button>
+                                        <button onClick={() => setMenu({ id: entry.id, step: 'delete' })} className="flex-1 flex items-center justify-center gap-1.5 py-2.5 bg-white border border-red-200 text-red-500 text-xs font-bold rounded-xl active:scale-95 transition-transform">
+                                            <Trash size={14} weight="bold" />刪除
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div key="delete" ref={keepInView} className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5" role="alertdialog" aria-label="確定刪除">
+                                        <p className="text-[11px] leading-relaxed text-red-600">刪掉「{entry.title}」？標題、提示詞和現在的內容會一起消失，救不回來。</p>
+                                        {/* 「確定刪除」放左邊：「刪除」在右邊，下面的卡捲動後兩者會疊在同一個位置，手快連點兩下要碰到的是「先不刪」 */}
+                                        <div className="mt-2 flex gap-2">
+                                            <button onClick={() => handleDelete(entry.id)} className="flex-1 py-2.5 bg-red-500 text-white text-xs font-bold rounded-xl active:scale-95 transition-transform">確定刪除</button>
+                                            <button onClick={() => setMenu(null)} className="flex-1 py-2.5 bg-white border border-slate-200 text-slate-600 text-xs font-bold rounded-xl active:scale-95 transition-transform">先不刪</button>
+                                        </div>
+                                    </div>
+                                ))}
                                 {kind === 'text' ? (
                                     <p className="text-[11px] text-slate-600 leading-relaxed whitespace-pre-wrap">
                                         {entry.content || (busyId === entry.id ? '生成中…' : '尚未生成，點「重新生成」試試')}
