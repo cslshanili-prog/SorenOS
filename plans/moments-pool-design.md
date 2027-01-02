@@ -185,6 +185,7 @@ interface MomentPost {
 查手機首頁除了「軌跡 → Moments」，還有一個原本也叫 Moments 的小 App（`apps/CheckPhone.tsx` 的 `renderMoments`，存在 `phoneState.records` 的 `type: 'social'` 記錄，按「刷新動態」生成純文字動態）。寫文件時漏看了。
 
 - **定案（2026-09-25）**：不併進貼文池。標題先改成 **Memo（小紙條）**；以後可能改成隨手留的心情小紙條，不需要留言和讚。內容和生成方式暫時不動。
+- **做完（2027-01-02）**：改成角色寫給自己看的心情小紙條。提示詞、紙的樣子、兩欄貼法在 `utils/phoneMemo.ts`，畫面 `components/phone/PhoneMemoNotes.tsx`；一次請求 3～4 張，帶最近 12 張避免重複。假的讚和留言數、右上角的圖片 icon 拿掉；詳情頁、首頁動態、同步到私聊的卡片都叫「小紙條」。存法沒變（`phoneState.records` 的 `type: 'social'`，多用 `value` 放心情），以前生成的動態照樣列出來；已經在私聊裡的舊卡片還是寫「朋友圈」，再同步一次才會換。自訂 App 的「社交動態」排版不動。
 
 ## 入口：桌面 Dock
 

@@ -492,7 +492,7 @@ export interface EmbeddingConfig {
 export interface RemoteVectorConfig {
     enabled: boolean;
     supabaseUrl: string;        // e.g. https://xxxxx.supabase.co
-    supabaseAnonKey: string;    // anon / public key
+    supabaseAnonKey: string;    // publishable key（或舊式 anon）；欄位名沿用，舊備份才讀得回來
     initialized: boolean;       // 是否已建表
 }
 
