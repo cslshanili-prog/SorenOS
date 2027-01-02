@@ -10,6 +10,7 @@ import { ActiveMsg2InboxMessage, ActiveMsg2TaskRecord, APIConfig, RealtimeConfig
 import { DB } from './db';
 import { ChatPrompts } from './chatPrompts';
 import { settleCloudDelayedReply } from './delayedReply';
+import { doneMarksReady } from './doneMarks';
 import { ActiveMsgStore } from './activeMsgStore';
 import { ActiveMsgClient, type AmsgOutboxEntry, type RemoteTaskStatus } from './activeMsgClient';
 import { AMSG_CHAT_FAIL_KEY, AMSG_SELF_LOG_KEY, amsgStateNamespace, parseChatFailRecord, parseSelfLog } from './amsgFirePack';
@@ -2436,6 +2437,8 @@ export const runInstantChatStatusCheck = async (): Promise<void> => {
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
   // 總開關關著不點名（回覆照樣會從推送進來；打開後回前台再接上）
   if (isAmsgMasterPausedSync()) return;
+  // 重開 App：收過帳的那幾輪先從資料庫讀進來，別再報一次
+  await doneMarksReady();
   const pendings = listInstantChatPendings();
   // 計數器只留還在等的輪次（銷帳走別的路時這裡順手清，別攢垃圾）。
   const activeUuids = new Set(pendings.map((p) => p.uuid));

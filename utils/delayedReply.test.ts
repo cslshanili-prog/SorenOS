@@ -4,6 +4,7 @@ import {
     listOverdueCloudDelayedReplies, normalizeDelayedReply, replyDelayBand, scheduleDelayedReply, settleCloudDelayedReply,
     takeDueDelayedReplies,
 } from './delayedReply';
+import { __resetDoneMarks } from './doneMarks';
 
 const settings = { enabled: true, minMinutes: 1, maxMinutes: 61 };
 
@@ -44,12 +45,23 @@ describe('computeReplyDelayMs', () => {
 });
 
 describe('待回清單', () => {
-    beforeEach(() => localStorage.clear());
+    beforeEach(() => { localStorage.clear(); __resetDoneMarks(); });
 
     it('已經排著的不會被後面的訊息往後推', () => {
         scheduleDelayedReply('a', 60_000, 1000);
         scheduleDelayedReply('a', 999_000, 5000);
         expect(getPendingDelayedReply('a')).toEqual({ dueAt: 61_000, scheduledAt: 1000 });
+    });
+
+    it('取走之後 localStorage 又長回來（手機存不住）：不會每 10 秒再回一次，之後新排的照常', () => {
+        scheduleDelayedReply('a', 1000, 0);
+        const stored = localStorage.getItem('soren_delayed_replies')!;
+        expect(takeDueDelayedReplies(5000)).toHaveLength(1);
+        localStorage.setItem('soren_delayed_replies', stored);
+        expect(takeDueDelayedReplies(15_000)).toEqual([]);
+        expect(getPendingDelayedReply('a')).toBeNull();
+        scheduleDelayedReply('a', 1000, 20_000);
+        expect(takeDueDelayedReplies(25_000)).toHaveLength(1);
     });
 
     it('到點的取出後移除，沒到點的留著', () => {
@@ -74,7 +86,7 @@ describe('待回清單', () => {
 });
 
 describe('交給雲端的待回', () => {
-    beforeEach(() => localStorage.clear());
+    beforeEach(() => { localStorage.clear(); __resetDoneMarks(); });
 
     it('只記在同一筆上：dueAt 變了或已經記過就記不上', () => {
         scheduleDelayedReply('a', 60_000, 0);

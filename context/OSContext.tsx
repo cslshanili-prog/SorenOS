@@ -194,6 +194,7 @@ import { deliverSideBatch, isViewingPair, PAIR_UNREAD_EVENT, type PairUnreadDeta
 import { isBenignApplicationConsoleMessage } from '../utils/applicationConsole';
 
 import { initLocalStorageMirror } from '../utils/lsMirror';
+import { doneMarksReady } from '../utils/doneMarks';
 import { cleanupInstantPushLegacyData } from '../utils/instantPushLegacyCleanup';
 // 備份用：把存在 localStorage 的本機配置隨導出一起帶走（鍵名須與 importFullData 對齊）
 import { exportPostOfficeLocal } from '../utils/vrWorld/postOffice';
@@ -2505,6 +2506,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         // 導致「主題回初始 / 盲盒收藏冊清空 / API 配置丟失」三連。必須在 loadSettings
         // 讀 localStorage 之前完成回填。見 utils/lsMirror.ts。
         const healedKeys = await initLocalStorageMirror().catch(() => [] as string[]);
+        // 「做過了」的記號（utils/doneMarks.ts）：背景工作看清單之前要在
+        await doneMarksReady();
         if (healedKeys.length > 0) {
             console.warn('[lsMirror] localStorage 疑似被清除，已從 IndexedDB 鏡像回填:', healedKeys);
             setTimeout(() => addToast(`檢測到本地設置曾被瀏覽器清除，已自動恢復 ${healedKeys.length} 項（主題 / API 等）`, 'info'), 2500);
