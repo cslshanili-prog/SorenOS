@@ -66,7 +66,7 @@ const messageTypeLabel = (type?: string): string => ({
     xhs_card: '小紅書卡片',
     music_card: '音樂卡片',
     webpage_card: '網頁卡片',
-    life_card: '生活記錄',
+    life_card: '生活紀錄',
 }[type || ''] || '聊天消息');
 
 const FavoritesPortal: React.FC<FavoritesPortalProps> = ({ onClose, onJumpToMessage }) => {

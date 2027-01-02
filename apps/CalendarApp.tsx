@@ -1,4 +1,7 @@
-import { appReturn, calendarLaunch, CALENDAR_LAUNCH_EVENT } from '../utils/appLaunch';
+import { appReturn, calendarLaunch, CALENDAR_LAUNCH_EVENT, lifeRecordLaunch } from '../utils/appLaunch';
+import { calendarRowOn, lifeDayLine, type LifeData } from '../utils/lifeRecordView';
+import { loadLifeData } from '../components/lifeRecord/useLifeRecords';
+import { getLocalDateKey } from '../utils/localDate';
 import { characterLaunch } from '../utils/characterLaunch';
 import { birthdayEventOwner, birthdayEvents, isBirthdayEvent } from '../utils/calendarBirthdays';
 import { ageOn } from '../utils/birthday';
@@ -134,6 +137,29 @@ const CalendarApp: React.FC = () => {
         openApp(AppID.Character);
     };
     const [trips, setTrips] = useState<Trip[]>([]);
+    // 生活紀錄那一行（plans/life-record.md 第 9 節）：只讀它顯示，不另外存；記的是現實的你，跟身份卡無關，今天照手機
+    const [lifeData, setLifeData] = useState<LifeData | null>(null);
+    useEffect(() => { let gone = false; loadLifeData().then(d => { if (!gone) setLifeData(d); }).catch(() => {}); return () => { gone = true; }; }, []);
+    const openLifeRecord = () => {
+        const dateKey = dayKey;
+        appReturn.set(AppID.LifeRecord, () => { calendarLaunch.request({ tab: 'month', dateKey }); openApp(AppID.Calendar); });
+        lifeRecordLaunch.request({ dateKey });
+        openApp(AppID.LifeRecord);
+    };
+    const renderLifeRow = () => {
+        if (!lifeData || !calendarRowOn(lifeData.settings)) return null;
+        const realToday = getLocalDateKey();
+        const line = lifeDayLine(lifeData, dayKey, realToday);
+        return (
+            <button type="button" onClick={openLifeRecord} data-calendar-life-row className="w-full rounded-2xl bg-[#f6f3ec] p-3 flex items-center gap-2 text-left active:scale-[0.99] transition-transform">
+                <span className="min-w-0 flex-1 space-y-1">
+                    <span className="block text-[12px] font-bold text-slate-600">🌿 生活紀錄</span>
+                    <span className={`block text-[12px] leading-relaxed break-words ${line ? 'text-slate-700' : 'text-slate-400'}`}>{line || (dayKey === realToday ? '今天還沒記' : dayKey > realToday ? '到時候再記' : '這天沒有紀錄')}</span>
+                </span>
+                <CaretRight size={14} className="shrink-0 text-slate-400" />
+            </button>
+        );
+    };
     const reloadEvents = useCallback(() => {
         loadCalendarEvents().then(setEvents).catch(() => setEvents([]));
         refreshTripRegistry().then(setTrips).catch(() => setTrips([]));
@@ -606,6 +632,7 @@ const CalendarApp: React.FC = () => {
                             </ul>
                         )}
                     </div>
+                    {renderLifeRow()}
                     <div className="rounded-2xl bg-amber-50 p-3 space-y-2">
                         <div className="text-[12px] font-bold text-slate-600">☁️ 角色行程</div>
                         {charDay.map(e => renderEventRow(e, { showOwner: true, dayKey }))}

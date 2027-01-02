@@ -1998,7 +1998,7 @@ const Chat: React.FC = () => {
     };
 
     // 用戶點「生活記錄」代記卡選擇確認 / 否決：
-    // 否決 → 記錄標記 rejected（不再計入注入摘要）+ 回滾銀行流水（expense）+
+    // 否決 → 記錄標記 rejected（不再計入注入摘要）+ 回滾流水（expense）+
     // 給代記角色掛一條一次性反饋，下一輪 system prompt 會告訴角色它弄錯了。
     const handleResolveLifeRecord = useCallback(async (msg: Message, action: 'confirmed' | 'rejected') => {
         if (!char) return;
@@ -2006,7 +2006,7 @@ const Chat: React.FC = () => {
         if (msg.metadata?.reviewStatus && msg.metadata.reviewStatus !== 'active') return;
         try {
             await resolveLifeRecordCard(msg, action);
-            // 否決會把這條記錄踢出注入摘要、回滾銀行流水，生活記錄是注入給所有開了開關的
+            // 否決會把這條記錄踢出注入摘要、回滾流水，生活紀錄是注入給所有開了開關的
             // 角色的共享素材，所以逐個打髒（同表情庫）。
             markAmsgStateDirtyForAll({ characters, userProfileBase, groups, realtimeConfig });
             addToast(action === 'confirmed' ? '已確認記錄' : '已否決，記錄撤銷', action === 'confirmed' ? 'success' : 'info');

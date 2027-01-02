@@ -7,21 +7,24 @@ import {
 } from '../types';
 import { addLocalDays, getLocalDateKey } from './localDate';
 import { formatMoney, sumMoney } from './format';
+import { isMedPlanDue, medFollowsRecords, medTakenRecord, nextMedDay } from './medSchedule';
 
 /**
- * 生活記錄（檔案 App：生理期 / 藥盒 / 記帳 / 鍛鍊）
+ * 生活紀錄（「生活紀錄」App：生理期 / 藥盒 / 記帳 / 鍛鍊，plans/life-record.md）
  *
  * 三條鏈路都收在這個文件裡：
  *  1. 注入（讀路徑）：buildLifeRecordInjection —— 按角色開關把今日摘要 + 潛意識約束 +
  *     [[LIFE:...]] 指令說明 + 否決反饋拼成 system prompt section（chatPrompts 調用）。
  *  2. 代記（寫路徑）：executeLifeDirectives —— 解析角色輸出裡的 [[LIFE:...]] 指令，
  *     去重後落庫並插入可交互的 life_card 消息（chatParser 調用，本地 / 雲端回覆共用）。
- *  3. 裁決：resolveLifeRecordCard —— 用戶點卡片「確認 / 否決」，否決時回滾（含銀行流水）
+ *  3. 裁決：resolveLifeRecordCard —— 用戶點卡片「確認 / 否決」，否決時回滾（含流水）
  *     並給代記角色掛一條一次性反饋（Chat.tsx 調用）。
  *
- * 記帳不獨立存儲：角色代記的支出直接寫 BankApp 的 bank_transactions（BankApp 每次打開
- * 會從流水重算 todaySpent，所以這裡只動流水即可），另落一條帶 bankTxId 的 LifeRecord
- * 支撐卡片確認 / 否決回滾；注入摘要也直接讀當日銀行流水。
+ * 記帳的流水存 bank_transactions（舊存錢罐的表，支出和 kind 'income' 的收入都在），角色代記的另落一條
+ * 帶 bankTxId 的 LifeRecord 支撐卡片確認 / 否決回滾；注入摘要直接讀當日流水。這是你現實花的錢，
+ * 跟銀行 App 的錢包（realBalance，故事裡的錢）不是同一本帳。
+ *
+ * 畫面上的摘要、卡片、月曆打點在 utils/lifeRecordView.ts；藥哪天該吃在 utils/medSchedule.ts。
  */
 
 // ─── 開關 ───
@@ -38,7 +41,7 @@ export const isLifeModuleOn = (char: CharacterProfile, module: LifeRecordModule)
     }
 };
 
-/** 全局隱藏的模塊集合（長按頁籤隱藏；優先級高於角色小開關，注入與代記一律跳過） */
+/** 全局隱藏的模塊集合（App 右上「⋯」關掉的；優先級高於角色小開關，注入與代記一律跳過） */
 export const getHiddenLifeModules = (settings: LifeRecordSettings | null | undefined): Set<LifeRecordModule> =>
     new Set(settings?.hiddenModules || []);
 
@@ -118,8 +121,11 @@ export const computePeriodStatus = (
     };
 };
 
-/** 經期區間（供日曆渲染）：start/end 事件配對；未閉合的區間以"今天或自動收口日"為界 */
-export interface PeriodInterval { start: string; end: string; open?: boolean }
+/**
+ * 經期區間（供日曆渲染）：start/end 事件配對；未閉合的區間以"今天或自動收口日"為界。
+ * startId／endId 是組成它的那兩筆紀錄（更正日期、刪掉一次用）；沒有 endId＝沒記結束，end 是算出來的。
+ */
+export interface PeriodInterval { start: string; end: string; open?: boolean; startId: string; endId?: string }
 
 export const getPeriodIntervals = (records: LifeRecord[], today: string = lifeToday()): PeriodInterval[] => {
     const evts = effective(records)
@@ -129,43 +135,31 @@ export const getPeriodIntervals = (records: LifeRecord[], today: string = lifeTo
     const minDate = (a: string, b: string) => (a < b ? a : b);
     const maxDate = (a: string, b: string) => (a > b ? a : b);
     let open: string | null = null;
+    let openId = '';
     for (const e of evts) {
         if (e.kind === 'start') {
             if (open) {
                 // 上一段沒記結束就又開始了：上一段收口在「自動收口日」和「新開始前一天」的較早者
                 const cap = minDate(addDays(open, PERIOD_AUTO_CLOSE_DAYS - 1), addDays(e.date, -1));
-                intervals.push({ start: open, end: maxDate(open, cap) });
+                intervals.push({ start: open, end: maxDate(open, cap), startId: openId });
             }
             open = e.date;
+            openId = e.id;
         } else if (e.kind === 'end' && open) {
-            intervals.push({ start: open, end: maxDate(open, e.date) });
+            intervals.push({ start: open, end: maxDate(open, e.date), startId: openId, endId: e.id });
             open = null;
         }
     }
     if (open) {
         const cap = addDays(open, PERIOD_AUTO_CLOSE_DAYS - 1);
-        intervals.push({ start: open, end: today < cap ? today : cap, open: true });
+        intervals.push({ start: open, end: today < cap ? today : cap, open: true, startId: openId });
     }
     return intervals;
 };
 
-/**
- * 該計劃今天是否該吃：enabled + （療程則在 startDate~endDate 內）+ 頻率命中
- * （錨點日 = startDate，無則創建當天；按天數差對 intervalDays 取模）。
- */
-export const isMedPlanDueToday = (plan: MedPlan, today: string = lifeToday()): boolean => {
-    if (!plan.enabled) return false;
-    if (plan.planKind === 'course') {
-        if (plan.startDate && today < plan.startDate) return false;
-        if (plan.endDate && today > plan.endDate) return false;
-    }
-    const interval = Math.max(1, plan.intervalDays || 1);
-    const anchor = plan.startDate || getLocalDateKey(new Date(plan.createdAt));
-    const diff = diffDays(anchor, today);
-    if (diff < 0) return false;
-    if (interval === 1) return true;
-    return diff % interval === 0;
-};
+/** 該計劃這天是否該吃（規則與順延都在 utils/medSchedule.ts；有順延的要帶 records 才算得準） */
+export const isMedPlanDueToday = (plan: MedPlan, today: string = lifeToday(), records: LifeRecord[] = []): boolean =>
+    isMedPlanDue(plan, today, records, today);
 
 /** 頻率的展示文案 */
 export const medFreqLabel = (plan: MedPlan): string => {
@@ -173,12 +167,15 @@ export const medFreqLabel = (plan: MedPlan): string => {
     return n === 1 ? '每天' : n === 2 ? '隔天' : `每${n}天`;
 };
 
+/** 你寫在紀錄上的備註；沒寫就是空字串，摘要照舊一字不差 */
+const noteOf = (r: LifeRecord): string => (typeof r.payload.note === 'string' && r.payload.note.trim() ? `（${r.payload.note.trim()}）` : '');
+
 // ─── 摘要文案（卡片 & 注入共用） ───
 export const summarizeLifeRecord = (module: LifeRecordModule, kind: string, payload: Record<string, any>): string => {
     switch (module) {
         case 'period': return kind === 'start' ? '生理期開始' : '生理期結束';
         case 'med': return `吃藥 · ${payload.name || '藥'}`;
-        case 'expense': return `支出 ${formatMoney(payload.amount)}${payload.note ? `（${payload.note}）` : ''}`;
+        case 'expense': return `${kind === 'income' ? '收入' : '支出'} ${formatMoney(payload.amount)}${payload.note ? `（${payload.note}）` : ''}`;
         case 'exercise': return `鍛鍊 · ${payload.activity || '運動'}${payload.duration ? ` ${payload.duration}` : ''}`;
     }
 };
@@ -253,7 +250,9 @@ const buildMedSummary = (
         if (enabled.length > 0) {
             const items = enabled.map(p => {
                 const course = p.planKind === 'course' && p.endDate ? `，療程至${fmtCN(p.endDate)}` : '';
-                return `${p.time} ${p.name}${p.dosage ? `(${p.dosage})` : ''}（${medFreqLabel(p)}${course}）`;
+                // 順延過的光看頻率推不出下次是哪天，直接寫日期
+                const next = medFollowsRecords(p) ? nextMedDay(p, today, records, today) : undefined;
+                return `${p.time} ${p.name}${p.dosage ? `(${p.dosage})` : ''}（${medFreqLabel(p)}${course}${next ? `，下次${fmtCN(next)}` : ''}）`;
             });
             lines.push(`- 用藥計劃：${items.join('；')}。對著當前時間看：某個點早就過了、當天卻沒有對應的服用記錄，可以視語境順口提醒一句，別反覆催。`);
         }
@@ -262,13 +261,13 @@ const buildMedSummary = (
             : '- 最近服藥記錄：暫無。');
         return lines.join('\n');
     }
-    const duePlans = plans.filter(p => isMedPlanDueToday(p, today)).sort((a, b) => a.time.localeCompare(b.time));
+    const duePlans = plans.filter(p => isMedPlanDueToday(p, today, records)).sort((a, b) => a.time.localeCompare(b.time));
     const todayMeds = effective(records).filter(r => r.module === 'med' && r.date === today);
     if (plans.filter(p => p.enabled).length === 0 && todayMeds.length === 0) return '- 用藥：暫無長期用藥計劃與記錄。';
     const lines: string[] = [];
     if (duePlans.length > 0) {
         const items = duePlans.map(p => {
-            const taken = todayMeds.some(r => (r.payload.planId && r.payload.planId === p.id) || r.payload.name === p.name);
+            const taken = !!medTakenRecord(p, todayMeds, today);
             const course = p.planKind === 'course' && p.endDate ? `，療程至${fmtCN(p.endDate)}` : '';
             return `${p.time} ${p.name}${p.dosage ? `(${p.dosage})` : ''}（${medFreqLabel(p)}${course}）${taken ? '✓已服' : '✗未服'}`;
         });
@@ -278,30 +277,40 @@ const buildMedSummary = (
     }
     const offPlan = todayMeds.filter(r => !r.payload.planId && !plans.some(p => p.name === r.payload.name));
     if (offPlan.length > 0) {
-        lines.push(`- 計劃外用藥：${offPlan.map(r => r.payload.name).join('、')}。`);
+        lines.push(`- 計劃外用藥：${offPlan.map(r => `${r.payload.name}${noteOf(r)}`).join('、')}。`);
     }
     return lines.join('\n');
 };
 
-/** absolute 見 buildPeriodSummary 的說明：寫「哪天花了多少」而不是「今日支出」。 */
+/** 收入還是支出（以前存的沒有 kind，全是支出） */
+export const isIncomeTx = (t: Pick<BankTransaction, 'kind'>): boolean => t.kind === 'income';
+
+/** absolute 見 buildPeriodSummary 的說明：寫「哪天花了多少」而不是「今日支出」。有收入才多一行 */
 const buildExpenseSummary = (txs: BankTransaction[], today: string, absolute = false): string => {
+    const spent = buildLedgerLine(txs.filter(t => !isIncomeTx(t)), today, absolute, '支出');
+    const income = txs.filter(isIncomeTx);
+    const earned = (absolute ? income.length > 0 : income.some(t => t.dateStr === today)) ? buildLedgerLine(income, today, absolute, '收入') : '';
+    return earned ? `${spent}\n${earned}` : spent;
+};
+
+const buildLedgerLine = (txs: BankTransaction[], today: string, absolute: boolean, label: '支出' | '收入'): string => {
     if (absolute) {
         const recent = groupRecentByDate(txs, t => t.dateStr, today, 3);
-        if (recent.length === 0) return '- 記帳：近期暫無支出記錄。';
+        if (recent.length === 0) return label === '支出' ? '- 記帳：近期暫無支出記錄。' : '';
         const parts = recent.map(({ date, items }) => {
             const total = formatMoney(sumMoney(items.map(t => t.amount)));
             const detail = items.slice(0, 5).map(t => `${t.note || '未備註'} ${formatMoney(t.amount)}`).join('、');
             const more = items.length > 5 ? ` 等 ${items.length} 筆` : '';
             return `${fmtCN(date)} 共 ${items.length} 筆、合計 ${total}（${detail}${more}）`;
         });
-        return `- 最近支出：${parts.join('；')}。`;
+        return `- 最近${label}：${parts.join('；')}。`;
     }
     const todayTx = txs.filter(t => t.dateStr === today);
     if (todayTx.length === 0) return '- 記帳：今日暫無支出記錄。';
     const total = formatMoney(sumMoney(todayTx.map(t => t.amount)));
     const items = todayTx.slice(0, 8).map(t => `${t.note || '未備註'} ${formatMoney(t.amount)}`).join('、');
     const more = todayTx.length > 8 ? ` 等 ${todayTx.length} 筆` : '';
-    return `- 今日支出：共 ${todayTx.length} 筆、合計 ${total}（${items}${more}）。`;
+    return `- 今日${label}：共 ${todayTx.length} 筆、合計 ${total}（${items}${more}）。`;
 };
 
 /** 本週（週一起算）的起始日 */
@@ -321,7 +330,7 @@ const buildExerciseSummary = (
     if (absolute) {
         const recent = groupRecentByDate(ex, r => r.date, today, 5);
         const detail = recent
-            .map(g => `${fmtCN(g.date)} ${g.items.map(r => `${r.payload.activity}${r.payload.duration ? ` ${r.payload.duration}` : ''}`).join('、')}`)
+            .map(g => `${fmtCN(g.date)} ${g.items.map(r => `${r.payload.activity}${r.payload.duration ? ` ${r.payload.duration}` : ''}${noteOf(r)}`).join('、')}`)
             .join('；');
         let s = recent.length > 0 ? `- 最近鍛鍊：${detail}` : '- 最近鍛鍊：近期沒有記錄';
         if (goalNum) s += `（周目標 ${goalNum} 次）`;
@@ -336,7 +345,7 @@ const buildExerciseSummary = (
     const ws = weekStartOf(today);
     const weekSessions = ex.filter(r => r.date >= ws && r.date <= today).length;
     const todayPart = todayEx.length > 0
-        ? `今日已練：${todayEx.map(r => `${r.payload.activity}${r.payload.duration ? ` ${r.payload.duration}` : ''}`).join('、')}`
+        ? `今日已練：${todayEx.map(r => `${r.payload.activity}${r.payload.duration ? ` ${r.payload.duration}` : ''}${noteOf(r)}`).join('、')}`
         : '今日還沒練';
     let s = `- 鍛鍊：${todayPart}；本週已練 ${weekSessions} 次`;
     const goal = settings?.exerciseWeeklyGoal;
@@ -418,7 +427,7 @@ export const buildLifeRecordInjection = async (
         tools.push(`- TA 明確說生理期來了 → \`[[LIFE:PERIOD_START]]\`；明確說結束了 → \`[[LIFE:PERIOD_END]]\``);
     }
     if (moduleActive('med')) tools.push(`- TA 明確說吃了什麼藥 → \`[[LIFE:MED|藥名]]\``);
-    if (moduleActive('expense')) tools.push(`- TA 明確說花了多少錢買什麼 → \`[[LIFE:EXPENSE|金額|用途]]\`（金額是純數字）`);
+    if (moduleActive('expense')) tools.push(`- TA 明確說花了多少錢買什麼 → \`[[LIFE:EXPENSE|金額|用途]]\`（金額是純數字）；明確說收到、賺到多少錢 → \`[[LIFE:INCOME|金額|來源]]\``);
     if (moduleActive('exercise')) tools.push(`- TA 明確說做了什麼運動 → \`[[LIFE:EXERCISE|運動|時長]]\`（時長可省略）`);
     if (tools.length > 0 && !forFirePack) {
         s += `**代記工具**：只有當 ${userName} 在對話中**明確說出**以下事實時，才單獨起一行輸出對應指令、幫 TA 順手記一筆（一次一條）：\n${tools.join('\n')}\n`;
@@ -462,11 +471,12 @@ const parseLifeDirective = (verb: string, args: string[]): LifeDirective | null 
             const name = (args[0] || '').trim();
             return name ? { module: 'med', kind: 'taken', payload: { name } } : null;
         }
-        case 'EXPENSE': {
+        case 'EXPENSE':
+        case 'INCOME': {
             const amount = parseFloat((args[0] || '').replace(/[^\d.]/g, ''));
             const note = (args[1] || '').trim();
             if (isNaN(amount) || amount <= 0) return null;
-            return { module: 'expense', kind: 'expense', payload: { amount, note } };
+            return { module: 'expense', kind: verb === 'INCOME' ? 'income' : 'expense', payload: { amount, note } };
         }
         case 'EXERCISE': {
             const activity = (args[0] || '').trim();
@@ -516,6 +526,7 @@ const findDuplicate = async (
             const txs = await DB.getAllTransactions().catch(() => [] as BankTransaction[]);
             const hit = txs.find(t =>
                 t.dateStr === today
+                && isIncomeTx(t) === (d.kind === 'income')
                 && t.amount === d.payload.amount
                 && (t.note || '') === (d.payload.note || '')
                 // 老數據缺 timestamp 時保守按"重複"處理（回到舊行為），避免陳年髒數據被翻倍入帳
@@ -541,7 +552,7 @@ const findDuplicate = async (
  * - 指令格式非法 → 只剝 tag，靜默丟棄（模型手滑，沒什麼可交代的）。
  * - 生活記錄已關 / 模塊被隱藏 → 不寫庫，落一條系統提示說明這筆沒記成（角色的話已經說出去了）。
  * - 重複 → 不寫庫，落一張"已有記錄，無需重複"的成功態卡片（角色不算記錯）。
- * - 成功 → 寫庫（expense 同時寫銀行流水）+ 落可交互 life_card。
+ * - 成功 → 寫庫（expense 同時寫流水）+ 落可交互 life_card。
  * 返回剝掉所有 LIFE tag 的文本。
  */
 export const executeLifeDirectives = async (
@@ -599,7 +610,7 @@ export const executeLifeDirectives = async (
 
         const skipSummary = summarizeLifeRecord(d.module, d.kind, d.payload);
         if (!isLifeRecordOn(char)) {
-            await noteSkipped(skipSummary, '生活記錄功能已關閉');
+            await noteSkipped(skipSummary, '生活紀錄功能已關閉');
             continue;
         }
         if (!isLifeModuleOn(char, d.module) || hidden.has(d.module)) {
@@ -626,7 +637,7 @@ export const executeLifeDirectives = async (
                 continue;
             }
 
-            // expense：先落真實銀行流水（BankApp 打開時會從流水重算 todaySpent）
+            // expense：先落真實流水
             let bankTxId: string | undefined;
             if (d.module === 'expense') {
                 const tx: BankTransaction = {
@@ -636,6 +647,7 @@ export const executeLifeDirectives = async (
                     note: d.payload.note || `${char.name}代記`,
                     timestamp: Date.now(),
                     dateStr: today,
+                    ...(d.kind === 'income' ? { kind: 'income' as const } : {}),
                 };
                 await DB.saveTransaction(tx);
                 bankTxId = tx.id;
@@ -677,7 +689,7 @@ export const executeLifeDirectives = async (
 /**
  * 用戶點卡片「確認 / 否決」。
  * 否決：記錄標記 rejected（不再計入注入摘要）+ 欠角色一條一次性反饋；
- *       expense 同時回滾刪除對應銀行流水。
+ *       expense 同時回滾刪除對應流水。
  */
 export const resolveLifeRecordCard = async (
     msg: Message,

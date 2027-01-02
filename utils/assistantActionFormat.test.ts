@@ -25,6 +25,7 @@ describe('normalizeAssistantActionFormatting', () => {
         expect(normalize('[LIFE:MED|布洛芬]')).toBe('[[LIFE:MED|布洛芬]]');
         expect(normalize('[生活記錄：支出 13（西瓜汁）]'))
             .toBe('[[LIFE:EXPENSE|13|西瓜汁]]');
+        expect(normalize('[生活記錄：收入 500（稿費）]')).toBe('[[LIFE:INCOME|500|稿費]]');
         expect(normalize('[生活記錄：吃藥 · 布洛芬]')).toBe('[[LIFE:MED|布洛芬]]');
         expect(normalize('[生活記錄：鍛鍊 · 跑步 30分鐘]'))
             .toBe('[[LIFE:EXERCISE|跑步|30分鐘]]');

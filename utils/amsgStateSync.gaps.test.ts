@@ -195,11 +195,17 @@ describe('其餘打髒入口接線', () => {
       .not.toContain('markAmsgStateDirty');
   });
 
-  it('LifeRecordPanel：寫庫後打髒，首次進面板（只讀）不打', () => {
-    const src = read('../components/lifeRecord/LifeRecordPanel.tsx');
-    const reload = sliceBetween(src, 'const reload = async', 'useEffect(() => { reload(');
-    expect(reload).toContain('if (mutated) markAmsgStateDirtyForAll(');
-    expect(src, '首次加載只是讀庫，不該把所有角色的快照都推一遍').toContain('useEffect(() => { reload(false); }, []);');
+  it('生活紀錄：每個寫入都走 write（寫完打髒），進 App 只是讀、不打', () => {
+    const src = read('../components/lifeRecord/useLifeRecords.ts');
+    expect(sliceBetween(src, 'const write = useCallback', 'const addRecord')).toMatch(/await fn\(\);[\s\S]*?markAmsgStateDirtyForAll\(scope\.current\)/);
+    expect(src.match(/markAmsgStateDirtyForAll\(/g), '首次加載只是讀庫，不該把所有角色的快照都推一遍').toHaveLength(1);
+    for (const name of ['addRecord', 'saveRecords', 'savePlan', 'deletePlan', 'saveTx', 'deleteTx', 'saveSettings']) {
+      expect(src).toMatch(new RegExp(`const ${name} = \\([^\\n]*=>\\s*write\\(`));
+    }
+    // 畫面不自己寫庫，不然會漏打髒
+    for (const f of ['LifeToday', 'LifeMedPages', 'LifePeriodPages', 'LifeLedgerPages', 'LifeExercisePages', 'LifeSettingsPage']) {
+      expect(read(`../components/lifeRecord/${f}.tsx`)).not.toMatch(/\bDB\./);
+    }
   });
 
   it('ValentineEvent：節日事件消息落庫後打髒', () => {

@@ -139,6 +139,12 @@ const ACNH_ICON_MAP: Partial<Record<AppID, React.ReactNode>> = {
     <circle cx="38" cy="56" r="4" fill={BROWN} /><circle cx="52" cy="56" r="4" fill={BROWN} /><circle cx="66" cy="56" r="4" fill="#B7A98C" />
     <circle cx="38" cy="69" r="4" fill="#B7A98C" /><circle cx="52" cy="69" r="4" fill={BROWN} />
   </>),
+  [AppID.LifeRecord]: draw([20, 20, 80, 80], <>
+    <rect x="23" y="22" width="54" height="57" rx="9" fill={CREAM} />
+    <path d="M50 66 C36 60 34 44 50 33 C66 44 64 60 50 66Z" fill="#8AC68A" />
+    <path d="M50 42 V72" stroke={BROWN} strokeWidth="3.4" strokeLinecap="round" />
+    <path d="M50 53 L57 47 M50 60 L43 54" stroke={BROWN} strokeWidth="2.6" strokeLinecap="round" />
+  </>),
   [AppID.SpecialMoments]: draw([12, 14, 88, 87], starGlyph),
   [AppID.VRWorld]: draw([12, 14, 88, 87], starGlyph),
   [AppID.Appearance]: draw([16, 20, 84, 84], paletteGlyph),
