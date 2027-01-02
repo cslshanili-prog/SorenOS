@@ -316,16 +316,19 @@ const TrajectoryMomentsTab: React.FC<Props> = ({ char, cover, onCommitCover, api
                             </div>
                             {mine && confirmCommentId !== c.id && (
                                 <button onClick={() => { setConfirmCommentId(null); setEditingComment({ id: c.id, text: c.content }); }} aria-label="編輯這條留言"
-                                    className="shrink-0 mt-0.5 text-white/30 hover:text-violet-300 active:scale-90 transition">
+                                    className="shrink-0 mt-0.5 mr-3 text-white/30 hover:text-violet-300 active:scale-90 transition">
                                     <PencilSimple size={12} />
                                 </button>
                             )}
                             {mine && (
                                 confirmCommentId === c.id ? (
-                                    <button onClick={() => void handleDeleteOwnComment(post, c.id)}
-                                        className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-md text-rose-300 bg-rose-500/15 active:scale-95 transition">
-                                        刪除？
-                                    </button>
+                                    // 「取消」蓋在垃圾桶原本的位置上：連點兩下不會直接刪掉
+                                    <span className="shrink-0 flex gap-2 text-[11px] font-bold">
+                                        <button onClick={() => void handleDeleteOwnComment(post, c.id)}
+                                            className="px-2 py-1 rounded-md text-rose-300 bg-rose-500/15 active:scale-95 transition">刪除</button>
+                                        <button onClick={() => setConfirmCommentId(null)}
+                                            className="px-2 py-1 rounded-md text-white/60 bg-white/10 active:scale-95 transition">取消</button>
+                                    </span>
                                 ) : (
                                     <button onClick={() => setConfirmCommentId(c.id)} aria-label="刪除這條留言"
                                         className="shrink-0 mt-0.5 text-white/30 hover:text-rose-300 active:scale-90 transition">

@@ -1,9 +1,9 @@
 import type { APIConfig, CharacterProfile, GroupProfile, MomentPost, UserProfile } from '../types';
 import { DB } from './db';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
-import { normalizeMomentsSettings, canAutoPost, postIntervalFor } from './momentsSettings';
+import { normalizeMomentsSettings, canAutoPost, isReactorOn, postIntervalFor } from './momentsSettings';
 import { isOnStage, isSupporting } from './castRole';
-import { ALT_RECOGNITION_RULE } from './charAlt';
+import { altSecretNames, maskNames, outsAlt } from './charAlt';
 import { resolveMomentsApi } from './apiCenter';
 
 /** 同一個人的本人和小號（互相不去對方的貼文底下互動） */
@@ -23,7 +23,7 @@ import {
     writePostFailures, writePostSchedule, type MomentJob,
 } from './momentsAuto';
 import { generateCharacterMoment } from './momentsGenerate';
-import { replyAsAuthor } from './momentsReply';
+import { altRuleFor, replyAsAuthor } from './momentsReply';
 import { characterVoice, relationToAuthor } from './momentsVoice';
 
 import { withApiCallMeta } from './apiCallLog';
@@ -62,7 +62,7 @@ export function scheduleReactionsForPost(post: MomentPost, ctx: MomentsRuntimeCo
         candidates: [
             // 下戲的配角不自己按讚留言（utils/castRole.ts）
             // 本人不去自己小號的貼文底下互動，小號也不去本人的（除非你冒充；關係線第 7 批）
-            ...ctx.characters.filter(c => isOnStage(c) && !sameOwner(c, post.author.id, ctx.characters))
+            ...ctx.characters.filter(c => isOnStage(c) && isReactorOn(settings, c) && !sameOwner(c, post.author.id, ctx.characters))
                 .map(c => ({ id: c.id, kind: isSupporting(c) ? 'supporting' as const : 'character' as const })),
         ],
     });
@@ -94,7 +94,7 @@ async function maybeAutoPost(ctx: MomentsRuntimeContext): Promise<void> {
     const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
     if (!settings.autoPostEnabled) return;
     // 私聊拉黑中的角色不自動發：用戶看不到，白花 API
-    const posterIds = ctx.characters.filter(c => !c.chatBlock && isOnStage(c)).map(c => c.id).filter(id => canAutoPost(settings, id));
+    const posterIds = ctx.characters.filter(c => !c.chatBlock && isOnStage(c) && canAutoPost(settings, c)).map(c => c.id);
     const now = Date.now();
     // 配角用配角那組間隔（長一點，Liora 2026-11-26）
     const intervalOf = (id: string) => postIntervalFor(settings, isSupporting(ctx.characters.find(c => c.id === id) || {}));
@@ -128,10 +128,11 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
     if (!post) return;
     const graph = graphFor(ctx);
     const userName = ctx.userProfile.name || '用戶';
-    // 排進待辦之後才下戲的也不做了
+    const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
+    // 排進待辦之後才下戲、才關掉「按讚留言」的也不做了
     const canAct = (id: string) => {
         const char = ctx.characters.find(c => c.id === id);
-        return !!char && canViewMoment(id, post, graph) && isOnStage(char);
+        return !!char && canViewMoment(id, post, graph) && isOnStage(char) && isReactorOn(settings, char);
     };
 
     if (job.type === 'like') {
@@ -146,25 +147,28 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
         const api = resolveMomentsApi(ctx.apiConfig, ctx.apiConfig);
         if (actorIds.length === 0 || !api.baseUrl || !api.apiKey) return;
         const nameOf = (id: string) => actorFor(id, ctx.characters, userName)?.name || '';
+        // 發文的是小號：死黨的人設、前面的留言裡寫到本人的地方一律換成「某人」，寫留言的模型看不到本人是誰
+        const secret = altSecretNames(post.author.id, ctx.characters);
         const commenters = actorIds.map(id => {
             const char = ctx.characters.find(c => c.id === id);
             // 挑講個性、說話方式的句子，不再只截開頭（見 utils/momentsVoice.ts）
             // 小號（關係線第 7 批）：口吻照本人，但會刻意換個樣子；這句只給寫留言的模型看，其他人不知道
             const owner = char?.altOf ? ctx.characters.find(c => c.id === char.altOf) : undefined;
-            const brief = owner ? `${characterVoice(owner)}（其實是「${owner.name}」開的小號，別人不知道；用小號時口吻會刻意跟平常不同，不會露餡）`
+            const brief = owner ? `${maskNames(characterVoice(owner), altSecretNames(id, ctx.characters))}（這是某人開的小號，別人不知道是誰；用小號時口吻會刻意跟平常不同，不會露餡）`
                 : char ? characterVoice(char) : '';
             // 你用別的身份發的：對它來說是群裡見過的人或陌生人，不套它跟主身份的關係
             const personaRel = post.author.kind === 'user' && graph.personaRelation ? graph.personaRelation(id, post.author.personaKey) : 'main';
             const relation = personaRel === 'seen' ? '在群裡見過，不熟'
                 : personaRel === 'stranger' ? '不認識的人'
-                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined });
-            return { id, name: nameOf(id), brief, relation };
+                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined })
+                    // 角色公開發的，路過滑到的人跟它沒交情：不寫的話模型會當成大家都認識它
+                    || (post.author.kind !== 'user' && post.author.id && !graph.areFriends(id, post.author.id) ? '不認識的人' : '');
+            return { id, name: nameOf(id), brief: maskNames(brief, secret), relation: maskNames(relation, secret) };
         });
         const authorName = actorDisplayName(post.author, ctx.characters, userName, graph);
         const thread = post.comments.map(c => `${actorDisplayName(c.actor, ctx.characters, userName, graph)}: ${c.content}`).join('\n');
         // 你發的貼文：提示詞裡的「用戶」就是發文的那個身份
         const promptUserName = post.author.kind === 'user' ? authorName : userName;
-        const altInvolved = [post.author.id, ...post.comments.map(c => c.actor.id)].some(id => !!ctx.characters.find(c => c.id === id)?.altOf);
         // 羈絆的關係底線：留言的角色跟發文的你／發文的角色是友情、親情線的（plans/bond-batch1.md 2.2）
         const bondNote = sceneBondNote({
             chars: [
@@ -173,7 +177,10 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
             ],
             users: post.author.kind === 'user' ? [{ key: post.author.personaKey || '', name: authorName }] : [],
         });
-        const prompt = buildBatchCommentPrompt({ authorName, post, thread, commenters, userName: promptUserName, strangerRule: altInvolved ? ALT_RECOGNITION_RULE : undefined })
+        const prompt = buildBatchCommentPrompt({
+            authorName, post: { ...post, content: maskNames(post.content, secret) }, thread: maskNames(thread, secret), commenters,
+            userName: promptUserName, strangerRule: altRuleFor(post, ctx.characters),
+        })
             + (bondNote ? `\n\n${bondNote}` : '');
         const response = await fetch(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
             method: 'POST',
@@ -182,7 +189,6 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
         }, { appName: '朋友圈', charId: commenters.length === 1 ? commenters[0].id : undefined, charName: commenters.map(c => c.name).filter(Boolean).join('、') || undefined, purpose: '朋友圈批量留言' }));
         if (!response.ok) throw new Error(`API 返回 ${response.status}`);
         const comments = parseBatchComments(extractJson(extractContent(await safeResponseJson(response))), actorIds);
-        const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
         const spread = spreadBatchComments(post.id, comments, Date.now(), settings.commentIntervalSec);
         // 第一則馬上貼，其餘排進待辦
         const [first, ...rest] = spread;
@@ -194,12 +200,13 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
     if (job.type === 'postComment') {
         if (!canAct(job.actorId)) return;
         const actor = actorFor(job.actorId, ctx.characters, userName)!;
+        // 小號的貼文底下叫出本人的名字、別名：這則不貼（更新前就排好的也擋）
+        if (outsAlt(job.content, [post.author], ctx.characters)) return;
         const comment = await addMomentComment(post.id, actor, job.content, job.replyTo);
         // 配角在主角的貼文底下留言 → 作者過一下回覆（「作者回覆配角留言延遲」；以前是 NPC 留言才回）
         const commenter = ctx.characters.find(c => c.id === job.actorId);
         const author = ctx.characters.find(c => c.id === post.author.id);
         if (comment && commenter && isSupporting(commenter) && author && !isSupporting(author) && post.author.kind === 'character') {
-            const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
             enqueueJobs([planAuthorReply(post.id, author.id, comment.id, Date.now(), settings.replyToSupportingDelaySec)]);
         }
         return;

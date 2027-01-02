@@ -60,6 +60,28 @@ describe('小號跟你', () => {
     });
 });
 
+describe('角色公開發的貼文只傳到自己的世界', () => {
+    const at = (id: string, groupId?: string, patch = {}) => ({ ...char(id), groupId, ...patch });
+    const g = buildFriendGraph([
+        at('a', 'w1'), at('b', 'w1'), at('c', 'w2'), at('d'), at('e'),
+        at('f', 'w2', { relationships: [{ targetId: 'x' }] }),
+        // 本人後來搬了世界，小號卡上還留著舊的
+        at('x', 'w9', { altOf: 'a' }), at('y', undefined, { altOf: 'd' }),
+    ]);
+    const open = { visibility: { mode: 'public' as const } };
+
+    it('同世界看得到（小號照本人的世界算）、別的世界看不到、是朋友就看得到、你都看得到', () => {
+        const seen = ['a', 'b', 'c', 'd', 'e', 'f', 'user'].filter(id => canViewMoment(id, post('x', open), g));
+        expect(seen).toEqual(['a', 'b', 'f', 'user']);
+    });
+    it('都沒分世界的算同一個', () => {
+        expect(['a', 'd', 'e'].filter(id => canViewMoment(id, post('y', open), g))).toEqual(['d', 'e']);
+    });
+    it('你發的公開貼文照舊誰都看得到', () => {
+        expect(['a', 'c', 'd', 'x'].filter(id => canViewMoment(id, post('user', open), g))).toEqual(['a', 'c', 'd', 'x']);
+    });
+});
+
 describe('誰看得到貼文', () => {
     const graph = buildFriendGraph([char('a', [contact({ linkedCharId: 'b' })]), char('b'), char('c'), { ...char('x'), altOf: 'a' }]);
 

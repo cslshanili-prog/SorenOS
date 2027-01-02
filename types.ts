@@ -4798,6 +4798,8 @@ export interface MomentsInteractionSettings {
     autoPostEnabled: boolean;
     /** 清單裡被關掉的角色 id。存「關掉的」而不是「開著的」，新加的角色預設可以發。 */
     disabledPosterIds: string[];
+    /** 清單裡被關掉「按讚留言」的角色 id：不會自己去別人的動態底下按讚、留言（自己的動態底下照樣回）。同樣存「關掉的」。 */
+    disabledReactorIds: string[];
     /** 主角兩次自動發帖之間最短、最長等多久（小時）；實際在這個區間裡隨機。 */
     minPostIntervalHours: number;
     maxPostIntervalHours: number;

@@ -19,6 +19,8 @@ import { resolveCharacterChatApi } from './characterApi';
 import { resolveMomentsApi } from './apiCenter';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
 import { buildTrajectoryMomentsPrompt, parseTrajectoryMomentDraft } from './trajectory';
+import { altPostNote, outsAlt } from './charAlt';
+import { getRegisteredCharacter } from './charNameRegistry';
 import { generateImage, buildCharacterImagePrompt, resolveCharacterReferenceImage } from './imageGeneration';
 import { migrateDataUrlToRef } from './blobRef';
 import { createMomentPost } from './momentsStore';
@@ -148,7 +150,7 @@ export async function generateCharacterMoment(params: {
             model: api.model,
             messages: [
                 { role: 'system', content: systemBlock },
-                { role: 'user', content: buildTrajectoryMomentsPrompt(systemBlock, recent, { privacyNote: moment.hasChat ? MOMENT_PRIVACY_NOTE : undefined }) },
+                { role: 'user', content: buildTrajectoryMomentsPrompt(systemBlock, recent, { privacyNote: char.altOf ? altPostNote(char.name) : moment.hasChat ? MOMENT_PRIVACY_NOTE : undefined }) },
             ],
             temperature: 0.95,
         }),
@@ -156,6 +158,9 @@ export async function generateCharacterMoment(params: {
     if (!response.ok) throw new Error(`API 返回 ${response.status}`);
     const draft = parseTrajectoryMomentDraft(extractJson(extractContent(await safeResponseJson(response))));
     if (!draft) throw new Error('這次沒解析出動態內容');
+    // 小號是秘密帳號：寫出本名、別名的那篇不發，照發文失敗處理（自動的晚點再試）
+    const owner = char.altOf ? getRegisteredCharacter<CharacterProfile>(char.altOf) : undefined;
+    if (owner && outsAlt(draft.content, [{ id: char.id }], [char, owner])) throw new Error('小號這篇寫出了本人的名字，不發');
 
     let images: string[] = [];
     if (withImage) {
