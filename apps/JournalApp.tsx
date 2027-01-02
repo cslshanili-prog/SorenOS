@@ -15,6 +15,7 @@ import { normalizeMessageContent } from '../utils/messageFormat';
 import { injectMemoryPalace, ingestDiaryToPalace, type DiaryIngestResult } from '../utils/memoryPalace/pipeline';
 import { getRoomLabel } from '../utils/memoryPalace/types';
 import { Sparkle, Archive } from '@phosphor-icons/react';
+import { useYearBack } from '../components/yearReview/yearBack';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 import { trackEvent } from '../utils/analytics';
 import JournalAppearanceButton, { JournalAppearanceStyle } from '../components/journal/JournalAppearanceEditor';
@@ -177,6 +178,20 @@ const JournalApp: React.FC<{ embed?: JournalEmbed }> = ({ embed }) => {
     const [deletingSticker, setDeletingSticker] = useState<{name: string, url: string} | null>(null);
     const [deletingDiary, setDeletingDiary] = useState<DiaryEntry | null>(null);
     const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // 系統的返回：彈窗先關，再回上一頁（跟左上角那顆同一條路）
+    useYearBack(() => {
+        if (showIntro) dismissIntro();
+        else if (archiveResult) setArchiveResult(null);
+        else if (deletingDiary) setDeletingDiary(null);
+        else if (deletingSticker) setDeletingSticker(null);
+        else if (showImportModal) setShowImportModal(false);
+        else if (showStickerPanel) setShowStickerPanel(false);
+        else if (mode === 'write' && !embed?.initialDate) setMode('calendar');
+        else if (embed) embed.onBack();
+        else return false;
+        return true;
+    });
 
     // --- Data Loading ---
 

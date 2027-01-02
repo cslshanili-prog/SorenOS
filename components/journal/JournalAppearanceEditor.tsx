@@ -11,6 +11,7 @@ import {
     X,
 } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
+import { useYearBack } from '../yearReview/yearBack';
 import type { JournalAppearance } from '../../types';
 import {
     JOURNAL_AI_CSS_PROMPT,
@@ -234,6 +235,7 @@ const JournalAppearanceButton: React.FC<JournalAppearanceButtonProps> = ({
     const closePanel = () => {
         setOpen(false);
     };
+    useYearBack(() => { closePanel(); return true; }, open);
 
     const copyPrompt = async () => {
         if (await copyText(JOURNAL_AI_CSS_PROMPT)) {

@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { ArrowsClockwise, CaretLeft, ChatCircleDots, HandHeart } from '@phosphor-icons/react';
 import type { AffinityDifficulty, AffinityDimKey, AffinityEvent, CharacterProfile } from '../../types';
 import { useOS } from '../../context/OSContext';
+import { useYearBack } from '../yearReview/yearBack';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { DIFFICULTIES, DIFFICULTY_HINT, DIFFICULTY_LABEL, DIM_KEYS, DIM_LABEL, DIM_QUESTION, REPAIR_RATIO, STAGE_NAMES, STAGE_RULES, openHurts, openMisreads, stageCap } from '../../utils/affinity/engine';
 import { RETREAT_FORM_LABEL } from '../../utils/affinity/attachment';
@@ -45,6 +46,8 @@ export const AffinityRecordsPage: React.FC<{
     toChar?: CharacterProfile;
 }> = ({ char, otherName, onClose, initialTab = 'records', from = 'card', toChar }) => {
     const { userProfileBase, groups, apiConfig, addToast } = useOS();
+    // 在羈絆裡打開時接系統的返回；別的地方沒有這層，不作用
+    useYearBack(() => { onClose(); return true; });
     const target = toChar ? pairTarget(char.id, toChar.id) : undefined;
     const personaRecord = useAffinityRecord(toChar ? null : char);
     const pairRecord = useAffinityRecordById(toChar ? affinityIdForPair(char.id, toChar.id) : undefined);

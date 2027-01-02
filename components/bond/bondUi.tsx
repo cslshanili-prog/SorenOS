@@ -4,6 +4,7 @@
  */
 import React from 'react';
 import { BookmarkSimple, CaretLeft, ClockCounterClockwise, Gift, Layout, LinkSimple, NotePencil, Sparkle, X, type Icon } from '@phosphor-icons/react';
+import { useYearBack } from '../yearReview/yearBack';
 import TokenImg from '../os/TokenImg';
 import { GIFTBOX_CSS } from './treasure/GiftBox';
 import { ENVELOPE_CSS } from './treasure/Envelope';
@@ -165,6 +166,7 @@ export const BondSwitchContext = React.createContext<BondRootNav | undefined>(un
 /** 全螢幕頁的頂欄：返回、標題（襯線）、右邊放一顆動作；在空間的根頁換成大標題那款 */
 export const BondHeader: React.FC<{ title: string; onBack: () => void; right?: React.ReactNode; backLabel?: string }> = ({ title, onBack, right, backLabel = '返回' }) => {
     const root = React.useContext(BondSwitchContext);
+    useYearBack(() => { onBack(); return true; });
     if (root) {
         return (
             <div className="shrink-0 px-5 pb-3" style={{ paddingTop: 'calc(var(--safe-top, 0px) + 6px)' }}>
