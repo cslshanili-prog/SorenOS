@@ -129,7 +129,7 @@ const ConnectForm: React.FC<{
                     </Step>
                 )}
                 <Step n={current ? 1 : 2} title="填網址和 key">
-                    <p>在專案上方按「Connect」，或到 Settings → API Keys 找。key 用 <b>publishable</b>（或舊的 anon）那把，不要用 secret。</p>
+                    <p>在專案上方按「Connect」，或到 Settings → API Keys 找。key 用 <b>publishable</b> 那把，不要用 secret；舊式的 anon 快被 Supabase 停用了。</p>
                     <div>
                         <label className={label} htmlFor="image-cloud-url">專案網址</label>
                         <input id="image-cloud-url" className={field} value={url} disabled={locked} onChange={e => change(() => setUrl(e.target.value))} placeholder="https://xxxx.supabase.co" autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="url" />
