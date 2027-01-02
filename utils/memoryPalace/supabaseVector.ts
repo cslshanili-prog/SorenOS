@@ -9,6 +9,7 @@
 
 import type { RemoteVectorConfig, MemoryNode } from './types';
 import { isRetiringSupabaseKey, supabaseAuthHeaders, supabaseKeyKind } from '../supabaseKey';
+import { isYearReviewLeftover } from '../yearReview/memoryNote';
 
 // ─── 初始化 SQL（用戶需在 Supabase SQL Editor 運行一次） ──
 
@@ -383,7 +384,8 @@ export async function searchVectors(
     }
 
     const data = await res.json();
-    return (data || []).map((row: any) => ({
+    // 年度報告以前寫的那條：本機清掉時雲端沒連上會留著，這裡不讓它再被想起來（utils/yearReview/memoryCleanup.ts）
+    return (data || []).filter((row: any) => !isYearReviewLeftover(String(row.memory_id), row.content)).map((row: any) => ({
         memoryId: row.memory_id,
         content: row.content,
         similarity: row.similarity,
@@ -432,7 +434,7 @@ export async function fetchRemoteByRoom(
         });
         if (!res.ok) return [];
         const rows = await res.json();
-        return (rows || []).map((row: any): MemoryNode => ({
+        return (rows || []).filter((row: any) => !isYearReviewLeftover(String(row.memory_id), row.content)).map((row: any): MemoryNode => ({
             id: row.memory_id,
             charId: row.char_id,
             content: row.content || '',

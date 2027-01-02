@@ -1,7 +1,7 @@
 /**
  * 發到私聊裡的年度報告卡片：整份或一頁都是同一種。聊天裡只佔一小塊，點開看全文；角色讀到的是完整文字。
  * 存成 score_card（metadata.scoreCard.type = 'year_review_card'），照上游。給角色看的文字在 summary，
- * 私聊歷史（chatPrompts）和記憶整理（messageFormat）各有一支明寫的分支讀它，雲端吃的是本機組好的同一份歷史。
+ * 私聊歷史（chatPrompts）讀全文，雲端吃的是本機組好的同一份歷史；記憶整理（messageFormat）只讀一句「傳來了年度報告」。
  * 發出去不觸發回覆、不跳去聊天（plans/year-review.md 第 4 批）。
  */
 import type { Message } from '../../types';
@@ -54,11 +54,12 @@ export function parseYearReviewCard(raw: unknown): YearReviewChatCard | null {
 }
 
 /**
- * 給模型看的那一段。viewer 是讀的人：私聊歷史裡是收到卡片的角色（寫點評的就是 TA 時點明那是 TA 寫的），
- * 記憶整理是旁白。
+ * 給模型看的那一段。viewer 是讀的人：私聊歷史裡是收到卡片的角色（寫點評的就是 TA 時點明那是 TA 寫的）；
+ * 記憶整理只寫一句有這回事——全文有別的世界、別的角色的數字，整理進記憶就拿不掉了（2027-01-02）。
  */
 export function formatYearReviewCardForContext(card: YearReviewChatCard, viewer: { charName?: string; asChar: boolean }): string {
-    const own = viewer.asChar && !!card.charName && card.charName === viewer.charName;
+    if (!viewer.asChar) return `[年度報告] ${card.userName || '對方'}傳來了一份 ${card.year} 年度報告`;
+    const own = !!card.charName && card.charName === viewer.charName;
     return [`[年度報告] ${card.summary}`, own ? '（這份報告上的點評是你寫的。）' : ''].filter(Boolean).join('\n');
 }
 

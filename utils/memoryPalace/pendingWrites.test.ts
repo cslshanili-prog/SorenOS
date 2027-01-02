@@ -127,6 +127,23 @@ describe('一批記憶（角色私聊、群聊、多人見面）', () => {
         expect(stored.every(n => n.embedded)).toBe(true);
     });
 
+    it('年度報告那條（2027-01-02 起不再寫進記憶）：以前排著的不自動存、也不丟；用戶點那一筆才存', async () => {
+        stubFetch();
+        const now = at(19);
+        const id = await queuePendingNodes({
+            charId: 'yr1', charName: '艾德蒙', origin: 'year-review', label: '2026 年度報告',
+            nodes: [node('year_review_memory_2026_yr1', 'yr1', '小明打開了 Soren 的 2026 年度報告，請我寫點評。')], error: 'x',
+        }, now);
+        const ctx = { characters: [char('yr1')], palaceConfig, apiConfig, now: now + 86400_000 };
+        const { MemoryNodeDB } = await import('./db');
+        expect(await retryPendingPalaceWrites(ctx)).toEqual({ tried: 0, done: 0, left: 1 });
+        expect(await retryPendingPalaceWrites({ ...ctx, force: true })).toEqual({ tried: 0, done: 0, left: 1 });
+        expect(await MemoryNodeDB.getByCharId('yr1')).toHaveLength(0);
+        expect(await PendingWriteDB.all()).toHaveLength(1);
+        expect(await retryPendingPalaceWrites({ ...ctx, force: true, onlyIds: [id!] })).toMatchObject({ done: 1, left: 0 });
+        expect(await MemoryNodeDB.getByCharId('yr1')).toHaveLength(1);
+    });
+
     it('再存還是不行：次數加一、照退避排下次、記原因', async () => {
         stubFetch({ embeddingDown: true });
         const now = at(19);

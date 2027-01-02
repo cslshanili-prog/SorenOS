@@ -1,9 +1,9 @@
 /**
  * 「特別時光 · 年度報告」的會話：讀本機的數字 → 選誰陪你看（也是以前報告的入口）→ 選你們的形象 → 讀和 TA 的那幾頁 → 翻頁。
  * 邏輯都在 utils/yearReview/，這裡只做流程和接線。規劃見 plans/year-review.md。
- * 選了人：讀完和 TA 的那幾頁，請 TA 寫點評（一次請求，utils/yearReview/ai.ts），寫成了存進歷史、在背景寫進 TA 的記憶；
- * 沒寫成照寫死的文案出，報告上有一條提示可以重試。自己看、沒寫成的那份不先存，寫下第一則評論時才存，免得評論丟掉。
+ * 選了人：讀完和 TA 的那幾頁，請 TA 寫點評（一次請求，utils/yearReview/ai.ts），寫成了存進歷史；沒寫成照寫死的文案出，報告上有一條提示可以重試。自己看、沒寫成的那份不先存，寫下第一則評論時才存，免得評論丟掉。
  * 以前的報告照存下的打開，不重算數字、不重寫點評（plans/year-review.md 第 4 批）。
+ * 報告不寫進 TA 的記憶（2027-01-02）：裡面是 App 外面的數字，還有別的世界、別的角色的事。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOS } from '../../context/OSContext';
@@ -13,8 +13,6 @@ import { refreshUsageStats, storyHostMap, type UsageStats } from '../../utils/us
 import { generateYearReviewAi, type YearReviewAi, type YearReviewAiResult } from '../../utils/yearReview/ai';
 import type { YearReviewPageId, YearReviewReplies } from '../../utils/yearReview/copy';
 import { addYearReviewRecord, deleteYearReviewRecord, readYearReviewHistory, saveYearReviewReplies, type YearReviewRecord } from '../../utils/yearReview/history';
-import { saveYearReviewMemory } from '../../utils/yearReview/memory';
-import { lineMemoryWriteClock } from '../../utils/lineStoryTimeLoad';
 import { resolveUserProfileForChar } from '../../utils/userPersona';
 import { isChatBlocked } from '../../utils/chatBlock';
 import { collectYearReviewCharacter, collectYearReviewNumbers, sortCharactersByYearMessages, yearMessagesByOwner, type YearReviewNumbers } from '../../utils/yearReview/numbers';
@@ -75,7 +73,7 @@ const Screen: React.FC<{ onBack: () => void; backLabel: string; children: React.
 );
 
 export default function YearReviewSession({ onClose }: { onClose: () => void }) {
-    const { characters, groups, userProfile, userProfileBase, apiConfig, updateCharacter, addToast, registerBackHandler } = useOS();
+    const { characters, groups, userProfile, userProfileBase, apiConfig, addToast, registerBackHandler } = useOS();
     const [view, setView] = useState<View>({ kind: 'loading' });
     const [progress, setProgress] = useState<{ read: number; total: number } | null>(null);
     const [stats, setStats] = useState<UsageStats | null>(null);
@@ -188,25 +186,7 @@ export default function YearReviewSession({ onClose }: { onClose: () => void }) 
                 .catch(error => console.warn('[YearReview] 沒寫成點評的那份沒能刪掉，以前的報告裡會多一份', error));
         }
         loadHistory();
-        void rememberReport(char, numbers, result.ai, user.name);
         if (alive.current) setView({ kind: 'report', numbers, ai: result.ai, charId: char.id, charName: char.name, failure: null, replies, recordId, from: 'pick' });
-    };
-
-    /** TA 記得這份報告：在背景寫，不耽誤看。開了記憶宮殿走宮殿（存不成排進待存記憶），沒開寫一條每日記憶 */
-    const rememberReport = async (char: CharacterProfile, numbers: YearReviewNumbers, ai: YearReviewAi, userName: string) => {
-        try {
-            const clock = await lineMemoryWriteClock(char).catch(() => undefined);
-            const result = await saveYearReviewMemory({
-                char, numbers, ai, userName, apiConfig, clock,
-                updateCharacter: (id, update) => updateCharacter(id, update),
-            });
-            trackEvent('年度报告记忆', { 结果: result.status === 'saved' ? (result.where === 'palace' ? '记忆宫殿' : '每日记忆') : '待存' });
-            if (result.status === 'queued') addToast(`${char.name} 會記得這份報告：記憶宮殿這次沒存成，放進待存記憶了`, 'info');
-        } catch (error) {
-            console.error('[YearReview] 年度報告沒能寫進角色的記憶', error);
-            trackEvent('年度报告记忆', { 结果: '失败' });
-            addToast(`這份報告沒能寫進 ${char.name} 的記憶`, 'error');
-        }
     };
 
     const start = () => {

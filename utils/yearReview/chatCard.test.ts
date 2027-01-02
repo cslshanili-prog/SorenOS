@@ -45,10 +45,10 @@ describe('年度報告卡片', () => {
         const card = buildYearReviewCard({ year: 2026, userName: '小明', charName: '小周', pages: [total, affinity] });
         expect(formatYearReviewCardForContext(card, { charName: '小周', asChar: true })).toBe(`[年度報告] ${card.summary}\n（這份報告上的點評是你寫的。）`);
         expect(formatYearReviewCardForContext(card, { charName: '阿遠', asChar: true })).toBe(`[年度報告] ${card.summary}`);
-        expect(formatYearReviewCardForContext(card, { charName: '小周', asChar: false })).toBe(`[年度報告] ${card.summary}`);
+        expect(formatYearReviewCardForContext(card, { charName: '小周', asChar: false })).toBe('[年度報告] 小明傳來了一份 2026 年度報告');
     });
 
-    it('發給 TA：寫成你傳的一則卡片，私聊歷史和記憶整理都讀得到全文', async () => {
+    it('發給 TA：寫成你傳的一則卡片，私聊歷史讀得到全文，記憶整理只有一句（報告裡別的角色的事不進記憶）', async () => {
         const card = buildYearReviewCard({ year: 2026, userName: '小明', charName: '小周', pages: [total, affinity] });
         const now = Date.now() - 60_000;
         const id = await sendYearReviewCard('c-year-card', card, now);
@@ -64,6 +64,6 @@ describe('年度報告卡片', () => {
         expect(sent).toContain('這份報告上的點評是你寫的');
 
         const archived = normalizeMessageContent(row, '小周', '小明');
-        expect(archived).toBe(`[年度報告] ${card.summary}`);
+        expect(archived).toBe('[年度報告] 小明傳來了一份 2026 年度報告');
     });
 });
