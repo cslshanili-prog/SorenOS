@@ -157,7 +157,9 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
             const personaRel = post.author.kind === 'user' && graph.personaRelation ? graph.personaRelation(id, post.author.personaKey) : 'main';
             const relation = personaRel === 'seen' ? '在群裡見過，不熟'
                 : personaRel === 'stranger' ? '不認識的人'
-                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined });
+                : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined })
+                    // 角色公開發的，路過滑到的人跟它沒交情：不寫的話模型會當成大家都認識它
+                    || (post.author.kind !== 'user' && post.author.id && !graph.areFriends(id, post.author.id) ? '不認識的人' : '');
             return { id, name: nameOf(id), brief, relation };
         });
         const authorName = actorDisplayName(post.author, ctx.characters, userName, graph);

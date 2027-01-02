@@ -17,6 +17,8 @@ type FriendChar = Pick<CharacterProfile, 'id'> & {
     chatBlock?: CharacterProfile['chatBlock'];
     altOf?: string;
     altUserFriend?: boolean;
+    /** 所在的世界（神經鏈接的 CharacterGroup）；沒有＝沒分世界 */
+    groupId?: string;
     /** 新生的路人還不認識你（plans/new-friends.md 第 3 批）：通過它的申請之前不是你的朋友 */
     knowsNobody?: boolean;
     /** 配角（多半從舊 NPC 搬來）的關係清單：寫了誰就算認識誰 */
@@ -28,6 +30,8 @@ export interface FriendGraph {
     kindOf(id: string): 'user' | 'character';
     /** 兩人之間有拉黑（私聊拉黑或通訊錄拉黑／刪除）：連公開貼文都看不到。 */
     isBlocked(a: string, b: string): boolean;
+    /** 兩個角色在同一個世界（都沒分世界也算）；小號照本人的世界算。角色公開發的貼文只傳到自己的世界。 */
+    sameWorld(a: string, b: string): boolean;
     /**
      * 角色跟「用戶的某張身份卡」是什麼關係（同一世界裡不同身份是不同的人，
      * 見 plans/multi-persona-isolation-design.md）：main＝它的主身份（私聊那條線），
@@ -73,6 +77,13 @@ export function buildFriendGraph(characters: FriendChar[], personas?: PersonaKno
     const listsFriend = (a: string, b: string): boolean => contactOf(a, b)?.status === 'friend';
     const knows = (a: string, b: string): boolean => !!charById.get(a)?.relationships?.some(r => r.targetId === b);
 
+    const sameWorld = (a: string, b: string): boolean => {
+        const [x, y] = [charById.get(a), charById.get(b)];
+        // 小號照本人現在的世界算：本人後來搬了世界，小號卡上的 groupId 不會跟著改
+        const worldOf = (c: FriendChar) => (c.altOf && charById.get(c.altOf) || c).groupId || '';
+        return !!x && !!y && worldOf(x) === worldOf(y);
+    };
+
     const areFriends = (a: string, b: string): boolean => {
         if (a === b) return true;
         if (isBlocked(a, b)) return false;
@@ -96,7 +107,7 @@ export function buildFriendGraph(characters: FriendChar[], personas?: PersonaKno
     const personaName = (personaKey: string | undefined): string | undefined =>
         personas && personaKey ? personas.nameOf(personaKey) : undefined;
 
-    return { areFriends, kindOf, isBlocked, personaRelation, personaName };
+    return { areFriends, kindOf, isBlocked, sameWorld, personaRelation, personaName };
 }
 
 /** 這個人看不看得到這篇貼文。 */
@@ -106,7 +117,10 @@ export function canViewMoment(viewerId: string, post: Pick<MomentPost, 'author' 
     if (authorId === viewerId) return true;
     if (graph.isBlocked?.(authorId, viewerId)) return false;
     const { mode, allow } = post.visibility;
-    if (mode === 'public') return true;
+    if (mode === 'public') {
+        // 角色公開發的（現在只有小號）：自己世界的人滑得到，別的世界的要是朋友才行（2027-01-02）。你發的公開貼文照舊誰都看得到
+        return post.author.kind === 'user' || viewerId === USER_ID || graph.sameWorld(authorId, viewerId) || graph.areFriends(authorId, viewerId);
+    }
     if (mode === 'custom') return !!allow?.includes(viewerId);
     // 用戶用別的身份發的「朋友可見」：對這個角色來說不是朋友（見過的是群友、不是好友）
     if (post.author.kind === 'user' && graph.personaRelation && graph.personaRelation(viewerId, post.author.personaKey) !== 'main') return false;

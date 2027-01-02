@@ -61,4 +61,13 @@ describe('角色在別人的貼文底下留言', () => {
         expect(prompt).toContain('房東: 好看');
         expect(buildCharCommentPrompt({ charName: '小雨', authorName: '小安', post: { content: '', images: [] }, thread: '' })).toContain('（還沒有人留言）');
     });
+
+    it('不認識發文的人：不寫「你們的關係」', async () => {
+        const { buildCharCommentPrompt } = await import('./momentsReply');
+        const base = { charName: '小雨', authorName: '夜航', post: { content: '睡不著', images: [] }, thread: '' };
+        expect(buildCharCommentPrompt(base)).toContain('從你和夜航的關係出發，不要客套。');
+        const prompt = buildCharCommentPrompt({ ...base, authorIsStranger: true });
+        expect(prompt).toContain('你不認識夜航，是路過滑到的');
+        expect(prompt).not.toContain('從你和夜航的關係出發');
+    });
 });

@@ -167,8 +167,10 @@ export function buildCharCommentPrompt(params: {
     personaNote?: string;
     /** 貼文或留言裡有小號：「認出要有證據」 */
     strangerRule?: string;
+    /** 發文的角色跟它不是朋友（公開貼文，路過滑到的） */
+    authorIsStranger?: boolean;
 }): string {
-    const { charName, authorName, post, thread, personaNote, strangerRule } = params;
+    const { charName, authorName, post, thread, personaNote, strangerRule, authorIsStranger } = params;
     const photos = post.images.length ? `（配了 ${post.images.length} 張照片）` : '';
     return `你（${charName}）在朋友圈滑到${authorName}發的動態${photos}：
 「${post.content || '（只有照片）'}」
@@ -176,9 +178,16 @@ export function buildCharCommentPrompt(params: {
 底下目前的留言：
 ${thread || '（還沒有人留言）'}
 
-用你平常的口吻在底下留一句言，像真的在朋友圈留言。從你和${authorName}的關係出發，不要客套。${personaNote ? `\n${personaNote}` : ''}${strangerRule ? `\n${strangerRule}` : ''}
+用你平常的口吻在底下留一句言，像真的在朋友圈留言。${authorIsStranger ? `你不認識${authorName}，是路過滑到的；照你看到陌生人貼文的樣子留。` : `從你和${authorName}的關係出發，不要客套。`}${personaNote ? `\n${personaNote}` : ''}${strangerRule ? `\n${strangerRule}` : ''}
 ${MOMENTS_VOICE_RULE}
 只輸出留言內容本身，不要帶名字、不要加引號。`;
+}
+
+/** 發文的角色是不是它不認識的人：不是朋友、也不是自己的小號（或小號的本人） */
+function isStrangerAuthor(char: CharacterProfile, author: MomentPost['author'], characters: CharacterProfile[], graph?: FriendGraph): boolean {
+    if (!graph || author.kind === 'user' || !author.id) return false;
+    const owner = characters.find(c => c.id === author.id)?.altOf || author.id;
+    return owner !== (char.altOf || char.id) && !graph.areFriends(char.id, author.id);
 }
 
 /** 讓角色在某篇貼文底下留一句言；成功回傳 true。 */
@@ -207,6 +216,7 @@ export async function commentAsCharacter(params: {
                 { role: 'system', content: ContextBuilder.buildRoleSettingsContext(char) },
                 { role: 'user', content: buildCharCommentPrompt({
                     charName: char.name, authorName, post, thread, personaNote: personaNote(),
+                    authorIsStranger: isStrangerAuthor(char, post.author, characters, graph),
                     strangerRule: [post.author.id, ...post.comments.map(c => c.actor.id)].some(id => !!characters.find(c => c.id === id)?.altOf) ? ALT_RECOGNITION_RULE : undefined,
                 }) + bondTail(char, [post.author], nameOf) },
             ],

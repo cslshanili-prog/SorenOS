@@ -67,7 +67,7 @@ interface MomentPost {
 一個函數 `canView(viewerId, post, graph)` 決定誰看得到，純函數、寫單測。
 
 1. 作者自己 → 看得到
-2. `public` → 所有人看得到
+2. `public` → 你發的：所有人看得到。角色發的（現在只有小號）：自己世界的人看得到，別的世界的要是朋友才行（2027-01-02，Liora 回報小號發文三個世界的人都跑來按讚、回文；判斷在 `momentsPool.ts` 的 `sameWorld`，小號照本人現在的世界算，都沒分世界算同一個）
 3. `custom` → 只有 `allow` 裡的人
 4. `friends` → 作者跟看的人是朋友才看得到
 
