@@ -633,8 +633,8 @@ describe('動態去重 dropDuplicatePosts', () => {
 
 describe('WorldScheduler', () => {
     beforeEach(() => {
-        localStorage.removeItem('world_tick_slots');
-        localStorage.removeItem('world_tick_fired');
+        // 從調度器清：直接刪 localStorage 會被當成「剛寫的被瀏覽器退回」（utils/settledStorage.ts）
+        WorldScheduler.reconcile([]);
         vi.useFakeTimers();
     });
     afterEach(() => {

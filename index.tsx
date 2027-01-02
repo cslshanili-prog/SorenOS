@@ -12,6 +12,7 @@ import { resumeViewportWatch } from './utils/viewportReset';
 import { installAutofillGuard } from './utils/autofillGuard';
 import { installWakeListener } from './utils/proactivePushConfig';
 import { initAnalytics } from './utils/analytics';
+import { cleanupLocalSettings } from './utils/localSettingsCleanup';
 import { Capacitor } from '@capacitor/core';
 
 // 默認構建不開啟時 Rollup 會整段裁掉；普通瀏覽器/PWA 不加載原生插件、不申請權限。
@@ -33,6 +34,9 @@ KeepAlive.init().then(() => {
   // Record every wake the SW reports so the diagnostic panel can show "last received".
   installWakeListener();
 });
+
+// 小設定區（localStorage）很小，先把放錯地方的快取和圖清走，後面的設定才存得進去
+void cleanupLocalSettings();
 
 const disposeIOSStatusBarEdge = installIOSStatusBarEdge();
 // App 裡的文字框都不是表單：擋掉 iOS 鍵盤上的「自動填寫聯絡人」（utils/autofillGuard.ts）

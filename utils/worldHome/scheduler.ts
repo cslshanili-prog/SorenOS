@@ -14,10 +14,13 @@
  * 存儲（localStorage，獨立鍵，不與 vr_schedules / proactive 擠佔）：
  *   - world_tick_slots: { [worldId]: { slots: slot[]; tz?: string } }（舊格式 slot[] 讀時自動兼容）
  *   - world_tick_fired: { [worldId]: { date: 'YYYY-MM-DD', fired: slot[] } }
+ * 讀寫走 utils/settledStorage.ts：存不住（滿了、iPhone 收下又退回）時用記憶體那份，資料庫另外留一份，
+ * 開 App 由 restore() 對回來。「今天演過哪幾段」存不住的話，會一輪一輪重複叫模型。
  */
 
 import type { WorldProfile } from '../../types';
 import { nowInTimeZone } from '../timezone';
+import { SCHEDULE_BACKUP_ASSETS, createSettledStorage } from '../settledStorage';
 
 export type WorldTickSlot = 'latenight' | 'morning' | 'noon' | 'evening';
 
@@ -54,9 +57,16 @@ export const toTickEntries = (worlds: WorldProfile[]): { worldId: string; slots:
             tz: (w.timeMode ?? 'real') === 'sim' ? undefined : w.timezone,
         }));
 
+const storage = createSettledStorage({
+    keys: [SLOTS_KEY, FIRED_KEY],
+    backupAssetId: SCHEDULE_BACKUP_ASSETS.world,
+    source: '家園',
+    kept: '家園的每日演繹改存在資料庫，照常會演',
+});
+
 function load<T>(key: string): T {
     try {
-        const raw = localStorage.getItem(key);
+        const raw = storage.read(key);
         const parsed = raw ? JSON.parse(raw) : {};
         return (parsed && typeof parsed === 'object' ? parsed : {}) as T;
     } catch {
@@ -65,8 +75,7 @@ function load<T>(key: string): T {
 }
 
 function save(key: string, value: object) {
-    if (Object.keys(value).length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
+    storage.write(key, Object.keys(value).length === 0 ? null : JSON.stringify(value));
 }
 
 /** 某世界當地的「今天」與「現在幾點」。tz 空 = 本機。 */
@@ -143,7 +152,38 @@ function detachListeners() {
     }
 }
 
+let restorePromise: Promise<void> | null = null;
+
 export const WorldScheduler = {
+    /**
+     * 開 App 時把資料庫那份對回來（一次開著只對一次），要在 onTrigger、reconcile 之前等它做完。
+     * 時段設定照資料庫的（reconcile 之後還會照世界配置再對）；「今天演過哪幾段」取比較新的那天，
+     * 同一天兩邊合起來算，寧可少補一輪也不重複演。
+     */
+    restore(): Promise<void> {
+        restorePromise ??= (async () => {
+            const saved = await storage.loadBackup();
+            const slots = load<SlotsMap>(SLOTS_KEY);
+            if (!saved) {
+                if (Object.keys(slots).length > 0) storage.queueBackup();
+                return;
+            }
+            const fired = load<FiredMap>(FIRED_KEY);
+            const nextSlots: SlotsMap = { ...slots, ...saved.map<SlotEntry | WorldTickSlot[]>(SLOTS_KEY) };
+            const nextFired: FiredMap = { ...fired };
+            for (const [id, rec] of Object.entries(saved.map<FiredMap[string]>(FIRED_KEY))) {
+                const mine = fired[id];
+                if (mine && mine.date > rec.date) continue;
+                nextFired[id] = mine?.date === rec.date
+                    ? { date: rec.date, fired: [...new Set([...mine.fired, ...rec.fired])] }
+                    : rec;
+            }
+            if (JSON.stringify(nextSlots) !== JSON.stringify(slots)) save(SLOTS_KEY, nextSlots);
+            if (JSON.stringify(nextFired) !== JSON.stringify(fired)) save(FIRED_KEY, nextFired);
+        })();
+        return restorePromise;
+    },
+
     /** 註冊觸發回調（應用啟動時調一次）。 */
     onTrigger(callback: (worldId: string, trigger: 'observe' | 'tick') => void | Promise<void>) {
         triggerCallback = callback;

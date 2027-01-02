@@ -21,6 +21,8 @@ import { optimizeResourceStorage, type OptimizeProgress, type OptimizeResult } f
 import { trackEvent } from '../../utils/analytics';
 import { clearBackupTempFiles, measureBackupTempFiles } from '../../utils/zipStream/opfsSink';
 import { isBackupRunning, isRestoreRunning } from '../../utils/backupRunState';
+import { readLocalStorageUsage, type LocalStorageUsage } from '../../utils/localStorageStats';
+import { isAnyStorageFailing } from '../../utils/settledStorage';
 
 /**
  * 算好的結果放模塊級緩存：SettingsSection 收起時會把子樹整個卸載，
@@ -86,6 +88,50 @@ function describeOptimizeResult(r: OptimizeResult): string {
     if (r.scanUnavailable) text += '這次沒能檢查重複圖片，換個環境再試試。';
     return text + vectorNote + reloadNote;
 }
+
+/** 小設定區一次列幾項 */
+const SETTINGS_AREA_TOP = 5;
+
+/**
+ * 小設定區（localStorage）：排程、API、外觀這些設定放的地方，跟上面的圖片、聊天是分開的空間，
+ * 固定很小，滿了新的設定存不住。量它很快，面板一打開就顯示（docs/local-settings-area.md）。
+ */
+const SettingsAreaUsage: React.FC = () => {
+    const [usage] = useState<LocalStorageUsage>(() => readLocalStorageUsage());
+    const [failing] = useState(() => isAnyStorageFailing());
+    const percent = Math.min(100, (usage.bytes / usage.limitBytes) * 100);
+    const tight = failing || percent >= 80;
+    return (
+        <div data-testid="settings-area-usage" className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2.5 mb-3">
+            <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <span className="text-[11px] font-bold text-slate-600">小設定區</span>
+                <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                    {formatBytes(usage.bytes)}<span className="font-medium text-slate-400"> / 約 {formatBytes(usage.limitBytes)}</span>
+                </span>
+            </div>
+            <div className="h-1 rounded-full bg-slate-200/70 overflow-hidden mb-1.5">
+                <div className={`h-full rounded-full ${tight ? 'bg-amber-500' : 'bg-violet-400'}`} style={{ width: `${Math.max(1, percent)}%` }} />
+            </div>
+            <p className={`text-[10px] leading-relaxed ${tight ? 'text-amber-600' : 'text-slate-400'}`}>
+                {failing
+                    ? '現在存不下新的設定，主動消息、彼方、家園的排程先改存在資料庫，照常會跑。下面幾項佔最多。'
+                    : tight
+                        ? `${percent >= 97 ? '滿了，新的設定存不住' : '快滿了，滿了之後新的設定會存不住'}。下面幾項佔最多。`
+                        : '排程、API、外觀這些設定放在這裡，跟圖片和聊天記錄是分開的空間。'}
+            </p>
+            {usage.items.length > 0 && (
+                <div className="mt-2 space-y-1">
+                    {usage.items.slice(0, SETTINGS_AREA_TOP).map(item => (
+                        <div key={item.label} className="flex items-baseline justify-between gap-2">
+                            <span className="text-[11px] text-slate-500 truncate">{item.label}</span>
+                            <span className="text-[11px] text-slate-600 font-medium tabular-nums shrink-0">{formatBytes(item.bytes)}</span>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+};
 
 const StorageUsagePanel: React.FC = () => {
     const [overview, setOverview] = useState<StorageOverview | null>(null);
@@ -258,6 +304,8 @@ const StorageUsagePanel: React.FC = () => {
                     )}
                 </div>
             )}
+
+            <SettingsAreaUsage />
 
             {/* ── 持久化許可 ── */}
             <div className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2.5 mb-3">
