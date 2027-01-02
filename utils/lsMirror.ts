@@ -6,7 +6,7 @@
  * os_api_config），而角色、聊天記錄（IndexedDB）完好。部分移動端瀏覽器/系統清理工具
  * 會只清 WebView 的 localStorage 而留下 IndexedDB，重新導入雲備份後一切恢復也與此吻合。
  *
- * 方案：把「備份體系裡也會帶走的那批小體積配置鍵」定期快照進 IndexedDB assets 表；
+ * 方案：把小體積配置鍵（兩份名單：跟著備份走的、只留這台設備的）定期快照進 IndexedDB assets 表；
  * 啟動時若發現某鍵在 localStorage 裡缺失而鏡像裡有，就回填。真值仍是 localStorage，
  * 鏡像只在"丟了"的時候兜底——localStorage 裡已有的值永遠優先，不會被鏡像覆蓋。
  *
@@ -32,6 +32,7 @@ export const MIRRORED_KEYS: readonly string[] = [
     'os_memory_palace_config',
     'os_remote_vector_config',
     'os_cloud_backup_config',            // 丟了連"從雲端恢復"都要重新配
+    'soren_photo_cloud_v1',              // 圖片雲端備份：丟了，只剩縮圖的照片就找不到原圖
     'os_dream_collection',               // 夢境盲盒收藏冊（帳號級圖鑑，純積累不可再生）
     'world_home_api',                    // 家園全局 API 覆蓋
     'study_api_config',
@@ -45,7 +46,44 @@ export const MIRRORED_KEYS: readonly string[] = [
     'os_last_active_char_id',
 ];
 
+/**
+ * 同樣鏡像，但另存一份、不隨備份搬（utils/settledStorage.ts 的 isScheduleBackupAssetId 會跳過）的鍵。
+ * 這裡有只該留在這台設備的 Key、登入和匿名身份；MIRRORED_KEYS 那份會跟著整合備份出去，不能混在一起。
+ */
+export const DEVICE_MIRRORED_KEYS: readonly string[] = [
+    'vr_po_device',                      // 漂流瓶、接龍詩的匿名身份（丟了 = 變成另一個人）
+    'vr_po_base',
+    'aetheros.mcp.servers',
+    'aetheros.mcp.useNativeTools',
+    'aetheros.mcd.mcpToken',
+    'aetheros.mcd.mcpEnabled',
+    'aetheros.luckin.mcpToken',
+    'aetheros.luckin.mcpEnabled',
+    'sully_music_cfg_v1',                // 音樂登入
+    'browser_brave_key',
+    'browser_use_real_search',
+    'sully_firecrawl_api_key_v1',
+    'sully_video_parse_key_v1',
+    'sully_proxy_worker_url_v1',
+    'check_phone_api',
+    'mall_api',
+    'library_describe_api',
+    'qqBridge:wsUrl',
+    'qqBridge:token',
+    'qqBridge:charId',
+    'qqBridge:whitelist',
+    'qqBridge:enabled',
+    'world_custom_styles',               // 家園的自訂文風
+];
+
 const MIRROR_ASSET_ID = 'ls_mirror_v1';
+export const DEVICE_MIRROR_ASSET_ID = 'ls_mirror_device_v1';
+const MIRRORS: ReadonlyArray<{ assetId: string; keys: readonly string[] }> = [
+    { assetId: MIRROR_ASSET_ID, keys: MIRRORED_KEYS },
+    { assetId: DEVICE_MIRROR_ASSET_ID, keys: DEVICE_MIRRORED_KEYS },
+];
+/** 有鍵被補回時發出：在補回之前就讀過設定的地方（音樂播放器）聽到要重讀 */
+export const LS_MIRROR_RESTORED_EVENT = 'soren:ls-mirror-restored';
 const SNAPSHOT_INTERVAL_MS = 5 * 60_000;
 
 type MirrorPayload = { savedAt: number; data: Record<string, string> };
@@ -56,44 +94,52 @@ type MirrorPayload = { savedAt: number; data: Record<string, string> };
  * 必須在任何讀 localStorage 的初始化邏輯（OSContext.loadSettings 等）之前 await。
  */
 export async function healLocalStorageMirror(): Promise<string[]> {
-    let payload: MirrorPayload | null = null;
-    try {
-        payload = await DB.getAssetRaw(MIRROR_ASSET_ID);
-    } catch {
-        return [];
-    }
-    const data = payload?.data;
-    if (!data || typeof data !== 'object') return [];
-
     const restored: string[] = [];
-    for (const key of MIRRORED_KEYS) {
-        const v = data[key];
-        if (typeof v !== 'string') continue;
+    for (const { assetId, keys } of MIRRORS) {
+        let payload: MirrorPayload | null = null;
         try {
-            if (localStorage.getItem(key) === null) {
-                localStorage.setItem(key, v);
-                restored.push(key);
-            }
+            payload = await DB.getAssetRaw(assetId);
         } catch {
-            // quota 滿 / 私有模式寫不進：兜底失敗就算了，不能讓啟動流程掛掉
+            continue;
+        }
+        const data = payload?.data;
+        if (!data || typeof data !== 'object') continue;
+        for (const key of keys) {
+            const v = data[key];
+            if (typeof v !== 'string') continue;
+            try {
+                if (localStorage.getItem(key) === null) {
+                    localStorage.setItem(key, v);
+                    restored.push(key);
+                }
+            } catch {
+                // quota 滿 / 私有模式寫不進：兜底失敗就算了，不能讓啟動流程掛掉
+            }
         }
     }
+    if (restored.length > 0 && typeof window !== 'undefined') window.dispatchEvent(new Event(LS_MIRROR_RESTORED_EVENT));
     return restored;
 }
 
 /** 把當前 localStorage 裡的鏡像鍵快照進 IndexedDB。全部缺失時不寫（避免拿空快照覆蓋有效鏡像）。 */
 export async function snapshotLocalStorageMirror(): Promise<void> {
-    const data: Record<string, string> = {};
-    for (const key of MIRRORED_KEYS) {
+    const shots = MIRRORS.map(({ assetId, keys }) => {
+        const data: Record<string, string> = {};
+        for (const key of keys) {
+            try {
+                const v = localStorage.getItem(key);
+                if (v !== null) data[key] = v;
+            } catch { /* ignore */ }
+        }
+        return { assetId, data };
+    });
+    // 兩份都空才是「整個被清掉」。只有一份空，是那幾樣真的沒設或剛刪掉，照寫，不然刪掉的會復活
+    if (shots.every(s => Object.keys(s.data).length === 0)) return;
+    for (const { assetId, data } of shots) {
         try {
-            const v = localStorage.getItem(key);
-            if (v !== null) data[key] = v;
-        } catch { /* ignore */ }
+            await DB.saveAssetRaw(assetId, { savedAt: Date.now(), data } satisfies MirrorPayload);
+        } catch { /* 鏡像寫失敗不影響主流程 */ }
     }
-    if (Object.keys(data).length === 0) return;
-    try {
-        await DB.saveAssetRaw(MIRROR_ASSET_ID, { savedAt: Date.now(), data } satisfies MirrorPayload);
-    } catch { /* 鏡像寫失敗不影響主流程 */ }
 }
 
 let listenersAttached = false;

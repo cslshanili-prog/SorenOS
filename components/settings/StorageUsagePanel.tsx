@@ -23,7 +23,7 @@ import { clearBackupTempFiles, measureBackupTempFiles } from '../../utils/zipStr
 import { isBackupRunning, isRestoreRunning } from '../../utils/backupRunState';
 import ImageCompressCard from './ImageCompressCard';
 import { readLocalStorageUsage, type LocalStorageUsage } from '../../utils/localStorageStats';
-import { isAnyStorageFailing } from '../../utils/settledStorage';
+import { isAnyStorageFailing, readStorageTrouble, type StorageTrouble } from '../../utils/settledStorage';
 
 /**
  * 算好的結果放模塊級緩存：SettingsSection 收起時會把子樹整個卸載，
@@ -100,6 +100,8 @@ const SETTINGS_AREA_TOP = 5;
 const SettingsAreaUsage: React.FC = () => {
     const [usage] = useState<LocalStorageUsage>(() => readLocalStorageUsage());
     const [failing] = useState(() => isAnyStorageFailing());
+    const [trouble, setTrouble] = useState<StorageTrouble | null>(null);
+    useEffect(() => { void readStorageTrouble().then(setTrouble); }, []);
     const percent = Math.min(100, (usage.bytes / usage.limitBytes) * 100);
     const tight = failing || percent >= 80;
     return (
@@ -120,6 +122,11 @@ const SettingsAreaUsage: React.FC = () => {
                         ? `${percent >= 97 ? '滿了，新的設定存不住' : '快滿了，滿了之後新的設定會存不住'}。下面幾項佔最多。`
                         : '排程、API、外觀這些設定放在這裡，跟圖片和聊天記錄是分開的空間。'}
             </p>
+            {trouble && (
+                <p className="mt-1 text-[10px] leading-relaxed text-amber-600">
+                    {new Date(trouble.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 存不住過一次（{trouble.source}）。當場測試：{trouble.test}。
+                </p>
+            )}
             {usage.items.length > 0 && (
                 <div className="mt-2 space-y-1">
                     {usage.items.slice(0, SETTINGS_AREA_TOP).map(item => (

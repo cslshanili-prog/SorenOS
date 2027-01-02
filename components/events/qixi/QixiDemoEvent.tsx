@@ -48,7 +48,7 @@ import {
     selectQixiWordTurn,
 } from '../../../utils/qixiSessionState';
 
-export const QIXI_DEMO_RECORD_KEY = 'qixi_2026_dual_layer_v7';
+export { QIXI_DEMO_RECORD_KEY } from '../../../utils/qixiLaunchPopup';
 
 type Stage = 'cover' | 'colorSelect' | 'loading' | 'fakeChat' | 'distort' | 'entry' | 'sceneTransition' | 'scene' | 'bridgeLoading' | 'bridge' | 'bridgeCrossing' | 'reunionLoading' | 'reunion' | 'touch' | 'ending';
 type MaterialPhaseReady = 0 | 1 | 2 | 3;

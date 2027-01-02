@@ -176,7 +176,7 @@ export const BondAnniversaryPage: React.FC<{
             {/* 照片（點了換） */}
             <button type="button" className="absolute inset-x-0 top-0 bottom-[250px] block w-full overflow-hidden" aria-label="換照片" disabled={!card} onClick={() => setMenu(true)}>
                 {photoUrl ? (
-                    <FramedPhoto url={photoUrl} frame={frame} className="h-full w-full" />
+                    <FramedPhoto original url={photoUrl} frame={frame} className="h-full w-full" />
                 ) : (
                     <div className="h-full w-full flex flex-col items-center justify-center gap-2 text-white/80"
                         style={{ background: 'radial-gradient(120% 90% at 30% 20%, #b8505f 0%, #6e2235 45%, #2a0b14 100%)' }}>
@@ -288,7 +288,7 @@ const AnniversaryFramePage: React.FC<{
     return (
         <div className="absolute inset-0 overflow-hidden bond-root" style={{ background: '#000' }}>
             <div className="absolute inset-x-0 top-0 bottom-[250px]">
-                <FramedPhoto url={url} frame={f} onFrame={setF} className="h-full w-full" />
+                <FramedPhoto original url={url} frame={f} onFrame={setF} className="h-full w-full" />
             </div>
             <div className="absolute inset-x-0 bottom-0 h-[250px] bg-black/70 pointer-events-none" />
             <div className="absolute left-0 bottom-[40px] h-[270px] bg-white/35 border border-dashed border-white/80 pointer-events-none grid place-items-center" style={{ width: 'min(390px, calc(100% - 50px))' }}>

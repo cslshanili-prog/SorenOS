@@ -27,7 +27,7 @@
 // 裡的令牌照樣命中——令牌在 JSON 文本里也是原樣的一段純文本。
 
 import { DB } from './db';
-import { BLOBREF_PREFIX, getBlobForRef } from './blobRef';
+import { BLOBREF_PREFIX, getLocalBlobForRef } from './blobRef';
 import { REF_SOURCE_STORES } from './blobGc';
 
 // 與 blobGc 的分頁大小同值：批間事務各自獨立，內存峰值只有一批。
@@ -139,7 +139,7 @@ export async function rewriteBlobRefs(
     }
     // canonical 必須真有 Blob 在——把好引用改到一個空令牌上就是實打實的破圖。
     for (const canonical of canonicals) {
-        if (!(await getBlobForRef(canonical))) {
+        if (!(await getLocalBlobForRef(canonical))) {
             throw new Error(`合併映射非法：保留方 ${canonical} 讀不到 Blob，已中止（引用未改動）。`);
         }
     }

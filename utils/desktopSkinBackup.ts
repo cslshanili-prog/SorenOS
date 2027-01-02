@@ -7,7 +7,7 @@
 // blobs/* 旁路走、導入端按原 id 寫回（見 utils/backupBlobs.ts）。這裡只負責一件事：
 // 圖已丟的死令牌不帶，恢復端拿到的鍵要麼可解析、要麼乾脆沒有。
 
-import { isBlobRef, getBlobForRef, migrateDataUrlToRef } from './blobRef';
+import { isBlobRef, getLocalBlobForRef, migrateDataUrlToRef } from './blobRef';
 
 // 純字符串偏好鍵（原樣帶走）
 const PLAIN_KEYS = [
@@ -37,7 +37,7 @@ export async function exportDesktopSkinLocal(includeImage = true): Promise<Recor
         if (img) {
             if (isBlobRef(img)) {
                 // 解析得到才帶令牌；圖已丟就不帶，避免導出一個恢復端解不開的死鍵
-                if (await getBlobForRef(img)) rec[BOARD_IMG_KEY] = img;
+                if (await getLocalBlobForRef(img)) rec[BOARD_IMG_KEY] = img;
             } else {
                 rec[BOARD_IMG_KEY] = img; // 舊 data: / 圖床 http，原樣可移植
             }

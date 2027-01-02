@@ -21,10 +21,13 @@
 // 的可移植令牌會按當前部署 BASE_URL 解開，避免備份跨域/跨殼恢復後傢俱路徑失效。
 // 惰性遷移由各消費方（壁紙加載、進入小屋）在讀到 data: 時順手 put 成 Blob 完成。
 
+import { useEffect, useState } from 'react';
 import { useBlobUrl } from '@rei-standard/blob-store/react';
 import { dataUrlToBlob, blobToDataUrl, hashBlob } from '@rei-standard/blob-store';
-import { DB } from './db';
-import { blobStore } from './blobStore';
+import { DB, type BlobThumbOf } from './db';
+import { blobStore, originalStore } from './blobStore';
+import { loadImageCloudConfig } from './imageCloud/config';
+import { loadRemoteOriginal } from './imageCloud/original';
 import { REF_SOURCE_STORES } from './blobGc';
 import type { AppearancePreset, ChatTheme } from '../types';
 import { resolveBuiltinRoomAssetUrl } from './roomTemplateAssets';
@@ -65,8 +68,16 @@ export async function putImageBlob(blob: Blob): Promise<string> {
     return blobStore.put(blob);
 }
 
-/** 讀取令牌對應的 Blob（非令牌或不存在返回 null）。 */
+/**
+ * 讀取令牌對應的 Blob（非令牌或不存在返回 null）。拿到的是原圖：本機只剩縮圖時會去用戶的雲端抓
+ * （抓不到給縮圖）。只想知道本機有沒有、或要照本機現況處理（備份、去重）用 getLocalBlobForRef。
+ */
 export async function getBlobForRef(ref: string): Promise<Blob | null> {
+    return originalStore.get(ref);
+}
+
+/** 只讀本機，不連網；拿到的可能是縮圖。 */
+export async function getLocalBlobForRef(ref: string): Promise<Blob | null> {
     return blobStore.get(ref);
 }
 
@@ -74,7 +85,12 @@ export async function getBlobForRef(ref: string): Promise<Blob | null> {
  * 備份導入用：把 Blob 按既有令牌的原 id 寫回（SDK restore）。令牌身份保住，
  * JSON 裡的引用零改寫。非法令牌 / 非 Blob 由 SDK 吵著拋，調用方應中止導入。
  */
-export async function restoreBlobRef(token: string, blob: Blob): Promise<void> {
+export async function restoreBlobRef(token: string, blob: Blob, thumbOf?: BlobThumbOf): Promise<void> {
+    // 備份檔裡這張是縮圖：連同「原圖在雲端哪裡」一起寫回；本機已經有原圖就留原圖
+    if (thumbOf && isBlobRef(token)) {
+        await DB.restoreBlobAssetThumb(token.slice(BLOBREF_PREFIX.length), blob, thumbOf);
+        return;
+    }
     await blobStore.restore(token, blob);
 }
 
@@ -194,6 +210,13 @@ export function clearContentMemo(): void {
     contentMemo.clear();
 }
 
+/** 本機還有這張的原圖。只剩縮圖的不能拿來共用：新的欄位會跟著變糊。 */
+async function hasLocalOriginal(ref: string): Promise<boolean> {
+    if (!loadImageCloudConfig()) return !!(await blobStore.get(ref));
+    const row = await DB.getBlobAssetRow(ref.slice(BLOBREF_PREFIX.length));
+    return !!row && !row.thumbOf;
+}
+
 /**
  * 存 Blob，但先看看同樣內容的是不是已經有了——有就複用它的令牌，不再存第二份。
  * 算不出哈希（非安全上下文沒有 crypto.subtle）時退化成普通 put，功能照舊、只是不去重。
@@ -210,7 +233,7 @@ export async function putImageBlobDeduped(blob: Blob): Promise<{ token: string; 
         // 記住的令牌可能已經不在了：它寫進某個字段後那個字段又被改掉，Blob 成孤兒被 GC 收走。
         // 直接還回去就是個死令牌，所以確認 Blob 還在才複用。
         if (remembered) {
-            if (await getBlobForRef(remembered)) return { token: remembered, reused: true };
+            if (await hasLocalOriginal(remembered)) return { token: remembered, reused: true };
             contentMemo.delete(hash);
         }
     }
@@ -323,7 +346,7 @@ export async function migrateAppearancePresetBlobRefs(
  * Blob 已丟時返回空串（避免把死令牌當 img src 用）。
  */
 export async function resolveRefToDataUrl(value: string): Promise<string> {
-    return blobStore.resolveToDataUrl(value);
+    return originalStore.resolveToDataUrl(value);
 }
 
 /**
@@ -334,7 +357,7 @@ export async function resolveRefToDataUrl(value: string): Promise<string> {
  */
 export async function resolveBlobRefsDeep(root: unknown): Promise<void> {
     if (root === null || typeof root !== 'object') return;
-    await blobStore.resolveDeep(root);
+    await originalStore.resolveDeep(root);
 }
 
 // ─── React 渲染 hook ────────────────────────────────────────────
@@ -352,4 +375,29 @@ export function useBlobRefUrl(value: string | undefined | null): string | undefi
     // builtin 分支在 SDK 之前解析；blobref 令牌繞過它直接交給 SDK。
     const resolved = isBlobRef(value) ? value : resolveBuiltinRoomAssetUrl(value);
     return useBlobUrl(blobStore, resolved);
+}
+
+/**
+ * 全螢幕看圖用：先給本機那張，本機只剩縮圖時把雲端的原圖抓來換上去（抓不到就停在縮圖）。
+ * 原圖在本機、或沒接雲端時跟 useBlobRefUrl 一樣。
+ */
+export function useOriginalImageUrl(value: string | undefined | null): string | undefined {
+    const local = useBlobRefUrl(value);
+    const [original, setOriginal] = useState<{ value: string; url: string } | null>(null);
+    useEffect(() => {
+        if (!isBlobRef(value)) return;
+        let alive = true;
+        let url = '';
+        loadRemoteOriginal(value.slice(BLOBREF_PREFIX.length)).then(blob => {
+            if (!alive || !blob) return;
+            url = URL.createObjectURL(blob);
+            setOriginal({ value, url });
+        }, () => { /* 停在縮圖 */ });
+        return () => {
+            alive = false;
+            setOriginal(null);
+            if (url) URL.revokeObjectURL(url);
+        };
+    }, [value]);
+    return original && original.value === value ? original.url : local;
 }

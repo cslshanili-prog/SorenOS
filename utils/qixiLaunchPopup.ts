@@ -1,3 +1,5 @@
+/** 角色身上「特別時光」裡七夕那筆的鍵；重看用的是它的 customData.replaySnapshot */
+export const QIXI_DEMO_RECORD_KEY = 'qixi_2026_dual_layer_v7';
 export const QIXI_LAUNCH_POPUP_SEEN_KEY = 'sullyos_qixi_2026_08_19_popup_seen';
 
 export interface QixiLaunchPopupStorage {

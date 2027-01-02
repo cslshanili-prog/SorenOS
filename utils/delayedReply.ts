@@ -1,4 +1,5 @@
 import type { DelayedReplySettings } from '../types';
+import { isDone, markDone } from './doneMarks';
 
 /**
  * 聊天設定 · Scenario ·「延遲自動回覆」的純邏輯與待回清單。
@@ -74,11 +75,15 @@ export const DELAYED_REPLY_CHANGED_EVENT = 'delayed-reply-changed';
 /** 到點了、而且用戶正看著這個角色的聊天頁：由聊天頁自己觸發回覆。 */
 export const DELAYED_REPLY_DUE_EVENT = 'delayed-reply-due';
 
+/** 這一筆處理過了（utils/doneMarks.ts）：localStorage 存不住時取走的會自己長回來，不認它的話每 10 秒回一次 */
+const takenId = (charId: string, entry: PendingDelayedReply): string => `reply:${charId}@${entry.scheduledAt}`;
+
 function read(): Record<string, PendingDelayedReply> {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
-        return parsed && typeof parsed === 'object' ? parsed : {};
+        if (!parsed || typeof parsed !== 'object') return {};
+        return Object.fromEntries(Object.entries(parsed as Record<string, PendingDelayedReply>).filter(([id, v]) => !v || !isDone(takenId(id, v))));
     } catch {
         return {};
     }
@@ -114,6 +119,7 @@ export function takeDelayedReply(charId: string): PendingDelayedReply | null {
     const entry = all[charId];
     if (!entry) return null;
     delete all[charId];
+    markDone(takenId(charId, entry));
     write(all);
     return entry;
 }
@@ -166,7 +172,7 @@ export function takeDueDelayedReplies(
         return visible && now < v.cloud.sendAt - CLOUD_LOCAL_MARGIN_MS;
     });
     if (due.length === 0) return [];
-    for (const [id] of due) delete all[id];
+    for (const [id, entry] of due) { delete all[id]; markDone(takenId(id, entry)); }
     write(all);
     return due.map(([charId, entry]) => ({ charId, entry }));
 }

@@ -101,7 +101,7 @@ const TrajectoryAlbum: React.FC<Props> = ({ targetChar, onBack, addToast }) => {
                             {saving ? <CircleNotch size={14} weight="bold" className="animate-spin" /> : <DownloadSimple size={14} weight="bold" />}
                         </button>
                         <div className="aspect-[4/5] bg-white/5">
-                            <TokenImg value={detailPhoto.image} alt="" className="w-full h-full object-cover" />
+                            <TokenImg original value={detailPhoto.image} alt="" className="w-full h-full object-cover" />
                         </div>
                         <div className="px-5 py-3.5 flex items-center justify-between">
                             <span className="text-[10px] tracking-[0.2em] uppercase" style={{ color: ACCENT }}>{detailPhoto.source}</span>

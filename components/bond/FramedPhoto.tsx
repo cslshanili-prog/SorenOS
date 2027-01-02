@@ -12,7 +12,9 @@ export const FramedPhoto: React.FC<{
     className?: string;
     /** 有給就能拖、縮放 */
     onFrame?: (next: PhotoFrame) => void;
-}> = ({ url, frame, className, onFrame }) => {
+    /** 照片鋪滿一整頁時帶：本機只剩縮圖就去雲端抓原圖 */
+    original?: boolean;
+}> = ({ url, frame, className, onFrame, original }) => {
     const boxRef = useRef<HTMLDivElement>(null);
     const [box, setBox] = useState<Size>({ w: 0, h: 0 });
     const [img, setImg] = useState<Size>({ w: 0, h: 0 });
@@ -75,7 +77,7 @@ export const FramedPhoto: React.FC<{
             onPointerUp={interactive ? e => { pointers.current.delete(e.pointerId); if (pointers.current.size < 2) pinch.current = null; } : undefined}
             onPointerCancel={interactive ? e => { pointers.current.delete(e.pointerId); if (pointers.current.size < 2) pinch.current = null; } : undefined}
             onWheel={interactive ? e => { onFrame!(zoomPhoto(frameRef.current, frameRef.current.zoom * Math.exp(-e.deltaY / 400), local(e), box, img)); } : undefined}>
-            <TokenImg value={url} alt="" draggable={false}
+            <TokenImg original={original} value={url} alt="" draggable={false}
                 onLoad={e => { const t = e.currentTarget; setImg({ w: t.naturalWidth, h: t.naturalHeight }); }}
                 className="absolute max-w-none select-none pointer-events-none"
                 style={layout
