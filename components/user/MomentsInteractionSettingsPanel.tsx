@@ -78,7 +78,7 @@ const SWITCHES: Array<{ key: SwitchKey; label: string }> = [
  * 主角和配角在同一份清單，每人兩格：發帖、按讚留言（2027-01-02 起分開，以前只有發帖那格）。設定存在 userProfile.momentsSettings（見 utils/momentsSettings.ts），
  * 由單一貼文池（路線圖第 6 項）的背景發文／互動讀取。
  *
- * 滑桿拖動只改本地草稿，離開頁面時才寫回——每次寫 userProfile 都會把所有開了主動消息 2.0 的角色打髒，
+ * 名單上的開關按了就存；滑桿拖動只改本地草稿，離開頁面時才寫回——每次寫 userProfile 都會把所有開了主動消息 2.0 的角色打髒，
  * 拖一下寫一次太浪費。
  */
 const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onBack }) => {
@@ -99,6 +99,9 @@ const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onB
             updateUserProfile({ momentsSettings: draftRef.current });
         }
     };
+
+    // 名單上的開關按了就存：停在這頁直接把 App 滑掉時，卸載那一步不會跑
+    useEffect(() => { commit(); }, [draft.disabledPosterIds, draft.disabledReactorIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 不是按返回離開的（例如直接切到別的分頁／關掉 App），卸載時也要存
     useEffect(() => () => commit(), []); // eslint-disable-line react-hooks/exhaustive-deps

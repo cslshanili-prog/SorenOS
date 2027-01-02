@@ -6,8 +6,8 @@
  *   只有對外的名字、頭像、簡介是小號自己的，再加一段「你現在用的小號」。
  * - 兩邊互通：本人知道小號最近跟你聊了什麼，小號也知道本人最近跟你聊了什麼（formatAltBridge）。
  */
-import { charOneLiner } from './charIdentity';
-import type { CharacterProfile, Message } from '../types';
+import { charMentionNames, charOneLiner } from './charIdentity';
+import type { CharacterProfile, Message, MomentActor } from '../types';
 
 export const ALT_SELF_LIMIT_DEFAULT = 3;
 export const ALT_SELF_LIMIT_MAX = 5;
@@ -85,8 +85,48 @@ ${denied}
 `;
 }
 
-/** 「認出要有證據」（借上游）：碰到不認識的帳號時給其他角色的規則 */
-export const ALT_RECOGNITION_RULE = '有些帳號是你不認識的人。就算覺得某個帳號像你認識的誰，也要有具體的根據（說話習慣、提到只有那個人才會知道的事、時間對得上……）才會這樣想；沒有根據就把 TA 當陌生人，不要亂猜。真的有根據、而且你在意，可以半開玩笑地問一句，對方認不認由 TA。';
+/**
+ * 「認出要有證據」（借上游）：碰到不認識的帳號時給其他角色的規則。朋友圈大家都看得到，
+ * 所以認出來也不點破（Liora 2027-01-02：小號是秘密帳號，熟人在底下叫本名太白目）。
+ */
+export const ALT_RECOGNITION_RULE = '有些帳號是你不認識的人。就算覺得某個帳號像你認識的誰，也要有具體的根據（說話習慣、提到只有那個人才會知道的事、時間對得上……）才會這樣想；沒有根據就把 TA 當陌生人，不要亂猜。真的有根據也放在心裡，頂多留一句只有 TA 自己聽得懂的話；這裡大家都看得到，不要點破，不要叫出本名或小名。';
+
+/** 貼文是小號發的：留言的人只當它是一個帳號 */
+export const altAuthorRule = (altName: string): string =>
+    `「${altName}」是一個匿名帳號，沒有人知道背後是誰，留言的人只當 TA 是一個帳號；要叫 TA 就叫「${altName}」，不要用別的名字叫 TA。`;
+
+/** 小號發朋友圈（取代一般那句「公開」提醒） */
+export const altPostNote = (altName: string): string =>
+    `這篇用小號「${altName}」發。朋友圈是公開的，滑到的人都不知道這個帳號是你。照這個帳號的樣子發：不要寫出你的本名、小名、綽號，不要寫讓熟人一看就知道是你的事（在哪裡工作、只有你們幾個知道的事、你用本名說過的話），也不要引用跟任何人私聊的原話；配圖的描述裡不要有你的臉和認得出是你的東西。`;
+
+/** 小號在朋友圈回留言：大家都看得到 */
+export const altReplyNote = (altName: string): string =>
+    `你在用小號「${altName}」回，底下大家都看得到：不要承認自己是誰，不要寫出你的本名、小名；有人猜你是誰，照你的性格帶過去。`;
+
+type AltLookup = Pick<CharacterProfile, 'id' | 'name'> & Partial<Pick<CharacterProfile, 'altOf' | 'aliases' | 'chatNickname' | 'lines'>>;
+
+/**
+ * 小號的本人叫得出來的名字：名字、別名、聊天設定的暱稱（兩個字以上）。小號自己公開的名字裡本來就有的不算。
+ * 不是小號就是空的。
+ */
+export function altSecretNames(actorId: string | undefined, chars: AltLookup[]): string[] {
+    const alt = chars.find(c => c.id === actorId);
+    const owner = alt?.altOf ? chars.find(c => c.id === alt.altOf) : undefined;
+    if (!alt || !owner) return [];
+    const nicknames = [owner.chatNickname, ...Object.values(owner.lines || {}).map(l => l?.chatNickname)].map(n => (n || '').trim()).filter(n => n.length >= 2);
+    const open = [alt.name, ...(alt.aliases || [])].join('\n');
+    return [...new Set([...charMentionNames(owner), ...nicknames])].filter(n => !open.includes(n)).sort((a, b) => b.length - a.length);
+}
+
+/** 這段公開的話有沒有把小號的本人叫出來（actors：被叫到的那幾位，不是小號的不看） */
+export const outsAlt = (text: string, actors: Array<Pick<MomentActor, 'id'> | undefined>, chars: AltLookup[]): boolean =>
+    actors.some(a => altSecretNames(a?.id, chars).some(n => text.includes(n)));
+
+/** 把名字換成「某人」：寫留言的模型看不到本人是誰，就不會叫出來。三個字的中文名連後兩個字一起換 */
+export function maskNames(text: string, names: string[]): string {
+    const all = names.flatMap(n => (/^[\u4e00-\u9fff]{3}$/.test(n) ? [n, n.slice(1)] : [n])).sort((a, b) => b.length - a.length);
+    return all.reduce((t, n) => t.split(n).join('某人'), text);
+}
 
 const LINE_MAX = 120;
 

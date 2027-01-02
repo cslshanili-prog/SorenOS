@@ -9,7 +9,7 @@ import {
     actorDisplayName, actorFor, buildFriendGraph, displayLikeCount, momentFeedFor, USER_ID, visibleComments, visibleLikes,
 } from '../../utils/momentsPool';
 import {
-    addMomentComment, createMomentPost, deleteMomentComment, deleteMomentPost, MOMENTS_CHANGED_EVENT, toggleMomentLike,
+    addMomentComment, createMomentPost, deleteMomentComment, deleteMomentPost, editMomentComment, MOMENTS_CHANGED_EVENT, toggleMomentLike,
     updateMomentPostFields,
 } from '../../utils/momentsStore';
 import { replyAsAuthor, shouldAuthorReply } from '../../utils/momentsReply';
@@ -28,7 +28,8 @@ import {
  * 單一貼文池的用戶視角時間線（路線圖第 6 項）：Chat 主頁「動態」分頁和 Dock 上的「朋友圈」App 共用。
  * - 頁頂：封面（點一下換）、頭像、名字、選填格言；右上 ↻ 讓隨機幾位角色各發一篇、＋ 發文。
  *   返回、↻、＋ 那排釘在最上面跟著走（FeedTopBar），滑過封面後變白底，點中間的「朋友圈」回到頂端。
- * - 自己的貼文 … 選單可以編輯、刪除；別人的可以按讚、留言、回覆留言。
+ * - 每篇貼文 … 選單可以編輯、刪除，每則留言右邊可以改、可以刪（刪之前都問一次）：你是上帝視角，
+ *   角色的貼文和留言不滿意也能直接處理（Liora 2027-01-02：找不到刪除編輯的地方）。
  * - 有身份卡時：發文可以選身份；在角色貼文底下留言、按讚預設用它認識的身份（主身份），留言可以改成它在群裡見過的身份。
  *   同一世界裡不同身份卡是不同的人，見 plans/multi-persona-isolation-design.md。
  * 誰看得到什麼全在 utils/momentsPool.ts。查手機的軌跡 Moments（角色視角）是深色版面，自己畫。
@@ -54,6 +55,8 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
     const [confirmDelete, setConfirmDelete] = useState<MomentPost | null>(null);
     const [menuFor, setMenuFor] = useState<string | null>(null);
     const [viewer, setViewer] = useState<string | null>(null);
+    const [editingComment, setEditingComment] = useState<{ id: string; text: string } | null>(null);
+    const [confirmCommentId, setConfirmCommentId] = useState<string | null>(null);
     const [refreshing, setRefreshing] = useState(false);
 
     const reload = useCallback(() => {
@@ -169,6 +172,18 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
         }));
     };
 
+    const saveComment = async (post: MomentPost) => {
+        const text = editingComment?.text.trim();
+        if (!editingComment || !text) return;
+        await editMomentComment(post.id, editingComment.id, text);
+        setEditingComment(null);
+    };
+
+    const doDeleteComment = async (post: MomentPost, commentId: string) => {
+        setConfirmCommentId(null);
+        await deleteMomentComment(post.id, commentId);
+    };
+
     const doDelete = async () => {
         if (!confirmDelete) return;
         await deleteMomentPost(confirmDelete, removeLegacy);
@@ -206,24 +221,22 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
                                         {post.author.id === USER_ID ? '我' : nameOf(post.author)}
                                         {personaTagOf(post.author) && <span className="ml-1.5 text-[11px] font-normal text-violet-500">以 {personaTagOf(post.author)}</span>}
                                     </div>
-                                    {isOwn && (
-                                        <div className="relative">
-                                            <button onClick={() => setMenuFor(menuFor === post.id ? null : post.id)} aria-label="更多" className="p-1.5 text-slate-400">
-                                                <DotsThree size={22} weight="bold" />
-                                            </button>
-                                            {menuFor === post.id && (
-                                                <>
-                                                    <div className="fixed inset-0 z-30" onClick={() => setMenuFor(null)} />
-                                                    <div className="absolute right-0 top-8 z-40 w-28 bg-white rounded-xl shadow-lg border border-slate-100 overflow-hidden text-sm">
-                                                        <button onClick={() => { setMenuFor(null); setComposer({ editing: post }); }}
-                                                            className="w-full flex items-center gap-2 px-3 py-2.5 text-slate-700 hover:bg-slate-50"><PencilSimple size={15} />編輯</button>
-                                                        <button onClick={() => { setMenuFor(null); setConfirmDelete(post); }}
-                                                            className="w-full flex items-center gap-2 px-3 py-2.5 text-rose-500 hover:bg-rose-50"><Trash size={15} />刪除</button>
-                                                    </div>
-                                                </>
-                                            )}
-                                        </div>
-                                    )}
+                                    <div className="relative">
+                                        <button onClick={() => setMenuFor(menuFor === post.id ? null : post.id)} aria-label="更多" className="p-1.5 text-slate-400">
+                                            <DotsThree size={22} weight="bold" />
+                                        </button>
+                                        {menuFor === post.id && (
+                                            <>
+                                                <div className="fixed inset-0 z-30" onClick={() => setMenuFor(null)} />
+                                                <div className="absolute right-0 top-8 z-40 w-28 bg-white rounded-xl shadow-lg border border-slate-100 overflow-hidden text-sm">
+                                                    <button onClick={() => { setMenuFor(null); setComposer({ editing: post }); }}
+                                                        className="w-full flex items-center gap-2 px-3 py-2.5 text-slate-700 hover:bg-slate-50"><PencilSimple size={15} />編輯</button>
+                                                    <button onClick={() => { setMenuFor(null); setConfirmDelete(post); }}
+                                                        className="w-full flex items-center gap-2 px-3 py-2.5 text-rose-500 hover:bg-rose-50"><Trash size={15} />刪除</button>
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
                                 </div>
                                 {post.content && <p className="mt-3 text-[15px] text-slate-700 whitespace-pre-wrap break-words leading-relaxed">{post.content}</p>}
                                 {post.images.length > 0 && (
@@ -267,6 +280,7 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
                                         {comments.map(c => {
                                             const target = c.replyTo ? post.comments.find(x => x.id === c.replyTo) : undefined;
                                             const mine = c.actor.id === USER_ID;
+                                            const editing = editingComment?.id === c.id;
                                             return (
                                                 <div key={c.id} className={`flex gap-2.5 ${target ? 'pl-6' : ''}`}>
                                                     <TokenImg value={avatarOf(c.actor)} className="w-7 h-7 rounded-full object-cover bg-slate-100 shrink-0" alt="" />
@@ -274,20 +288,38 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
                                                         <div className="text-xs text-slate-400">{nameOf(c.actor)}</div>
                                                         <div className="text-[14px] text-slate-700 break-words leading-relaxed">
                                                             {target && <><span className="text-slate-400">回覆 </span><span className="text-slate-500">{nameOf(target.actor)}</span>：</>}
-                                                            {c.content}
+                                                            {!editing && c.content}
                                                         </div>
-                                                        <div className="mt-0.5 flex items-center gap-3 text-[11px] text-slate-400">
-                                                            <span>{formatChatListTimestamp(c.at)}</span>
-                                                            {!mine && (
-                                                                <button onClick={() => openComment(post, c)}>回覆</button>
-                                                            )}
-                                                            <span className="flex-1" />
-                                                            {mine && (
-                                                                <button onClick={() => void deleteMomentComment(post.id, c.id)} aria-label="刪除留言" className="text-slate-300 hover:text-rose-400">
-                                                                    <Trash size={14} />
+                                                        {editing ? (
+                                                            <div className="mt-1">
+                                                                <textarea autoFocus rows={2} value={editingComment!.text} onChange={e => setEditingComment({ id: c.id, text: e.target.value })}
+                                                                    aria-label="改留言" className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[16px] text-slate-700 resize-none" />
+                                                                <div className="mt-1 flex justify-end gap-2 text-xs font-bold">
+                                                                    <button onClick={() => setEditingComment(null)} className="px-4 py-2 rounded-full bg-slate-100 text-slate-500">取消</button>
+                                                                    <button onClick={() => void saveComment(post)} disabled={!editingComment!.text.trim()} className="px-4 py-2 rounded-full bg-primary text-white disabled:opacity-40">儲存</button>
+                                                                </div>
+                                                            </div>
+                                                        ) : confirmCommentId === c.id ? (
+                                                            <div className="mt-1 flex items-center gap-2 text-xs">
+                                                                <span className="flex-1 text-slate-500">刪除這則留言？</span>
+                                                                <button onClick={() => setConfirmCommentId(null)} className="px-4 py-2 rounded-full bg-slate-100 text-slate-500 font-bold">取消</button>
+                                                                <button onClick={() => void doDeleteComment(post, c.id)} className="px-4 py-2 rounded-full bg-rose-500 text-white font-bold">刪除</button>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="mt-0.5 flex items-center gap-3 text-[11px] text-slate-400">
+                                                                <span>{formatChatListTimestamp(c.at)}</span>
+                                                                {!mine && (
+                                                                    <button onClick={() => openComment(post, c)}>回覆</button>
+                                                                )}
+                                                                <span className="flex-1" />
+                                                                <button onClick={() => { setConfirmCommentId(null); setEditingComment({ id: c.id, text: c.content }); }} aria-label="編輯留言" className="p-1.5 -my-1.5 text-slate-300 hover:text-slate-500">
+                                                                    <PencilSimple size={15} />
                                                                 </button>
-                                                            )}
-                                                        </div>
+                                                                <button onClick={() => { setEditingComment(null); setConfirmCommentId(c.id); }} aria-label="刪除留言" className="p-1.5 -my-1.5 text-slate-300 hover:text-rose-400">
+                                                                    <Trash size={15} />
+                                                                </button>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
                                             );
@@ -600,7 +632,8 @@ const MomentComposer: React.FC<{
                     )}
                 </div>
                 <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => { void addImages(e.target.files); e.target.value = ''; }} />
-                <div>
+                {/* 改角色的貼文：誰看得到照原本的（小號一律公開），這裡不改 */}
+                {(!editing || editing.author.id === USER_ID) && <div>
                     <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">誰可以看</div>
                     <div className="flex gap-1.5">
                         {([['friends', '朋友可見'], ['public', '公開'], ['custom', '指定的人']] as const).map(([key, label]) => (
@@ -626,7 +659,7 @@ const MomentComposer: React.FC<{
                             })}
                         </div>
                     )}
-                </div>
+                </div>}
             </div>
         </Modal>
     );

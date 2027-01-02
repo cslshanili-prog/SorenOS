@@ -3,7 +3,7 @@ import { DB } from './db';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
 import { normalizeMomentsSettings, canAutoPost, isReactorOn, postIntervalFor } from './momentsSettings';
 import { isOnStage, isSupporting } from './castRole';
-import { ALT_RECOGNITION_RULE } from './charAlt';
+import { altSecretNames, maskNames, outsAlt } from './charAlt';
 import { resolveMomentsApi } from './apiCenter';
 
 /** 同一個人的本人和小號（互相不去對方的貼文底下互動） */
@@ -23,7 +23,7 @@ import {
     writePostFailures, writePostSchedule, type MomentJob,
 } from './momentsAuto';
 import { generateCharacterMoment } from './momentsGenerate';
-import { replyAsAuthor } from './momentsReply';
+import { altRuleFor, replyAsAuthor } from './momentsReply';
 import { characterVoice, relationToAuthor } from './momentsVoice';
 
 import { withApiCallMeta } from './apiCallLog';
@@ -147,12 +147,14 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
         const api = resolveMomentsApi(ctx.apiConfig, ctx.apiConfig);
         if (actorIds.length === 0 || !api.baseUrl || !api.apiKey) return;
         const nameOf = (id: string) => actorFor(id, ctx.characters, userName)?.name || '';
+        // 發文的是小號：死黨的人設、前面的留言裡寫到本人的地方一律換成「某人」，寫留言的模型看不到本人是誰
+        const secret = altSecretNames(post.author.id, ctx.characters);
         const commenters = actorIds.map(id => {
             const char = ctx.characters.find(c => c.id === id);
             // 挑講個性、說話方式的句子，不再只截開頭（見 utils/momentsVoice.ts）
             // 小號（關係線第 7 批）：口吻照本人，但會刻意換個樣子；這句只給寫留言的模型看，其他人不知道
             const owner = char?.altOf ? ctx.characters.find(c => c.id === char.altOf) : undefined;
-            const brief = owner ? `${characterVoice(owner)}（其實是「${owner.name}」開的小號，別人不知道；用小號時口吻會刻意跟平常不同，不會露餡）`
+            const brief = owner ? `${maskNames(characterVoice(owner), altSecretNames(id, ctx.characters))}（這是某人開的小號，別人不知道是誰；用小號時口吻會刻意跟平常不同，不會露餡）`
                 : char ? characterVoice(char) : '';
             // 你用別的身份發的：對它來說是群裡見過的人或陌生人，不套它跟主身份的關係
             const personaRel = post.author.kind === 'user' && graph.personaRelation ? graph.personaRelation(id, post.author.personaKey) : 'main';
@@ -161,13 +163,12 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
                 : relationToAuthor({ commenterId: id, authorId: post.author.id, characters: ctx.characters, authorPersonaKey: post.author.kind === 'user' ? post.author.personaKey : undefined })
                     // 角色公開發的，路過滑到的人跟它沒交情：不寫的話模型會當成大家都認識它
                     || (post.author.kind !== 'user' && post.author.id && !graph.areFriends(id, post.author.id) ? '不認識的人' : '');
-            return { id, name: nameOf(id), brief, relation };
+            return { id, name: nameOf(id), brief: maskNames(brief, secret), relation: maskNames(relation, secret) };
         });
         const authorName = actorDisplayName(post.author, ctx.characters, userName, graph);
         const thread = post.comments.map(c => `${actorDisplayName(c.actor, ctx.characters, userName, graph)}: ${c.content}`).join('\n');
         // 你發的貼文：提示詞裡的「用戶」就是發文的那個身份
         const promptUserName = post.author.kind === 'user' ? authorName : userName;
-        const altInvolved = [post.author.id, ...post.comments.map(c => c.actor.id)].some(id => !!ctx.characters.find(c => c.id === id)?.altOf);
         // 羈絆的關係底線：留言的角色跟發文的你／發文的角色是友情、親情線的（plans/bond-batch1.md 2.2）
         const bondNote = sceneBondNote({
             chars: [
@@ -176,7 +177,10 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
             ],
             users: post.author.kind === 'user' ? [{ key: post.author.personaKey || '', name: authorName }] : [],
         });
-        const prompt = buildBatchCommentPrompt({ authorName, post, thread, commenters, userName: promptUserName, strangerRule: altInvolved ? ALT_RECOGNITION_RULE : undefined })
+        const prompt = buildBatchCommentPrompt({
+            authorName, post: { ...post, content: maskNames(post.content, secret) }, thread: maskNames(thread, secret), commenters,
+            userName: promptUserName, strangerRule: altRuleFor(post, ctx.characters),
+        })
             + (bondNote ? `\n\n${bondNote}` : '');
         const response = await fetch(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
             method: 'POST',
@@ -196,6 +200,8 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
     if (job.type === 'postComment') {
         if (!canAct(job.actorId)) return;
         const actor = actorFor(job.actorId, ctx.characters, userName)!;
+        // 小號的貼文底下叫出本人的名字、別名：這則不貼（更新前就排好的也擋）
+        if (outsAlt(job.content, [post.author], ctx.characters)) return;
         const comment = await addMomentComment(post.id, actor, job.content, job.replyTo);
         // 配角在主角的貼文底下留言 → 作者過一下回覆（「作者回覆配角留言延遲」；以前是 NPC 留言才回）
         const commenter = ctx.characters.find(c => c.id === job.actorId);

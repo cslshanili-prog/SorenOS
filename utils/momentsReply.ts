@@ -1,4 +1,4 @@
-import { ALT_RECOGNITION_RULE } from './charAlt';
+import { ALT_RECOGNITION_RULE, altAuthorRule, altReplyNote, altSecretNames, maskNames, outsAlt } from './charAlt';
 import type { APIConfig, CharacterProfile, MomentComment, MomentPost } from '../types';
 import { ContextBuilder } from './context';
 import { resolveCharacterChatApi } from './characterApi';
@@ -45,8 +45,10 @@ export function buildAuthorReplyPrompt(params: {
     /** 留言的是你用別的身份（作者只在群裡見過或不認識的人）：換掉「延續你們的關係」那句，並附上是不同人的提醒 */
     personaNote?: string;
     commenterRelation?: 'seen' | 'stranger';
+    /** 作者是小號，或留言的是小號：別點破（utils/charAlt.ts） */
+    altNote?: string;
 }): string {
-    const { authorName, userName, post, thread, userComment, replyingToName, personaNote, commenterRelation } = params;
+    const { authorName, userName, post, thread, userComment, replyingToName, personaNote, commenterRelation, altNote } = params;
     const relationLine = commenterRelation === 'seen'
         ? `${userName}是你在群裡見過的人，不熟；照群友的分寸回，不要客套。`
         : commenterRelation === 'stranger'
@@ -61,7 +63,7 @@ ${thread || '（還沒有別人留言）'}
 
 ${userName}剛剛${replyingToName ? `回覆了${replyingToName}` : '在底下留言'}：「${userComment}」
 
-用你平常的口吻回${userName}這則留言，像真的在朋友圈回留言。${relationLine}${personaNote ? `\n${personaNote}` : ''}
+用你平常的口吻回${userName}這則留言，像真的在朋友圈回留言。${relationLine}${personaNote ? `\n${personaNote}` : ''}${altNote ? `\n${altNote}` : ''}
 ${MOMENTS_VOICE_RULE}不是每則留言都得回：以你的性格這則會已讀不回的，只輸出 ${MOMENT_SKIP_TOKEN}。
 只輸出回覆內容本身，不要帶名字、不要加引號。`;
 }
@@ -106,6 +108,10 @@ export async function replyAsAuthor(params: {
     const prompt = buildAuthorReplyPrompt({
         authorName: char.name, userName: commenterName, post, thread, userComment: userComment.content, replyingToName,
         personaNote: personaNote(), commenterRelation: relationOf(userComment.actor),
+        altNote: [
+            char.altOf ? altReplyNote(char.name) : '',
+            characters.find(c => c.id === userComment.actor.id)?.altOf ? ALT_RECOGNITION_RULE : '',
+        ].filter(Boolean).join('\n') || undefined,
     }) + bondTail(char, [userComment.actor, ...(replyTarget ? [replyTarget.actor] : [])], nameOf);
     try {
         if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
@@ -122,6 +128,8 @@ export async function replyAsAuthor(params: {
         const reply = cleanMomentReply(extractContent(await safeResponseJson(response)) || '', char.name);
         // 角色選擇已讀不回（高冷的人不會每則都回）
         if (!reply || isMomentSkip(reply)) return;
+        // 把小號（作者自己，或留言的那位）的本人叫出來了：這句不貼
+        if (outsAlt(reply, [post.author, userComment.actor], characters)) return;
         await addMomentComment(post.id, { kind: 'character', id: char.id, name: char.name }, reply, userComment.id);
     } catch (e) {
         console.warn(`[Moments] ${char.name} 回覆留言失敗`, e);
@@ -183,6 +191,14 @@ ${MOMENTS_VOICE_RULE}
 只輸出留言內容本身，不要帶名字、不要加引號。`;
 }
 
+/** 貼文或底下的留言有小號時，給留言的人的規則；沒有就不帶 */
+export function altRuleFor(post: Pick<MomentPost, 'author' | 'comments'>, characters: Array<Pick<CharacterProfile, 'id' | 'name' | 'altOf'>>): string | undefined {
+    const isAlt = (id: string | undefined) => !!characters.find(c => c.id === id)?.altOf;
+    const author = characters.find(c => c.id === post.author.id);
+    if (author?.altOf) return `${altAuthorRule(author.name)}${ALT_RECOGNITION_RULE}`;
+    return post.comments.some(c => isAlt(c.actor.id)) ? ALT_RECOGNITION_RULE : undefined;
+}
+
 /** 發文的角色是不是它不認識的人：不是朋友、也不是自己的小號（或小號的本人） */
 function isStrangerAuthor(char: CharacterProfile, author: MomentPost['author'], characters: CharacterProfile[], graph?: FriendGraph): boolean {
     if (!graph || author.kind === 'user' || !author.id) return false;
@@ -205,7 +221,9 @@ export async function commentAsCharacter(params: {
     const api = resolveMomentsApi(apiConfig, resolveCharacterChatApi(char, apiConfig));
     if (!api.baseUrl || !api.apiKey) throw new Error('沒有可用的 API');
     const { nameOf, personaNote } = personaNaming(char.id, userName, characters, graph);
-    const thread = post.comments.map(c => `${c.actor.id === char.id ? '你' : nameOf(c)}: ${c.content}`).join('\n');
+    // 發文的是小號：貼文、前面的留言裡寫到本人的地方換成「某人」
+    const hide = (text: string) => maskNames(text, altSecretNames(post.author.id, characters));
+    const thread = hide(post.comments.map(c => `${c.actor.id === char.id ? '你' : nameOf(c)}: ${c.content}`).join('\n'));
     const authorName = post.author.id === char.id ? '你自己' : nameOf({ actor: post.author });
     const response = await fetch(`${api.baseUrl.replace(/\/+$/, '')}/chat/completions`, withApiCallMeta({
         method: 'POST',
@@ -215,9 +233,9 @@ export async function commentAsCharacter(params: {
             messages: [
                 { role: 'system', content: ContextBuilder.buildRoleSettingsContext(char) },
                 { role: 'user', content: buildCharCommentPrompt({
-                    charName: char.name, authorName, post, thread, personaNote: personaNote(),
+                    charName: char.name, authorName, post: { ...post, content: hide(post.content) }, thread, personaNote: personaNote(),
                     authorIsStranger: isStrangerAuthor(char, post.author, characters, graph),
-                    strangerRule: [post.author.id, ...post.comments.map(c => c.actor.id)].some(id => !!characters.find(c => c.id === id)?.altOf) ? ALT_RECOGNITION_RULE : undefined,
+                    strangerRule: altRuleFor(post, characters),
                 }) + bondTail(char, [post.author], nameOf) },
             ],
             temperature: 0.9,
@@ -225,6 +243,6 @@ export async function commentAsCharacter(params: {
     }, { appName: '朋友圈', charId: char.id, charName: char.name, purpose: '朋友圈留言' }));
     if (!response.ok) throw new Error(`API 返回 ${response.status}`);
     const text = cleanMomentReply(extractContent(await safeResponseJson(response)) || '', char.name);
-    if (!text) return false;
+    if (!text || outsAlt(text, [post.author], characters)) return false;
     return !!(await addMomentComment(post.id, { kind: 'character', id: char.id, name: char.name }, text));
 }

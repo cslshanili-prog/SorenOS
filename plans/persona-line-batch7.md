@@ -69,8 +69,13 @@ altPurpose?: string;
   - 小號發的貼文一律**公開**（跟你還不是朋友，好友可見你就看不到）。好友關係（`momentsPool.buildFriendGraph`）：你跟小號只有 `altUserFriend` 為真才是朋友（7c 加好友通過時設）；小號跟其他角色照通訊錄，跟一般角色一樣。
   - 小號的公開貼文只傳到本人的世界，別的世界的角色滑不到（2027-01-02，規則在 [`moments-pool-design.md`](./moments-pool-design.md)「可見範圍」）；同世界但跟它不是朋友的人來留言，提示詞寫明「不認識的人」。
   - 本人和自己的小號不去對方的貼文底下互動（`momentsAutoRuntime` 的 `sameOwner`），免得自己跟自己聊起來露餡。
-  - 「認出要有證據」：`ALT_RECOGNITION_RULE`（`utils/charAlt.ts`）。貼文作者或任何一則留言是小號時，批次留言（`buildBatchCommentPrompt` 的 `strangerRule`）和單一角色留言（`buildCharCommentPrompt`）都帶這條；不另外記狀態。
-  - 小號自己在批次留言名單裡：口吻寫本人的（`characterVoice(owner)`），加一句「其實是本人的小號，別人不知道，口吻會刻意不同」——只給寫留言的模型看。
+  - 「認出要有證據」：`ALT_RECOGNITION_RULE`（`utils/charAlt.ts`）。貼文作者或任何一則留言是小號時，批次留言（`buildBatchCommentPrompt` 的 `strangerRule`）和單一角色留言（`buildCharCommentPrompt`）都帶這條（規則一律 `momentsReply.altRuleFor`）；不另外記狀態。
+  - 小號自己在批次留言名單裡：口吻寫本人的（`characterVoice(owner)`），加一句「這是某人開的小號，別人不知道是誰」——不寫本人是誰（一次請求寫好幾個人，寫了名字別人也會叫）。
+  - **小號是秘密帳號**（2027-01-02，Liora：熟人也在底下叫他本名，「那開小號幹嘛」）：
+    - 發文帶 `altPostNote`（不寫本名、小名、認得出是誰的事），寫出本人名字的那篇不發，照發文失敗處理。
+    - 小號的貼文底下，送給寫留言的模型的人設、關係、貼文、前面的留言，寫到本人名字的地方一律換成「某人」（`maskNames`），並寫明沒有人知道背後是誰；認出來也不點破、不叫本名。
+    - 留言、回覆貼出來前再查一次，叫出本人的名字就不貼（`outsAlt`；名字＝本名、別名、聊天設定的暱稱，`altSecretNames`）。你自己的留言不擋。
+    - 「誰知道本人是誰」怎麼定還在等 Liora 選；定之前當作沒有人知道。
 - **7c — 已做**：加你好友、它自己開小號。純邏輯在 `utils/altFriend.ts`，你回覆那一步（寫 DB）在 `utils/altFriendActions.ts`。
   - 申請存在小號身上 `altFriendRequest`（加的是哪張卡、招呼、什麼時候到、狀態、你拒絕過幾次和上次的招呼）。到了 `at` 才出現在「新的朋友」頁（2026-12-12 起是訊息列表頂端一列點進去的全螢幕頁 `components/chat/NewFriendsPage.tsx`，見 [`new-friends.md`](./new-friends.md)；原本的 `AltRequestsBlock` 拿掉了），App 開著時順便提一聲（同一份申請只提一次）。
   - 第一次 10～40 分鐘後到、被拒之後再來 5～20 分鐘後到。**通過**：`altUserFriend` 設成真，加的那張卡變成小號的主線（`primaryPersonaKey`／`knownPersonaKeys`），落「它的招呼 → 你通過了」兩則，接著打開它的私聊；加的是別張卡就先切成那張卡。聯繫人分頁也開始列它。**拒絕**：記一筆，要不要再來由本人決定。**封鎖**：不會再來；本人編輯頁「小號」那一區可以解除封鎖（變回「拒絕過」）。
