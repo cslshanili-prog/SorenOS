@@ -45,7 +45,7 @@ import { externalizeVoiceMessageBlobs, restoreVoiceMessageBlobs, shouldIncludeVo
 import { ensureCompanionVoiceAssetsForBackup, isCompanionVoiceAssetId } from '../utils/companionVoiceAssets';
 import { collectCharacterCompanionVoiceAssetIds } from '../utils/companionPresets';
 import { encodeVectorsForBackupChunked } from '../utils/memoryPalace/db';
-import { enabledProactiveLines, PROACTIVE_OVERFLOW_ASSET_ID, ProactiveChat } from '../utils/proactiveChat';
+import { enabledProactiveLines, PROACTIVE_BACKUP_ASSET_ID, ProactiveChat } from '../utils/proactiveChat';
 import { resolveCharacterAmsgApi, resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
 import { tickCustomMeterTurnsForChar } from '../utils/customMeterGenerator';
 import { makeTransferLedgerCallbacks, registerRealBalanceWriters } from '../utils/realBalanceLedger';
@@ -1218,7 +1218,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       const onLog = (event: Event) => {
           const input = readSystemLogInput((event as CustomEvent).detail);
           if (!input) return;
-          setSystemLogs(prev => appendSystemLog(prev, { id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timestamp: Date.now(), ...input }));
+          const { quiet, ...log } = input;
+          setSystemLogs(prev => appendSystemLog(prev, { id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timestamp: Date.now(), ...log, ...(quiet ? { read: true } : {}) }));
       };
       window.addEventListener(SYSTEM_LOG_EVENT, onLog);
       return () => window.removeEventListener(SYSTEM_LOG_EVENT, onLog);
@@ -4229,7 +4230,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
 
-      // 先讀回上次存不進 localStorage 的排程、補上角色卡開著卻沒排到的，再開始看有沒有到點
+      // 先跟資料庫那份排程對一次、補上角色卡開著卻沒排到的，再開始看有沒有到點
       let proactiveDisposed = false;
       void ProactiveChat.restore().then(() => {
           if (proactiveDisposed) return;
@@ -6890,8 +6891,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           rows = rows.filter((asset: { id?: string; data?: { favorite?: boolean } } | null | undefined) => {
                               if (!asset || typeof asset.id !== 'string') return true;
                               if (isRedundantManagedAssetId(asset.id)) return false;
-                              // 主動消息存不進 localStorage 時的那份：只管這台設備的時刻，不隨備份搬（還原後由角色卡補排）
-                              if (asset.id === PROACTIVE_OVERFLOW_ASSET_ID) return false;
+                              // 主動消息排程在資料庫留的那份：只管這台設備的時刻，不隨備份搬（還原後由角色卡補排）
+                              if (asset.id === PROACTIVE_BACKUP_ASSET_ID) return false;
                               if (isCompanionVoiceAssetId(asset.id) && !companionVoiceAssetIdsForBackup.has(asset.id)) return false;
                               // Shared TTS rows and un-favorited message voice are implementation
                               // cache. Only explicit favorites and saved Live2D-preset dependencies

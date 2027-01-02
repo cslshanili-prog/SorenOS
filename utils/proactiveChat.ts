@@ -25,6 +25,7 @@ import {
 } from './proactivePushConfig';
 import { normalizeProactiveRange, rollProactiveDelayMs } from './proactiveTiming';
 import { DB } from './db';
+import { emitSystemLog } from './systemLogStore';
 import { knowsPersona, lineScheduleId } from './chatLine';
 import type { CharacterProfile } from '../types';
 
@@ -49,55 +50,110 @@ const LEGACY_STORAGE_KEY = 'proactive_schedule';
 const LEGACY_LAST_FIRE_KEY = 'proactive_last_fire';
 
 /**
- * 手機的 localStorage 只有幾 MB，滿了 setItem 會直接拋錯。以前沒接住（2027-01-02，網友回報新角色
- * 啟動不了）：角色卡上已經記了「開著」，排程卻沒存到，按「啟動」沒有任何反應、icon 不亮；先前就排著的
- * 角色改的是同樣長度的內容，照樣存得進去，所以看起來只有新角色壞掉。
- * 現在存不進去的那幾份先留在記憶體（讀的時候優先），同時在資料庫留一份，重開 App 由 restore() 讀回來；
- * 之後存得進 localStorage 了，兩邊的備份就清掉。
+ * 排程平常放 localStorage，但手機上這一格靠不住（2027-01-02，網友回報新角色設了等於沒設）：
+ *
+ * - 滿了 setItem 會直接拋錯，新角色存不進去；先前就排著的改的是差不多長度的內容，照樣存得下。
+ * - iPhone（WebKit）還有一種：setItem 當下收下、不報錯，真正存的那一頭不收，過一下整格退回原本那份，
+ *   也不會有 storage 事件。畫面上就是「已啟動主動消息」跳了、視窗也關了，再打開卻沒有時間、icon 是暗的。
+ * - 也可能這次開著都好好的，關掉重開就不見。
+ *
+ * 所以寫的時候記住自己寫了什麼，存不進去或被退回就改用記憶體那份（overflow，讀的時候優先）；
+ * 三份內容每次改動都在資料庫另外留一份，重開 App 由 restore() 對回來，時刻不會重新起算。
  */
-const overflow = new Map<string, string>();
-const OVERFLOW_KEYS = [STORAGE_KEY, LAST_FIRE_KEY, NEXT_DUE_KEY];
-export const PROACTIVE_OVERFLOW_ASSET_ID = 'proactive_overflow_v1';
+const STORED_KEYS = [STORAGE_KEY, LAST_FIRE_KEY, NEXT_DUE_KEY] as const;
+export const PROACTIVE_BACKUP_ASSET_ID = 'proactive_overflow_v1';
 
-let overflowInDb = false;
-let overflowSaveQueued = false;
-let overflowChain: Promise<void> = Promise.resolve();
+/** localStorage 存不住的那幾份 */
+const overflow = new Map<string, string>();
+/** 剛寫進去、還不確定存住沒有的：寫了什麼、寫之前看過哪些內容（退回去就是回到其中一份） */
+const unsettled = new Map<string, { value: string | null; before: Set<string | null> }>();
+/** 寫完過這麼久還在，就當存住了；之後內容變了是別的分頁改的 */
+const SETTLE_MS = 5_000;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let storageTroubleLogged = false;
+
+let backupQueued = false;
+let backupChain: Promise<void> = Promise.resolve();
 
 /** 同一輪裡改好幾份只寫一次資料庫；排成一列，先寫的不會蓋掉後寫的。 */
-function queueOverflowSave() {
-  if (overflowSaveQueued || (overflow.size === 0 && !overflowInDb)) return;
-  overflowSaveQueued = true;
-  overflowChain = overflowChain.then(async () => {
-    overflowSaveQueued = false;
-    if (overflow.size > 0) {
-      overflowInDb = true;
-      await DB.saveAssetRaw(PROACTIVE_OVERFLOW_ASSET_ID, Object.fromEntries(overflow));
-    } else if (overflowInDb) {
-      await DB.deleteAsset(PROACTIVE_OVERFLOW_ASSET_ID);
-      overflowInDb = false;
-    }
+function queueBackup() {
+  if (backupQueued) return;
+  backupQueued = true;
+  backupChain = backupChain.then(async () => {
+    backupQueued = false;
+    const copy = Object.fromEntries(STORED_KEYS.map(key => [key, readStored(key) ?? '{}']));
+    await DB.saveAssetRaw(PROACTIVE_BACKUP_ASSET_ID, copy);
   }).catch((e) => console.warn('[ProactiveChat] 排程備份到資料庫失敗', e));
 }
 
+/** 存不住時留一筆錯誤記錄（一次開著只記一次），附上是哪幾格佔最多，之後回報才查得到原因。 */
+function noteStorageTrouble(how: string) {
+  if (storageTroubleLogged) return;
+  storageTroubleLogged = true;
+  let detail = '';
+  try {
+    const sizes = Object.keys(localStorage)
+      .map(key => ({ key, size: key.length + (localStorage.getItem(key)?.length ?? 0) }))
+      .sort((a, b) => b.size - a.size);
+    const kb = (n: number) => `${Math.round(n / 1024)}K 字`;
+    detail = `共 ${sizes.length} 格、${kb(sizes.reduce((sum, x) => sum + x.size, 0))}；最大的：`
+      + sizes.slice(0, 8).map(x => `${x.key} ${kb(x.size)}`).join('、');
+  } catch { /* 量不到大小不影響排程 */ }
+  console.warn(`[ProactiveChat] localStorage ${how}，排程改存資料庫。${detail}`);
+  // 讀排程常常是畫面正在畫的時候，晚一拍再寫記錄
+  setTimeout(() => emitSystemLog({
+    type: 'system',
+    source: '主動消息',
+    message: `瀏覽器存放區${how}，主動消息的排程改存在資料庫，照常會發；其他小設定可能存不住`,
+    detail,
+    quiet: true,
+  }), 0);
+}
+
 function readStored(key: string): string | null {
-  return overflow.get(key) ?? localStorage.getItem(key);
+  const kept = overflow.get(key);
+  if (kept !== undefined) return kept;
+  const now = localStorage.getItem(key);
+  const mine = unsettled.get(key);
+  if (!mine || now === mine.value || !mine.before.has(now)) return now;
+  // 寫進去的被退回去了
+  unsettled.delete(key);
+  const value = mine.value ?? '{}';
+  overflow.set(key, value);
+  noteStorageTrouble('收下之後又退回');
+  queueBackup();
+  return value;
 }
 
 /** value 給 null 是刪掉這一份。 */
 function writeStored(key: string, value: string | null) {
+  const before = unsettled.get(key)?.before ?? new Set<string | null>();
   try {
+    before.add(localStorage.getItem(key));
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    before.delete(value);
+    unsettled.set(key, { value, before });
     overflow.delete(key);
-  } catch (e) {
-    if (value === null) overflow.delete(key);
-    else overflow.set(key, value);
-    console.warn(`[ProactiveChat] localStorage 寫不進去，${key} 改存資料庫`, e);
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(settleWrites, SETTLE_MS);
+  } catch {
+    unsettled.delete(key);
+    overflow.set(key, value ?? '{}');
+    noteStorageTrouble('滿了');
   }
-  queueOverflowSave();
+  queueBackup();
+}
+
+function settleWrites() {
+  settleTimer = null;
+  for (const key of STORED_KEYS) readStored(key);
+  unsettled.clear();
 }
 
 let restorePromise: Promise<void> | null = null;
+/** localStorage 有、資料庫那份沒有的：多半是關掉時沒刪成（一樣會被退回），交給 reconcile 對角色卡 */
+let notInBackup: string[] = [];
 
 function loadSchedules(): ProactiveScheduleMap {
   try {
@@ -415,33 +471,64 @@ export function enabledProactiveLines(chars: CharacterProfile[]): EnabledProacti
 
 export const ProactiveChat = {
   /**
-   * 開 App 時讀回上次存不進 localStorage 的排程（見 overflow）。一次開著只讀一次；
+   * 開 App 時把資料庫那份對回來：localStorage 沒有的排程補上，都有的用比較新的那份。一次開著只對一次；
    * 要在 onTrigger 之前等它做完，不然會拿 localStorage 裡過時的時刻判斷到點。
    */
   restore(): Promise<void> {
     restorePromise ??= (async () => {
-      const saved = await DB.getAssetRaw(PROACTIVE_OVERFLOW_ASSET_ID).catch(() => null);
-      if (!saved || typeof saved !== 'object') return;
-      overflowInDb = true;
-      for (const key of OVERFLOW_KEYS) {
-        if (typeof saved[key] === 'string') writeStored(key, saved[key]);
+      const saved = await DB.getAssetRaw(PROACTIVE_BACKUP_ASSET_ID).catch(() => null);
+      if (!saved || typeof saved !== 'object') {
+        if (Object.keys(loadSchedules()).length > 0) queueBackup();
+        return;
       }
+      const read = <T,>(key: string): Record<string, T> => {
+        try {
+          const parsed = JSON.parse(saved[key] || '{}');
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch { return {}; }
+      };
+      const savedFires = read<number>(LAST_FIRE_KEY);
+      const savedDues = read<number>(NEXT_DUE_KEY);
+      const schedules = loadSchedules();
+      const fires = loadLastFireTimes();
+      const dues = loadNextDueMap();
+      const savedSchedules = read<ProactiveSchedule>(STORAGE_KEY);
+      if (typeof saved[STORAGE_KEY] === 'string') notInBackup = Object.keys(schedules).filter(id => !savedSchedules[id]);
+      let changed = false;
+      for (const [id, schedule] of Object.entries(savedSchedules)) {
+        const fire = savedFires[id] || 0;
+        if (schedules[id] && (fires[id] || 0) > fire) continue;
+        if (schedules[id] && fires[id] === fire && dues[id] === savedDues[id]) continue;
+        schedules[id] = schedule;
+        if (fire) fires[id] = fire;
+        if (savedDues[id]) dues[id] = savedDues[id];
+        changed = true;
+      }
+      if (!changed) return;
+      saveSchedules(schedules);
+      saveLastFireTimes(fires);
+      writeStored(NEXT_DUE_KEY, JSON.stringify(dues));
     })();
     return restorePromise;
   },
 
   /**
-   * 角色卡上開著、卻沒有排程的補排一個（從現在起抽下一次）：排程不隨備份搬家，以前存不進去的也在這裡補回。
-   * 彼方、家園的調度表也是開 App 時這樣對一次。只補不刪：關掉的角色到點時 OSContext 自己會跳過。
+   * 角色卡上開著、卻沒有排程的補排一個（從現在起抽下一次）：排程不隨備份搬家，以前沒存住的也在這裡補回。
+   * 彼方、家園的調度表也是開 App 時這樣對一次。只有資料庫那份已經沒有、角色卡也關著的才拿掉；
+   * 其他關掉的角色到點時 OSContext 自己會跳過。
    */
   reconcile(active: EnabledProactiveLine[]) {
     const schedules = loadSchedules();
     const missing = active.filter(a => !schedules[a.id] || !getDueAt(schedules[a.id]));
     for (const a of missing) ProactiveChat.start(a.id, a.intervalMinutes, a.maxIntervalMinutes);
+    const on = new Set(active.map(a => a.id));
+    for (const id of notInBackup) if (!on.has(id)) ProactiveChat.stop(id);
+    notInBackup = [];
   },
 
-  /** 這台設備的 localStorage 現在存不下排程，靠資料庫那份撐著。 */
+  /** 這台設備的 localStorage 現在存不住排程（滿了，或收下之後又退回），靠資料庫那份撐著。 */
   isStorageFull(): boolean {
+    for (const key of STORED_KEYS) readStored(key);
     return overflow.size > 0;
   },
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SystemLog } from '../types';
 import {
-    appendSystemLog, loadSystemLogs, markAllSystemLogsRead, saveSystemLogs, unreadSystemLogs,
+    appendSystemLog, readSystemLogInput, loadSystemLogs, markAllSystemLogsRead, saveSystemLogs, unreadSystemLogs,
     SYSTEM_LOG_MAX, SYSTEM_LOG_STORAGE_KEY, SYSTEM_LOG_TTL_MS,
 } from './systemLogStore';
 
@@ -107,5 +107,10 @@ describe('安靜的記錄（read: true 進來）', () => {
         expect(twice[0].read).toBe(true);
         const loud = appendSystemLog(twice, { ...quiet('c', 3000), read: undefined });
         expect(loud[0].read).toBe(false);
+    });
+    it('從事件進來的 quiet 收得下，其他值不算', () => {
+        const input = { type: 'system', source: '主動消息', message: 'x' };
+        expect(readSystemLogInput({ ...input, quiet: true })).toEqual({ ...input, quiet: true });
+        expect(readSystemLogInput({ ...input, quiet: 'yes' })).toEqual(input);
     });
 });
