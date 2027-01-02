@@ -9,6 +9,7 @@ import { ArrowLeft, ArrowRight, CalendarBlank, CaretLeft, ImageSquare, Plus, Tra
 import type { CalendarEvent, GalleryImage } from '../../types';
 import type { ResolvedSpace } from './space';
 import { BondHeader, SectionLabel } from './bondUi';
+import { useYearBack } from '../yearReview/yearBack';
 import { BondPhotoPicker } from './BondPhotoPicker';
 import { FramedPhoto } from './FramedPhoto';
 import { DB } from '../../utils/db';
@@ -143,6 +144,16 @@ export const BondAnniversaryPage: React.FC<{
             addToast(`沒刪成：${e?.message || e}`, 'error');
         }
     };
+
+    // 這頁、調整位置、改身份卡都沒有 BondHeader，系統的返回自己接
+    useYearBack(() => {
+        if (framing && card && photoUrl) setFraming(false);
+        else if (editingPersona) setEditingPersona(null);
+        else if (confirmDelete) setConfirmDelete(false);
+        else if (menu) setMenu(false);
+        else onBack();
+        return true;
+    });
 
     if (picking && card) {
         return <BondPhotoPicker initial={photoId ? [photoId] : []} onBack={() => setPicking(false)}
