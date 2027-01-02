@@ -11,52 +11,14 @@
  */
 
 import { MusicCfg, musicApi, parseLyric } from '../context/MusicContext';
+import { LYRIC_CACHE_MAX, cacheGet, cachePut } from './cacheDb';
 
 const MEM_CACHE = new Map<number, string[] | null>();  // null = 已知沒有歌詞
 const INFLIGHT = new Map<number, Promise<string[] | null>>();
 
-const LS_KEY = (id: number) => `sully_char_lyric_v1_${id}`;
-const LS_META_KEY = 'sully_char_lyric_meta_v1';
-const LS_CAP = 200;  // 本地存的歌最多 200 首，超了按 LRU 淘汰
-
-type LyricEntry = { text: string[] | null; at: number };
-
-const loadFromLS = (id: number): LyricEntry | null => {
-    try {
-        const raw = localStorage.getItem(LS_KEY(id));
-        if (!raw) return null;
-        const j = JSON.parse(raw);
-        if (!j || !Array.isArray(j.text) && j.text !== null) return null;
-        return j as LyricEntry;
-    } catch { return null; }
-};
-
-const saveToLS = (id: number, text: string[] | null) => {
-    try {
-        localStorage.setItem(LS_KEY(id), JSON.stringify({ text, at: Date.now() }));
-        // 維護 meta 索引做 LRU 淘汰
-        const metaRaw = localStorage.getItem(LS_META_KEY);
-        const meta: number[] = metaRaw ? JSON.parse(metaRaw) : [];
-        const next = [id, ...meta.filter(x => x !== id)].slice(0, LS_CAP);
-        localStorage.setItem(LS_META_KEY, JSON.stringify(next));
-        // 淘汰多出來的
-        if (meta.length >= LS_CAP) {
-            for (const gone of meta.slice(LS_CAP - 1)) {
-                if (gone !== id) localStorage.removeItem(LS_KEY(gone));
-            }
-        }
-    } catch {}
-};
-
-/** 拉一首歌的全量歌詞行文本，帶雙層緩存（mem + localStorage） */
+/** 拉一首歌的全量歌詞行文本，帶雙層緩存（mem + 快取庫 utils/cacheDb.ts，以前放 localStorage） */
 const getFullLyric = async (cfg: MusicCfg, songId: number): Promise<string[] | null> => {
     if (MEM_CACHE.has(songId)) return MEM_CACHE.get(songId)!;
-
-    const fromLS = loadFromLS(songId);
-    if (fromLS) {
-        MEM_CACHE.set(songId, fromLS.text);
-        return fromLS.text;
-    }
 
     // 去重 in-flight（同一首歌併發多次調用只打一次網）
     const existing = INFLIGHT.get(songId);
@@ -64,12 +26,17 @@ const getFullLyric = async (cfg: MusicCfg, songId: number): Promise<string[] | n
 
     const p = (async () => {
         try {
+            const saved = await cacheGet<string[] | null>('lyrics', String(songId));
+            if (saved) {
+                MEM_CACHE.set(songId, saved.data);
+                return saved.data;
+            }
             const r = await musicApi.lyric(cfg, songId);
             const raw = r?.lrc?.lyric || '';
             const lines = parseLyric(raw).map(l => l.text).filter(Boolean);
             const result = lines.length > 0 ? lines : null;
             MEM_CACHE.set(songId, result);
-            saveToLS(songId, result);
+            void cachePut('lyrics', [{ key: String(songId), data: result }], LYRIC_CACHE_MAX);
             return result;
         } catch {
             // 拉失敗不 poisons 緩存（下一個 slot 有機會重試）

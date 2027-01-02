@@ -29,6 +29,9 @@ export interface LibraryGenDraft {
 }
 
 const KEY = 'soren-library-gen-drafts-v1';
+/** 圖沒存進資料庫、還是整張 base64：只留在這次開著的畫面上，不寫進 localStorage（一張就能把它佔滿） */
+export const isUnstoredDraft = (d: Pick<LibraryGenDraft, 'ref'>): boolean => d.ref.startsWith('data:');
+
 /** 太多了就先不收新的（避免 localStorage、IndexedDB 一直長）；超過時最舊的、已存過的先讓位 */
 export const LIBRARY_GEN_DRAFTS_MAX = 40;
 
@@ -43,7 +46,13 @@ export function loadLibraryGenDrafts(): LibraryGenDraft[] {
 }
 
 export function saveLibraryGenDrafts(list: LibraryGenDraft[]): void {
-    try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 存不進去就只在這次開著的時候有 */ }
+    try { localStorage.setItem(KEY, JSON.stringify(list.filter(d => !isUnstoredDraft(d)))); } catch { /* 存不進去就只在這次開著的時候有 */ }
+}
+
+/** 以前整張塞在清單裡的圖補存好之後，把那幾筆換成短引用；其他筆（包括還沒補存成的）原樣留著 */
+export function rewriteStoredDraftRefs(moved: Map<string, string>): void {
+    const list = loadLibraryGenDrafts().map(d => (moved.has(d.id) ? { ...d, ref: moved.get(d.id)! } : d));
+    try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 比原本短，不會滿；真的寫不了就下次再補 */ }
 }
 
 /** 新的放最前面；超過上限時丟掉最舊的（回傳被丟掉的，呼叫端清 blob） */

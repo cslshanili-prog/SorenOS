@@ -14,8 +14,8 @@ if (typeof g.window === 'undefined') g.window = { addEventListener() {}, removeE
 
 describe('VRScheduler.reconcile', () => {
     beforeEach(() => {
-        localStorage.removeItem('vr_schedules');
-        localStorage.removeItem('vr_last_fire');
+        // 從調度器清，理由同 worldHome.test.ts
+        VRScheduler.reconcile([]);
     });
 
     it('補建 enabled 但缺調度的角色（導入備份後的核心場景）', () => {
@@ -48,9 +48,8 @@ describe('VRScheduler.reconcile', () => {
 
 describe('VRScheduler 熔斷', () => {
     beforeEach(() => {
-        localStorage.removeItem('vr_schedules');
-        localStorage.removeItem('vr_last_fire');
-        localStorage.removeItem('vr_fail_streak');
+        // 從調度器清，理由同 worldHome.test.ts
+        VRScheduler.reconcile([]);
     });
 
     it('連續調不通模型就掐掉自主登入（令牌失效時別通宵一輪輪撞下去）', () => {

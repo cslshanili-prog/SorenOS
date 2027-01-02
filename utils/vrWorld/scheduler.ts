@@ -12,9 +12,13 @@
  * 說明：v1 不接 Service Worker / Cloudflare 雲端喚醒（那套 channel 與
  * proactive 強綁定）。前台精確計時 + 可見性補火已能覆蓋"用戶打開 App 時
  * 角色按時登入"的核心訴求；雲端加速可後續疊加。
+ *
+ * 讀寫走 utils/settledStorage.ts：localStorage 滿了、或 iPhone 收下又退回時改用記憶體那份，
+ * 資料庫另外留一份，開 App 由 restore() 對回來。
  */
 
 import type { VRSARActivity } from '../../types';
+import { SCHEDULE_BACKUP_ASSETS, createSettledStorage } from '../settledStorage';
 
 export interface VRSchedule {
     charId: string;
@@ -41,9 +45,16 @@ const FAIL_STREAK_KEY = 'vr_fail_streak';
  */
 export const VR_FAIL_LIMIT = 3;
 
+const storage = createSettledStorage({
+    keys: [STORAGE_KEY, LAST_FIRE_KEY, FAIL_STREAK_KEY],
+    backupAssetId: SCHEDULE_BACKUP_ASSETS.vr,
+    source: '彼方',
+    kept: '彼方的自主登入改存在資料庫，照常會登入',
+});
+
 function load<T>(key: string): T {
     try {
-        const raw = localStorage.getItem(key);
+        const raw = storage.read(key);
         const parsed = raw ? JSON.parse(raw) : {};
         return (parsed && typeof parsed === 'object' ? parsed : {}) as T;
     } catch {
@@ -52,8 +63,7 @@ function load<T>(key: string): T {
 }
 
 function save(key: string, value: object) {
-    if (Object.keys(value).length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
+    storage.write(key, Object.keys(value).length === 0 ? null : JSON.stringify(value));
 }
 
 const loadSchedules = () => load<ScheduleMap>(STORAGE_KEY);
@@ -177,7 +187,45 @@ function detachListeners() {
     }
 }
 
+let restorePromise: Promise<void> | null = null;
+
 export const VRScheduler = {
+    /**
+     * 開 App 時把資料庫那份對回來（一次開著只對一次），要在 onTrigger、reconcile 之前等它做完：
+     * 不然沒存住的角色每次開 App 都從現在重新起算，永遠等不到自主登入。
+     * 兩邊都有的用比較晚觸發過的那份；關掉的角色由 reconcile 照角色卡清掉。
+     */
+    restore(): Promise<void> {
+        restorePromise ??= (async () => {
+            const saved = await storage.loadBackup();
+            const schedules = loadSchedules();
+            if (!saved) {
+                if (Object.keys(schedules).length > 0) storage.queueBackup();
+                return;
+            }
+            const savedFires = saved.map<number>(LAST_FIRE_KEY);
+            const savedStreaks = saved.map<number>(FAIL_STREAK_KEY);
+            const fires = loadLastFire();
+            const streaks = loadFailStreak();
+            let changed = false;
+            for (const [id, schedule] of Object.entries(saved.map<VRSchedule>(STORAGE_KEY))) {
+                const fire = savedFires[id] || 0;
+                if (schedules[id] && (fires[id] || 0) > fire) continue;
+                if (schedules[id]?.intervalMs === schedule.intervalMs && fires[id] === savedFires[id] && streaks[id] === savedStreaks[id]) continue;
+                schedules[id] = schedule;
+                if (fire) fires[id] = fire;
+                if (savedStreaks[id]) streaks[id] = savedStreaks[id];
+                else delete streaks[id];
+                changed = true;
+            }
+            if (!changed) return;
+            saveSchedules(schedules);
+            saveLastFire(fires);
+            saveFailStreak(streaks);
+        })();
+        return restorePromise;
+    },
+
     /** 註冊觸發回調（應用啟動時調一次）。 */
     onTrigger(callback: (charId: string, room?: string, letterId?: string, manual?: boolean, sarActivity?: VRSARActivity) => void | Promise<void>) {
         triggerCallback = callback;
@@ -289,6 +337,11 @@ export const VRScheduler = {
 
     isActiveFor(charId: string): boolean {
         return !!loadSchedules()[charId];
+    },
+
+    /** 調度表和上次觸發的時刻（排障快照用）：存不住時 localStorage 裡的是舊的，要從這裡拿。 */
+    getTables(): { schedules: ScheduleMap; lastFire: LastFireMap } {
+        return { schedules: loadSchedules(), lastFire: loadLastFire() };
     },
 
     getIntervalMinutes(charId: string): number | null {
