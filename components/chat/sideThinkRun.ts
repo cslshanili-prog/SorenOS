@@ -42,6 +42,7 @@ import {
 import { sideSwitchOn } from '../../utils/sideRate';
 import { globalAmsgApi } from '../../utils/apiCenter';
 import { trackEvent } from '../../utils/analytics';
+import { isReplyAwaited } from '../../utils/replyAwaiting';
 import { sideCloudCovers } from '../../utils/sideCloudPending';
 
 export const SIDE_THINK_TEMPERATURE = 0.95;
@@ -468,6 +469,12 @@ export async function runDueSideThink(args: {
         const groups = () => (groupsCache ||= DB.getGroups().catch(() => []));
         for (const line of sideThinkCandidates(readSideThinkLines(), now)) {
             const key = sideThinkKeyOf(line);
+            // 你又說了話、TA 還沒回完：還沒聊完，等 TA 回了再想（第 14 節）。交給雲端的那份也先撤，回覆到了會交新的
+            const talking = line.scene ? undefined : args.characters.find(c => c.id === line.charId);
+            if (talking && isReplyAwaited(lineFor(talking, line.personaKey || undefined), line.replyAt)) {
+                if (sideCloudCovers(key, line.replyAt, now)) await import('./sideCloud').then(m => m.withdrawSideThinkCloud(key));
+                continue;
+            }
             // 第 3 批：跟你私聊的這一段交給雲端了、還在等：讓路（到點半小時還沒回來才接手）
             if (!line.scene && sideCloudCovers(key, line.replyAt, now)) continue;
             // 這一小時全部加起來找滿了（第 11 節，防失控）：這一段不想了，不打 API

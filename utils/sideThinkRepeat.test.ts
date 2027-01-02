@@ -86,7 +86,7 @@ describe('小設定區存不住時，聊完想一想一段也只打一次 API', 
         await tick(run, T0 + 3 * MIN, 30);
         expect(fetchJson).toHaveBeenCalledTimes(1);
 
-        await vi.waitFor(() => expect(assets.size).toBe(1));
+        await vi.waitFor(() => expect(assets.has('done_marks_v1')).toBe(true));
         const again = await reopen();
         await tick(again.run, T0 + 20 * MIN, 5);
         expect(fetchJson).toHaveBeenCalledTimes(1);
@@ -146,5 +146,86 @@ describe('小設定區存不住時，聊完想一想一段也只打一次 API', 
         expect(fetchJson).not.toHaveBeenCalled();
         expect(side.sideStoppedSince(T0 - 1)).toBe(true);
         expect(side.sideActsLeft(T0 + MIN)).toBe(0);
+    });
+});
+
+describe('你又說了話、TA 還沒回完，不算聊完', () => {
+    const line = { charId: 'Julian' };
+    it.each<[string, (now: number) => Promise<() => void>]>([
+        ['雲端還沒送回來', async now => {
+            const m = await import('./amsgInstantChat');
+            m.setInstantChatPending('Julian', 'u1', now, 'Julian');
+            return () => { m.clearInstantChatPending('Julian'); };
+        }],
+        ['本機正在寫', async () => (await import('./chatReplyLock')).acquireChatReply('Julian')!],
+        ['排著晚點回', async now => {
+            const m = await import('./delayedReply');
+            m.scheduleDelayedReply('Julian', 20 * MIN, now);
+            return () => m.cancelDelayedReply('Julian');
+        }],
+    ])('%s：先不想；回覆到了、停下來才想一次', async (_name, startWaiting) => {
+        const { run, side } = await reopen();
+        side.noteSideThinkReply('Julian', '', T0 - 5 * MIN);
+        const arrive = await startWaiting(T0);
+        await tick(run, T0 + 3 * MIN, 6);
+        expect(fetchJson).not.toHaveBeenCalled();
+
+        arrive();
+        chatMsgs.push({ id: 2, charId: 'Julian', role: 'assistant', type: 'text', content: '在', timestamp: T0 + 6 * MIN } as Message);
+        side.noteSideThinkReply('Julian', '', T0 + 6 * MIN);
+        await tick(run, T0 + 9 * MIN, 6);
+        expect(fetchJson).toHaveBeenCalledTimes(1);
+    });
+
+    it('等到最後沒回成：前面聊的那段照樣想一次，不會一直擱著', async () => {
+        const { run, side } = await reopen();
+        const m = await import('./amsgInstantChat');
+        side.noteSideThinkReply('Julian', '', T0 - 5 * MIN);
+        m.setInstantChatPending('Julian', 'u1', T0, 'Julian');
+        await tick(run, T0 + 3 * MIN, 4);
+        m.clearInstantChatPending('Julian');
+        await tick(run, T0 + 6 * MIN, 4);
+        expect(fetchJson).toHaveBeenCalledTimes(1);
+    });
+
+    it('比 TA 上次開口還早的舊帳不算在等', async () => {
+        await reopen();
+        const { isReplyAwaited } = await import('./replyAwaiting');
+        (await import('./amsgInstantChat')).setInstantChatPending('Julian', 'old', T0, 'Julian');
+        expect(isReplyAwaited(line, T0 - MIN)).toBe(true);
+        expect(isReplyAwaited(line, T0 + MIN)).toBe(false);
+    });
+
+    it('交給雲端想的那份，你又說話就撤掉', async () => {
+        const { run, side } = await reopen();
+        const pending = await import('./sideCloudPending');
+        const { ActiveMsgClient } = await import('./activeMsgClient');
+        const cancel = vi.spyOn(ActiveMsgClient, 'cancelTask').mockResolvedValue(undefined as any);
+        side.noteSideThinkReply('Julian', '', T0 - MIN);
+        const key = side.sideThinkLineKey('Julian', '');
+        pending.putSideCloudPending(key, { jobId: 'j1', uuid: 'cloud-1', fireAt: T0 + 2 * MIN, replyAt: T0 - MIN, at: T0 - MIN });
+        (await import('./amsgInstantChat')).setInstantChatPending('Julian', 'u1', T0, 'Julian');
+        await tick(run, T0 + MIN, 3);
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(cancel).toHaveBeenCalledWith('cloud-1');
+        expect(pending.readSideCloudPending()[key]).toBeUndefined();
+        expect(fetchJson).not.toHaveBeenCalled();
+    });
+});
+
+describe('小設定區存不住時，當場試一次看是哪一種', () => {
+    const freezeAfterDelete = () => {
+        const real = localStorage.removeItem.bind(localStorage);
+        vi.spyOn(localStorage, 'removeItem').mockImplementation(k => { const old = localStorage.getItem(k)!; real(k); setTimeout(() => localStorage.setItem(k, old), 0); });
+    };
+    it.each<[string, () => unknown, string]>([
+        ['正常', () => {}, '這次寫和刪都正常'],
+        ['滿了', fullStorage, '一寫就報錯（滿了）'],
+        ['寫了退回', rollbackStorage, '寫進去，過幾秒又變回去'],
+        ['刪了退回', freezeAfterDelete, '刪掉，過幾秒又回來'],
+    ])('%s', async (_name, breakStorage, expected) => {
+        const { probeLocalStorage } = await import('./settledStorage');
+        breakStorage();
+        expect(await probeLocalStorage(5)).toBe(expected);
     });
 });
