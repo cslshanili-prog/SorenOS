@@ -7,7 +7,9 @@ import {
     sideThinkCandidates, sideThinkDue, sideThinkLineKey, SIDE_THINK_IDLE_MS, SIDE_THINK_LEAVE_IDLE_MS,
     chatSideOn, sideSegmentHit,
     rollSideRoundNow, sideActsLeft, sideActsLeftIn, sideStoppedAt, sideStoppedSince, stopAllSide, pendingSideThinks, SIDE_HOURLY_MAX,
+    __resetSideMemory,
 } from './sideThink';
+import { __resetDoneMarks } from './doneMarks';
 import { parsePairReply, plainChatLines } from './pairSpeakerCore';
 import { strangerMotiveNote } from './strangerFriend';
 import { altMotiveNote } from './altDecide';
@@ -22,7 +24,7 @@ const cast = [Camille, ch('Julian', { groupId: 'w1' }), ch('路人', { groupId: 
 const targets = sideTargets(Camille, { characters: cast, profileBase, multiPersona: true });
 const minusMe = { ...targets, personas: targets.personas.filter(p => p.key !== '__real__') };
 
-beforeEach(() => { localStorage.clear(); });
+beforeEach(() => { localStorage.clear(); __resetSideMemory(); __resetDoneMarks(); });
 
 describe('什麼時候想', () => {
     const T = 1_000_000_000;

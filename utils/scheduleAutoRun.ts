@@ -28,8 +28,12 @@ const MAX_ATTEMPTS_PER_DAY = 2;
 const RETRY_GAP_MS = 60 * 60 * 1000;
 
 interface AttemptRecord { [key: string]: { n: number; at: number } }
-const readAttempts = (): AttemptRecord => { try { return JSON.parse(localStorage.getItem(ATTEMPT_KEY) || '{}') || {}; } catch { return {}; } };
-const writeAttempts = (r: AttemptRecord) => { try { localStorage.setItem(ATTEMPT_KEY, JSON.stringify(r)); } catch { /* 存不了就算了 */ } };
+/** 這次開著試過的：localStorage 存不住時照樣算數，不然排不成的每 5 分鐘又試一次、一天兩次的上限等於沒有 */
+const attemptsInMemory: AttemptRecord = {};
+const readAttempts = (): AttemptRecord => {
+    try { return { ...JSON.parse(localStorage.getItem(ATTEMPT_KEY) || '{}'), ...attemptsInMemory }; } catch { return { ...attemptsInMemory }; }
+};
+const writeAttempts = (r: AttemptRecord) => { Object.assign(attemptsInMemory, r); try { localStorage.setItem(ATTEMPT_KEY, JSON.stringify(r)); } catch { /* 存不了就算了 */ } };
 
 export interface AutoTarget {
     person: SchedulePerson;
