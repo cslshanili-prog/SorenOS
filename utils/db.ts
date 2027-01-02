@@ -1886,6 +1886,26 @@ export const DB = {
       });
   },
 
+  // 把一張已經存著的圖換成另一份內容（壓縮舊圖片用，id 不變所以引用都不用改）。
+  // 「還在不在」跟寫入放在同一個事務裡：中途被刪掉的圖不能又被寫回來。回傳有沒有換成。
+  replaceBlobAsset: async (id: string, blob: Blob): Promise<boolean> => {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+          const transaction = db.transaction(STORE_BLOB_ASSETS, 'readwrite');
+          const store = transaction.objectStore(STORE_BLOB_ASSETS);
+          let replaced = false;
+          const existing = store.getKey(id);
+          existing.onsuccess = () => {
+              if (existing.result === undefined) return;
+              store.put({ id, blob });
+              replaced = true;
+          };
+          transaction.oncomplete = () => resolve(replaced);
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error || new Error('replaceBlobAsset aborted'));
+      });
+  },
+
   deleteBlobAsset: async (id: string): Promise<void> => {
       const db = await openDB();
       if (!db.objectStoreNames.contains(STORE_BLOB_ASSETS)) return;

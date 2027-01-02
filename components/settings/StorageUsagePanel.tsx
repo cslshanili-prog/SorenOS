@@ -21,6 +21,7 @@ import { optimizeResourceStorage, type OptimizeProgress, type OptimizeResult } f
 import { trackEvent } from '../../utils/analytics';
 import { clearBackupTempFiles, measureBackupTempFiles } from '../../utils/zipStream/opfsSink';
 import { isBackupRunning, isRestoreRunning } from '../../utils/backupRunState';
+import ImageCompressCard from './ImageCompressCard';
 import { readLocalStorageUsage, type LocalStorageUsage } from '../../utils/localStorageStats';
 import { isAnyStorageFailing } from '../../utils/settledStorage';
 
@@ -228,6 +229,13 @@ const StorageUsagePanel: React.FC = () => {
         }
     }, [optimizing, refreshOverview]);
 
+    // 舊圖壓完：總量重讀、細分作廢
+    const handleCompressed = useCallback(() => {
+        cachedBreakdown = null;
+        setBreakdown(null);
+        void refreshOverview();
+    }, [refreshOverview]);
+
     const handlePersist = useCallback(async () => {
         setPersisting(true);
         try {
@@ -380,6 +388,8 @@ const StorageUsagePanel: React.FC = () => {
                     </button>
                 )}
             </div>
+
+            <ImageCompressCard onDone={handleCompressed} />
 
             {/* ── 細分（摺疊） ── */}
             <button

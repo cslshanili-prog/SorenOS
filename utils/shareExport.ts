@@ -47,6 +47,16 @@ export function mimeForFileName(fileName: string, fallback = 'application/octet-
     return map[ext] || fallback;
 }
 
+/**
+ * 圖片的檔名副檔名照真的格式寫。生成的圖存檔前會壓成 JPEG（utils/imageCompress.ts），
+ * 各處存圖的檔名還是寫死 .png，副檔名不對有些 App 會打不開。不是圖片、或對得上就原樣。
+ */
+export function imageFileNameFor(fileName: string, blobType: string): string {
+    const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[blobType];
+    if (!ext) return fileName;
+    return fileName.replace(/\.(png|jpe?g|webp|gif)$/i, (whole, old: string) => (old.toLowerCase().replace('jpeg', 'jpg') === ext ? whole : `.${ext}`));
+}
+
 /** iPhone／iPad 的網頁（不是原生殼）；iPadOS 會冒充 Mac，靠觸控點認出來 */
 export function isIosWeb(): boolean {
     if (typeof navigator === 'undefined' || Capacitor.isNativePlatform()) return false;
@@ -132,7 +142,9 @@ export async function shareOrDownloadBlob(options: ShareOrDownloadBlobOptions): 
 }
 
 async function shareOrDownloadBlobImpl(options: ShareOrDownloadBlobOptions): Promise<ShareBlobResult> {
-    const { blob, fileName, shareTitle = fileName, nativeChunked = false, preferDownloadOnWeb = false, deferDownloadOnIos = false } = options;
+    const { blob, nativeChunked = false, preferDownloadOnWeb = false, deferDownloadOnIos = false } = options;
+    const fileName = imageFileNameFor(options.fileName, blob?.type || '');
+    const shareTitle = options.shareTitle ?? fileName;
     if (!(blob instanceof Blob) || blob.size === 0) throw new Error('文件為空，無法保存');
     if (options.card) {
         const { openShareCardDialog } = await import('../components/share/ShareCardDialog');
