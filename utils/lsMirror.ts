@@ -32,6 +32,7 @@ export const MIRRORED_KEYS: readonly string[] = [
     'os_memory_palace_config',
     'os_remote_vector_config',
     'os_cloud_backup_config',            // 丟了連"從雲端恢復"都要重新配
+    'soren_photo_cloud_v1',              // 圖片雲端備份：丟了，只剩縮圖的照片就找不到原圖
     'os_dream_collection',               // 夢境盲盒收藏冊（帳號級圖鑑，純積累不可再生）
     'world_home_api',                    // 家園全局 API 覆蓋
     'study_api_config',

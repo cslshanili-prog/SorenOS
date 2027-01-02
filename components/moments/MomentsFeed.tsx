@@ -379,7 +379,7 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
 
             {viewer && (
                 <div className="fixed inset-0 z-[70] bg-black/90 flex items-center justify-center" onClick={() => setViewer(null)}>
-                    <TokenImg value={viewer} className="max-w-full max-h-full object-contain" alt="" />
+                    <TokenImg original value={viewer} className="max-w-full max-h-full object-contain" alt="" />
                 </div>
             )}
         </div>

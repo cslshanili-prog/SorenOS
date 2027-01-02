@@ -1,18 +1,20 @@
 /**
  * 訊息列表頂端「私下找人進行中」那條（plans/side-messages-lively.md 第 11 節）：
- * 最近有人私下找過人、私訊還在來回、或雲端還有在等的，就出現；可以「全部停下」（這一波停掉，開關不動），
+ * 最近有人私下找過人、私訊還在來回、雲端還有在等的、有人正在想、或這陣子想了好幾次（沒找人也算，想一次就是一次 API），就出現；可以「全部停下」（這一波停掉，開關不動），
  * 或「全部關掉」（每個角色、每個群、每段角色私聊的私下找人開關都關，再停下）。
  */
 import React, { useEffect, useState } from 'react';
 import { useOS } from '../../context/OSContext';
 import { trackEvent } from '../../utils/analytics';
 import { sideSwitchOn, sideSwitchValue } from '../../utils/sideRate';
-import { pendingSideThinks, sideActsWithin, SIDE_ACTIVITY_EVENT, stopAllSide } from '../../utils/sideThink';
+import { pendingSideThinks, sideActsWithin, sideThinkingNow, sideThinksWithin, SIDE_ACTIVITY_EVENT, stopAllSide } from '../../utils/sideThink';
 import { runningSideDms } from '../../utils/sideMessageRun';
 import { cancelSideCloudQueue, sideCloudWaiting } from './sideCloud';
 
 /** 最近多久內找過人就顯示 */
 const RECENT_MS = 15 * 60_000;
+/** 想幾次以上才算「這陣子一直在想」：聊完想一次是常態，不用一直掛著 */
+const THINKS_SHOWN = 2;
 const POLL_MS = 10_000;
 
 const SideActivityBar: React.FC = () => {
@@ -32,10 +34,14 @@ const SideActivityBar: React.FC = () => {
     const recent = sideActsWithin(now, RECENT_MS);
     const running = runningSideDms();
     const waiting = sideCloudWaiting();
-    if (!recent && !running && !waiting) return null;
+    const thinking = sideThinkingNow();
+    const thinks = sideThinksWithin(now, RECENT_MS);
+    if (!recent && !running && !waiting && !thinking && thinks < THINKS_SHOWN) return null;
     const pending = pendingSideThinks().length;
 
     const bits = [
+        thinking ? `${thinking} 正在想要不要找人` : '',
+        thinks >= THINKS_SHOWN ? `最近 15 分鐘想了 ${thinks} 次要不要找人` : '',
         recent ? `最近 15 分鐘找了 ${recent} 次人` : '',
         running ? `${running} 段私訊還在來回` : '',
         waiting ? `雲端還有 ${waiting} 份在等` : '',

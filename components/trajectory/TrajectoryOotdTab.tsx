@@ -331,7 +331,7 @@ const TrajectoryOotdTab: React.FC<Props> = ({ char, posts, onCommit, apiConfig, 
                         )}
                         {/* 詳情照原圖比例整張顯示，不裁（以前固定 4:5 置中裁，2:3 的圖頭被切掉） */}
                         <div className="bg-white/5">
-                            <TokenImg value={detailPost.image} alt="" className="block w-full h-auto" />
+                            <TokenImg original value={detailPost.image} alt="" className="block w-full h-auto" />
                         </div>
                         <div className="px-5 pt-4 pb-2">
                             <div className="text-[10px] tracking-[0.2em] text-white/40 uppercase">Outfit of the Day</div>

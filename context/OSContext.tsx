@@ -31,8 +31,10 @@ import { loadDeflateRaw, openZipWithFallback } from '../utils/zipStream/factory'
 import { assembleV1Stream, blobChunks } from '../utils/backupV1Stream';
 import { backupCancelledError, backupStoreLabel, formatProgressCount, isBackupCancelled } from '../utils/backupProgress';
 import { beginBackupRun, describeInterruptedBackup, endBackupRun, interruptedBackupEventProps, isBackupRunning, isRestoreRunning, beginRestoreRun, endRestoreRun, preferredBackupSink, takeInterruptedBackupRun, updateBackupRun, type BackupRunSink } from '../utils/backupRunState';
-import { isBlobRef, getBlobForRef, restoreBlobRef, migrateDataUrlToRef, migrateAppearancePresetBlobRefs, migrateChatThemeBlobRefs, resolveBlobRefsDeep, resolveRefToDataUrl, BLOBREF_PREFIX, deleteBlobRefIfUnreferenced } from '../utils/blobRef';
+import { isBlobRef, getBlobForRef, getLocalBlobForRef, restoreBlobRef, migrateDataUrlToRef, migrateAppearancePresetBlobRefs, migrateChatThemeBlobRefs, resolveBlobRefsDeep, resolveRefToDataUrl, BLOBREF_PREFIX, deleteBlobRefIfUnreferenced } from '../utils/blobRef';
 import { resolveBlobRefsInRequestBody } from '../utils/apiBlobRefs';
+import { IMAGE_CLOUD_CONFIG_KEY, loadImageCloudConfig } from '../utils/imageCloud/config';
+import { startImageCloudAuto } from '../utils/imageCloud/auto';
 import { collectBlobRefs, writeBlobsToZip, readBlobsIndex, restoreBlobsFromZip } from '../utils/backupBlobs';
 import { initPwaIcon, clearPwaIcon } from '../utils/appIcon';
 import { LEGACY_DEFAULT_WALLPAPER, isLegacyDefaultWallpaper, shouldPreserveLegacyDefaultWallpaper } from '../utils/wallpaperCompat';
@@ -66,7 +68,7 @@ import { safeFetchJson } from '../utils/safeApi';
 import { captureApiRequestOnce, getApiCallAmbientContext, mergeApiCallMeta, recordApiCall, setApiCallAmbientContext, updateApiRequestCaptureUsage } from '../utils/apiCallLog';
 import { isGlobalStreamEnabled, upgradeChatBodyToStream, assembleUpgradedResponse } from '../utils/streamUpgrade';
 import { rewriteStaleWorkerUrl } from '../utils/proxyWorker';
-import { BACKGROUND_INTERRUPTION_NOTE, buildFetchFailureDetail, classifyFetchFailure, isBackgroundInterruption, describeReachabilityProbe, parseTargetUrl, probeOriginReachability, shouldProbeReachability, summarizeFetchRequestBody } from '../utils/networkFailureDiagnosis';
+import { BACKGROUND_INTERRUPTION_NOTE, buildFetchFailureDetail, classifyFetchFailure, isBackgroundInterruption, describeReachabilityProbe, parseTargetUrl, probeOriginReachability, shouldProbeReachability, isQuietFailure, summarizeFetchRequestBody } from '../utils/networkFailureDiagnosis';
 import { isPageHiddenNow, lastPageHiddenAt, trackPageBackground } from '../utils/pageBackground';
 import { INSTALLED_APPS, HIDDEN_APP_NAMES } from '../constants';
 import { isAnalyticsRequestUrl, trackEvent, shouldReportSnapshot, trackDataScaleOnce, trackCurrentAppearanceOnce, trackCurrentCharSettingsOnce, trackCurrentFeaturesOnce, trackCurrentSARFeaturesOnce } from '../utils/analytics';
@@ -192,6 +194,7 @@ import { deliverSideBatch, isViewingPair, PAIR_UNREAD_EVENT, type PairUnreadDeta
 import { isBenignApplicationConsoleMessage } from '../utils/applicationConsole';
 
 import { initLocalStorageMirror } from '../utils/lsMirror';
+import { doneMarksReady } from '../utils/doneMarks';
 import { cleanupInstantPushLegacyData } from '../utils/instantPushLegacyCleanup';
 // 備份用：把存在 localStorage 的本機配置隨導出一起帶走（鍵名須與 importFullData 對齊）
 import { exportPostOfficeLocal } from '../utils/vrWorld/postOffice';
@@ -2239,7 +2242,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                       source: 'Network',
                       message: backgrounded ? `切到背景時中斷：${err.message || 'Fetch Failed'}` : (err.message || 'Fetch Failed'),
                       detail: backgrounded ? `${BACKGROUND_INTERRUPTION_NOTE}\n${baseDetail}` : baseDetail,
-                      ...(backgrounded ? { read: true } : {}),
+                      ...(backgrounded || isQuietFailure(sendArgs[1]) ? { read: true } : {}),
                   }));
 
                   // 複檢走 originalFetch，否則它自己失敗會再寫一條日誌滾雪球。
@@ -2503,6 +2506,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         // 導致「主題回初始 / 盲盒收藏冊清空 / API 配置丟失」三連。必須在 loadSettings
         // 讀 localStorage 之前完成回填。見 utils/lsMirror.ts。
         const healedKeys = await initLocalStorageMirror().catch(() => [] as string[]);
+        // 「做過了」的記號（utils/doneMarks.ts）：背景工作看清單之前要在
+        await doneMarksReady();
         if (healedKeys.length > 0) {
             console.warn('[lsMirror] localStorage 疑似被清除，已從 IndexedDB 鏡像回填:', healedKeys);
             setTimeout(() => addToast(`檢測到本地設置曾被瀏覽器清除，已自動恢復 ${healedKeys.length} 項（主題 / API 等）`, 'info'), 2500);
@@ -3269,6 +3274,10 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
     addToast(`${message}。分頁被系統關掉了，可以試的做法寫在設置的錯誤記錄裡`, 'error');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLocked]);
+  // 圖片雲端備份（plans/image-cloud-storage.md 第 2 步）：用戶接了自己的雲端才會動；新圖自動傳、抓不到原圖時提醒一聲
+  useEffect(() => startImageCloudAuto(message => addToast(message, 'info')),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []);
   // 日程自動生成的本機那條路（plans/calendar.md 第 5 批）：頁面開著每 5 分鐘看一次、切回前台也看
   useEffect(() => {
     const scope = () => ({ characters, userProfileBase, apiConfig, groups, realtimeConfig });
@@ -6408,6 +6417,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
               // 雲端配置
               cloudBackupConfig: (mode === 'text_only' || mode === 'full') ? (() => { try { const s = localStorage.getItem('os_cloud_backup_config'); return s ? JSON.parse(s) : undefined; } catch { return undefined; } })() : undefined,
+              // 圖片雲端備份的連線設定：沒有它，還原後「只剩縮圖」的那些照片找不到原圖
+              imageCloudConfig: (mode === 'text_only' || mode === 'full') ? (loadImageCloudConfig() ?? undefined) : undefined,
               remoteVectorConfig: (mode === 'text_only' || mode === 'full') ? (() => { try { const s = localStorage.getItem('os_remote_vector_config'); return s ? JSON.parse(s) : undefined; } catch { return undefined; } })() : undefined,
 
               // SAR 活動室：公告/初見、雙卡池及人格推演記錄必須跟用戶歷史一起遷移。
@@ -7119,11 +7130,14 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               showProgress('正在打包圖片和附件', TABLES_SHARE, formatProgressCount(0, referencedBlobTokens.size, '張'));
               updateBackupRun({ phase: 'media', percent: TABLES_SHARE });
               let lastBlobReportAt = 0;
+              // 只讀本機那份：原圖已經搬上雲端的帶縮圖，原圖在哪裡記在索引裡，還原後照樣接得上
+              const thumbs = new Map((await DB.listThumbBlobAssets()).map(t => [BLOBREF_PREFIX + t.id, t.thumbOf]));
               const { missing } = await writeBlobsToZip(
                   zip as unknown as ZipFileWriter,
                   referencedBlobTokens,
-                  getBlobForRef,
+                  getLocalBlobForRef,
                   {
+                      getThumbOf: token => thumbs.get(token),
                       // 一張讀進來、寫出去、放掉，再讀下一張
                       onYield: async () => { checkCancelled(); await zip.drain(); await yieldToUi(); },
                       onProgress: (done, total) => {
@@ -7609,6 +7623,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
           // Restore 雲端配置
           if (data.cloudBackupConfig) localStorage.setItem('os_cloud_backup_config', JSON.stringify(data.cloudBackupConfig));
+          if (data.imageCloudConfig) localStorage.setItem(IMAGE_CLOUD_CONFIG_KEY, JSON.stringify(data.imageCloudConfig));
           if (data.remoteVectorConfig) localStorage.setItem('os_remote_vector_config', JSON.stringify(data.remoteVectorConfig));
 
           // Restore 推送憑據 (VAPID)

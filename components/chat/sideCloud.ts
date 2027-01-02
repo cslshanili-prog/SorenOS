@@ -206,6 +206,14 @@ export async function cancelSideCloudQueue(): Promise<number> {
     return n;
 }
 
+/** 你又說了話、TA 還沒回完：這條線交出去的那份撤掉（已經在跑、撤不掉的照舊落地） */
+export function withdrawSideThinkCloud(lineKey: string): void {
+    const p = readSideCloudPending()[lineKey];
+    if (!p) return;
+    takeSideCloudPending(lineKey, p.jobId);
+    if (p.uuid) void ActiveMsgClient.cancelTask(p.uuid).catch(() => undefined);
+}
+
 /** 雲端還有幾份在等（交出去還沒回來的） */
 export function sideCloudWaiting(): number {
     return Object.keys(readSideCloudPending()).length;
