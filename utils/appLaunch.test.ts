@@ -23,6 +23,16 @@ describe('角色名片跳出去再回來（plans/character-card.md）', () => {
         appReturn.forget(AppID.Date);
         expect(appReturn.take(AppID.MemoryPalace)).toBeNull();
     });
+    it('中途再跳去別的 App 看一眼：先記下原處，回來還回得去', () => {
+        const back = vi.fn();
+        appReturn.set(AppID.LifeRecord, back);
+        expect(appReturn.peek(AppID.Calendar)).toBeNull();
+        const origin = appReturn.peek(AppID.LifeRecord);
+        appReturn.set(AppID.Calendar, () => { if (origin) appReturn.set(AppID.LifeRecord, origin); });
+        appReturn.take(AppID.Calendar)?.();
+        expect(appReturn.take(AppID.LifeRecord)).toBe(back);
+    });
+
     it('一次性字條：peek 不拿走，consume 拿走', () => {
         calendarLaunch.request({ tab: 'theirs' });
         expect(calendarLaunch.peek()).toEqual({ tab: 'theirs' });

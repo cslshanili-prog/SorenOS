@@ -208,7 +208,7 @@ const Character: React.FC<{ embedded?: CharacterEmbedProps }> = ({ embedded }) =
   // 所有引用 char.avatar 的 <img> 都會拿到不完整字符串當相對路徑請求根目錄,
   // 導致打字時瘋狂 GET / 和滿屏破圖. 失焦 / 回車才校驗 + commit.
   const [avatarUrlDraft, setAvatarUrlDraft] = useState('');
-  // 生活記錄被全局隱藏的模塊（檔案 App 長按頁籤隱藏）——對應的小開關行直接不顯示
+  // 生活紀錄 App「⋯」裡關掉的模塊——對應的小開關行直接不顯示
   const [hiddenLifeModules, setHiddenLifeModules] = useState<string[]>([]);
   useEffect(() => {
       DB.getLifeRecordSettings()
@@ -1916,11 +1916,11 @@ ${isInitialGeneration ? `
 
                            </div>
 
-                           {/* 生活記錄注入：總開關 + 4 個模塊小開關（數據在檔案 App「生活記錄」裡維護） */}
+                           {/* 生活紀錄注入：總開關 + 4 個模塊小開關（數據在「生活紀錄」App；它的「⋯」也能開同一組開關） */}
                            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-4">
                                <div>
-                                   <label className="text-[10px] font-bold text-rose-500 uppercase tracking-widest block">生活記錄注入</label>
-                                   <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">把你在「檔案 → 生活記錄」裡的生理期 / 藥盒 / 記帳 / 鍛鍊作為潛意識背景注入給該角色；你明確說出相關事實時，ta 還能幫你順手記一筆（聊天裡會出卡片，可確認 / 否決）。</p>
+                                   <label className="text-[10px] font-bold text-rose-500 uppercase tracking-widest block">生活紀錄注入</label>
+                                   <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">把你在「生活紀錄」App 裡的生理期 / 藥盒 / 記帳 / 鍛鍊作為潛意識背景注入給該角色；你明確說出相關事實時，ta 還能幫你順手記一筆（聊天裡會出卡片，可確認 / 否決）。</p>
                                </div>
 
                                {/* 總開關 */}
@@ -1928,7 +1928,7 @@ ${isInitialGeneration ? `
                                    <div className="flex items-center justify-between gap-3">
                                        <div className="min-w-0">
                                            <p className="text-xs font-bold text-slate-700">總開關</p>
-                                           <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">默認關。關閉時不注入任何生活記錄內容，連代記指令的用法都不會教給角色。</p>
+                                           <p className="text-[10px] text-slate-400 mt-0.5 leading-relaxed">默認關。關閉時不注入任何生活紀錄內容，連代記指令的用法都不會教給角色。</p>
                                        </div>
                                        <button
                                            onClick={() => { handleChange('lifeRecordEnabled', !formData.lifeRecordEnabled); trackEvent('开启角色生活记录注入', { state: formData.lifeRecordEnabled ? 'off' : 'on' }); }}
@@ -1944,7 +1944,7 @@ ${isInitialGeneration ? `
                                    {([
                                        ['lifeRecordPeriodEnabled', 'period', '生理期', '經期狀態 / 週期預測 + 代記「來了 / 結束了」'],
                                        ['lifeRecordMedEnabled', 'med', '藥盒', '今日用藥計劃與打卡情況 + 代記「吃了 xx 藥」'],
-                                       ['lifeRecordExpenseEnabled', 'expense', '記帳', '今日支出（與銀行 App 打通）+ 代記「花了 xx 錢」'],
+                                       ['lifeRecordExpenseEnabled', 'expense', '記帳', '今日支出與收入（你現實的錢，跟銀行 App 的錢包分開）+ 代記「花了／收到 xx 錢」'],
                                        ['lifeRecordExerciseEnabled', 'exercise', '鍛鍊', '今日 / 本週鍛鍊情況 + 代記「做了 xx 運動」'],
                                    ] as const).filter(([, moduleKey]) => !hiddenLifeModules.includes(moduleKey)).map(([field, , label, desc]) => (
                                        <div key={field} className="flex items-center justify-between gap-3">

@@ -74,9 +74,9 @@ export const normalizeAssistantActionFormatting = (raw: string): string => {
         (_all, prefix: string, name: string) => `${prefix}[[LIFE:MED|${cleanArg(name)}]]`,
     );
     content = content.replace(
-        /(^|[^\[])\[\s*生活[记記][录錄]\s*[:：]\s*支出\s+([¥￥]?\s*[0-9０-９][0-9０-９.,，]*\s*(?:元|[块塊][钱錢]|[块塊]|[圆圓])?)\s*(?:[（(]\s*([^\]）)\r\n]+?)\s*[）)])?\s*\](?!\])/gm,
-        (_all, prefix: string, amount: string, note?: string) =>
-            `${prefix}[[LIFE:EXPENSE|${amount.trim()}${note ? `|${cleanArg(note)}` : ''}]]`,
+        /(^|[^\[])\[\s*生活[记記][录錄]\s*[:：]\s*(支出|收入)\s+([¥￥]?\s*[0-9０-９][0-9０-９.,，]*\s*(?:元|[块塊][钱錢]|[块塊]|[圆圓])?)\s*(?:[（(]\s*([^\]）)\r\n]+?)\s*[）)])?\s*\](?!\])/gm,
+        (_all, prefix: string, kind: string, amount: string, note?: string) =>
+            `${prefix}[[LIFE:${kind === '收入' ? 'INCOME' : 'EXPENSE'}|${amount.trim()}${note ? `|${cleanArg(note)}` : ''}]]`,
     );
     content = content.replace(
         /(^|[^\[])\[\s*生活[记記][录錄]\s*[:：]\s*[锻鍛][炼鍊]\s*(?:[·・•]|\s)\s*([^\]\r\n]+?)\s*\](?!\])/gm,

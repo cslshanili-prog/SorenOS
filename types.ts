@@ -41,6 +41,7 @@ export enum AppID {
   WorldHome = 'world_home', // 家園 — 同世界觀多角色共同生活的大世界（觀測驅動演繹，每角色獨立 LLM 調用 + NPC 世界引擎）
   ChatHub = 'chat_hub', // Chat 主頁 — 消息/聯繫人/動態/主頁四欄導航殼，取代原本直接開 Chat 的入口
   Bond = 'bond', // 羈絆 — 一段關係的專屬空間（plans/bond.md）
+  LifeRecord = 'life_record', // 生活紀錄 — 生理期、藥盒、記帳、鍛鍊……記現實中的你（plans/life-record.md）；從檔案 App 搬出來
   Calendar = 'calendar', // 行事曆 — 身份卡和角色的日程、待辦、旅行一個 App 看全（plans/calendar.md）；取代時光契約
 }
 
@@ -2864,6 +2865,8 @@ export interface BankTransaction {
     note: string;
     timestamp: number;
     dateStr: string; // YYYY-MM-DD
+    /** 生活紀錄的記帳：'income' 是收入；沒有＝支出（以前的全是支出） */
+    kind?: 'income';
 }
 
 export interface SavingsGoal {
@@ -4041,14 +4044,14 @@ export interface CharacterProfile {
   // 在見面設定改過一次時間來源就清掉。
   dateTimeAwarenessEnabled?: boolean;
 
-  // ─── 生活記錄注入（檔案 App「生活記錄」→ 聊天提示詞，per-character）───
+  // ─── 生活紀錄注入（「生活紀錄」App → 聊天提示詞，per-character）───
   // 總開關：默認關（opt-in）。開啟後才注入「用戶生活記錄」section（潛意識背景約束 +
   // 各模塊今日摘要 + [[LIFE:...]] 代記指令說明）。關閉時連指令說明都不給角色看。
   lifeRecordEnabled?: boolean;
   // 小開關：默認開（!== false 即開），受總開關統轄；分別控制對應模塊的數據摘要與代記指令。
   lifeRecordPeriodEnabled?: boolean;    // 生理期
   lifeRecordMedEnabled?: boolean;       // 藥盒
-  lifeRecordExpenseEnabled?: boolean;   // 記帳（打通銀行 bank_transactions）
+  lifeRecordExpenseEnabled?: boolean;   // 記帳（bank_transactions，跟銀行 App 的錢包分開）
   lifeRecordExerciseEnabled?: boolean;  // 鍛鍊
 
   // Chat & Date voice TTS settings
@@ -5539,28 +5542,28 @@ export interface TrackerEntry {
     updatedAt: number;
 }
 
-// ─── 生活記錄（檔案 App「生活記錄」：生理期 / 藥盒 / 記帳 / 鍛鍊）───
+// ─── 生活紀錄（「生活紀錄」App：生理期 / 藥盒 / 記帳 / 鍛鍊，plans/life-record.md）───
 // 注意：內部標識用 LifeRecord，避開 PersonaSim 已佔用的「生活記錄 simLogs」概念。
-// 記帳模塊不獨立存儲——直接讀寫 BankApp 的 bank_transactions；角色代記的支出
-// 會額外落一條 module='expense' 的 LifeRecord（帶 bankTxId）以支撐卡片確認/否決回滾。
+// 記帳模塊的流水存 bank_transactions（舊存錢罐的表；銀行 App 2026-10 改成錢包之後讀的是 realBalance，
+// 兩邊不是同一本帳）；角色代記的會額外落一條 module='expense' 的 LifeRecord（帶 bankTxId）以支撐卡片確認/否決回滾。
 
 export type LifeRecordModule = 'period' | 'med' | 'expense' | 'exercise';
 
 export interface LifeRecord {
     id: string;
     module: LifeRecordModule;
-    /** period: 'start' | 'end'；med: 'taken'；expense: 'expense'；exercise: 'session' */
+    /** period: 'start' | 'end'；med: 'taken'；expense: 'expense' | 'income'；exercise: 'session' */
     kind: string;
     date: string;              // YYYY-MM-DD（事件歸屬日）
     timestamp: number;
     /**
-     * med:      { name, planId?, time? }
+     * med:      { name, planId?, time?, dosage?, at?, note? }（time＝計劃排的時間、at＝真的吃的時間 HH:MM）
      * expense:  { amount, note }（真實流水在 bank_transactions，此處僅鏡像展示用）
-     * exercise: { activity, duration?, note? }
-     * period:   {}
+     * exercise: { activity, duration?, at?, note? }
+     * period:   { note? }
      */
     payload: Record<string, any>;
-    /** 'user' = 用戶在檔案 App 手動記錄；否則為代記角色的 charId */
+    /** 'user' = 用戶在生活紀錄 App 手動記錄；否則為代記角色的 charId */
     recordedBy: string;
     recordedByName?: string;
     /**
@@ -5597,15 +5600,19 @@ export interface MedPlan {
     intervalDays?: number;     // 默認 1（每天）
     startDate?: string;        // YYYY-MM-DD（course 必填；也作為 interval 錨點）
     endDate?: string;          // YYYY-MM-DD（course 專用，含當天）
+    /** 手動順延：本來 from 那天該吃、改到 to，之後照 to 往下算（療程的結束日跟著往後） */
+    postpones?: { from: string; to: string }[];
+    /** 隔幾天吃一次的：那天沒打卡就自動順延到隔天，直到吃了為止；since 是打開開關那天，以前的不回頭算 */
+    autoPostponeSince?: string;
 }
 
-/** 生活記錄全局設置（單例 id='main'） */
+/** 生活紀錄全局設置（單例 id='main'） */
 export interface LifeRecordSettings {
     id: string;                // 'main'
     cycleLength?: number;      // 平均週期天數，默認 28
     periodLength?: number;     // 平均經期天數，默認 5
     /**
-     * 全局隱藏的模塊（長按模塊頁籤 →「是否不需要這個功能？」）。
+     * 全局隱藏的模塊（生活紀錄 App 右上「⋯」裡關掉）。
      * 隱藏 = 前端不再顯示 + 對所有角色斷掉該模塊注入與代記（優先級高於角色小開關）。
      */
     hiddenModules?: LifeRecordModule[];
@@ -5613,6 +5620,10 @@ export interface LifeRecordSettings {
     exerciseWeeklyGoal?: number;
     /** 鍛鍊周計劃：文字規劃（如"週一跑步 / 週四力量"），會注入給角色 */
     exercisePlanNote?: string;
+    /** 常用的鍛鍊項目：點一下就記一筆 */
+    exerciseFavorites?: { activity: string; duration?: string }[];
+    /** 行事曆月曆底下那一行「生活紀錄」收起來（沒設＝顯示） */
+    calendarRowHidden?: boolean;
 }
 
 export interface HandbookEntry {
@@ -6212,7 +6223,7 @@ export interface FullBackupData {
     trackers?: Tracker[];
     trackerEntries?: TrackerEntry[];
 
-    // 生活記錄（檔案 App：生理期 / 藥盒 / 鍛鍊；記帳走 bankTransactions）
+    // 生活紀錄（生理期 / 藥盒 / 鍛鍊；記帳走 bankTransactions）
     lifeRecords?: LifeRecord[];
     medPlans?: MedPlan[];
     lifeRecordSettings?: LifeRecordSettings[];

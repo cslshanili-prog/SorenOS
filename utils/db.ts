@@ -3082,7 +3082,7 @@ export const DB = {
       tx.objectStore(STORE_TRACKER_ENTRIES).delete(id);
   },
 
-  // ─── 生活記錄（檔案 App：生理期 / 藥盒 / 鍛鍊；記帳走 bank_transactions） ───
+  // ─── 生活紀錄（「生活紀錄」App：生理期 / 藥盒 / 鍛鍊；記帳走 bank_transactions） ───
   getAllLifeRecords: async (): Promise<LifeRecord[]> => {
       const db = await openDB();
       if (!db.objectStoreNames.contains(STORE_LIFE_RECORDS)) return [];

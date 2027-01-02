@@ -40,6 +40,7 @@ const importers: Partial<Record<AppID, () => Promise<unknown>>> = {
   [AppID.Journal]: () => import('../../apps/BondApp'),
   [AppID.Schedule]: () => import('../../apps/CalendarApp'), // 時光契約退役，舊 id 導到行事曆
   [AppID.Calendar]: () => import('../../apps/CalendarApp'),
+  [AppID.LifeRecord]: () => import('../../apps/LifeRecordApp'),
   [AppID.Room]: () => import('../../apps/RoomApp'),
   [AppID.CheckPhone]: () => import('../../apps/CheckPhone'),
   [AppID.Moments]: () => import('../../apps/MomentsApp'),

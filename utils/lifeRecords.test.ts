@@ -9,6 +9,7 @@ import {
 } from './lifeRecords';
 import { DB } from './db';
 import { CharacterProfile, LifeRecord, MedPlan, Message } from '../types';
+import { postponeMed } from './medSchedule';
 
 const noToast = () => {};
 
@@ -168,7 +169,7 @@ describe('executeLifeDirectives 代記指令', () => {
 
         const msgs = await DB.getMessagesByCharId(char.id, true);
         expect(msgs.some((m: Message) => m.role === 'system' && m.content.includes('沒記成')
-            && m.content.includes('生活記錄功能已關閉'))).toBe(true);
+            && m.content.includes('生活紀錄功能已關閉'))).toBe(true);
     });
 
     it('模塊小開關關閉：不寫庫，同樣留一條系統提示（帶模塊名）', async () => {
@@ -209,7 +210,7 @@ describe('executeLifeDirectives 代記指令', () => {
         expect(note!.metadata.activeMsg2.messageId).toBe('push-life');
     });
 
-    it('EXPENSE：同步寫銀行流水，否決時回滾刪除', async () => {
+    it('EXPENSE：同步寫流水，否決時回滾刪除', async () => {
         const char = mkChar();
         await executeLifeDirectives('[[LIFE:EXPENSE|38|打車]]', char, noToast);
 
@@ -220,7 +221,7 @@ describe('executeLifeDirectives 代記指令', () => {
         let txs = await DB.getAllTransactions();
         expect(txs.some(t => t.id === rec.bankTxId && t.amount === 38)).toBe(true);
 
-        // 否決：記錄 rejected + 欠反饋 + 銀行流水回滾
+        // 否決：記錄 rejected + 欠反饋 + 流水回滾
         const msgs = await DB.getMessagesByCharId(char.id, true);
         const card = msgs.find((m: Message) => m.type === 'life_card')!;
         await resolveLifeRecordCard(card, 'rejected');
@@ -422,5 +423,63 @@ describe('注入文本里的金額只到分位', () => {
         const text = await buildLifeRecordInjection(char, '小明', { forFirePack: false });
         expect(text).toContain('合計 49.86');
         expect(text).not.toMatch(/\d+\.\d{3,}/);
+    });
+});
+
+// 生活紀錄 App 第 1 批（plans/life-record.md）：收入、順延、備註
+describe('記帳收入、藥盒順延、備註', () => {
+    const clear = async () => {
+        for (const t of await DB.getAllTransactions()) await DB.deleteTransaction(t.id);
+        for (const r of await DB.getAllLifeRecords()) await DB.deleteLifeRecord(r.id);
+        for (const p of await DB.getAllMedPlans()) await DB.deleteMedPlan(p.id);
+    };
+    afterAll(clear);
+
+    it('INCOME：寫成收入的流水，卡片寫「收入」；同金額的支出不算重複', async () => {
+        await clear();
+        const char = mkChar();
+        expect(await executeLifeDirectives('恭喜[[LIFE:INCOME|500|稿費]]', char, noToast)).toBe('恭喜');
+        await executeLifeDirectives('[[LIFE:EXPENSE|500|稿費]]', char, noToast);
+        await executeLifeDirectives('[[LIFE:INCOME|500|稿費]]', char, noToast);
+        const txs = await DB.getAllTransactions();
+        expect(txs.map(t => t.kind || 'spend').sort()).toEqual(['income', 'spend']);
+        const cards = (await DB.getMessagesByCharId(char.id, true)).filter((m: Message) => m.type === 'life_card');
+        expect(cards[0].metadata.summary).toBe('收入 500（稿費）');
+        expect(cards[2].metadata.duplicate).toBe(true);
+    });
+
+    it('摘要：沒有收入時跟以前一樣，有收入才多一行，不混進支出', async () => {
+        await clear();
+        const char = mkChar();
+        const base = { category: 'general', timestamp: Date.now(), dateStr: lifeToday() };
+        await DB.saveTransaction({ ...base, id: 'i-spend', amount: 120, note: '午餐' });
+        expect(await buildLifeRecordInjection(char, '小魚', { forFirePack: false })).not.toContain('今日收入');
+        await DB.saveTransaction({ ...base, id: 'i-earn', amount: 3000, note: '薪水', kind: 'income' });
+        const live = await buildLifeRecordInjection(char, '小魚', { forFirePack: false });
+        expect(live).toContain('- 今日支出：共 1 筆、合計 120（午餐 120）。');
+        expect(live).toContain('- 今日收入：共 1 筆、合計 3000（薪水 3000）。');
+        expect(await buildLifeRecordInjection(char, '小魚', { forFirePack: true })).toContain('- 最近收入：');
+    });
+
+    it('順延過的藥：雲端那份寫下次是哪天，沒順延的不多寫', async () => {
+        await clear();
+        const plan: MedPlan = { id: 'i-med', name: '維他命 D', time: '21:00', enabled: true, createdAt: Date.now(), intervalDays: 2, startDate: lifeToday() };
+        await DB.saveMedPlan(plan);
+        const char = mkChar();
+        expect(await buildLifeRecordInjection(char, '小魚', { forFirePack: true })).not.toContain('，下次');
+        await DB.saveMedPlan(postponeMed(plan, lifeToday()));
+        expect(await buildLifeRecordInjection(char, '小魚', { forFirePack: true })).toMatch(/（隔天，下次\d+月\d+日）/);
+        expect(await buildLifeRecordInjection(char, '小魚', { forFirePack: false })).toContain('- 今日待服：無');
+    });
+
+    it('備註寫了才帶，生理期的備註不給角色', async () => {
+        await clear();
+        const today = lifeToday();
+        const base = { date: today, timestamp: Date.now(), recordedBy: 'user', reviewStatus: 'confirmed' as const };
+        await DB.saveLifeRecord({ ...base, id: 'i-ex', module: 'exercise', kind: 'session', payload: { activity: '跑步', note: '膝蓋有點痠' } });
+        await DB.saveLifeRecord({ ...base, id: 'i-pe', module: 'period', kind: 'start', payload: { note: '只有我看得到' } });
+        const text = await buildLifeRecordInjection(mkChar(), '小魚', { forFirePack: false });
+        expect(text).toContain('今日已練：跑步（膝蓋有點痠）');
+        expect(text).not.toContain('只有我看得到');
     });
 });

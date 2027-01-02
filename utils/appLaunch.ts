@@ -12,7 +12,7 @@
  */
 import type { BondCollectRequest } from './bond/collect';
 import type { BondRefMeta } from './bond/bondRef';
-import type { AppID } from '../types';
+import type { AppID, LifeRecordModule } from '../types';
 
 const oneShot = <T>() => {
     let pending: T | null = null;
@@ -26,9 +26,14 @@ const oneShot = <T>() => {
 /**
  * dateKey／incidentId：突發事件跳出來後「去行事曆」（plans/schedule-incidents.md 第 4 節）——停在那天、打開那件事。
  * 行事曆已經開著時再要一次，呼叫端另外發 CALENDAR_LAUNCH_EVENT 讓它重讀字條。
+ * tab 'month'／'mine' 帶 dateKey：從生活紀錄回來、去看待辦時停在同一天（plans/life-record.md）。
  */
-export const calendarLaunch = oneShot<{ tab: 'theirs'; charId?: string; dateKey?: string; incidentId?: string }>();
+export const calendarLaunch = oneShot<{ tab: 'month' | 'mine' | 'theirs'; charId?: string; dateKey?: string; incidentId?: string }>();
 export const CALENDAR_LAUNCH_EVENT = 'soren-calendar-launch';
+/** 生活紀錄：停在哪一天、直接開哪個模組（行事曆那一行點過來用，plans/life-record.md） */
+export const lifeRecordLaunch = oneShot<{ dateKey?: string; module?: LifeRecordModule }>();
+/** Message 的訊息列表：打開時停在哪個分頁（從「主頁」跳去別的 App、按返回回來時用） */
+export const chatHubLaunch = oneShot<{ tab: 'profile' }>();
 /** section 'waterline'：直接開那個角色的記憶設置、捲到「整理節奏」那張卡（plans/memory-palace-detail.md 2.9） */
 /** memoryId：從某條記憶「看原文」跳出去、按返回回來時直接開那條（plans/memory-palace-detail.md 4.2） */
 /** section 'memos'：開記事牆（memoId 帶著就直接開那條；記事「看原文」回來、私聊長按記好後「去記事牆看」用，plans/memory-memos.md 第 2 批） */
@@ -87,6 +92,8 @@ export const appReturn = {
     },
     /** 這個 App 有沒有登記回去的路（從別處直接開到某一頁時，返回就該回原處） */
     pending(app: AppID): boolean { return !!returnSlot && returnSlot.app === app; },
+    /** 這個 App 登記著的回去的路（不拿走）：中途要再跳去別的 App 時先記下，回來再登記一次 */
+    peek(app: AppID): (() => void) | null { return returnSlot && returnSlot.app === app ? returnSlot.back : null; },
     /** openApp 用：跑去登記以外的 App，字條作廢 */
     forget(opening: AppID): void { if (returnSlot && returnSlot.app !== opening) returnSlot = null; },
 };

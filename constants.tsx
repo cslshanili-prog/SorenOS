@@ -34,7 +34,7 @@ import {
   Newspaper,
   Planet,
   Wrench,
-  HouseLine, SlidersHorizontal, SmileyWink, CalendarDots, Infinity as InfinityIcon } from '@phosphor-icons/react';
+  HouseLine, SlidersHorizontal, SmileyWink, CalendarDots, Leaf, Infinity as InfinityIcon } from '@phosphor-icons/react';
 
 // SVG 圖標庫 - Phosphor Icons
 export const Icons: Record<string, React.FC<{ className?: string }>> = {
@@ -77,6 +77,7 @@ export const Icons: Record<string, React.FC<{ className?: string }>> = {
   CharCreatorDev: ({ className }) => <Wrench className={className} weight="regular" />,
   WorldHome: ({ className }) => <HouseLine className={className} weight="regular" />,
   Calendar: ({ className }) => <CalendarDots className={className} weight="regular" />,
+  LifeRecord: ({ className }) => <Leaf className={className} weight="regular" />,
 };
 
 export const INSTALLED_APPS: AppConfig[] = [
@@ -104,6 +105,7 @@ export const INSTALLED_APPS: AppConfig[] = [
   // 時光契約（AppID.Schedule）2026-11 退役：桌面不再列，舊入口（小小窩等）打開的是行事曆
   { id: AppID.Bond, name: '羈絆', icon: 'Bond', color: 'rose' }, // 一段關係的專屬空間（plans/bond.md）
   { id: AppID.Calendar, name: '行事曆', icon: 'Calendar', color: 'pink' }, // 身份卡和角色的日程、待辦、旅行（plans/calendar.md）
+  { id: AppID.LifeRecord, name: '生活紀錄', icon: 'LifeRecord', color: 'green' }, // 現實中的你：生理期、藥盒、記帳、鍛鍊（plans/life-record.md），2027-01 從檔案 App 搬出來
   { id: AppID.Worldbook, name: '世界書', icon: 'Worldbook', color: 'indigo' },
   { id: AppID.Presets, name: '預設', icon: 'Presets', color: 'violet' },
   { id: AppID.Assistant, name: 'Sore', icon: 'Assistant', color: 'amber' },

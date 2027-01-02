@@ -856,7 +856,7 @@ const LifeRecordCard: React.FC<{
 }> = ({ m, charName, commonLayout, selectionMode, onResolveLifeRecord }) => {
     const meta = m.metadata || {};
     const style = LIFE_CARD_STYLE[meta.module as string] || LIFE_CARD_STYLE.exercise;
-    const summary: string = meta.summary || '生活記錄';
+    const summary: string = meta.summary || '生活紀錄';
     const isDuplicate: boolean = !!meta.duplicate;
     const reviewStatus: 'active' | 'confirmed' | 'rejected' = meta.reviewStatus || 'active';
     const canResolve = !isDuplicate && reviewStatus === 'active' && !!onResolveLifeRecord && !selectionMode;
@@ -916,7 +916,7 @@ const LifeRecordCard: React.FC<{
                 ) : null}
             </div>
             <div className="px-3.5 py-1.5 bg-white/40 border-t border-white/60 text-[9px] text-slate-400">
-                📋 生活記錄
+                📋 生活紀錄
             </div>
         </div>
     );

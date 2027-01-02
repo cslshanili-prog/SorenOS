@@ -11,7 +11,7 @@ import { messageLogText } from '../utils/groupChat/format';
 import { formatChatListTimestamp } from '../utils/chatListTime';
 import { isSupporting } from '../utils/castRole';
 import { chatReturnTarget } from '../utils/chatReturnTarget';
-import { appReturn, bondLaunch, newFriendsLaunch, pairChatLaunch } from '../utils/appLaunch';
+import { appReturn, bondLaunch, chatHubLaunch, newFriendsLaunch, pairChatLaunch } from '../utils/appLaunch';
 import { trackEvent } from '../utils/analytics';
 import { knowsPersona, lineArgOf, lineFor, lineKey, lineView } from '../utils/chatLine';
 import AddFriendPage from '../components/chat/AddFriendPage';
@@ -72,7 +72,7 @@ const INDEX_LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')];
  * - 動態欄是單一貼文池的用戶視角（components/moments/MomentsFeed，路線圖第 6 項）。舊的沖浪 App
  *   （SocialApp）不再從這裡進，留在桌面當獨立 App。
  * - 主頁欄就是「個人檔案」本體（components/user/UserProfileHome，跟桌面「檔案」App 共用）：
- *   Real Balance、朋友圈互動、分角色與群聊身份、生活記錄都在裡面。
+ *   Real Balance、朋友圈互動、分角色與群聊身份都在裡面，生活紀錄是一行入口。
  * - 頁首的頭像＋名字是 IdentitySwitcher，四個分頁共用，下拉切換預設身份／新增身份卡。
  */
 const ChatHub: React.FC = () => {
@@ -109,7 +109,8 @@ const ChatHub: React.FC = () => {
         return out;
     }, [characters, unreadMessages, personaLinesEnabled]);
 
-    const [tab, setTab] = useState<HubTab>('messages');
+    const [tab, setTab] = useState<HubTab>(() => chatHubLaunch.peek()?.tab || 'messages');
+    useEffect(() => { chatHubLaunch.consume(); }, []);
     const [showAddMenu, setShowAddMenu] = useState(false);
     // 加好友（plans/persona-line-batch4.md 第 3 節）：'list' = 先挑人；角色 id = 直接加他
     const [addFriendFor, setAddFriendFor] = useState<string | null>(null);
@@ -453,10 +454,10 @@ const ChatHub: React.FC = () => {
                 </div>
             </div>
 
-            {/* Body：主頁分頁（個人檔案）自己管捲動和底部的「我的檔案／生活記錄」Tab */}
+            {/* Body：主頁分頁（個人檔案）自己管捲動 */}
             {tab === 'profile' && (
                 <div className="flex-1 min-h-0">
-                    <UserProfileHome onOpenNewFriends={() => { setNewFriendsOpen(true); trackEvent('打开新的朋友页', { 来源: '我的档案' }); }} />
+                    <UserProfileHome onReturn={() => { chatHubLaunch.request({ tab: 'profile' }); openApp(AppID.ChatHub); }} onOpenNewFriends={() => { setNewFriendsOpen(true); trackEvent('打开新的朋友页', { 来源: '我的档案' }); }} />
                 </div>
             )}
             <div className={`flex-1 min-h-0 overflow-y-auto ${tab === 'profile' ? 'hidden' : ''}`}>

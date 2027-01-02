@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Broadcast, CaretLeft, CaretRight, IdentificationCard, Notebook, PencilSimple, UserCircle, UserPlus } from '@phosphor-icons/react';
+import { Broadcast, CaretLeft, CaretRight, IdentificationCard, Leaf, PencilSimple, UserPlus } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
 import TokenImg from '../os/TokenImg';
 import RealBalancePanel from '../bank/RealBalancePanel';
-import LifeRecordPanel from '../lifeRecord/LifeRecordPanel';
 import PerCharAvatarPicker from './PerCharAvatarPicker';
 import PerCharPersonaPicker from './PerCharPersonaPicker';
 import PerWorldPersonaPicker from './PerWorldPersonaPicker';
@@ -11,7 +10,8 @@ import PerGroupPersonaPicker from './PerGroupPersonaPicker';
 import UserPersonaEditor from './UserPersonaEditor';
 import { friendRequestRequired } from '../../utils/friendRequest';
 import { friendInbox, strangerAddsOn } from '../../utils/newFriends';
-import { newFriendsLaunch } from '../../utils/appLaunch';
+import { appReturn, newFriendsLaunch } from '../../utils/appLaunch';
+import { AppID } from '../../types';
 import NewFriendsPage from '../chat/NewFriendsPage';
 import MomentsInteractionSettingsPanel from './MomentsInteractionSettingsPanel';
 import { ensureRealBalanceState } from '../../utils/realBalance';
@@ -28,15 +28,16 @@ const cardClass = 'bg-white rounded-[1.75rem] shadow-[0_10px_30px_-12px_rgba(80,
  * 個人檔案的內容本體：Chat 的「主頁」分頁和桌面上的「檔案」App（UserApp）共用這一份。
  * 身份切換在外層 header（IdentitySwitcher），這裡不再放身份卡面板。
  *
- * - 底部 Tab：我的檔案／生活記錄。
- * - 我的檔案：目前身份的名片、Real Balance（Net Worth）、朋友圈互動、分角色與群聊身份（三塊收進二級頁，點了才開）。
- * - 二級頁（餘額管理／朋友圈互動／分角色與群聊身份）打開時底部 Tab 收起，返回鍵回到這裡。
+ * - 目前身份的名片、Real Balance（Net Worth）、朋友圈互動、分角色與群聊身份（三塊收進二級頁，點了才開，返回鍵回到這裡）。
+ * - 生活紀錄 2027-01 搬成自己的 App（plans/life-record.md），這裡只剩一行入口。
  */
 const UserProfileHome: React.FC<{
     /** 「新的朋友」由外層開（Chat 的主頁分頁）；沒給就自己開（桌面「檔案」App） */
     onOpenNewFriends?: () => void;
-}> = ({ onOpenNewFriends }) => {
-    const { userProfile, userProfileBase, updateUserProfile, addToast, apiConfig, characters } = useOS();
+    /** 從生活紀錄按返回時怎麼回來（Chat 的主頁分頁要停在「主頁」）；沒給就回「檔案」App */
+    onReturn?: () => void;
+}> = ({ onOpenNewFriends, onReturn }) => {
+    const { openApp, userProfile, userProfileBase, updateUserProfile, addToast, apiConfig, characters } = useOS();
     const friendGate = friendRequestRequired(userProfileBase);
     const addsOn = strangerAddsOn(userProfileBase);
     const pendingFriends = friendInbox(characters, Date.now(), userProfileBase).length;
@@ -48,7 +49,10 @@ const UserProfileHome: React.FC<{
         setNewFriendsOpen(true);
         trackEvent('打开新的朋友页', { 来源: '我的档案' });
     };
-    const [tab, setTab] = useState<'profile' | 'life'>('profile');
+    const openLifeRecord = () => {
+        appReturn.set(AppID.LifeRecord, onReturn || (() => openApp(AppID.User)));
+        openApp(AppID.LifeRecord);
+    };
     const [view, setView] = useState<ProfileView>('home');
     const [editingCurrent, setEditingCurrent] = useState(false);
 
@@ -119,104 +123,89 @@ const UserProfileHome: React.FC<{
         <div className="flex flex-col h-full min-h-0">
             {newFriendsOpen && <NewFriendsPage onClose={() => setNewFriendsOpen(false)} />}
             <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-5 pb-8 space-y-4">
-                {tab === 'life' && <>
-                    <p className="text-[11px] leading-relaxed text-slate-400 px-1">生理期、藥盒、記帳與鍛鍊，也可以讓角色幫你記。</p>
-                    <LifeRecordPanel />
-                </>}
-
-                {tab === 'profile' && <>
-                    {/* 名片：只讀顯示目前生效的身份，✎ 直接編輯這一張；切換身份在頁首 */}
-                    <div className={`${cardClass} overflow-hidden`}>
-                        <div className="relative h-20" style={{ background: 'linear-gradient(135deg, hsl(var(--primary-hue),var(--primary-sat),72%) 0%, hsl(var(--primary-hue),var(--primary-sat),60%) 100%)' }}>
-                            <div className="absolute -top-6 -right-4 w-28 h-28 rounded-full" style={{ background: 'rgba(255,255,255,0.18)' }} />
-                            <div className="absolute top-5 left-6 w-14 h-14 rounded-full" style={{ background: 'rgba(255,255,255,0.12)' }} />
-                            <button
-                                onClick={() => setEditingCurrent(true)}
-                                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/80 text-slate-500 flex items-center justify-center active:scale-90 transition-transform"
-                                aria-label="編輯目前身份"
-                            >
-                                <PencilSimple size={15} />
-                            </button>
-                        </div>
-                        <div className="px-6 pb-5 -mt-10 flex flex-col items-center">
-                            <div className="relative w-20 h-20 rounded-full ring-4 ring-white bg-slate-100 overflow-hidden shadow-md">
-                                <TokenImg value={userProfile.avatar} className="w-full h-full object-cover" />
-                            </div>
-                            <p className="mt-2.5 text-lg font-bold text-slate-800">{userProfile.name || '未設置身份'}</p>
-                            <p className="mt-0.5 text-[10px] text-slate-400">{activePersonaId ? '身份卡' : '真實身份'} · 在頁首可以切換</p>
-                        </div>
-                    </div>
-
-                    <button
-                        onClick={() => open('balance')}
-                        className="w-full bg-gradient-to-br from-sky-50 to-blue-50 rounded-[1.75rem] border border-sky-100 p-5 text-left active:scale-[0.99] transition-transform"
-                    >
-                        <div className="flex items-center justify-between">
-                            <div className="text-[10px] font-bold text-sky-400 tracking-widest uppercase">Real Balance</div>
-                            <div className="text-[11px] text-sky-500">現金 {formatMoneyDisplay(realBalanceState.balance)}</div>
-                        </div>
-                        <div className="text-[10px] text-sky-400 mt-1.5">Net Worth</div>
-                        <div className="text-2xl font-black text-slate-800 tabular-nums">{formatMoneyDisplay(computeNetWorth(realBalanceState).netWorth)}</div>
-                        <div className="text-[11px] text-sky-500 mt-2 flex items-center justify-between">
-                            <span>餘額管理 · 總覽與流水</span>
-                            <span className="font-bold">查看 ›</span>
-                        </div>
-                    </button>
-
-                    <div className={`${cardClass} divide-y divide-slate-50`}>
-                        <button onClick={() => open('moments')} className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-t-[1.75rem]">
-                            <span className="w-10 h-10 rounded-2xl bg-orange-50 text-orange-500 flex items-center justify-center shrink-0"><Broadcast size={20} /></span>
-                            <div className="min-w-0 flex-1">
-                                <div className="text-sm font-bold text-slate-700">朋友圈互動</div>
-                                <div className="text-[11px] text-slate-400">
-                                    {moments.autoPostEnabled ? `自動發帖已開 · 每 ${moments.minPostIntervalHours}–${moments.maxPostIntervalHours} 小時` : '自動發帖未開'}
-                                </div>
-                            </div>
-                            <CaretRight size={16} className="text-slate-300 shrink-0" />
-                        </button>
-                        <button onClick={() => open('perChat')} className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50">
-                            <span className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-500 flex items-center justify-center shrink-0"><IdentificationCard size={20} /></span>
-                            <div className="min-w-0 flex-1">
-                                <div className="text-sm font-bold text-slate-700">分世界、角色與群聊身份</div>
-                                <div className="text-[11px] text-slate-400">
-                                    {pinnedWorlds + pinnedChats + pinnedGroups + pinnedAvatars === 0
-                                        ? '指定某個世界／私聊／群聊固定用哪張身份卡、哪個頭像'
-                                        : [pinnedWorlds && `${pinnedWorlds} 個世界指定了身份`, pinnedChats && `${pinnedChats} 個私聊指定了身份`, pinnedGroups && `${pinnedGroups} 個群聊指定了身份`, pinnedAvatars && `${pinnedAvatars} 個私聊換了頭像`].filter(Boolean).join('、')}
-                                </div>
-                            </div>
-                            <CaretRight size={16} className="text-slate-300 shrink-0" />
-                        </button>
-                        {/* 新的朋友（plans/new-friends.md）：「先加好友才能對話」和「陌生人與小號」都搬到那一頁 */}
-                        <button type="button" onClick={openNewFriends} data-profile-new-friends
-                            className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-b-[1.75rem]">
-                            <span className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-500 flex items-center justify-center shrink-0"><UserPlus size={20} /></span>
-                            <div className="min-w-0 flex-1">
-                                <div className="text-sm font-bold text-slate-700">新的朋友</div>
-                                <div className="text-[11px] text-slate-400">
-                                    {pendingFriends ? `${pendingFriends} 個人想加你好友` : `先加好友才能對話：${friendGate ? '開' : '關'}・陌生人與小號：${addsOn ? '開' : '關'}`}
-                                </div>
-                            </div>
-                            <CaretRight size={16} className="text-slate-300 shrink-0" />
+                {/* 名片：只讀顯示目前生效的身份，✎ 直接編輯這一張；切換身份在頁首 */}
+                <div className={`${cardClass} overflow-hidden`}>
+                    <div className="relative h-20" style={{ background: 'linear-gradient(135deg, hsl(var(--primary-hue),var(--primary-sat),72%) 0%, hsl(var(--primary-hue),var(--primary-sat),60%) 100%)' }}>
+                        <div className="absolute -top-6 -right-4 w-28 h-28 rounded-full" style={{ background: 'rgba(255,255,255,0.18)' }} />
+                        <div className="absolute top-5 left-6 w-14 h-14 rounded-full" style={{ background: 'rgba(255,255,255,0.12)' }} />
+                        <button
+                            onClick={() => setEditingCurrent(true)}
+                            className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/80 text-slate-500 flex items-center justify-center active:scale-90 transition-transform"
+                            aria-label="編輯目前身份"
+                        >
+                            <PencilSimple size={15} />
                         </button>
                     </div>
-                </>}
-            </div>
+                    <div className="px-6 pb-5 -mt-10 flex flex-col items-center">
+                        <div className="relative w-20 h-20 rounded-full ring-4 ring-white bg-slate-100 overflow-hidden shadow-md">
+                            <TokenImg value={userProfile.avatar} className="w-full h-full object-cover" />
+                        </div>
+                        <p className="mt-2.5 text-lg font-bold text-slate-800">{userProfile.name || '未設置身份'}</p>
+                        <p className="mt-0.5 text-[10px] text-slate-400">{activePersonaId ? '身份卡' : '真實身份'} · 在頁首可以切換</p>
+                    </div>
+                </div>
 
-            {/* 底部 Tab：我的檔案／生活記錄 */}
-            <div className="shrink-0 bg-white/90 backdrop-blur-md border-t border-slate-100 flex">
-                {([
-                    ['profile', '我的檔案', UserCircle],
-                    ['life', '生活記錄', Notebook],
-                ] as const).map(([key, label, Icon]) => (
-                    <button
-                        key={key}
-                        onClick={() => { setTab(key); trackEvent('切换个人档案标签页', { tab: key }); }}
-                        className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold transition-colors ${tab === key ? 'text-primary' : 'text-slate-400'}`}
-                    >
-                        <Icon size={17} weight={tab === key ? 'fill' : 'regular'} />
-                        {label}
+                <button
+                    onClick={() => open('balance')}
+                    className="w-full bg-gradient-to-br from-sky-50 to-blue-50 rounded-[1.75rem] border border-sky-100 p-5 text-left active:scale-[0.99] transition-transform"
+                >
+                    <div className="flex items-center justify-between">
+                        <div className="text-[10px] font-bold text-sky-400 tracking-widest uppercase">Real Balance</div>
+                        <div className="text-[11px] text-sky-500">現金 {formatMoneyDisplay(realBalanceState.balance)}</div>
+                    </div>
+                    <div className="text-[10px] text-sky-400 mt-1.5">Net Worth</div>
+                    <div className="text-2xl font-black text-slate-800 tabular-nums">{formatMoneyDisplay(computeNetWorth(realBalanceState).netWorth)}</div>
+                    <div className="text-[11px] text-sky-500 mt-2 flex items-center justify-between">
+                        <span>餘額管理 · 總覽與流水</span>
+                        <span className="font-bold">查看 ›</span>
+                    </div>
+                </button>
+
+                <div className={`${cardClass} divide-y divide-slate-50`}>
+                    <button onClick={() => open('moments')} className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-t-[1.75rem]">
+                        <span className="w-10 h-10 rounded-2xl bg-orange-50 text-orange-500 flex items-center justify-center shrink-0"><Broadcast size={20} /></span>
+                        <div className="min-w-0 flex-1">
+                            <div className="text-sm font-bold text-slate-700">朋友圈互動</div>
+                            <div className="text-[11px] text-slate-400">
+                                {moments.autoPostEnabled ? `自動發帖已開 · 每 ${moments.minPostIntervalHours}–${moments.maxPostIntervalHours} 小時` : '自動發帖未開'}
+                            </div>
+                        </div>
+                        <CaretRight size={16} className="text-slate-300 shrink-0" />
                     </button>
-                ))}
+                    <button onClick={() => open('perChat')} className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50">
+                        <span className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-500 flex items-center justify-center shrink-0"><IdentificationCard size={20} /></span>
+                        <div className="min-w-0 flex-1">
+                            <div className="text-sm font-bold text-slate-700">分世界、角色與群聊身份</div>
+                            <div className="text-[11px] text-slate-400">
+                                {pinnedWorlds + pinnedChats + pinnedGroups + pinnedAvatars === 0
+                                    ? '指定某個世界／私聊／群聊固定用哪張身份卡、哪個頭像'
+                                    : [pinnedWorlds && `${pinnedWorlds} 個世界指定了身份`, pinnedChats && `${pinnedChats} 個私聊指定了身份`, pinnedGroups && `${pinnedGroups} 個群聊指定了身份`, pinnedAvatars && `${pinnedAvatars} 個私聊換了頭像`].filter(Boolean).join('、')}
+                            </div>
+                        </div>
+                        <CaretRight size={16} className="text-slate-300 shrink-0" />
+                    </button>
+                    {/* 新的朋友（plans/new-friends.md）：「先加好友才能對話」和「陌生人與小號」都搬到那一頁 */}
+                    <button type="button" onClick={openNewFriends} data-profile-new-friends
+                        className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50">
+                        <span className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-500 flex items-center justify-center shrink-0"><UserPlus size={20} /></span>
+                        <div className="min-w-0 flex-1">
+                            <div className="text-sm font-bold text-slate-700">新的朋友</div>
+                            <div className="text-[11px] text-slate-400">
+                                {pendingFriends ? `${pendingFriends} 個人想加你好友` : `先加好友才能對話：${friendGate ? '開' : '關'}・陌生人與小號：${addsOn ? '開' : '關'}`}
+                            </div>
+                        </div>
+                        <CaretRight size={16} className="text-slate-300 shrink-0" />
+                    </button>
+                    <button type="button" onClick={openLifeRecord} data-profile-life-record
+                        className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50 rounded-b-[1.75rem]">
+                        <span className="w-10 h-10 rounded-2xl bg-lime-50 text-lime-600 flex items-center justify-center shrink-0"><Leaf size={20} /></span>
+                        <div className="min-w-0 flex-1">
+                            <div className="text-sm font-bold text-slate-700">生活紀錄</div>
+                            <div className="text-[11px] text-slate-400">生理期、藥盒、記帳、鍛鍊</div>
+                        </div>
+                        <CaretRight size={16} className="text-slate-300 shrink-0" />
+                    </button>
+                </div>
             </div>
 
             {editingCurrent && <UserPersonaEditor target={activePersonaId || 'real'} onClose={() => setEditingCurrent(false)} />}
