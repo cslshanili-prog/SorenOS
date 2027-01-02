@@ -3,6 +3,7 @@ import { loadCharacterContextMessages } from '../utils/chatContextRange';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
+import { deleteDiaryEntry } from '../utils/diaryDelete';
 import { CharacterProfile, DiaryEntry, StickerData, DiaryPage, MemoryFragment, type JournalAppearance } from '../types';
 import { ContextBuilder } from '../utils/context';
 import { processImage } from '../utils/file';
@@ -96,7 +97,7 @@ export interface JournalEmbed {
     mainBondId: string;
     /** 這段關係的「今天」（故事時間） */
     today: string;
-    /** 一打開就停在哪一本 */
+    /** 一打開就停在哪一本；這樣進來的，日記頁的返回直接回羈絆（日記列表在「心意」那頁，不經過這裡的舊列表） */
     initialDate?: string;
     /** 日記設定：同步私聊、篇幅、文風（羈絆的主動產出設定） */
     syncToChat: boolean;
@@ -128,6 +129,8 @@ const JournalApp: React.FC<{ embed?: JournalEmbed }> = ({ embed }) => {
     };
 
     const [mode, setMode] = useState<'select' | 'calendar' | 'write'>(embed ? 'calendar' : 'select');
+    // 從羈絆直接打開某一天：讀好之前不先閃一下日記列表
+    const [openingEmbed, setOpeningEmbed] = useState(!!embed?.initialDate);
     const [selectedChar, setSelectedChar] = useState<CharacterProfile | null>(embed ? embed.char : null);
     // 身份照這個角色的綁定走（角色自己指定 > 世界預設 > 全域默認），見 utils/userPersona.ts；嵌在羈絆時就是那條線上的你
     const userProfile = useMemo(() => (embed ? embed.user : selectedChar ? resolveUserProfileForChar(userProfileBase, selectedChar) : globalUserProfile), [embed, selectedChar, userProfileBase, globalUserProfile]);
@@ -181,7 +184,10 @@ const JournalApp: React.FC<{ embed?: JournalEmbed }> = ({ embed }) => {
         if (embed) {
             setSelectedChar(embed.char);
             setMode('calendar');
-            void loadDiaries(embed.char.id).then(list => { if (embed.initialDate) openEntryFrom(list, embed.initialDate); });
+            loadDiaries(embed.char.id)
+                .then(list => { if (embed.initialDate) openEntryFrom(list, embed.initialDate); })
+                .catch(e => console.warn('🗒 [Journal] 日記讀不到:', e))
+                .finally(() => setOpeningEmbed(false));
             DB.getJournalStickers().then(setCustomStickers);
             return;
         }
@@ -392,12 +398,7 @@ const JournalApp: React.FC<{ embed?: JournalEmbed }> = ({ embed }) => {
 
     const handleDeleteDiary = async () => {
         if (!deletingDiary || !selectedChar) return;
-        // 同步刪除聊天裡的卡片（如果之前發過）
-        if (deletingDiary.chatCardMessageId) {
-            try { await DB.deleteMessage(deletingDiary.chatCardMessageId); }
-            catch (e) { console.warn('🗒 [Journal] 卡片刪除失敗 (可能已不存在):', e); }
-        }
-        await DB.deleteDiary(deletingDiary.id);
+        await deleteDiaryEntry(deletingDiary);
         await loadDiaries(selectedChar.id);
         setDeletingDiary(null);
         addToast('日記已刪除', 'success');
@@ -1085,6 +1086,10 @@ ${charPart}
         );
     }
 
+    if (openingEmbed && mode !== 'write') {
+        return <div className="h-full w-full grid place-items-center bond-root text-[13px] text-[var(--bond-muted)]">翻開日記本…</div>;
+    }
+
     if (mode === 'calendar' && selectedChar) {
         return (
             <div className={`sully-journal-root sully-journal-calendar h-full w-full bg-white flex flex-col font-light relative${journalLayoutClass}`}>
@@ -1180,7 +1185,7 @@ ${charPart}
             {/* Editor Header */}
             <div className="sully-journal-editor-header bg-[#1a1a1a]/90 backdrop-blur-md text-white shrink-0 z-30" style={{ paddingTop: 'var(--chrome-top)' }}>
                 <div className="h-12 px-4 flex items-center justify-between">
-                    <button onClick={() => setMode('calendar')} aria-label="返回日記列表" className="sully-journal-back p-2 -ml-2 text-white/60 hover:text-white rounded-full active:bg-white/10 transition-colors">
+                    <button onClick={() => (embed?.initialDate ? embed.onBack() : setMode('calendar'))} aria-label={embed?.initialDate ? '返回羈絆' : '返回日記列表'} className="sully-journal-back p-2 -ml-2 text-white/60 hover:text-white rounded-full active:bg-white/10 transition-colors">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
                     </button>
                     <div className="flex gap-3">

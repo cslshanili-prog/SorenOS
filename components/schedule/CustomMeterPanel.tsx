@@ -68,6 +68,7 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
     const [newRange, setNewRange] = useState<MeterRangeForm>('bipolar');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [confirmingDelete, setConfirmingDelete] = useState(false);
     const [editTitle, setEditTitle] = useState('');
     const [editPrompt, setEditPrompt] = useState('');
     const [editAutoMode, setEditAutoMode] = useState<AutoMode>('manual');
@@ -112,10 +113,13 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
 
     const handleDelete = (id: string) => {
         onChange(entriesRef.current.filter(e => e.id !== id));
+        setEditingId(null);
+        setConfirmingDelete(false);
     };
 
     const startEdit = (entry: CharacterCustomMeter) => {
         setEditingId(entry.id);
+        setConfirmingDelete(false);
         setEditTitle(entry.title);
         setEditPrompt(entry.prompt);
         const form = autoUpdateToForm(entry.autoUpdate);
@@ -259,26 +263,37 @@ const CustomMeterPanel: React.FC<CustomMeterPanelProps> = ({
                                     <button onClick={saveEdit} className="flex-1 py-1.5 bg-pink-500 text-white text-[11px] font-bold rounded-lg active:scale-95 transition-transform">保存</button>
                                     <button onClick={() => setEditingId(null)} className="flex-1 py-1.5 bg-slate-100 text-slate-500 text-[11px] font-bold rounded-lg active:scale-95 transition-transform">取消</button>
                                 </div>
+                                {/* 刪除只放在編輯裡、再問一次：以前垃圾桶跟鉛筆擠在一起，一誤按整條就沒了（Liora 2027-01-02） */}
+                                {confirmingDelete ? (
+                                    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5" role="alertdialog" aria-label="確定刪除">
+                                        <p className="text-[11px] leading-relaxed text-red-600">刪掉「{entry.title}」？標題、提示詞和現在的內容會一起消失，救不回來。</p>
+                                        <div className="mt-2 flex gap-2">
+                                            <button onClick={() => setConfirmingDelete(false)} className="flex-1 py-2 bg-white border border-slate-200 text-slate-600 text-[11px] font-bold rounded-lg active:scale-95 transition-transform">先不刪</button>
+                                            <button onClick={() => handleDelete(entry.id)} className="flex-1 py-2 bg-red-500 text-white text-[11px] font-bold rounded-lg active:scale-95 transition-transform">確定刪除</button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <button onClick={() => setConfirmingDelete(true)} className="mx-auto mt-1 flex items-center gap-1 px-3 py-1.5 text-[11px] text-slate-400 hover:text-red-400 transition-colors">
+                                        <Trash size={12} weight="bold" />刪除這條
+                                    </button>
+                                )}
                             </div>
                         ) : (
                             <>
                                 <div className="flex items-center justify-between gap-2 mb-1.5">
                                     <span className="text-xs font-bold" style={{ color: entry.color }}>{entry.title}</span>
-                                    <div className="flex items-center gap-1 shrink-0 text-slate-400">
+                                    <div className="flex items-center gap-2 -mr-1.5 -my-1 shrink-0 text-slate-400">
                                         <button
                                             onClick={() => regenerate(entry)}
                                             disabled={busyId === entry.id}
                                             aria-label="重新生成"
                                             title="重新生成"
-                                            className="w-6 h-6 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors disabled:opacity-50"
+                                            className="w-8 h-8 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors disabled:opacity-50"
                                         >
-                                            <ArrowsClockwise size={13} weight="bold" className={busyId === entry.id ? 'animate-spin' : ''} />
+                                            <ArrowsClockwise size={14} weight="bold" className={busyId === entry.id ? 'animate-spin' : ''} />
                                         </button>
-                                        <button onClick={() => startEdit(entry)} aria-label="編輯" title="編輯" className="w-6 h-6 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors">
-                                            <PencilSimple size={13} weight="bold" />
-                                        </button>
-                                        <button onClick={() => handleDelete(entry.id)} aria-label="刪除" title="刪除" className="w-6 h-6 grid place-items-center rounded-full hover:text-red-400 hover:bg-red-400/10 transition-colors">
-                                            <Trash size={13} weight="bold" />
+                                        <button onClick={() => startEdit(entry)} aria-label="編輯" title="編輯" className="w-8 h-8 grid place-items-center rounded-full hover:text-pink-500 hover:bg-pink-500/10 transition-colors">
+                                            <PencilSimple size={14} weight="bold" />
                                         </button>
                                     </div>
                                 </div>

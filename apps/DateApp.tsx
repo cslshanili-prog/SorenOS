@@ -881,6 +881,7 @@ const DateApp: React.FC = () => {
             dateNextStoryTime: storyTimeDraftBack(live, story),
             // 這場選的模型也還回去，下一次進來還是它
             dateNextApi: story.api,
+            dateNextTitle: story.title,
             ...(chatBack !== live.chatTime ? { chatTime: chatBack } : {}),
         });
         if (activeStoryRef.current?.id === story.id) setActiveStory(null);

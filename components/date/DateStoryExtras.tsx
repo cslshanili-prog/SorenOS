@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ExpandableTextarea from '../common/ExpandableTextarea';
 import type { CharacterProfile, DateStory } from '../../types';
 import { patchDateStory } from '../../utils/dateStory';
 import { describeLength } from '../../utils/dateExtras';
+import { retitleStory } from './dateStoryListRun';
 import { dateGreetingsOf, greetingsOf, greetingsPatch, makeGreetingId, mergeDateEdits } from '../../utils/greetings';
 
-// 見面設定裡的劇情大綱、開場白、回應字數三塊（大綱、開場白也拆成元件給入口的「場景與微調」頁用，components/date/DateSceneTunePage.tsx）。內建規則和自訂預設都吃這三項：
+// 見面設定裡的標題、劇情大綱、開場白、回應字數四塊（標題、大綱、開場白也拆成元件給入口的「場景與微調」頁用，components/date/DateSceneTunePage.tsx）。內建規則和自訂預設都吃後三項：
 // 大綱進預設的「場景」佔位（{{scenario}} 也讀它），字數蓋預設裡讀字數的 getglobalvar。
 // 輸入先放草稿，點別處才存，免得每打一個字就寫一次 DB。
 
@@ -26,6 +27,41 @@ const toNumber = (value: string): number | undefined => {
 };
 
 type FieldProps = Pick<Props, 'char' | 'updateCharacter' | 'addToast' | 'story'>;
+
+/** 這場的標題（見面設定和入口的「場景與微調」共用）：有進行中的故事改這場的，沒有就是下一場的；留空照開始日期 */
+export const DateTitleField: React.FC<FieldProps> = ({ char, updateCharacter, addToast, story }) => {
+    const saved = (story ? story.title : char.dateNextTitle) || '';
+    const [title, setTitle] = useState(saved);
+    useEffect(() => { setTitle(saved); }, [char.id, story?.id]);
+
+    const save = () => {
+        const next = title.trim();
+        if (next === saved) return;
+        if (story) void retitleStory(story.id, next);
+        else updateCharacter(char.id, { dateNextTitle: next || undefined });
+        addToast(next ? '標題已保存' : '標題已清空，會用開始日期', 'success');
+    };
+    // iPhone 上打完字直接按返回，輸入框不會先失焦：離開這頁時還沒存的補存一次
+    const saveRef = useRef(save);
+    saveRef.current = save;
+    useEffect(() => () => saveRef.current(), []);
+
+    return (
+        <>
+            <input
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                onBlur={save}
+                onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+                placeholder="留空就用開始日期"
+                aria-label="這場見面的標題"
+                data-testid="date-story-title-input"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 focus:outline-none focus:ring-1 focus:ring-primary/30"
+            />
+            <p className="text-[10px] text-slate-300 mt-1">見面記錄裡就用這個名字，點別處會自動保存；之後在見面記錄也能再改。</p>
+        </>
+    );
+};
 
 /** 劇情大綱（見面設定和入口的「場景與微調」共用）：有進行中的故事改這場的，沒有就是下一場的 */
 export const DateScenarioField: React.FC<FieldProps> = ({ char, updateCharacter, addToast, story }) => {
@@ -149,6 +185,10 @@ const DateStoryExtras: React.FC<Props> = ({ char, updateCharacter, addToast, Sec
 
     return (
         <>
+            <Section title="標題 (Title)">
+                <DateTitleField char={char} updateCharacter={updateCharacter} addToast={addToast} story={story} />
+            </Section>
+
             <Section title="劇情大綱 (Scenario)">
                 <DateScenarioField char={char} updateCharacter={updateCharacter} addToast={addToast} story={story} />
             </Section>

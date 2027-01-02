@@ -3916,6 +3916,8 @@ export interface CharacterProfile {
   dateOpeningSource?: 'generate' | 'greeting';
   /** 下一場故事的劇情大綱（ST 的 scenario）：開新故事時搬進 DateStory.scenario 並清掉；進行中的故事改自己的 */
   dateScenario?: string;
+  /** 下一場見面的標題（入口「場景與微調」、見面設定填的）：開新故事時搬進 DateStory.title 並清掉；沒填就照開始日期 */
+  dateNextTitle?: string;
   /** 見面回應字數；兩個都不填就不限 */
   dateResponseLength?: { min?: number; max?: number };
 
@@ -5986,7 +5988,7 @@ export type LineStateField =
     | 'acquaintanceStartDate' | 'savedDateState' | 'activeDateStoryId' | 'dateNextStoryTime' | 'dateScenario'
     | 'dateOfflinePause' | 'chatBlock' | 'chatBlockLog' | 'charBlockCooldown' | 'specialMomentRecords'
     | 'affinities' | 'contextUserStartMessageId' | 'hideBeforeMessageId' | 'refinedMemories' | 'activeMemoryMonths'
-    | 'memoryPalaceInjection' | 'roomPlatesInjection' | 'proactiveLineEnabled' | 'activeMsg2Config' | 'chatTime' | 'dateNextApi';
+    | 'memoryPalaceInjection' | 'roomPlatesInjection' | 'proactiveLineEnabled' | 'activeMsg2Config' | 'chatTime' | 'dateNextApi' | 'dateNextTitle';
 /** 聊天設定：這條線沒設就照主線。 */
 export type LineSettingField =
     | 'chatBackground' | 'chatAppearance' | 'chatDecorationCssIsolated' | 'bubbleStyle' | 'bubbleOwn' | 'chatFineTune'

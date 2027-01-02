@@ -3,13 +3,14 @@
  * 身份卡 × 角色的空間才有；角色之間的心意在第 6 批。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Feather, GearSix, Plus, Sparkle } from '@phosphor-icons/react';
+import { Feather, GearSix, Plus, Sparkle, Trash } from '@phosphor-icons/react';
 import type { APIConfig, BondEntry, CharacterProfile, DiaryEntry } from '../../types';
 import { BondHeader, SectionLabel } from './bondUi';
 import type { ResolvedSpace } from './space';
 import { useBondEntries } from './useSpaceTimeline';
 import { charAsk } from './heartRun';
 import { DB } from '../../utils/db';
+import { deleteDiaryEntry } from '../../utils/diaryDelete';
 import { personaBondId } from '../../utils/bond/model';
 import { charPageUnread, diariesOfBond, diaryWriters, pageEmpty, pagePublished } from '../../utils/bond/diary';
 import { answerQuestion, newQuestion, questionBucket, QUESTION_TOPIC_LABEL } from '../../utils/bond/question';
@@ -24,7 +25,7 @@ export type HeartTab = 'diary' | 'question' | 'note';
 export const mainBondIdOf = (space: ResolvedSpace) => personaBondId(space.char.id, space.char.primaryPersonaKey);
 
 /** 這段關係的日記（跟著 DB 讀；回到這頁時重讀） */
-export function useBondDiaries(space: ResolvedSpace): DiaryEntry[] | null {
+export function useBondDiaries(space: ResolvedSpace, version = 0): DiaryEntry[] | null {
     const [list, setList] = useState<DiaryEntry[] | null>(null);
     useEffect(() => {
         let alive = true;
@@ -32,7 +33,7 @@ export function useBondDiaries(space: ResolvedSpace): DiaryEntry[] | null {
             .then(all => { if (alive) setList(diariesOfBond(all, space.id, mainBondIdOf(space))); })
             .catch(() => { if (alive) setList([]); });
         return () => { alive = false; };
-    }, [space]);
+    }, [space, version]);
     return list;
 }
 
@@ -88,7 +89,9 @@ export const BondHeartPage: React.FC<{
     addToast: (m: string, t?: 'success' | 'error' | 'info') => void;
 }> = ({ space, apiConfig, tabBar, heart, onHeart, onBack, onOpenDiary, onOpenQuestion, onNewQuestion, onOpenSlip, onNewSlip, onOpenSettings, addToast }) => {
     const entries = useBondEntries(space.id);
-    const diaries = useBondDiaries(space);
+    const [diaryVersion, setDiaryVersion] = useState(0);
+    const diaries = useBondDiaries(space, diaryVersion);
+    const [deletingDiary, setDeletingDiary] = useState<DiaryEntry | null>(null);
     const name = space.rightName;
     const [asking, setAsking] = useState(false);
 
@@ -114,6 +117,20 @@ export const BondHeartPage: React.FC<{
         } finally {
             setAsking(false);
         }
+    };
+
+    const removeDiary = async () => {
+        const target = deletingDiary;
+        setDeletingDiary(null);
+        if (!target) return;
+        try {
+            await deleteDiaryEntry(target);
+            addToast('日記已刪除', 'success');
+            trackEvent('删除一篇日记');
+        } catch (e: any) {
+            addToast(e?.message || '沒刪成，再試一次', 'error');
+        }
+        setDiaryVersion(v => v + 1);
     };
 
     const SUBTABS: Array<{ id: HeartTab; label: string }> = [{ id: 'diary', label: '日記' }, { id: 'question', label: '問答' }, { id: 'note', label: '紙條' }];
@@ -153,17 +170,24 @@ export const BondHeartPage: React.FC<{
                                     const w = diaryWriters(d);
                                     const preview = (d.charPage && !pageEmpty(d.charPage) ? d.charPage.text : d.userPage.text).replace(/\s+/g, ' ').slice(0, 60);
                                     return (
-                                        <button key={d.id} type="button" onClick={() => onOpenDiary(d.date)} className="w-full text-left py-3.5 flex gap-4">
-                                            <div className="w-14 shrink-0 pt-0.5 text-[11.5px] text-[var(--bond-muted)] tabular-nums leading-snug">{Number(d.date.slice(5, 7))}.{Number(d.date.slice(8, 10))}</div>
-                                            <div className="min-w-0 flex-1">
-                                                <div className="bond-serif text-[14px] leading-relaxed truncate">{preview || '（空白）'}</div>
-                                                <div className="mt-1 flex items-center gap-2 text-[10.5px] tracking-wider text-[var(--bond-muted)]">
-                                                    <span>{w === 'both' ? '你們都寫了' : w === 'user' ? '只有你寫了' : w === 'char' ? `${name} 先寫了` : '空白'}</span>
-                                                    {!pageEmpty(d.userPage) && !pagePublished(d.userPage) && <span>· 你的是草稿</span>}
-                                                    {charPageUnread(d) && <span className="text-[var(--bond-accent)]">· 新</span>}
+                                        <div key={d.id} className="flex items-center">
+                                            <button type="button" onClick={() => onOpenDiary(d.date)} className="min-w-0 flex-1 text-left py-3.5 flex gap-4">
+                                                <div className="w-14 shrink-0 pt-0.5 text-[11.5px] text-[var(--bond-muted)] tabular-nums leading-snug">{Number(d.date.slice(5, 7))}.{Number(d.date.slice(8, 10))}</div>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="bond-serif text-[14px] leading-relaxed truncate">{preview || '（空白）'}</div>
+                                                    <div className="mt-1 flex items-center gap-2 text-[10.5px] tracking-wider text-[var(--bond-muted)]">
+                                                        <span>{w === 'both' ? '你們都寫了' : w === 'user' ? '只有你寫了' : w === 'char' ? `${name} 先寫了` : '空白'}</span>
+                                                        {!pageEmpty(d.userPage) && !pagePublished(d.userPage) && <span>· 你的是草稿</span>}
+                                                        {charPageUnread(d) && <span className="text-[var(--bond-accent)]">· 新</span>}
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </button>
+                                            </button>
+                                            {/* 按了先問，不會直接刪 */}
+                                            <button type="button" onClick={() => setDeletingDiary(d)} aria-label={`刪除 ${dayText(d.date)} 的日記`}
+                                                className="-mr-2 ml-1 h-9 w-9 shrink-0 grid place-items-center rounded-full text-[var(--bond-muted)] opacity-60 active:bg-[var(--bond-paper-2)]">
+                                                <Trash size={14} />
+                                            </button>
+                                        </div>
                                     );
                                 })}
                             </div>
@@ -228,6 +252,18 @@ export const BondHeartPage: React.FC<{
                     </div>
                 )}
             </div>
+            {deletingDiary && (
+                <div className="absolute inset-0 z-20 grid place-items-center bg-black/45 px-8" onClick={() => setDeletingDiary(null)}>
+                    <div className="w-full max-w-[300px] rounded-2xl bg-[var(--bond-card)] p-5" role="alertdialog" aria-label="刪除日記" onClick={e => e.stopPropagation()}>
+                        <div className="bond-serif text-[15px]">刪掉 {dayText(deletingDiary.date)} 的日記？</div>
+                        <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--bond-muted)]">你和{name}這天寫的都會一起刪掉{deletingDiary.chatCardMessageId ? '，聊天裡的那張日記卡也是' : ''}，救不回來。</p>
+                        <div className="mt-4 flex gap-2">
+                            <button type="button" className="bond-btn flex-1 justify-center" onClick={() => setDeletingDiary(null)}>先不要</button>
+                            <button type="button" className="bond-btn bond-btn-primary flex-1 justify-center" onClick={() => void removeDiary()}>刪掉</button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

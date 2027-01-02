@@ -196,8 +196,9 @@ const ThemeChoice: React.FC = () => {
 /** 一個空間都還沒開 */
 export const BondWelcomePage: React.FC<{ onClose: () => void; onCreate: (kind: SpaceKind) => void }> = ({ onClose, onCreate }) => (
     <div className="absolute inset-0 flex flex-col bond-root">
-        <div className="shrink-0 px-5" style={{ paddingTop: 'calc(var(--safe-top, 0px) + 12px)' }}>
-            <button type="button" onClick={onClose} className="bond-note py-1">關閉</button>
+        <div className="shrink-0 px-5 flex items-center justify-between" style={{ paddingTop: 'calc(var(--safe-top, 0px) + 6px)' }}>
+            <span className="bond-eyebrow">SOREN · 羈絆</span>
+            <button type="button" onClick={onClose} aria-label="關閉羈絆" className="-mr-2 h-9 w-9 grid place-items-center rounded-full text-[var(--bond-ink-2)] active:bg-[var(--bond-paper-2)]"><X size={18} /></button>
         </div>
         <div className="flex-1 flex flex-col justify-center px-8 pb-16">
             <h1 className="bond-serif text-[30px] tracking-[0.2em]">羈絆</h1>

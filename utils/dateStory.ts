@@ -5,7 +5,7 @@
  * - 開場那一刻建故事；之後這場的見面訊息都在 metadata.dateStoryId 記著故事 id
  * - 舊版沒有故事：有存檔（savedDateState）的角色第一次進來時，從最後一次開場起轉成一場進行中的故事，
  *   那段的舊訊息補上 dateStoryId（不用「某個 id 之後都算」：完結後再出現的沒標訊息會被它吞掉）
- * - 劇情大綱跟著故事走；角色身上的 dateScenario 是「下一場的大綱」，開新故事時搬進來並清掉
+ * - 劇情大綱跟著故事走；角色身上的 dateScenario 是「下一場的大綱」，開新故事時搬進來並清掉（標題 dateNextTitle 同樣）
  */
 
 import type { CharacterProfile, DateStory, Message } from '../types';
@@ -63,6 +63,7 @@ export const buildNewDateStory = (char: CharacterProfile, now = Date.now(), extr
     // 關係線：char 是非主線的視圖時，故事記在那條線上
     ...(lineViewPersonaKey(char) ? { personaKey: lineViewPersonaKey(char) } : {}),
     status: 'ongoing',
+    ...(char.dateNextTitle?.trim() ? { title: char.dateNextTitle.trim() } : {}),
     ...(char.dateScenario?.trim() ? { scenario: char.dateScenario.trim() } : {}),
     ...(startStoryTime(char.dateNextStoryTime, now) ? { time: startStoryTime(char.dateNextStoryTime, now) } : {}),
     // 入口選的這一場用哪組模型（utils/dateStoryApi.ts）：只管這一場，搬進來就從角色身上清掉
@@ -80,7 +81,7 @@ export const startDateStory = async (char: CharacterProfile, extra: Partial<Date
     const story = buildNewDateStory(char, Date.now(), extra);
     await DB.saveDateStory(story);
     notify();
-    return { story, charPatch: { activeDateStoryId: story.id, dateScenario: undefined, dateNextStoryTime: undefined, dateNextApi: undefined } };
+    return { story, charPatch: { activeDateStoryId: story.id, dateScenario: undefined, dateNextStoryTime: undefined, dateNextApi: undefined, dateNextTitle: undefined } };
 };
 
 /** 收回一場空的故事（直接見面沒開口就離開，utils/dateEntry.ts）：從表裡刪掉。角色欄位交給呼叫的人寫 */
