@@ -17,7 +17,7 @@ export const LINE_STATE_FIELDS = [
     'acquaintanceStartDate', 'savedDateState', 'activeDateStoryId', 'dateNextStoryTime', 'dateScenario',
     'dateOfflinePause', 'chatBlock', 'chatBlockLog', 'charBlockCooldown', 'specialMomentRecords',
     'affinities', 'contextUserStartMessageId', 'hideBeforeMessageId', 'refinedMemories', 'activeMemoryMonths',
-    'memoryPalaceInjection', 'roomPlatesInjection', 'proactiveLineEnabled', 'activeMsg2Config', 'chatTime', 'dateNextApi',
+    'memoryPalaceInjection', 'roomPlatesInjection', 'proactiveLineEnabled', 'activeMsg2Config', 'chatTime', 'dateNextApi', 'dateNextTitle',
 ] as const satisfies readonly LineStateField[];
 
 export const LINE_SETTING_FIELDS = [

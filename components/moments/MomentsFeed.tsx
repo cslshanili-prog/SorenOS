@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Heart, ChatCircle, Trash, Globe, LockSimple, X, Plus, ArrowsClockwise, CaretLeft, CaretDown, DotsThree, PencilSimple, ImageSquare } from '@phosphor-icons/react';
+import { Heart, ChatCircle, Trash, Globe, LockSimple, X, Plus, ArrowsClockwise, CaretLeft, CaretDown, CaretUp, DotsThree, PencilSimple, ImageSquare } from '@phosphor-icons/react';
 import { useOS } from '../../context/OSContext';
 import { DB } from '../../utils/db';
 import TokenImg from '../os/TokenImg';
@@ -27,6 +27,7 @@ import {
 /**
  * 單一貼文池的用戶視角時間線（路線圖第 6 項）：Chat 主頁「動態」分頁和 Dock 上的「朋友圈」App 共用。
  * - 頁頂：封面（點一下換）、頭像、名字、選填格言；右上 ↻ 讓隨機幾位角色各發一篇、＋ 發文。
+ *   返回、↻、＋ 那排釘在最上面跟著走（FeedTopBar），滑過封面後變白底，點中間的「朋友圈」回到頂端。
  * - 自己的貼文 … 選單可以編輯、刪除；別人的可以按讚、留言、回覆留言。
  * - 有身份卡時：發文可以選身份；在角色貼文底下留言、按讚預設用它認識的身份（主身份），留言可以改成它在群裡見過的身份。
  *   同一世界裡不同身份卡是不同的人，見 plans/multi-persona-isolation-design.md。
@@ -177,12 +178,13 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
 
     return (
         <div className="relative bg-white min-h-full">
-            <ProfileHeader
+            <FeedTopBar
                 onBack={onBack}
                 refreshing={refreshing}
                 onRefresh={() => void handleRefresh()}
                 onCompose={() => setComposer({})}
             />
+            <ProfileHeader />
 
             {feed === null ? (
                 <div className="py-16 text-center text-xs text-slate-400">載入中…</div>
@@ -386,12 +388,60 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
 
 // ── 頁頂：封面、頭像、名字、格言 ────────────────────────────────────────
 
-const ProfileHeader: React.FC<{
+/** 返回、↻、＋：釘在捲動區最上面。封面上是半透明圓鈕，封面滑走後換成白底一條，不然圓鈕會壓在貼文上看不清 */
+const FeedTopBar: React.FC<{
     onBack?: () => void;
     refreshing: boolean;
     onRefresh: () => void;
     onCompose: () => void;
 }> = ({ onBack, refreshing, onRefresh, onCompose }) => {
+    const anchorRef = useRef<HTMLDivElement>(null);
+    const sentinelRef = useRef<HTMLDivElement>(null);
+    const [solid, setSolid] = useState(false);
+
+    // 哨兵在封面快滑完的高度：它離開畫面上緣就換白底。捲動區是外層的（朋友圈 App、Chat 主頁），所以不聽 scroll
+    useEffect(() => {
+        const el = sentinelRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') return;
+        const io = new IntersectionObserver(([entry]) => setSolid(!entry.isIntersecting && entry.boundingClientRect.top < 0));
+        io.observe(el);
+        return () => io.disconnect();
+    }, []);
+
+    const toTop = () => {
+        for (let p = anchorRef.current?.parentElement; p; p = p.parentElement) {
+            const overflow = getComputedStyle(p).overflowY;
+            if (overflow === 'auto' || overflow === 'scroll') { p.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+        }
+    };
+
+    const iconBtn = `w-9 h-9 rounded-full flex items-center justify-center active:scale-90 transition ${solid ? 'bg-slate-100 text-slate-600' : 'bg-black/25 backdrop-blur-sm text-white'}`;
+
+    return (
+        <>
+            <div ref={sentinelRef} className="absolute top-36 h-px w-px pointer-events-none" aria-hidden="true" />
+            <div ref={anchorRef} className="sticky top-0 z-20 h-0">
+                <div className={`absolute inset-x-0 top-0 flex items-center justify-between px-4 pb-2.5 border-b transition-colors ${solid ? 'bg-white border-slate-100' : 'border-transparent'}`}
+                    style={{ paddingTop: onBack ? 'calc(var(--safe-top) + 0.75rem)' : '0.75rem' }} data-testid="moments-top-bar">
+                    {onBack ? <button onClick={onBack} aria-label="返回" className={iconBtn}><CaretLeft size={18} weight="bold" /></button> : <span />}
+                    {solid && (
+                        <button onClick={toTop} aria-label="回到頂端" className="absolute left-1/2 -translate-x-1/2 h-9 px-3 flex items-center gap-1 text-[15px] font-bold text-slate-700 active:opacity-60">
+                            朋友圈<CaretUp size={12} weight="bold" className="text-slate-400" />
+                        </button>
+                    )}
+                    <div className="flex items-center gap-2">
+                        <button onClick={onRefresh} disabled={refreshing} aria-label="讓角色們發新動態" className={`${iconBtn} disabled:opacity-60`}>
+                            <ArrowsClockwise size={18} weight="bold" className={refreshing ? 'animate-spin' : ''} />
+                        </button>
+                        <button onClick={onCompose} aria-label="發動態" className={iconBtn}><Plus size={18} weight="bold" /></button>
+                    </div>
+                </div>
+            </div>
+        </>
+    );
+};
+
+const ProfileHeader: React.FC = () => {
     const { userProfile, updateUserProfile, addToast } = useOS();
     const coverRef = useRef<HTMLInputElement>(null);
     const [editingMotto, setEditingMotto] = useState(false);
@@ -416,8 +466,6 @@ const ProfileHeader: React.FC<{
         setEditingMotto(false);
     };
 
-    const iconBtn = 'w-9 h-9 rounded-full bg-black/25 backdrop-blur-sm text-white flex items-center justify-center active:scale-90 transition-transform';
-
     return (
         <div className="relative pb-4">
             <div className="relative h-64 bg-gradient-to-b from-slate-300 to-slate-100 cursor-pointer" onClick={() => coverRef.current?.click()}>
@@ -431,15 +479,6 @@ const ProfileHeader: React.FC<{
                 )}
                 <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-white to-transparent" />
                 <input ref={coverRef} type="file" accept="image/*" className="hidden" onChange={e => { void uploadCover(e.target.files?.[0]); e.target.value = ''; }} />
-            </div>
-            <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4" style={{ paddingTop: onBack ? 'calc(var(--safe-top) + 0.75rem)' : '0.75rem' }}>
-                {onBack ? <button onClick={onBack} aria-label="返回" className={iconBtn}><CaretLeft size={18} weight="bold" /></button> : <span />}
-                <div className="flex items-center gap-2">
-                    <button onClick={onRefresh} disabled={refreshing} aria-label="讓角色們發新動態" className={`${iconBtn} disabled:opacity-60`}>
-                        <ArrowsClockwise size={18} weight="bold" className={refreshing ? 'animate-spin' : ''} />
-                    </button>
-                    <button onClick={onCompose} aria-label="發動態" className={iconBtn}><Plus size={18} weight="bold" /></button>
-                </div>
             </div>
             <div className="relative -mt-12 px-5">
                 <TokenImg value={userProfile.avatar} className="w-24 h-24 rounded-full object-cover bg-slate-100 border-4 border-white shadow-md" alt="" />
