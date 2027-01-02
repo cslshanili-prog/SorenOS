@@ -117,7 +117,8 @@ export async function fulfillPendingPhoto(messageId: number, config: ImageGenApi
     try {
         const message = await DB.getMessageById(messageId);
         const meta = message?.metadata?.pendingPhoto as PendingPhotoMeta | undefined;
-        if (!message || message.type !== 'photo_pending' || !meta?.description) {
+        // 放棄了的等用戶自己按重試：從清單拿掉沒存住時（localStorage 滿了），不看它會每分鐘再生成一張
+        if (!message || message.type !== 'photo_pending' || !meta?.description || meta.gaveUp) {
             untrackPendingPhoto(messageId);
             return false;
         }

@@ -703,7 +703,7 @@ describe('scheduleCharacterTask 與欠著的即時對話 chat 段', () => {
 
   // 上限單獨一份、每次傳上下文都順手帶上（欠著回覆時也照帶：它跟 chat 段無關）。
   it('排任務時順手把「頻率與額度」那份一起傳上去', async () => {
-    setInstantChatPending(CHAR_ID, 'uuid-waiting');
+    setInstantChatPending(CHAR_ID, 'uuid-waiting-limits');
     await schedule();
     expect(writtenKeys()).toContain(AMSG_LIMITS_KEY);
   });

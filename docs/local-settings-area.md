@@ -13,12 +13,18 @@
 2. **不放快取**。能重抓的東西放 `utils/cacheDb.ts`（自己一個庫 `SorenCache`，不進備份；讀寫都不拋錯）。音樂 API 回應和歌詞 2027-01-02 搬過去，新的一種快取加一張 store、版本加一。
 3. **排程這類「存不住就等於沒設」的，走 `utils/settledStorage.ts`**：存不進去或被退回就用記憶體那份，資料庫另外留一份，開 App 先 `restore()` 再 `onTrigger`／`reconcile`。現在用它的是主動消息、彼方、家園。資料庫那份的 id 登記在 `SCHEDULE_BACKUP_ASSETS`，匯出備份會跳過。
 4. 會一直長的清單要有上限。
+5. **背景會自己重跑的事（定時 tick、輪詢），「做過了」不能只記在這裡。** 存不住等於沒記，下一輪又做一次：2027-01-02「聊完想一想」每 30 秒打一次 API、連打三十幾次，「即時對話沒能完成」每分鐘洗一條。
+   - 會打 API 或會跟用戶說話的，做之前（或收尾時）`markDone(id)`、讀清單時用 `isDone(id)` 濾掉（`utils/doneMarks.ts`：記憶體一份、資料庫一份）。id 帶那一次特有的時刻或 uuid。現在用它的是聊完想一想、即時對話的待收、延遲自動回覆。能認出「沒有新東西」的再擋一層：聊完想一想記到哪一則訊息為止，沒有人再說話就不想第二次。
+   - 次數上限、計數這類，記憶體留一份、讀的時候算進去（日程自動生成一天兩次、記憶消化每 50 輪、私下找人一小時上限、朋友圈排程）。
 
 ## 相關的檔
 
 - `utils/localStorageStats.ts`：量每一格多大、併成看得懂的名字（新的大戶加進 `LABELS`）。設置 →「備份與恢復」／「使用情況」的「小設定區」、存不住時的錯誤記錄、彼方排障快照都用它。
+- `utils/settledStorage.ts` 的 `noteStorageTrouble`：發現存不住時在錯誤記錄留一筆（同一個來源一次開著只記一次），附上最大的幾格。
 - `utils/localSettingsCleanup.ts`：開 App 時清走放錯地方的（舊的音樂快取、歌詞、生圖暫存清單裡的整張 base64）。
 
 ## 測試時留意
 
 `settledStorage` 會把「剛寫完 5 秒內、內容變回以前看過的樣子」當成被瀏覽器退回。測試要清空排程請從調度器清（`reconcile([])`），不要直接 `localStorage.removeItem`。
+
+`doneMarks` 的記號跨用例不會清，用固定時刻、固定 uuid 的測試在 `beforeEach` 叫 `__resetDoneMarks()`（私下找人另有 `__resetSideMemory()`）。

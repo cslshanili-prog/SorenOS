@@ -24,7 +24,7 @@ vi.mock('../components/affinity/pairSettleRun', () => ({ settlePairRound: vi.fn(
 import { commitPairToPhones, settlePairLine } from './pairChatRun';
 import { settlePairRound } from '../components/affinity/pairSettleRun';
 import { deliverSideDm, landCloudSideDm, lastSideDmAt, PAIR_UNREAD_EVENT, SIDE_DM_PAIR_GAP_MS } from './sideMessageRun';
-import { readSideThinkLines, sideLogFor } from './sideThink';
+import { __resetSideMemory, readSideThinkLines, sideLogFor } from './sideThink';
 import { pairLineId } from './pairLine';
 
 const ch = (id: string) => ({ id, name: id }) as CharacterProfile;
@@ -34,7 +34,7 @@ const to = { ...ch('Julian'), sideMessagesOff: false } as ReturnType<typeof ch>;
 const base = { from, to, content: '她以為我是你朋友', apiConfig: {} as any, profileBase: { name: '小星' } as UserProfile, updateCharacter: () => {} };
 const replied = (n = 1, ended = false): Round => ({ aReplied: true, added: n, result: { aEnded: ended } });
 
-beforeEach(() => { localStorage.clear(); calls.length = 0; script = []; savedPair.length = 0; vi.mocked(commitPairToPhones).mockClear(); });
+beforeEach(() => { localStorage.clear(); __resetSideMemory(); calls.length = 0; script = []; savedPair.length = 0; vi.mocked(commitPairToPhones).mockClear(); });
 
 describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）', () => {
     it('對方回、找人的接、對方再回……最多 3 回合（被找的人回 3 次）', async () => {

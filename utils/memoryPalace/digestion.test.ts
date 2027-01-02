@@ -27,6 +27,14 @@ describe('認知消化 — 輪數計數器', () => {
         expect(incrementDigestRound(charId)).toBe(false);
     });
 
+    it('歸零沒存進 localStorage（手機存不住）：照記憶體那份數，不會每一輪都消化', async () => {
+        const charId = 'char_digest_storage_rollback';
+        for (let i = 0; i < 50; i++) incrementDigestRound(charId);
+        await runCognitiveDigestion(charId, '測試角色', '人設', { baseUrl: 'http://invalid.test', apiKey: 'k', model: 'm' });
+        localStorage.setItem(`mp_digestRounds_${charId}`, '49');
+        expect(incrementDigestRound(charId)).toBe(false);
+    });
+
     it('進場即歸零：消化一開始計數器就清零，進行中的新輪次計入下一個50', async () => {
         const charId = 'char_digest_entry_reset';
         for (let i = 0; i < 50; i++) incrementDigestRound(charId);

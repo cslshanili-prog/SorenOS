@@ -16,14 +16,15 @@
 import { DB } from './db';
 import { emitSystemLog } from './systemLogStore';
 import { measureLocalStorageEntries } from './localStorageStats';
+import { DONE_MARKS_ASSET } from './doneMarks';
 
-/** 排程在資料庫留的那幾份（assets 表）。只管這台設備的時刻，不隨備份搬。 */
+/** 排程、「做過了」的記號在資料庫留的那幾份（assets 表）。只管這台設備的時刻，不隨備份搬。 */
 export const SCHEDULE_BACKUP_ASSETS = {
     proactive: 'proactive_overflow_v1',
     vr: 'vr_schedule_backup_v1',
     world: 'world_tick_backup_v1',
 } as const;
-const BACKUP_IDS = new Set<string>(Object.values(SCHEDULE_BACKUP_ASSETS));
+const BACKUP_IDS = new Set<string>([...Object.values(SCHEDULE_BACKUP_ASSETS), DONE_MARKS_ASSET]);
 export const isScheduleBackupAssetId = (id: string): boolean => BACKUP_IDS.has(id);
 
 /** 寫完過這麼久還在，就當存住了；之後內容變了是別的分頁改的 */
@@ -46,8 +47,32 @@ export interface SettledStorage {
 }
 
 const live = new Set<SettledStorage>();
+/** 這次開著已經記過錯誤記錄的來源 */
+const troubled = new Set<string>();
 /** 有沒有哪一份排程正靠資料庫撐著（設置的用量頁拿來提醒） */
 export const isAnyStorageFailing = (): boolean => [...live].some(s => s.isFailing());
+
+/**
+ * 小設定區存不住：留一筆錯誤記錄（同一個來源一次開著只記一次），附上是哪幾格佔最多，之後回報才查得到原因。
+ * how：怎麼個存不住；kept：那句話的後半，改存哪裡了。
+ */
+export function noteStorageTrouble(source: string, how: string, kept: string): void {
+    if (troubled.has(source)) return;
+    troubled.add(source);
+    const entries = measureLocalStorageEntries();
+    const kb = (n: number) => `${Math.round(n / 1024)}K 字`;
+    const detail = `共 ${entries.length} 格、${kb(entries.reduce((sum, x) => sum + x.chars, 0))}；最大的：`
+        + entries.slice(0, 8).map(x => `${x.key} ${kb(x.chars)}`).join('、');
+    console.warn(`[${source}] localStorage ${how}，${kept}。${detail}`);
+    // 讀清單常常是畫面正在畫的時候，晚一拍再寫記錄
+    setTimeout(() => emitSystemLog({
+        type: 'system',
+        source,
+        message: `瀏覽器存放區${how}，${kept}；其他小設定可能存不住`,
+        detail,
+        quiet: true,
+    }), 0);
+}
 
 const parseMap = <T,>(raw: unknown): Record<string, T> => {
     try {
@@ -66,7 +91,6 @@ export function createSettledStorage(options: { keys: readonly string[]; backupA
     /** 剛寫進去、還不確定存住沒有的：寫了什麼、寫之前看過哪些內容（退回去就是回到其中一份） */
     const unsettled = new Map<string, { value: string | null; before: Set<string | null> }>();
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    let troubleLogged = false;
     let backupQueued = false;
     let backupChain: Promise<void> = Promise.resolve();
 
@@ -80,25 +104,6 @@ export function createSettledStorage(options: { keys: readonly string[]; backupA
         }).catch((e) => console.warn(`[${source}] 排程備份到資料庫失敗`, e));
     };
 
-    /** 存不住時留一筆錯誤記錄（一次開著只記一次），附上是哪幾格佔最多，之後回報才查得到原因。 */
-    const noteTrouble = (how: string) => {
-        if (troubleLogged) return;
-        troubleLogged = true;
-        const entries = measureLocalStorageEntries();
-        const kb = (n: number) => `${Math.round(n / 1024)}K 字`;
-        const detail = `共 ${entries.length} 格、${kb(entries.reduce((sum, x) => sum + x.chars, 0))}；最大的：`
-            + entries.slice(0, 8).map(x => `${x.key} ${kb(x.chars)}`).join('、');
-        console.warn(`[${source}] localStorage ${how}，排程改存資料庫。${detail}`);
-        // 讀排程常常是畫面正在畫的時候，晚一拍再寫記錄
-        setTimeout(() => emitSystemLog({
-            type: 'system',
-            source,
-            message: `瀏覽器存放區${how}，${kept}；其他小設定可能存不住`,
-            detail,
-            quiet: true,
-        }), 0);
-    };
-
     const read = (key: string): string | null => {
         const keptValue = overflow.get(key);
         if (keptValue !== undefined) return keptValue;
@@ -109,7 +114,7 @@ export function createSettledStorage(options: { keys: readonly string[]; backupA
         unsettled.delete(key);
         const value = mine.value ?? '{}';
         overflow.set(key, value);
-        noteTrouble('收下之後又退回');
+        noteStorageTrouble(source, '收下之後又退回', kept);
         queueBackup();
         return value;
     };
@@ -134,7 +139,7 @@ export function createSettledStorage(options: { keys: readonly string[]; backupA
         } catch {
             unsettled.delete(key);
             overflow.set(key, value ?? '{}');
-            noteTrouble('滿了');
+            noteStorageTrouble(source, '滿了', kept);
         }
         queueBackup();
     };
