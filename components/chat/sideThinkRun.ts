@@ -35,7 +35,7 @@ import { resolveTimeAwareness } from '../../utils/timeAwareness';
 import type { StoryTimeMap } from '../../utils/storyTimeMap';
 import {
     buildGroupSideThinkPrompt, buildSideThinkPrompt, chatSideOn, isGroupRoundLine, isViewingGroup, markSideThought, nextChain,
-    parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf,
+    parseGroupSideThink, parseSideThink, readSideThinkLines, sideActsLeft, sideLogFor, sideStoppedSince, sideThinkCandidates, sideThinkDue, sideThinkKeyOf, sideThinkReady,
     SIDE_THINK_HISTORY, type SideChain, type SideThinkLine, type SideThinkResult, type SideThinkWhere,
 } from '../../utils/sideThink';
 import { sideSwitchOn } from '../../utils/sideRate';
@@ -451,6 +451,7 @@ export async function runDueSideThink(args: {
     if (running || !isPersonaLinesEnabled()) return null;
     running = true;
     try {
+        await sideThinkReady();
         const now = args.now ?? Date.now();
         let groupsCache: Promise<GroupProfile[]> | null = null;
         const groups = () => (groupsCache ||= DB.getGroups().catch(() => []));

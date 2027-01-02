@@ -7,9 +7,12 @@
  * 一段只想一次。跑法在 components/chat/sideThinkRun.ts，送出去照舊走 utils/sideMessageRun.ts。
  *
  * 這裡放：時機判斷、這一段的登記（localStorage）、最近私下找過誰的紀錄、提示詞、解析。
+ * 「這一段想過了」另外記一份在 utils/doneMarks.ts：登記表在手機上可能存不住，只靠它會每 30 秒重想一次。
  */
 import type { CharacterProfile } from '../types';
+import { doneMarksReady, isDone, markDone } from './doneMarks';
 import { extractJson } from './safeApi';
+import { noteStorageTrouble } from './settledStorage';
 import { resolvePrivateTarget } from './sideMessage';
 import { rollSideRound, sideRate, sideRoll, sideSwitchOn, SIDE_RATE_LINE_DEFAULT, SIDE_RATE_MAX, type SideRoll, type SideRoundSettings } from './sideRate';
 import {
@@ -111,7 +114,21 @@ function writeJson(key: string, value: unknown): void {
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(value)); } catch { /* 存不了就算了 */ }
 }
 
-export const readSideThinkLines = (): Record<string, SideThinkLine> => readJson(THINK_KEY, {} as Record<string, SideThinkLine>);
+const thoughtId = (key: string, replyAt: number): string => `think:${key}@${replyAt}`;
+
+/** 登記表。想過了卻沒存住的那幾段（看 doneMarks），照樣當想過 */
+export function readSideThinkLines(): Record<string, SideThinkLine> {
+    const all = readJson(THINK_KEY, {} as Record<string, SideThinkLine>);
+    for (const [key, l] of Object.entries(all)) {
+        if ((l.thoughtAt && l.thoughtAt >= l.replyAt) || !isDone(thoughtId(key, l.replyAt))) continue;
+        all[key] = { ...l, thoughtAt: l.replyAt };
+        noteStorageTrouble('私下找人', '存不住新東西', '「這一段想過了」改看資料庫那份');
+    }
+    return all;
+}
+
+/** 重開 App 後第一次看登記表之前等它（想過的記號從資料庫讀進來） */
+export const sideThinkReady = doneMarksReady;
 
 function writeLines(all: Record<string, SideThinkLine>, now: number): void {
     // 三天沒動的不留
@@ -175,6 +192,8 @@ export function markSideThought(key: string, now: number, thought?: string): voi
     if (!prev) return;
     all[key] = { ...prev, thoughtAt: now, ...(thought ? { thought } : {}) };
     writeLines(all, now);
+    // 想的途中又回了一則的，那是新的一段，不算想過
+    if (now >= prev.replyAt) markDone(thoughtId(key, prev.replyAt));
 }
 
 // ─── 你的私聊：這一段有沒有輪到（第 10 節） ───
@@ -252,15 +271,24 @@ export const isViewingGroup = (groupId: string): boolean => viewingGroup === gro
 
 /** 私下找了人就記一筆（sideMessageRun 送出去時呼叫）。只留 7 天、最多 200 筆 */
 export function noteSideSent(entry: SideLogEntry): void {
-    const all = readJson<SideLogEntry[]>(LOG_KEY, []);
-    all.push({ ...entry, gist: sideLogGist(entry.gist) });
-    writeJson(LOG_KEY, all.filter(e => entry.at - e.at < SIDE_LOG_DAYS * DAY).slice(-200));
+    const e = { ...entry, gist: sideLogGist(entry.gist) };
+    const all = [...readSideLog(), e].filter(x => entry.at - x.at < SIDE_LOG_DAYS * DAY).slice(-200);
+    logInMemory.push(e);
+    writeJson(LOG_KEY, all);
+}
+
+/** 這次開著記的那幾筆：存不住也算數，不然一小時的上限等於沒有 */
+const logInMemory: SideLogEntry[] = [];
+function readSideLog(): SideLogEntry[] {
+    const saved = readJson<SideLogEntry[]>(LOG_KEY, []);
+    const lost = logInMemory.filter(e => !saved.some(s => s.at === e.at && s.from === e.from && s.gist === e.gist));
+    return lost.length ? [...saved, ...lost].sort((a, b) => a.at - b.at) : saved;
 }
 
 /** 這一小時全部角色加起來還能私下找人幾次（第 11 節，防失控；SIDE_HOURLY_MAX） */
-export const sideActsLeft = (now: number): number => sideActsLeftIn(readJson<SideLogEntry[]>(LOG_KEY, []), now);
+export const sideActsLeft = (now: number): number => sideActsLeftIn(readSideLog(), now);
 /** 最近 windowMs 內全部角色加起來私下找了幾次人（訊息列表那條「進行中」用） */
-export const sideActsWithin = (now: number, windowMs: number): number => sideActsCountIn(readJson<SideLogEntry[]>(LOG_KEY, []), now, windowMs);
+export const sideActsWithin = (now: number, windowMs: number): number => sideActsCountIn(readSideLog(), now, windowMs);
 
 /** 群聊、角色私聊這一輪擲骰：這一小時已經找滿了就都不中（第 11 節） */
 export const rollSideRoundNow = (s: SideRoundSettings | null | undefined, defaultRate: number, now = Date.now()): SideRoll =>
@@ -273,8 +301,10 @@ const STOP_KEY = 'soren_side_stop_v1';
 export const SIDE_ACTIVITY_EVENT = 'soren-side-activity';
 const ping = () => { if (typeof window !== 'undefined') window.dispatchEvent(new Event(SIDE_ACTIVITY_EVENT)); };
 
+/** 這次開著按的那次：存不住也算數 */
+let stoppedInMemory = 0;
 /** 上次按「全部停下」是什麼時候（沒按過 0） */
-export const sideStoppedAt = (): number => readJson<{ at?: number }>(STOP_KEY, {}).at || 0;
+export const sideStoppedAt = (): number => Math.max(readJson<{ at?: number }>(STOP_KEY, {}).at || 0, stoppedInMemory);
 /** 從 since 開始的這件事，中途有沒有被按停 */
 export const sideStoppedSince = (since: number): boolean => {
     const at = sideStoppedAt();
@@ -293,9 +323,13 @@ export function stopAllSide(now: number): number {
     const all = readSideThinkLines();
     let n = 0;
     for (const [k, l] of Object.entries(all)) {
-        if (l.replyAt && !(l.thoughtAt && l.thoughtAt >= l.replyAt)) { all[k] = { ...l, thoughtAt: Math.max(now, l.replyAt) }; n += 1; }
+        if (!l.replyAt || (l.thoughtAt && l.thoughtAt >= l.replyAt)) continue;
+        all[k] = { ...l, thoughtAt: Math.max(now, l.replyAt) };
+        markDone(thoughtId(k, l.replyAt));
+        n += 1;
     }
     writeJson(THINK_KEY, all);
+    stoppedInMemory = now;
     writeJson(STOP_KEY, { at: now });
     ping();
     return n;
@@ -303,10 +337,13 @@ export function stopAllSide(now: number): number {
 
 /** 這位最近私下找過誰（新的在後） */
 export function sideLogFor(charId: string, now: number, limit = 8): SideLogEntry[] {
-    return readJson<SideLogEntry[]>(LOG_KEY, [])
+    return readSideLog()
         .filter(e => e.from === charId && now - e.at < SIDE_LOG_DAYS * DAY)
         .slice(-limit);
 }
+
+/** 只給測試：清掉記憶體那幾份 */
+export const __resetSideMemory = (): void => { logInMemory.length = 0; stoppedInMemory = 0; };
 
 // ─── 解析 ───
 
