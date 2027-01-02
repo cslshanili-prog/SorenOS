@@ -2086,15 +2086,14 @@ async function extractAndStoreMemories(
             // 5d. 召回回執補強：路徑①召回時被實際注入 prompt 的 memoryId 一定
             //     參與了角色這段對話——這是判斷"用戶糾正了哪條舊記憶"的可靠線索。
             //     向量召回經常漏掉這類目標（糾正話題離原記憶語義已偏移），所以用
-            //     回執查表保底。配額 5 條優先，剩餘格子留給向量召回。
+            //     回執查表保底。最多 5 條（RECEIPT_LOOKUP_IDS）優先，剩餘格子留給向量召回。
             try {
-                const RECEIPT_QUOTA = 5;
                 const RECEIPT_TIME_TOLERANCE_MS = 10 * 60 * 1000; // 消息 ts 與 receipt ts 的容差
                 const tsList = toProcess.map(m => m.timestamp).filter(t => t > 0);
                 if (tsList.length > 0) {
                     const fromTs = Math.min(...tsList) - RECEIPT_TIME_TOLERANCE_MS;
                     const toTs = Math.max(...tsList) + RECEIPT_TIME_TOLERANCE_MS;
-                    const receiptIds = getReceiptIdsInRange(charId, fromTs, toTs, RECEIPT_QUOTA);
+                    const receiptIds = getReceiptIdsInRange(charId, fromTs, toTs);
                     if (receiptIds.length > 0) {
                         // 已經在向量召回裡出現的就不重複加
                         const existingIds = new Set(relatedMemoryRefs.map(r => r.id));
