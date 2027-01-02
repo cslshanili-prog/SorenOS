@@ -39,6 +39,8 @@ import { usePersonaSim, personaSimStore } from '../utils/personaSimStore';
 import { getLastInnerState } from '../utils/emotionApply';
 import { trackEvent } from '../utils/analytics';
 import { buildPhoneEvidenceChatCard, normalizePhoneEvidence, phoneFieldToText } from '../utils/phoneEvidence';
+import { PHONE_MEMO_LABEL, PHONE_MEMO_TITLE_FALLBACK, buildPhoneMemoInstruction, phoneMemosOf } from '../utils/phoneMemo';
+import { PhoneMemoSheet, PhoneMemoWall } from '../components/phone/PhoneMemoNotes';
 import { resolveCustomAppRecordHtml, composeCustomAppCardHtml, buildCustomAppHtmlCardNote, buildCustomAppAntiRepeatNote } from '../utils/phoneCustomAppCard';
 import HtmlCard from '../components/chat/HtmlCard';
 import PhoneAppTargetsPage from '../components/phone/PhoneAppTargetsPage';
@@ -55,7 +57,7 @@ import TrajectoryHome from '../components/trajectory/TrajectoryHome';
 import TrajectoryAlbum from '../components/trajectory/TrajectoryAlbum';
 import {
     User, Phone, ChatCircleDots, ChatCircle, GearSix,
-    Plus, SignOut, CaretLeft, CaretRight, Cloud, ImagesSquare, LockSimple, Package,
+    Plus, SignOut, CaretLeft, CaretRight, Cloud, Note, LockSimple, Package,
     Heart, ArrowsClockwise, Tray, DotsThree, ClockCounterClockwise, Sparkle,
     UsersThree, UserPlus, Prohibit, LinkSimple, PaperPlaneTilt, PencilSimple, Trash,
     Robot, Brain, MaskHappy, Question, PaintBrush, CreditCard, MapTrifold, Stack
@@ -1028,9 +1030,8 @@ ${seedNote ? `\n${seedNote}\n` : ''}
     格式JSON數組: [{ "title": "聯繫人名稱", "value": "呼入 (5分鐘) / 未接 / 呼出 (30秒)", "detail": "關於下週聚會的事..." }, ...]`;
                     logPrefix = "通話記錄";
                 } else if (type === 'social') {
-                    promptInstruction = `生成 2 條該角色的朋友圈/社交媒體動態。
-    格式JSON數組: [{ "title": "時間/狀態", "detail": "正文內容" }, ...]`;
-                    logPrefix = "朋友圈";
+                    promptInstruction = buildPhoneMemoInstruction(checkPhoneUserProfile.name, phoneMemosOf(targetChar.phoneState?.records || []));
+                    logPrefix = PHONE_MEMO_LABEL;
                 }
             }
             promptInstruction += `\n\n**JSON 字段類型硬約束**：每條記錄的 "title"、"detail"、"value" 只能是字符串（value 可省略），絕不能返回對象或數組；標籤、閱讀進度、摘錄、批註等結構請先整理成 detail 中的普通文本。`;
@@ -1073,7 +1074,7 @@ ${seedNote ? `\n${seedNote}\n` : ''}
             if (Array.isArray(json)) {
                 for (const item of json) {
                     if (!item || typeof item !== 'object') continue;
-                    const recordTitle = phoneFieldToText(item.title, 'Unknown');
+                    const recordTitle = phoneFieldToText(item.title, type === 'social' ? PHONE_MEMO_TITLE_FALLBACK : 'Unknown');
                     const recordDetail = phoneFieldToText(item.detail, '...');
                     const recordValue = phoneFieldToText(item.value);
 
@@ -2354,7 +2355,7 @@ ${olderText}
     const charName = targetChar?.name || 'Unknown Device';
     const allSorted = [...records].sort((a, b) => b.timestamp - a.timestamp);
     const chatRecords = records.filter(r => r.type === 'chat');
-    const socialRecords = records.filter(r => r.type === 'social');
+    const memoRecords = phoneMemosOf(records);
     const simLogCount = targetChar?.phoneState?.simLogs?.length || 0;
     const sendToChat = targetChar?.phoneState?.sendToChat !== false; // 默認開
     const lastInner = targetChar ? getLastInnerState(targetChar.id) : '';
@@ -2363,7 +2364,7 @@ ${olderText}
     const appLabel = (type: string): string => {
         switch (type) {
             case 'chat': return '聊天';
-            case 'social': return '朋友圈';
+            case 'social': return PHONE_MEMO_LABEL;
             case 'call': return '通話';
             default: return customApps.find(a => a.id === type)?.name || 'App';
         }
@@ -2417,7 +2418,7 @@ ${olderText}
         return 'Online now';
     })();
 
-    const momentsSub = socialRecords.length ? `${socialRecords.length} new posts` : 'nothing shared';
+    const memoSub = memoRecords.length ? `${memoRecords.length} 張小紙條` : '還沒有小紙條';
     // 「聯繫人」主卡副標題：TA 通訊錄裡的人數（不含用戶自己）
     const contactCount = contacts.filter(c => !isUserName(c.name)).length;
     const contactsSub = contactCount ? `${contactCount} 位聯繫人` : 'tap to scan';
@@ -2586,9 +2587,10 @@ ${olderText}
         const layout = customApp?.layout || 'generic';
         const isCall = r.type === 'call';
         const isCommerce = layout === 'shop';
-        const isSocial = r.type === 'social' || layout === 'feed';
+        const isMemo = r.type === 'social';
+        const isSocial = layout === 'feed';
         const isNovel = layout === 'novel';
-        const accent = customApp?.color || (isCall ? '#4ade80' : isSocial ? '#c084fc' : '#8b9cff');
+        const accent = customApp?.color || (isCall ? '#4ade80' : isMemo || isSocial ? '#c084fc' : '#8b9cff');
         const title = customApp?.name || appLabel(r.type);
         const dateText = new Date(r.timestamp).toLocaleString('zh-CN', {
             year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -2600,7 +2602,7 @@ ${olderText}
         const detailIcon = customApp
             ? <span className="text-lg">{customApp.icon}</span>
             : isCall ? <Phone size={20} weight="fill" />
-                : <ImagesSquare size={20} weight="fill" />;
+                : isMemo ? null : <Package size={20} weight="fill" />;
 
         return (
             <SubAppShell>
@@ -2612,6 +2614,8 @@ ${olderText}
                         <div className="pb-6 border-b border-white/[0.07] flex justify-center">
                             <HtmlCard html={composeCustomAppCardHtml(customApp, r.html)} />
                         </div>
+                    ) : isMemo ? (
+                        <PhoneMemoSheet memo={r} />
                     ) : isSocial ? (
                         <article>
                             <div className="flex items-center gap-3 pb-4 border-b border-white/[0.07]">
@@ -2739,38 +2743,17 @@ ${olderText}
         );
     };
 
-    const renderMoments = () => {
+    const renderMemos = () => {
         const accent = '#c084fc';
-        const list = records.filter(r => r.type === 'social').sort((a, b) => b.timestamp - a.timestamp);
         return (
             <SubAppShell>
-                <TermHeader title="Memo" sub="小紙條" accent={accent} onBack={() => setActiveAppId('home')}
-                    right={<ImagesSquare size={20} weight="fill" style={{ color: accent }} />} />
-                <div className="flex-1 overflow-y-auto px-4 pt-2 no-scrollbar pb-28 overscroll-contain space-y-3">
-                    {list.length === 0 && <EmptyState text="還沒有動態" />}
-                    {list.map(r => (
-                        <div key={r.id} {...evidenceEntryProps(r, 'social')}
-                            className="group relative rounded-2xl p-4 pr-8 bg-white/[0.035] border border-white/[0.06] animate-slide-up cursor-pointer active:scale-[0.99] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60">
-                            <div className="flex items-center gap-3 mb-2.5">
-                                {targetChar?.avatar
-                                    ? <TokenImg value={targetChar.avatar} className="w-9 h-9 rounded-full object-cover" />
-                                    : <div className="w-9 h-9 rounded-full" style={{ background: accent }} />}
-                                <div className="min-w-0">
-                                    <div className="text-[13px] font-semibold text-white/95">{charName}</div>
-                                    <div className="text-[10px] text-white/35">{r.title || fmtClock(r.timestamp)}</div>
-                                </div>
-                            </div>
-                            <div className="text-[13px] text-white/80 leading-relaxed whitespace-pre-wrap">{r.detail}</div>
-                            <div className="flex items-center gap-5 mt-3 pt-2.5 border-t border-white/[0.06] text-white/40">
-                                <span className="flex items-center gap-1.5 text-[11px]"><Heart size={14} weight="fill" style={{ color: accent }} /> {3 + (r.id.length % 30)}</span>
-                                <span className="flex items-center gap-1.5 text-[11px]"><ChatCircle size={14} /> {1 + (r.id.length % 9)}</span>
-                                <span className="ml-auto flex items-center gap-0.5 text-[10px]" style={{ color: accent }}>查看詳情 <CaretRight size={10} /></span>
-                            </div>
-                            <DelBtn onDelete={() => handleDeleteRecord(r)} />
-                        </div>
-                    ))}
+                <TermHeader title="Memo" sub={PHONE_MEMO_LABEL} accent={accent} onBack={() => setActiveAppId('home')} />
+                <div className="flex-1 overflow-y-auto px-4 pt-2 no-scrollbar pb-28 overscroll-contain">
+                    {memoRecords.length === 0
+                        ? <EmptyState text="還沒有小紙條" />
+                        : <PhoneMemoWall memos={memoRecords} entryProps={r => evidenceEntryProps(r, 'social')} />}
                 </div>
-                <RefreshFab onClick={() => handleGenerate('social')} label="刷新動態" accent={accent} loading={isLoading} />
+                <RefreshFab onClick={() => handleGenerate('social')} label="看看新的紙條" accent={accent} loading={isLoading} />
             </SubAppShell>
         );
     };
@@ -3798,7 +3781,7 @@ ${olderText}
                 </div>
             </button>
 
-            {/* Real Balance：提到聯繫人/Moments 那組卡片上面，跟見面演出一樣是「常用」級別的入口 */}
+            {/* Real Balance：提到聯繫人/Memo 那組卡片上面，跟見面演出一樣是「常用」級別的入口 */}
             <div className="grid grid-cols-2 gap-3.5 mb-3.5">
                 <HomeCard icon={<CreditCard size={24} weight="light" />} label="Real Balance" sub={realBalanceSub} accent="#38bdf8" spanFull
                     onClick={() => { setActiveAppId('balance'); trackEvent('打开查手机子应用', { subApp: 'balance' }); }} />
@@ -3808,7 +3791,7 @@ ${olderText}
             <div className="grid grid-cols-2 gap-3.5 mb-3.5">
                 <HomeCard icon={<UsersThree size={24} weight="light" />} label="聯繫人" sub={contactsSub} accent="#f472b6"
                     onClick={() => { setActiveAppId('contacts'); trackEvent('打开查手机子应用', { subApp: 'contacts' }); }} />
-                <HomeCard icon={<ImagesSquare size={24} weight="light" />} label="Memo" sub={momentsSub} accent="#c084fc"
+                <HomeCard icon={<Note size={24} weight="light" />} label="Memo" sub={memoSub} accent="#c084fc"
                     onClick={() => { setActiveAppId('social'); trackEvent('打开查手机子应用', { subApp: 'social' }); }} />
             </div>
 
@@ -4166,7 +4149,7 @@ ${olderText}
                     {activeAppId === 'contact_detail' && renderContactDetail()}
                     {activeAppId === 'persona_line_chat' && renderPersonaLineChat()}
                     {activeAppId === 'call' && renderCallList()}
-                    {activeAppId === 'social' && renderMoments()}
+                    {activeAppId === 'social' && renderMemos()}
                     {activeAppId === 'aiagent' && renderAiAgent()}
                     {activeAppId === 'ai_session' && renderAiSession()}
                     {/* 全屏蓋在查手機上面：頂部讓出狀態列，不然「餘額管理」的返回鍵會疊在狀態列底下點不到 */}
@@ -4290,14 +4273,14 @@ ${olderText}
                 {evidenceEdit && (
                     <div className="space-y-4">
                         <div>
-                            <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">標題</label>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">{evidenceEdit.record.type === 'social' ? '什麼時候留的' : '標題'}</label>
                             <input value={evidenceEdit.title} onChange={e => setEvidenceEdit({ ...evidenceEdit, title: e.target.value })}
                                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm" />
                         </div>
                         <div>
-                            <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">數值/狀態（可選）</label>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">{evidenceEdit.record.type === 'social' ? '心情（可選）' : '數值/狀態（可選）'}</label>
                             <input value={evidenceEdit.value} onChange={e => setEvidenceEdit({ ...evidenceEdit, value: e.target.value })}
-                                placeholder="如 ¥129.00 / 未接 (5分鐘)"
+                                placeholder={evidenceEdit.record.type === 'social' ? '如 有點悶' : '如 ¥129.00 / 未接 (5分鐘)'}
                                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm" />
                         </div>
                         <div>
