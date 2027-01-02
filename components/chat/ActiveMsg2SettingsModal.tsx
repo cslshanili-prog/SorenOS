@@ -1140,6 +1140,7 @@ const ActiveMsg2SettingsModal: React.FC<ActiveMsg2SettingsModalProps> = ({
               <div className="flex items-start gap-3 mb-2">
                 <div className="min-w-0 flex-1">
                   <div className="font-bold text-slate-700">使用單獨 API</div>
+                  <div className="text-xs text-slate-400 mt-1">只管 TA 在主動消息 2.0 發的消息。私下找人（聊完想一想）和角色私聊不看這裡，用系統設置 → 副 API 中心的「主動消息單獨 API」。</div>
                   <div className="text-xs text-slate-400 mt-1">不開啟則依次退回：系統設置 → 副 API 中心的「主動消息單獨 API」→ 角色自己的對話模型 → 主 API。雲端到點用的是上雲那一刻的那家，掛了不會自己換。</div>
                 </div>
                 <button

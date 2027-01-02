@@ -142,8 +142,15 @@ async function syncOnce(thinkerId: string): Promise<void> {
         }
     }
     const changed: SideCard[] = [];
+    const hashes = new Map<string, string>();
+    const values = new Map<string, LlmCredentialRow['value']>();
     for (const card of cards) {
-        const hash = sideCardHash(card);
+        // 想一想、私訊回一句用的 API 跟本機同一個順序；換了 API 也算名片變了（不然被找的那位最多兩天還在用舊的那組）
+        const c = reach.find(x => x.id === card.charId);
+        const value = c && toCredentialValue(resolveCharacterAmsgApi(c, apiConfig));
+        if (value) values.set(card.charId, value);
+        const hash = sideCardHash(card, value);
+        hashes.set(card.charId, hash);
         const prev = ledger[card.charId];
         if (prev && prev.hash === hash && now - prev.uploadedAt < SIDE_CARD_REFRESH_MS) {
             ledger[card.charId] = { ...prev, builtAt: now };
@@ -152,16 +159,14 @@ async function syncOnce(thinkerId: string): Promise<void> {
         changed.push(card);
     }
     if (changed.length) {
-        // 想一想、私訊回一句都用各自的主動消息 API（跟本機同一個順序）
         const rows: LlmCredentialRow[] = [];
         for (const card of changed) {
-            const c = reach.find(x => x.id === card.charId);
-            const value = c && toCredentialValue(resolveCharacterAmsgApi(c, apiConfig));
+            const value = values.get(card.charId);
             if (value) rows.push({ credId: card.credId, value });
         }
         if (rows.length) await ActiveMsgClient.putLlmCredentials(rows);
         await ActiveMsgClient.putSideCards(changed.map(card => ({ key: sideCardKey(card.charId), json: JSON.stringify(card) })));
-        for (const card of changed) ledger[card.charId] = { hash: sideCardHash(card), uploadedAt: now, builtAt: now };
+        for (const card of changed) ledger[card.charId] = { hash: hashes.get(card.charId)!, uploadedAt: now, builtAt: now };
         console.log(HEADER, `傳了 ${changed.length} 張名片：${changed.map(c => c.name).join('、')}`);
     }
     // 刪掉的角色不留帳
@@ -263,7 +268,7 @@ export async function submitSideThinkCloud(charId: string, personaKey: string, n
     const tz = resolveCharTimeZone(char);
     const job: SideThinkJob = {
         v: 1, jobId, charId, personaKey, lineKey, replyAt: line.replyAt,
-        // 想一想、私訊回一句都用各人自己的主動消息 API（名片上的 credId）；mainCredId 給還沒更新的 worker 用
+        // 想一想、私訊回一句都用各人名下的 side 那行（名片上的 credId，值照 resolveCharacterAmsgApi）；mainCredId 給還沒更新的 worker 用
         credId: charCredId(charId, 'side'), mainCredId: charCredId(charId, 'side'),
         notify: resolveSideCloud(config).notify,
         system: think.template, time: think.time, ...(tz ? { tz } : {}),

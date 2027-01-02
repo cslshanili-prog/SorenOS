@@ -160,7 +160,7 @@ async function runSideDm(args: Parameters<typeof deliverSideDm>[0], pairId: stri
     const maxRounds = Math.max(1, args.maxRounds ?? SIDE_DM_MAX_ROUNDS);
     let added = 0;
     const roundIds: number[] = [];
-    // 誰說話就用誰的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 角色的對話模型 ＞ 主 API）
+    // 系統設置的主動消息單獨 API ＞ 說話那位的對話模型 ＞ 主 API
     const apiOf = (c: CharacterProfile) => resolveCharacterAmsgApi(c, args.apiConfig);
     const commit = (a: CharacterProfile, b: CharacterProfile, round: PairRoundResult) => {
         added += round.added;

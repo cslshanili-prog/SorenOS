@@ -68,7 +68,7 @@ describe('認出是誰的哪一組、退去哪', () => {
         expect(fb!.slot).toBe('chat');
     });
 
-    it('主動消息單獨 API：系統那格 → 沒設就角色自己的對話模型 → 主 API（跟 resolveCharacterAmsgApi 同一個順序）', () => {
+    it('主動消息單獨 API：系統那格 → 沒設就角色自己的對話模型 → 主 API', () => {
         const withGlobal = charApiFallbackFor(OTHER, [owner({ amsg: [OTHER], chat: SAME_RELAY })], { chat: MAIN, amsg: AMSG }, presets);
         expect(withGlobal!.slot).toBe('amsg');
         expect(withGlobal!.steps.map(s => s.label)).toEqual(['系統的主動消息單獨 API']);
@@ -118,7 +118,8 @@ describe('用途提示', () => {
         expect(charLayerHint({ appName: '日程系統', purpose: '進化意識流' })).toBe('meter');
         expect(charLayerHint({ appName: '聊天', purpose: '已讀不回 · 自動回覆' })).toBe('meter');
         expect(charLayerHint({ appName: '主動消息' })).toBe('amsg');
-        expect(charLayerHint({ purpose: '私下找人：想一想' })).toBe('amsg');
+        // 私下找人、角色私聊不看角色自己的主動消息那格（2027-01-02）
+        expect(charLayerHint({ appName: '私下找人', purpose: '聊完想一想' })).toBeNull();
         expect(charLayerHint({ appName: '消息', purpose: '聊天回覆' })).toBeNull();
         expect(charLayerHint(null)).toBeNull();
     });

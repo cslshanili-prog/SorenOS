@@ -134,7 +134,7 @@ const PairChatPage: React.FC<{
         const [aId, bId] = replyTo ? [replyTo === left.id ? right.id : left.id, replyTo] : nextOpener(msgs, left.id, right.id);
         const a = charOf(aId) as CharacterProfile;
         const b = charOf(bId) as CharacterProfile;
-        // 兩個人各用自己的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 角色的對話模型 ＞ 主 API）
+        // 系統設置的主動消息單獨 API ＞ 各自的對話模型 ＞ 主 API
         const apiA = resolveCharacterAmsgApi(a, apiConfig);
         const apiB = resolveCharacterAmsgApi(b, apiConfig);
         if (!apiA.apiKey || (!replyTo && !apiB.apiKey)) { addToast('請先配置 API', 'error'); return; }

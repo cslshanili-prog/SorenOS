@@ -236,7 +236,7 @@ export const preferredSlotForApp = (appName: string | undefined): FailoverSlot |
  *   - 對話模型（char.chatApi）→ 主 API → 主 API 的鏈
  *   - 情緒／日程 API（char.emotionConfig.api）→ 系統的情緒／日程 API（沒設就主 API）→ 那一格的鏈
  *   - 主動消息單獨 API（char.proactiveConfig／activeMsg2Config 開著的 secondaryApi）→ 系統的主動消息單獨 API；
- *     沒設就照 resolveCharacterAmsgApi 的順序：角色的對話模型 → 主 API → 主 API 的鏈
+ *     沒設就角色的對話模型 → 主 API → 主 API 的鏈
  * 跟系統哪一格的主用一模一樣（網址、Key、模型都對上）就是那一格的請求，照舊用那一格的鏈。
  */
 /**
@@ -289,14 +289,15 @@ const usableSlot = (api: SlotApi | null | undefined): api is SlotApi => filled(a
 
 /**
  * 這條請求是不是知道是哪一格（呼叫方掛的 App 名、用途）：好幾格用同一組時用來挑。
- * 情緒評估、心聲、日程、意識流、已讀不回、好感度是情緒／日程那格；主動消息、私下找人、角色私聊是主動消息那格。
+ * 情緒評估、心聲、日程、意識流、已讀不回、好感度是情緒／日程那格；主動消息是角色自己的主動消息那格。
+ * 私下找人、角色私聊不看角色自己的主動消息那格（characterApi.ts 的 resolveCharacterAmsgApi），不在這裡認。
  */
 export const charLayerHint = (meta?: { appName?: string; purpose?: string } | null): CharApiLayer | null => {
     const text = `${meta?.appName || ''} ${meta?.purpose || ''}`;
     // 見面的回覆與開場（評估、總結那些帶的用途另外認）
     if (/見面(回覆|開場)/.test(text)) return 'date';
     if (/情緒|心聲|日程|意識流|已讀不回|好感/.test(text)) return 'meter';
-    if (/主動消息|私下找|角色私聊|想一想/.test(text)) return 'amsg';
+    if (/主動消息/.test(text)) return 'amsg';
     return null;
 };
 
@@ -349,7 +350,7 @@ export const charApiFallbackFor = (
         slot = 'amsg';
         raw.push({ entry: entryOf(globalOf('amsg')!, 'amsg', '系統的主動消息單獨 API'), label: '系統的主動消息單獨 API', primary: true });
     } else {
-        // 主動消息單獨 API 沒有系統那格：照 resolveCharacterAmsgApi，下一層是角色自己的對話模型；
+        // 主動消息單獨 API 沒有系統那格：下一層是角色自己的對話模型；
         // 這場見面自己選的那組：沒選的時候本來就是對話模型，先退回它
         if ((layer === 'amsg' || layer === 'date') && filled(owner.chat)) {
             raw.push({ entry: entryOf(owner.chat, `chat:${owner.id}`, `${owner.name}自己的對話模型`), label: `${owner.name}自己的對話模型`, primary: false });

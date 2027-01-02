@@ -112,7 +112,7 @@ export interface SideCard {
     charId: string;
     name: string;
     refreshedAt: number;
-    /** 這位在角色之間說話用的 API（`char:<id>/side`，主動消息那組）：被私訊後接著想一想、私訊回一句都用它 */
+    /** 這位在角色之間說話用的 API（`char:<id>/side`，值照 resolveCharacterAmsgApi）：被私訊後接著想一想、私訊回一句都用它 */
     credId: string;
     /** 允許 TA 私下找別人（角色聊天設定那顆；沒設＝關，2026-12-15 起） */
     canThink: boolean;
@@ -150,7 +150,7 @@ export interface SideThinkJob {
     /** 本機登記表的鍵（sideThinkKey） */
     lineKey: string;
     replyAt: number;
-    /** 想的那位的主動消息 API（`char:<id>/side`，想一想用；私訊回一句照說話那位名片上的 credId） */
+    /** 想的那位的 API（`char:<id>/side`，想一想用；私訊回一句照說話那位名片上的 credId） */
     credId: string;
     /** 舊的 worker 拿它當私訊回一句的 API（現在跟 credId 同一行；新的 worker 只在名片沒有 credId 時才看） */
     mainCredId: string;

@@ -283,6 +283,12 @@ const ApiCallLogModal: React.FC<ApiCallLogModalProps> = ({ isOpen, onClose }) =>
                                             關鍵差異（後綴 -c、渠道標籤）藏進省略號裡，用戶看著兩行一樣卻標黃一頭霧水 */}
                                         <Field label="模型" value={e.model} mono wrap />
                                     </div>
+                                    {/* 這組 API 是哪一格設定來的（utils/apiSource.ts）：看到不認得的那組，照這行去改 */}
+                                    {e.apiSource && (
+                                        <div className="col-span-2">
+                                            <Field label="設定" value={e.apiSource} wrap />
+                                        </div>
+                                    )}
                                     {/* 後端自報身份（response.model）：字符串不同就展示；琥珀判定見
                                         isSameCoreModel——渠道標籤/前綴（[渠道]、(按次)、gcli-、models/）算同名
                                         （灰色），尾巴長出變體（X-c / X-lite）才是真被換了後端（琥珀）。 */}

@@ -308,6 +308,7 @@ export const submitPlateConsolidation = async (args: {
     route: 'cloud-plate-consolidate',
     baseUrl: args.lightLLM?.baseUrl || '',
     model: args.lightLLM?.model || '',
+    apiKey: args.lightLLM?.apiKey,
     messages: buildPlateJobMessages(jobInput),
     meta: { appName: '記憶宮殿', purpose: '門牌整理', charId: args.charId, charName: args.charName },
   });

@@ -499,6 +499,7 @@ export const sendInstantChatTurn = async (params: {
       route: 'cloud-instant-chat',
       baseUrl: params.api.baseUrl,
       model: params.api.model,
+      apiKey: params.api.apiKey,
       messages: params.chatMessages,
       meta: logMeta,
     });
@@ -520,6 +521,7 @@ export const sendInstantChatTurn = async (params: {
       route: 'cloud-instant-chat',
       baseUrl: params.api.baseUrl,
       model: params.api.model,
+      apiKey: params.api.apiKey,
       messages: params.chatMessages,
       meta: logMeta,
       sendFailed: true,

@@ -205,8 +205,8 @@ export async function buildSideCard(args: {
 }
 
 /** 名片的指紋（不看 refreshedAt）：一樣就不用重傳 */
-export function sideCardHash(card: SideCard): string {
-    const text = JSON.stringify({ ...card, refreshedAt: 0 });
+export function sideCardHash(card: SideCard, cred?: unknown): string {
+    const text = JSON.stringify({ ...card, refreshedAt: 0 }) + (cred ? JSON.stringify(cred) : '');
     let h = 2166136261;
     for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
     return `${text.length.toString(36)}-${(h >>> 0).toString(36)}`;

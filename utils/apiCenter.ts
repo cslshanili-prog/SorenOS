@@ -4,6 +4,7 @@
  * - 記憶副 API：memoryPalaceConfig.lightLLM（沒配就不跑，不回落主 API）——這裡不管它
  * - 情緒／日程 API：角色自己的 emotionConfig.api > 系統設置的 apiConfig.meterApi > 主 API
  * - 主動消息單獨 API：角色自己開的 activeMsg2Config.secondaryApi > 系統設置的 apiConfig.amsgApi > 角色的對話模型 > 主 API
+ *   （私下找人、角色私聊不看角色開的那組，從系統設置這格起算：characterApi.ts 的 resolveCharacterAmsgApi）
  * - 朋友圈 API：系統設置的 apiConfig.momentsApi > 照舊（角色的對話模型／配角自己的 API／查手機那組 → 主 API）。
  *   朋友圈相關的一律先吃這一槽，蓋過角色自己的對話模型（Liora 2026-11-24 定：設了就是要朋友圈跟私聊分開）
  */
