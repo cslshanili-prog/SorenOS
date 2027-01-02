@@ -236,7 +236,7 @@ export const openDB = (): Promise<IDBDatabase> => {
         }
         console.error("DB Open Error:", err);
         if (dbPromise === promise) dbPromise = null; // 打開失敗別把 rejected promise 緩存住
-        noteDbOpenError(err);
+        noteDbOpenError(err, openDB);
         settled = true;
         reject(err);
     };

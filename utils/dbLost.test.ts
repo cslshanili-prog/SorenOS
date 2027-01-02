@@ -18,23 +18,36 @@ describe('資料庫斷線', () => {
         expect(isServerLostError(null)).toBe(false);
     });
 
-    it('openDB 連不上就通知畫面，一次開著只通知一次', async () => {
+    const failOpen = (error: Error) => vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
+        const request = { error } as unknown as IDBOpenDBRequest;
+        queueMicrotask(() => request.onerror?.(new Event('error')));
+        return request;
+    });
+
+    it('隔一秒再試還是連不上，才通知畫面，一次開著只通知一次', async () => {
         const { openDB } = await import('./db');
         const { DB_LOST_EVENT, isDbLost } = await import('./dbLost');
         const heard = vi.fn();
         target.addEventListener(DB_LOST_EVENT, heard);
         vi.spyOn(console, 'error').mockImplementation(() => {});
-        vi.spyOn(indexedDB, 'open').mockImplementation(() => {
-            const request = { error: SERVER_LOST } as unknown as IDBOpenDBRequest;
-            queueMicrotask(() => request.onerror?.(new Event('error')));
-            return request;
-        });
+        for (let i = 0; i < 4; i++) failOpen(SERVER_LOST);
+        await expect(openDB()).rejects.toBe(SERVER_LOST);
         expect(isDbLost()).toBe(false);
+        await vi.waitFor(() => expect(isDbLost()).toBe(true), { timeout: 3_000 });
         await expect(openDB()).rejects.toBe(SERVER_LOST);
-        await expect(openDB()).rejects.toBe(SERVER_LOST);
-        expect(isDbLost()).toBe(true);
         expect(heard).toHaveBeenCalledTimes(1);
         target.removeEventListener(DB_LOST_EVENT, heard);
+    });
+
+    it('第一次連不上、再試就好了：不跳提醒', async () => {
+        const { openDB } = await import('./db');
+        const { isDbLost } = await import('./dbLost');
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const open = failOpen(SERVER_LOST);
+        await expect(openDB()).rejects.toBe(SERVER_LOST);
+        await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+        await openDB();
+        expect(isDbLost()).toBe(false);
     });
 
     it('連線被關掉時自己馬上試開一次，不等下一次存東西', async () => {

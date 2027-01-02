@@ -18,9 +18,22 @@ export const isDbLost = (): boolean => lost;
 export const isServerLostError = (err: unknown): boolean =>
     /Connection to Indexed Database server lost/i.test(String((err as { message?: unknown } | null)?.message ?? ''));
 
-/** openDB 開不起來時叫一次；是斷線就通知畫面（一次開著只通知一次） */
-export function noteDbOpenError(err: unknown): void {
-    if (lost || !isServerLostError(err)) return;
-    lost = true;
-    if (typeof window !== 'undefined') window.dispatchEvent(new Event(DB_LOST_EVENT));
+/** 第一次連不上之後等多久再試一次 */
+const CONFIRM_MS = 1_000;
+let confirming = false;
+
+/**
+ * openDB 開不起來時叫。連兩次都是斷線才通知畫面（一次開著只通知一次）：
+ * 新版 iPhone 系統會自己連回來，程序被關掉的當下剛好在開的那一次會失敗，下一次就好了，不能為它打斷用戶。
+ */
+export function noteDbOpenError(err: unknown, reopen: () => Promise<unknown>): void {
+    if (lost || confirming || !isServerLostError(err)) return;
+    confirming = true;
+    setTimeout(() => {
+        reopen().catch((again: unknown) => {
+            if (!isServerLostError(again)) return;
+            lost = true;
+            if (typeof window !== 'undefined') window.dispatchEvent(new Event(DB_LOST_EVENT));
+        }).finally(() => { confirming = false; });
+    }, CONFIRM_MS);
 }

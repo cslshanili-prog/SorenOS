@@ -1715,7 +1715,11 @@ const Chat: React.FC = () => {
             setReplyTarget(null);
         }
 
-        const savedUserMsgId = await DB.saveMessage(msgPayload);
+        const savedUserMsgId = await DB.saveMessage(msgPayload).catch((e: unknown) => {
+            // 沒存到（資料庫斷線、空間不足）：打的字放回輸入框，重新載入也還在
+            if (!customContent) { localStorage.setItem(draftKey, input); setInput(current => current || input); }
+            throw e;
+        });
         if (isUserVoice && typeof savedUserMsgId === 'number') {
             trackEvent('发送语音条', { 方式: metadata.userVoice.via === 'spoken' ? '说话' : '打字' });
             // 送出當下就用你的聲音念好；不自動播（跟角色發來的一樣，點了才響）

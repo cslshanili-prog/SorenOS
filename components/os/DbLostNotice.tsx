@@ -6,6 +6,8 @@ import { appendSystemLog, emitSystemLog, loadSystemLogs, saveSystemLogs } from '
 /** 上次在這裡按重新載入是什麼時候：剛載入過又斷線，就改請用戶把 App 整個關掉 */
 const RELOADED_AT_KEY = 'soren_db_lost_reload_at';
 const AGAIN_MS = 2 * 60_000;
+/** 這麼久以前打的就不列出來了，多半早就存好 */
+const TYPED_KEEP_MS = 10 * 60_000;
 
 const reloadedJustNow = (): boolean => {
     try { return Date.now() - (Number(sessionStorage.getItem(RELOADED_AT_KEY)) || 0) < AGAIN_MS; } catch { return false; }
@@ -37,17 +39,32 @@ const writeLog = () => {
  */
 const DbLostNotice: React.FC = () => {
     const [lost, setLost] = useState(isDbLost);
+    const [typed, setTyped] = useState('');
+    const [copied, setCopied] = useState(false);
     const [folded, setFolded] = useState(false);
     const [again] = useState(reloadedJustNow);
 
     useEffect(() => {
+        // 最後在大輸入框打的字，只留在記憶體：剛送出就斷線的那句，輸入框已經清空、也沒存到，要能在這裡複製回去
+        let last = { text: '', at: 0 };
+        const onInput = (e: Event) => {
+            if (e.target instanceof HTMLTextAreaElement) last = { text: e.target.value.trim(), at: Date.now() };
+        };
         const show = () => {
-            flushSync(() => setLost(true));
+            flushSync(() => { setLost(true); setTyped(Date.now() - last.at < TYPED_KEEP_MS ? last.text : ''); });
             writeLog();
         };
+        document.addEventListener('input', onInput, true);
         window.addEventListener(DB_LOST_EVENT, show);
-        return () => window.removeEventListener(DB_LOST_EVENT, show);
+        return () => {
+            document.removeEventListener('input', onInput, true);
+            window.removeEventListener(DB_LOST_EVENT, show);
+        };
     }, []);
+
+    const copyTyped = () => {
+        navigator.clipboard?.writeText(typed).then(() => flushSync(() => setCopied(true)), () => { /* 不給複製就長按那段字 */ });
+    };
 
     if (!lost) return null;
 
@@ -69,18 +86,27 @@ const DbLostNotice: React.FC = () => {
             <h2 className="text-lg font-bold">資料庫斷線了</h2>
             <p className="text-sm text-slate-300 max-w-xs leading-relaxed">
                 {again
-                    ? '重新載入之後還是連不上。請把 App 從後台滑掉，再打開一次。'
+                    ? '剛重新載入過，又斷線了。請把 App 從後台滑掉，再打開一次。'
                     : '手機把 App 存資料的部分關掉了，多半是記憶體不夠。重新載入就會恢復。'}
             </p>
             <p className="text-sm text-slate-300 max-w-xs leading-relaxed">
                 以前的聊天和設定都還在。剛剛最後做的那幾步可能沒存到，回來後看一下，沒有的話再做一次。
             </p>
+            {typed && (
+                <div className="w-full max-w-xs text-left rounded-2xl bg-white/10 p-3">
+                    <div className="flex items-center justify-between pb-1">
+                        <span className="text-xs text-slate-300">你最後打的字</span>
+                        <button type="button" onClick={copyTyped} className="px-3 py-1.5 -my-1 text-xs font-bold active:scale-95 transition-transform">{copied ? '已複製' : '複製'}</button>
+                    </div>
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap break-words select-text max-h-40 overflow-y-auto">{typed}</p>
+                </div>
+            )}
             <div className="flex flex-col gap-3 w-full max-w-xs pt-2">
                 <button type="button" onClick={reload} className="w-full px-6 py-3 bg-red-600 rounded-full font-bold text-sm shadow-lg active:scale-95 transition-transform">
                     重新載入
                 </button>
                 <button type="button" onClick={() => setFolded(true)} className="w-full px-4 py-3 bg-slate-700 rounded-full text-xs font-bold active:scale-95 transition-transform">
-                    等一下，我先複製打到一半的字
+                    等一下，我還有別的字要複製
                 </button>
             </div>
         </div>
