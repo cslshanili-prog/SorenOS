@@ -8,7 +8,7 @@ import LibraryAccessPicker from './LibraryAccessPicker';
 import LibraryDescribeButton from './LibraryDescribeButton';
 import { trackEvent } from '../../utils/analytics';
 import { DB } from '../../utils/db';
-import { deleteBlobRefIfUnreferenced, getBlobForRef, migrateDataUrlToRef, resolveRefToDataUrl } from '../../utils/blobRef';
+import { dataUrlToBlob, deleteBlobRefIfUnreferenced, getBlobForRef, migrateDataUrlToRef, resolveRefToDataUrl } from '../../utils/blobRef';
 import { shareOrDownloadBlob } from '../../utils/shareExport';
 import { getLocalDateKey } from '../../utils/localDate';
 import { personaAvatarForKey, personaNameForKey, profileForPersonaKey, REAL_IDENTITY_PERSONA_ID, resolveUserProfileForChar } from '../../utils/userPersona';
@@ -19,7 +19,7 @@ import {
     describeLibraryGenLock, generateLibraryImage, libraryGenSubjectError, subjectKey, writeLibraryPromptWithAI,
 } from '../../utils/libraryGenerate';
 import { FACE_LOCK_LEVELS, faceLockLabel, faceLockOf, strongestFaceLock, type FaceLockLevel } from '../../utils/faceLock';
-import { addLibraryGenDrafts, loadLibraryGenDrafts, newLibraryGenDraftId, saveLibraryGenDrafts, type LibraryGenDraft } from '../../utils/libraryGenDrafts';
+import { addLibraryGenDrafts, isUnstoredDraft, loadLibraryGenDrafts, newLibraryGenDraftId, saveLibraryGenDrafts, type LibraryGenDraft } from '../../utils/libraryGenDrafts';
 
 const MAX_COUNT = 4;
 const SIZE_OPTIONS = ['1024x1024', '1024x1536', '1536x1024'];
@@ -198,6 +198,7 @@ const LibraryGenerateView: React.FC<{ onSaved: (image: GalleryImage) => void; on
                         return next;
                     });
                     setSelectedId(draft.id);
+                    if (isUnstoredDraft(draft)) addToast('圖畫好了，但存不進這台裝置（空間可能滿了）。離開這一頁就會不見，要留請先下載', 'error');
                     made++;
                     trackEvent('在资料库生成照片', { 类型: ({ solo: '独照', group: '合照', object: '物品', scenery: '风景' } as const)[kind] });
                 } catch (error: any) {
@@ -229,7 +230,7 @@ const LibraryGenerateView: React.FC<{ onSaved: (image: GalleryImage) => void; on
     // 不能 preferDownloadOnWeb——iOS 會跳去一頁檔案預覽，還要再點「更多」才存得下來。
     const download = async (d: LibraryGenDraft) => {
         try {
-            const blob = await getBlobForRef(d.ref);
+            const blob = isUnstoredDraft(d) ? dataUrlToBlob(d.ref) : await getBlobForRef(d.ref);
             if (!blob) throw new Error('找不到這張圖');
             await shareOrDownloadBlob({ blob, fileName: `soren-${new Date(d.createdAt).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png` });
         } catch { addToast('下載失敗', 'error'); }
@@ -249,14 +250,17 @@ const LibraryGenerateView: React.FC<{ onSaved: (image: GalleryImage) => void; on
         if (!saving || savingBusy) return;
         setSavingBusy(true);
         try {
+            // 生的時候沒存進去的那種，這裡再試一次；還是不行就別說存好了
+            const url = isUnstoredDraft(saving) ? await migrateDataUrlToRef(saving.ref) : saving.ref;
+            if (url.startsWith('data:')) throw new Error('這台裝置的空間可能滿了，先下載這張圖，清出空間再存');
             const image: GalleryImage = {
-                id: makeLibraryImageId(), charId: '', url: saving.ref, timestamp: Date.now(), sender: 'user', origin: 'generated', access,
+                id: makeLibraryImageId(), charId: '', url, timestamp: Date.now(), sender: 'user', origin: 'generated', access,
                 savedDate: getLocalDateKey(new Date()),
                 generation: { kind: saving.kind, prompt: saving.sentPrompt || saving.scenePrompt, subjects: saving.subjects, locked: saving.locked, wanted: saving.wanted },
                 ...(normalizeLibraryDescription(description) ? { description: normalizeLibraryDescription(description) } : {}),
             };
             await DB.saveGalleryImage(image);
-            persist(drafts.map(d => (d.id === saving.id ? { ...d, savedImageId: image.id } : d)));
+            persist(drafts.map(d => (d.id === saving.id ? { ...d, ref: url, savedImageId: image.id } : d)));
             addToast('存進資料庫了', 'success');
             setSaving(null);
             onSaved(image);
@@ -348,6 +352,9 @@ const LibraryGenerateView: React.FC<{ onSaved: (image: GalleryImage) => void; on
                         <p className="mt-1.5 text-center text-[10px] text-white/40">
                             {KIND_LABEL[selected.kind]}{selected.peopleCount ? ` · ${describeLibraryGenLock(selected.locked, selected.wanted, selected.lockError, selected.peopleCount)}` : ''}{selected.savedImageId ? ' · 已存進資料庫' : ''}
                         </p>
+                    )}
+                    {selected && isUnstoredDraft(selected) && (
+                        <p role="alert" className="mt-1 text-center text-[11px] font-bold text-amber-300">這張沒存進裝置，離開這一頁就會不見，要留請先下載</p>
                     )}
                     {drafts.length > 0 && (
                         <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">

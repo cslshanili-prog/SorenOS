@@ -288,14 +288,21 @@ const DecorationApp: React.FC = () => {
         trackEvent('装扮模板导出');
     });
 
+    /** 模板的背景套成全局時會跟著 os_theme 放 localStorage：圖存不進資料庫就停在這裡，別把整張 base64 帶過去 */
+    const storeTemplateImage = async (image: string) => {
+        const ref = await migrateDataUrlToRef(image);
+        if (ref.startsWith('data:')) throw new Error('圖片存不進這台裝置（空間可能滿了），清出空間再試');
+        return ref;
+    };
+
     const importFile = (file: File) => run(async () => {
         const item = await readDecorationFile(file);
         let created: DecorationTemplate;
         if (item.kind === 'image') {
-            created = makeTemplate(item.name || '匯入的背景', { background: { image: await migrateDataUrlToRef(item.image), style: 'plain' } });
+            created = makeTemplate(item.name || '匯入的背景', { background: { image: await storeTemplateImage(item.image), style: 'plain' } });
         } else {
             const { template, newBubble } = await presetToTemplate(item.preset, customThemes, {
-                migrateImage: migrateDataUrlToRef, migrateBubble: migrateChatThemeBlobRefs, newBubbleId: () => `decoration-${crypto.randomUUID()}`,
+                migrateImage: storeTemplateImage, migrateBubble: migrateChatThemeBlobRefs, newBubbleId: () => `decoration-${crypto.randomUUID()}`,
             });
             if (newBubble) await addCustomTheme(newBubble);
             created = template;

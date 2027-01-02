@@ -45,7 +45,9 @@ import { externalizeVoiceMessageBlobs, restoreVoiceMessageBlobs, shouldIncludeVo
 import { ensureCompanionVoiceAssetsForBackup, isCompanionVoiceAssetId } from '../utils/companionVoiceAssets';
 import { collectCharacterCompanionVoiceAssetIds } from '../utils/companionPresets';
 import { encodeVectorsForBackupChunked } from '../utils/memoryPalace/db';
-import { enabledProactiveLines, PROACTIVE_BACKUP_ASSET_ID, ProactiveChat } from '../utils/proactiveChat';
+import { enabledProactiveLines, ProactiveChat } from '../utils/proactiveChat';
+import { isScheduleBackupAssetId } from '../utils/settledStorage';
+import { clearAllCaches } from '../utils/cacheDb';
 import { resolveCharacterAmsgApi, resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
 import { tickCustomMeterTurnsForChar } from '../utils/customMeterGenerator';
 import { makeTransferLedgerCallbacks, registerRealBalanceWriters } from '../utils/realBalanceLedger';
@@ -4415,15 +4417,18 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           });
           addToast(`${char.name} 連續 ${streak} 次沒能調通模型，已暫停 ta 在彼方的自主登入`, 'error');
       };
-      VRScheduler.onTrigger((charId: string, room?: string, letterId?: string, manual?: boolean, sarActivity?: VRSARActivity) => { void runVR(charId, room, letterId, manual, sarActivity); });
-
       // 以角色 vrState 為準對帳調度表：調度表存 localStorage、不隨備份遷移，
       // 導入備份后角色雖 enabled 但調度表為空，這裡補建/清理使其按時觸發。
-      VRScheduler.reconcile(
-          charactersRef.current
-              .filter(c => allowsAutomaticVR(c.vrState))
-              .map(c => ({ charId: c.id, intervalMinutes: c.vrState?.intervalMinutes || VR_DEFAULT_INTERVAL_MIN }))
-      );
+      // 對帳前先跟資料庫那份對一次（小設定區存不住時，上次登入的時刻只在那裡），再開始看有沒有到點。
+      void VRScheduler.restore().then(() => {
+          if (proactiveDisposed) return;
+          VRScheduler.onTrigger((charId: string, room?: string, letterId?: string, manual?: boolean, sarActivity?: VRSARActivity) => { void runVR(charId, room, letterId, manual, sarActivity); });
+          VRScheduler.reconcile(
+              charactersRef.current
+                  .filter(c => allowsAutomaticVR(c.vrState))
+                  .map(c => ({ charId: c.id, intervalMinutes: c.vrState?.intervalMinutes || VR_DEFAULT_INTERVAL_MIN }))
+          );
+      });
 
       // 「家園」演繹 —— 引擎跑在全局：用戶不在家園界面（可能正在和別人私聊）時，
       // 觀測/離線 tick 觸發的一輪鏈式演繹照樣完成並注入 world_card。
@@ -4446,7 +4451,6 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               console.error('[WorldHome] runWorld error', e);
           }
       };
-      WorldScheduler.onTrigger((worldId, trigger) => { void runWorld(worldId, trigger); });
 
       // 單個角色重 roll（家園 WorldView 派發 world-reroll-request 事件，帶 worldId/charId/direction）
       const onRerollRequest = async (e: Event) => {
@@ -4517,9 +4521,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
       window.addEventListener('world-reroll-all-request', onRerollAllRequest as EventListener);
-      // 調度表存 localStorage 不隨備份遷移，按 IndexedDB 裡的世界配置對帳
-      void DB.getWorlds()
+      // 調度表存 localStorage 不隨備份遷移，按 IndexedDB 裡的世界配置對帳。
+      // 跟彼方一樣，先把資料庫那份對回來（今天哪幾段演過了），再開始看有沒有到點。
+      void WorldScheduler.restore()
+          .then(() => {
+              if (proactiveDisposed) return [];
+              WorldScheduler.onTrigger((worldId, trigger) => { void runWorld(worldId, trigger); });
+              return DB.getWorlds();
+          })
           .then(async worlds => {
+              if (proactiveDisposed) return;
               // 舊存檔（一天三段制）→ 四段制（含凌晨）一次性遷移並寫回
               for (const w of worlds) {
                   if (migrateWorldDaySegs(w)) await DB.saveWorld(w).catch(() => {});
@@ -6891,8 +6902,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           rows = rows.filter((asset: { id?: string; data?: { favorite?: boolean } } | null | undefined) => {
                               if (!asset || typeof asset.id !== 'string') return true;
                               if (isRedundantManagedAssetId(asset.id)) return false;
-                              // 主動消息排程在資料庫留的那份：只管這台設備的時刻，不隨備份搬（還原後由角色卡補排）
-                              if (asset.id === PROACTIVE_BACKUP_ASSET_ID) return false;
+                              // 主動消息、彼方、家園的排程在資料庫留的那份：只管這台設備的時刻，不隨備份搬（還原後由角色卡、世界補排）
+                              if (isScheduleBackupAssetId(asset.id)) return false;
                               if (isCompanionVoiceAssetId(asset.id) && !companionVoiceAssetIdsForBackup.has(asset.id)) return false;
                               // Shared TTS rows and un-favorited message voice are implementation
                               // cache. Only explicit favorites and saved Live2D-preset dependencies
@@ -7858,6 +7869,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       }
       await DB.deleteDB();
       await ActiveMsgStore.deleteDB();
+      await clearAllCaches();
       localStorage.clear();
       window.location.reload();
       return { status: 'done' };

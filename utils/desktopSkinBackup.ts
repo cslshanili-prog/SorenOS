@@ -57,7 +57,8 @@ export async function importDesktopSkinLocal(rec?: Record<string, string> | null
         if (typeof img === 'string' && img) {
             // data URL → 本機 blob（換設備後令牌重建）；http/已是令牌則原樣寫
             const stored = img.startsWith('data:') ? await migrateDataUrlToRef(img) : img;
-            localStorage.setItem(BOARD_IMG_KEY, stored);
+            // 圖存不進資料庫時還是整張 base64，不能塞進 localStorage，看板就先用默認的
+            if (!stored.startsWith('data:')) localStorage.setItem(BOARD_IMG_KEY, stored);
         }
     } catch { /* 寫盤失敗無妨，用默認皮膚 */ }
 }

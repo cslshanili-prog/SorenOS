@@ -17,6 +17,8 @@ import { getVRApi, getVRApiLog } from './vrApi';
 import { getVRThrottleCounts } from './runSession';
 import { VRScheduler } from './scheduler';
 import { readStorageOverview, formatBytes } from '../storageStats';
+import { readLocalStorageUsage } from '../localStorageStats';
+import { isAnyStorageFailing } from '../settledStorage';
 
 /** 頁面這次是什麼時候起來的——用來看「跑了多久攢出這些記錄」。 */
 const PAGE_STARTED_AT = Date.now();
@@ -24,8 +26,8 @@ const PAGE_STARTED_AT = Date.now();
 /** 調度相關的 localStorage 鍵，一次全撈出來（彼方 / 主動發消息 / 家園各一套）。 */
 const SCHEDULE_KEYS = [
     'vr_schedules', 'vr_last_fire', 'vr_fail_streak',
-    'proactive_schedules', 'proactive_last_fire',
-    'world_schedules', 'world_last_fire',
+    'proactive_schedules', 'proactive_last_fire_map', 'proactive_next_due_map',
+    'world_tick_slots', 'world_tick_fired',
 ];
 
 const tail = (id?: string) => (id ? `…${id.slice(-6)}` : '—');
@@ -110,13 +112,7 @@ async function compareMemoryAgainstDb(memChars: CharacterProfile[]): Promise<str
 
 /** 調度表裡每一條：間隔多久、上次什麼時候觸發、按理這會兒該不該動。 */
 function describeSchedules(): string[] {
-    let schedules: Record<string, { charId: string; intervalMs: number }> = {};
-    let lastFire: Record<string, number> = {};
-    try {
-        schedules = JSON.parse(localStorage.getItem('vr_schedules') || '{}');
-        lastFire = JSON.parse(localStorage.getItem('vr_last_fire') || '{}');
-    } catch { return ['調度表解析失敗（內容不是合法 JSON）']; }
-
+    const { schedules, lastFire } = VRScheduler.getTables();
     const ids = Object.keys(schedules);
     if (ids.length === 0) return ['調度表是空的'];
     const now = Date.now();
@@ -171,6 +167,7 @@ export async function collectVRDiagnostics(memChars: CharacterProfile[], chatApi
         ? Object.entries(throttles).map(([id, n]) => `${tail(id)} 被攔下 ${n} 次`)
         : ['沒有被攔下過（正常）'];
 
+    const localArea = readLocalStorageUsage();
     const storageDump = SCHEDULE_KEYS.map(k => {
         const v = localStorage.getItem(k);
         return `${k} = ${v === null ? '（沒有這個鍵）' : v}`;
@@ -191,6 +188,7 @@ export async function collectVRDiagnostics(memChars: CharacterProfile[], chatApi
         '--- 存儲健康 ---',
         `localStorage 自檢：${probeLocalStorage()}`,
         `存儲用量：${quota}`,
+        `小設定區：${formatBytes(localArea.bytes)} / 約 ${formatBytes(localArea.limitBytes)}${isAnyStorageFailing() ? ' · **存不住新東西，排程靠資料庫撐著**' : ''}`,
         '',
         '--- 內存 vs 庫裡（對不上 = 改的東西沒寫進去） ---',
         ...memVsDb,
