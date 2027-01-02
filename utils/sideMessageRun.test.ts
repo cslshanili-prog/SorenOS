@@ -44,11 +44,15 @@ describe('deliverSideDm · 一段來回（plans/side-messages-lively.md 2.4）',
         expect(calls[0]).toMatchObject({ asB: '她以為我是你朋友', endNote: true });
         expect(calls.slice(1).every(c => c.aReplyOnly && c.endNote)).toBe(true);
     });
-    it('誰說話就用誰的主動消息 API（角色自己開的 ＞ 系統設置的 ＞ 對話模型 ＞ 主 API）', async () => {
+    it('用系統設置的主動消息單獨 API，不看角色在 2.0 開的那組；系統沒設才照誰說話用誰的對話模型', async () => {
         script = [replied(), replied(), replied(1, true)];
-        const julian = { ...to, activeMsg2Config: { useSecondaryApi: true, secondaryApi: { baseUrl: 'u', apiKey: 'k', model: 'julian-own' } } } as CharacterProfile;
+        const julian = { ...to, activeMsg2Config: { useSecondaryApi: true, secondaryApi: { baseUrl: 'u', apiKey: 'k', model: 'julian-own' } }, chatApi: { baseUrl: 'c', apiKey: 'k', model: 'julian-chat' } } as CharacterProfile;
         await deliverSideDm({ ...base, to: julian, apiConfig: { baseUrl: 'm', apiKey: 'k', model: 'main', amsgApi: { baseUrl: 'g', apiKey: 'k', model: 'global-light' } } as any, now: 1 });
-        expect(calls.map(c => [c.a, c.model])).toEqual([['Julian', 'julian-own'], ['Camille', 'global-light'], ['Julian', 'julian-own']]);
+        expect(calls.map(c => [c.a, c.model])).toEqual([['Julian', 'global-light'], ['Camille', 'global-light'], ['Julian', 'global-light']]);
+        calls.length = 0;
+        script = [replied(), replied(1, true)];
+        await deliverSideDm({ ...base, to: julian, apiConfig: { baseUrl: 'm', apiKey: 'k', model: 'main' } as any, now: 10_000_000 });
+        expect(calls.map(c => [c.a, c.model])).toEqual([['Julian', 'julian-chat'], ['Camille', 'main']]);
     });
     it('誰寫了 [[完]] 就停', async () => {
         script = [replied(), replied(1, true)];

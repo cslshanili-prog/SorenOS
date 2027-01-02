@@ -257,7 +257,7 @@
 
 - **共用**：`perspectiveExtraction.ts` 一次請求寫好幾個人各自的記憶（平的 JSON，每條帶 `who`），每個人用自己的「我」、只寫自己在場看到的；場景標頭照 Step 2；截斷補送一次。存的時候走 `pipeline.ts` 的 `storeMemoriesForOwners`（存前檢查併一次，見 Step 3）。
 - **群聊**：整理出話題盒的那一刻（`GroupChat.tsx` 的 `createNextGroupTopicBox`），同一段在背景跑 `groupPipeline.ts` 的 `processGroupPalace`，一次寫完每個開了宮殿的成員（超過 6 位拆）。群有自己的水位線（`mp_lastMsgId_group_<id>`＋assets 備份）。這些成員收到的話題卡標 `groupTopicBox.palaceByGroup`，私聊整理看到就跳過（`handledByGroupPalace`），同一件事不寫兩次；沒開宮殿的成員照舊靠話題卡進私聊那條路。來源 `group`、`label` 群名。
-- **角色私聊**：`pairChatRun.ts` 的 `archivePairIfNeeded` 每 100 行一次請求寫 A、B 兩邊的記憶＋各自的話題盒（用 A 的主動消息 API）。行和訊息對得上才用訊息時間切場景（`pairLinesAsMessages`）。記憶開頭帶〔這是你跟「X」私下聊的，「（角色認識的你的名字）」不在場〕（2026-12-28 以前寫「用戶不在場」，舊的只在顯示與召回時換成名字，`sourceLabel.ts` 的 `pairChatPrefix`／`displayMemoryContent`），來源 `pair`、`refId` 是 `pair~A~B`。
+- **角色私聊**：`pairChatRun.ts` 的 `archivePairIfNeeded` 每 100 行一次請求寫 A、B 兩邊的記憶＋各自的話題盒（用 A 說話的那組 API，`resolveCharacterAmsgApi`）。行和訊息對得上才用訊息時間切場景（`pairLinesAsMessages`）。記憶開頭帶〔這是你跟「X」私下聊的，「（角色認識的你的名字）」不在場〕（2026-12-28 以前寫「用戶不在場」，舊的只在顯示與召回時換成名字，`sourceLabel.ts` 的 `pairChatPrefix`／`displayMemoryContent`），來源 `pair`、`refId` 是 `pair~A~B`。
 
 #### 見面：完結時照場景整理這一場（2026-12-14 第 2 批）
 

@@ -172,6 +172,7 @@ import { hasStoryTasks, runAmsgStoryShift } from '../utils/amsgStoryShiftRun';
 import { pruneStaleTasks } from '../utils/amsg2Tasks';
 import { storyShiftToastText } from '../utils/amsgStoryShift';
 import { meetingApiOf } from '../utils/dateStoryApi';
+import { apiSourceOf, bindApiSource } from '../utils/apiSource';
 import { migrateTrajectoryMomentsToPool, MOMENT_CREATED_EVENT } from '../utils/momentsStore';
 import { appReturn } from '../utils/appLaunch';
 import { runMomentsAutomation, scheduleReactionsForPost } from '../utils/momentsAutoRuntime';
@@ -1928,6 +1929,12 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
 
+      // 「API 調用記錄」寫明這次用的是哪一格設定（utils/apiSource.ts）
+      bindApiSource(() => ({
+          characters: charactersRef.current || [], apiConfig: apiConfigRef.current,
+          memoryApi: memoryPalaceConfigRef.current?.lightLLM, dateApiOf: meetingApiOf,
+      }));
+
       const patchedFetch = async (...args: [RequestInfo | URL, RequestInit?]) => {
           const [resource, config] = args;
           
@@ -2001,6 +2008,13 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (urlStr.includes('/chat/completions')) {
               const captureMeta = mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart);
               apiRequestCaptureId = captureApiRequestOnce({ url: urlStr, body: (sendArgs[1] as any)?.body, meta: captureMeta });
+          }
+
+          // 這組 API 是哪一格設定來的：發出去那一刻就認（等回覆的時候設定可能改了）；「測試連線」測的是那一組本身，不標
+          let apiSource: string | undefined;
+          if (urlStr.includes('/chat/completions') && !skipsFailover(sendArgs[1])) {
+              const id = requestApiIdentity(urlStr, (sendArgs[1] as RequestInit | undefined)?.headers);
+              apiSource = id ? apiSourceOf({ ...id, model: requestModelOf((sendArgs[1] as RequestInit | undefined)?.body) }, mergeApiCallMeta((sendArgs[1] as any)?.__sullyMeta, ambientMetaAtStart)) : undefined;
           }
 
           try {
@@ -2112,7 +2126,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                   // 冷卻中、輪班中直接送去的沒打過原來那家，不記它失敗（以前每條都多一筆假的失敗，輪班時調用記錄會滿是紅的）
                   if (failover && !failover.preRouted) {
                       recordApiCall({
-                          url: urlStr, body: (sendArgs[1] as any)?.body, ok: false,
+                          url: urlStr, body: (sendArgs[1] as any)?.body, ok: false, apiSource,
                           ...(/^HTTP (\d+)/.test(failover.reason) ? { status: Number(/^HTTP (\d+)/.exec(failover.reason)![1]) } : {}),
                           meta: { ...(baseMeta || {}), purpose: `${baseMeta?.purpose || '—'}（${failover.reason}，換備援）` },
                           durationMs: Date.now() - fetchStartedAt,
@@ -2147,6 +2161,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           durationMs: Date.now() - fetchStartedAt,
                       });
                   }
+                  // 換過家的：原本是哪一格，這次由備援接手（換到誰寫在用途後面）
+                  const source = apiSource && failover ? `${apiSource}（這次由備援接手）` : apiSource;
                   const status = response.status;
                   const ok = response.ok;
                   // clone 出來異步讀 usage，不阻塞調用方拿 response
@@ -2161,16 +2177,16 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           let parsed: any = undefined;
                           try { parsed = JSON.parse(t); } catch { /* 流式/非 JSON：把原始文本交給 recordApiCall 的 SSE 兜底解析 */ }
                           updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok, response: parsed, responseText: parsed === undefined ? t : undefined });
-                          recordApiCall({ requestId, url: recordUrl, body, status, ok, response: parsed, responseText: parsed === undefined ? t : undefined, meta, durationMs });
+                          recordApiCall({ requestId, url: recordUrl, body, status, ok, response: parsed, responseText: parsed === undefined ? t : undefined, meta, durationMs, apiSource: source });
                       }).catch(() => {
                           updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok });
-                          recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
+                          recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt, apiSource: source });
                       });
                   } else {
                       // clone 失敗時，只有已經在上面完整拼裝過的升級流才能確認正文收完。
                       if (ok && streamUpgraded) recentSuccessfulFetches.set(requestComparisonKey, { timestamp: Date.now(), status });
                       updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok });
-                      recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt });
+                      recordApiCall({ requestId, url: recordUrl, body, status, ok, meta, durationMs: Date.now() - fetchStartedAt, apiSource: source });
                   }
               }
 
@@ -2216,7 +2232,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               // Network Failure
               if (urlStr.includes('/chat/completions')) {
                   updateApiRequestCaptureUsage({ captureId: apiRequestCaptureId, ok: false });
-                  recordApiCall({ requestId: (config as any)?.__sullyApiCallId, url: urlStr, body: (sendArgs[1] as any)?.body, ok: false, failure: String(err?.message || err || '連線失敗').slice(0, 300), meta: mergeApiCallMeta((config as any)?.__sullyMeta, ambientMetaAtStart), durationMs: Date.now() - fetchStartedAt });
+                  recordApiCall({ requestId: (config as any)?.__sullyApiCallId, url: urlStr, body: (sendArgs[1] as any)?.body, ok: false, failure: String(err?.message || err || '連線失敗').slice(0, 300), meta: mergeApiCallMeta((config as any)?.__sullyMeta, ambientMetaAtStart), durationMs: Date.now() - fetchStartedAt, apiSource });
               }
               if (!isAnalyticsRequestUrl(urlStr)) {
                   // 光禿禿一句 "Failed to fetch" + 一個 URL 排查不了任何東西（社區裡這條卡過好幾個人）。

@@ -224,7 +224,7 @@ export async function sideThinkInputs(args: {
         chars: sv.allowDm ? all.chars.filter(c => !sv.excludeChars.includes(c.id)) : [],
     };
     if (!targets.personas.length && !targets.chars.length) return 'skip';
-    // 想一想跟開口私訊同一組：角色的主動消息 API（不照線，免得同一個人換腦袋）
+    // 想一想跟開口私訊同一組（resolveCharacterAmsgApi；不照線，免得同一個人換腦袋）
     const api = resolveCharacterAmsgApi(char, args.apiConfig);
     if (!api.baseUrl || !api.apiKey) return null;
     return {

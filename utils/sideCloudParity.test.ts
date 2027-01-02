@@ -21,7 +21,7 @@ vi.mock('./chatContextRange', () => ({
 vi.mock('./devDebug', async (orig) => ({ ...(await orig() as object), isPersonaLinesEnabled: () => true }));
 
 import { runPairRound } from './pairChatRun';
-import { buildSideCard, clearSidePalaceCache } from '../components/chat/sideCloudCard';
+import { buildSideCard, clearSidePalaceCache, sideCardHash } from '../components/chat/sideCloudCard';
 import { runSideCloudChain } from './sideCloudChain';
 import { SIDE_TIME_TOKEN, type SideThinkJob } from './sideCloudJob';
 
@@ -118,4 +118,11 @@ describe('私訊回一句：雲端名片 ↔ 本機', () => {
         });
         expect(cloud[0]).toBe(local);
     });
+});
+
+it('名片的比對連 API 一起算：換了 API 就重傳，沒換不重傳（2027-01-02）', () => {
+    const card = { v: 1, charId: 'a', name: 'a', refreshedAt: 1, credId: 'char:a/side' } as unknown as Parameters<typeof sideCardHash>[0];
+    const cred = { apiUrl: 'u', apiKey: 'k', primaryModel: 'm' };
+    expect(sideCardHash({ ...card, refreshedAt: 2 }, { ...cred })).toBe(sideCardHash(card, cred));
+    expect(sideCardHash(card, { ...cred, primaryModel: 'm2' })).not.toBe(sideCardHash(card, cred));
 });

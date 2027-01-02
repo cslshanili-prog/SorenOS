@@ -1,5 +1,5 @@
 import { CharacterProfile } from '../types';
-import { globalAmsgApi, globalMeterApi, isUsableSecondaryApi, type ApiLike } from './apiCenter';
+import { globalAmsgApi, globalMeterApi, type ApiLike } from './apiCenter';
 
 export interface ResolvedChatApi {
   baseUrl: string;
@@ -14,13 +14,12 @@ export function resolveCharacterChatApi(char: CharacterProfile, apiConfig: Resol
 
 /**
  * 角色之間說話用的 API（角色私聊「讓他們聊一輪」、私下找人的想一想與私訊來回、聊滿一段整理成記憶；本機和雲端同一份）：
- * 跟主動消息同一個順序——角色自己開的主動消息 2.0 單獨 API ＞ 系統設置的主動消息單獨 API ＞ 角色的對話模型 ＞ 主 API。
- * 照說話的那一位算，兩個人各用各的（Liora 2026-12-13 定：主 API 多半是貴的聰明模型，這類背景對話走主動消息那組）。
+ * 系統設置的主動消息單獨 API ＞ 角色的對話模型 ＞ 主 API（Liora 2026-12-13 定：主 API 多半是貴的聰明模型，背景對話不打它）。
+ * **不看角色在主動消息 2.0 開的「使用單獨 API」**（Liora 2027-01-02 改）：那格只管 2.0 排的消息，
+ * 以前連 2.0 關著都照用，畫面上找不到是哪裡設的。照說話的那一位算，兩個人各用各的。
  * 查手機裡跟真角色的對話照舊用查手機自己的 API，不走這裡。
  */
-export function resolveCharacterAmsgApi(char: Pick<CharacterProfile, 'activeMsg2Config' | 'chatApi'>, apiConfig: ApiLike): ResolvedChatApi {
-  const own = char.activeMsg2Config;
-  if (own?.useSecondaryApi && isUsableSecondaryApi(own.secondaryApi)) return own.secondaryApi;
+export function resolveCharacterAmsgApi(char: Pick<CharacterProfile, 'chatApi'>, apiConfig: ApiLike): ResolvedChatApi {
   return globalAmsgApi(apiConfig) || resolveCharacterChatApi(char as CharacterProfile, apiConfig);
 }
 

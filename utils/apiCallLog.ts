@@ -21,6 +21,7 @@
  * 吞掉，絕不影響主請求鏈路。
  */
 
+import { apiSourceOf } from './apiSource';
 import { getCharNameById } from './charNameRegistry';
 
 /** 調用方可補充的語義信息（哪個 App / 角色 / 用途）。能填多少填多少。 */
@@ -76,6 +77,8 @@ export interface ApiCallLogEntry extends ApiCallMeta {
     tokensPartial?: boolean;
     /** 命中的預設名；匹配不到時回退成 baseUrl 的 host */
     presetName: string;
+    /** 這組 API 是哪一格設定來的（utils/apiSource.ts，2027-01-02）；舊記錄、測試連線沒有 */
+    apiSource?: string;
     baseUrl: string;
     model: string;
     /**
@@ -1139,6 +1142,8 @@ export function recordApiCall(input: {
     firstReasoningMs?: number;
     /** 失敗原因（有就一律記成失敗） */
     failure?: string;
+    /** 這組 API 是哪一格設定來的（攔截器認的；safeFetchJson 那筆不帶，合併時留著） */
+    apiSource?: string;
 }): void {
     try {
         const baseUrl = deriveBaseUrl(input.url);
@@ -1173,6 +1178,7 @@ export function recordApiCall(input: {
             id: input.requestId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             timestamp: Date.now(),
             presetName: resolvePresetName(baseUrl, model),
+            apiSource: input.apiSource,
             baseUrl,
             model,
             backendModel,
@@ -1225,6 +1231,8 @@ export function recordCloudApiCall(input: {
     /** 預設裡存的那個形態（`https://host/v1`），雲端就用這份憑據去發請求。 */
     baseUrl: string;
     model: string;
+    /** 只拿來認是哪一格設定（utils/apiSource.ts），不寫進記錄。 */
+    apiKey?: string;
     /** 交上去的消息數組，用來算輸入構成。 */
     messages: unknown;
     meta?: ApiCallMeta;
@@ -1245,6 +1253,7 @@ export function recordCloudApiCall(input: {
             route: input.route,
             pending: !input.sendFailed,
             presetName: resolvePresetName(baseUrl, input.model),
+            apiSource: input.apiKey ? apiSourceOf({ baseUrl, apiKey: input.apiKey, model: input.model }, meta) : undefined,
             baseUrl,
             model: input.model,
             // 受理成功本身沒出錯；這一輪的成敗等回填那一筆改寫。
