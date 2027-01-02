@@ -194,6 +194,7 @@ import { deliverSideBatch, isViewingPair, PAIR_UNREAD_EVENT, type PairUnreadDeta
 import { isBenignApplicationConsoleMessage } from '../utils/applicationConsole';
 
 import { initLocalStorageMirror } from '../utils/lsMirror';
+import { clearReceipts } from '../utils/memoryPalace/recallReceipts';
 import { doneMarksReady } from '../utils/doneMarks';
 import { cleanupInstantPushLegacyData } from '../utils/instantPushLegacyCleanup';
 // 備份用：把存在 localStorage 的本機配置隨導出一起帶走（鍵名須與 importFullData 對齊）
@@ -2736,7 +2737,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         try {
             const rvConfig = JSON.parse(localStorage.getItem('os_remote_vector_config') || '{}');
             if (rvConfig.enabled && rvConfig.initialized && rvConfig.supabaseUrl) {
-                const { getVectorCount } = await import('../utils/memoryPalace/supabaseVector');
+                const { getVectorCount, remoteVectorNotice } = await import('../utils/memoryPalace/supabaseVector');
                 const remoteCount = await getVectorCount(rvConfig);
                 // 本地向量數量
                 const localDb = await import('../utils/db').then(m => m.openDB());
@@ -2746,8 +2747,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                     req.onsuccess = () => res(req.result);
                     req.onerror = () => res(0);
                 });
-                if (localCount > 0 && remoteCount < localCount * 0.5) {
-                    setTimeout(() => addToast(`本地有 ${localCount} 條向量，遠程僅 ${remoteCount} 條。建議去設置頁同步到遠程。`, 'info'), 3000);
+                const notice = remoteVectorNotice({
+                    url: rvConfig.supabaseUrl, key: rvConfig.supabaseAnonKey || '', localCount, remoteCount,
+                    remindedAt: Number(localStorage.getItem('os_remote_vector_key_reminded')) || 0,
+                });
+                if (notice) {
+                    setTimeout(() => {
+                        addToast(notice.text, 'info');
+                        if (notice.aboutKey) localStorage.setItem('os_remote_vector_key_reminded', String(Date.now()));
+                    }, 3000);
                 }
             }
         } catch { /* 靜默 */ }
@@ -5514,6 +5522,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
     setCharacters(prev => { const remaining = prev.filter(c => c.id !== id); if (remaining.length > 0 && activeCharacterId === id) { setActiveCharacterId(remaining[0].id); } return remaining; });
     await DB.deleteCharacter(id);
+    clearReceipts(id);
     // 刪本人，小號一起刪（關係線第 7 批）
     for (const alt of charactersRef.current.filter(c => c.altOf === id)) {
         try { await deleteCharacter(alt.id, { force: true }); } catch (e) { console.warn('[deleteCharacter] 小號刪除失敗', e); }
@@ -6404,7 +6413,6 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               socialAppData: (mode === 'text_only' || mode === 'media_only' || mode === 'full') ? {
                   charHandles: JSON.parse(localStorage.getItem('spark_char_handles') || '{}'),
                   userProfile: sparkSocialProfile ? JSON.parse(sparkSocialProfile) : undefined,
-                  userId: localStorage.getItem('spark_user_id') || undefined,
                   userBg: sparkUserBg || undefined
               } : undefined,
               
@@ -7706,7 +7714,6 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           if (data.socialAppData) {
               await restoreAssetsInPlace(data.socialAppData, '動態設置');
               if (data.socialAppData.charHandles) localStorage.setItem('spark_char_handles', JSON.stringify(data.socialAppData.charHandles));
-              if (data.socialAppData.userId) localStorage.setItem('spark_user_id', data.socialAppData.userId);
               
               // Restore heavy assets to DB
               if (data.socialAppData.userProfile) await DB.saveAsset('spark_social_profile', JSON.stringify(data.socialAppData.userProfile));

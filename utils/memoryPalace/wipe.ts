@@ -8,6 +8,7 @@
  *  - 開發/測試重置
  */
 
+import { supabaseAuthHeaders } from '../supabaseKey';
 import { openDB } from '../db';
 import type { RemoteVectorConfig } from './types';
 import { bm25Index } from './bm25Index';
@@ -94,8 +95,7 @@ async function clearRemoteVectors(config: RemoteVectorConfig): Promise<number> {
     if (!config.enabled || !config.initialized) return 0;
     try {
         const headers = {
-            'apikey': config.supabaseAnonKey,
-            'Authorization': `Bearer ${config.supabaseAnonKey}`,
+            ...supabaseAuthHeaders(config.supabaseAnonKey),
             'Content-Type': 'application/json',
             'Prefer': 'count=exact,return=minimal',
         };

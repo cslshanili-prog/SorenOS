@@ -119,7 +119,9 @@ export const DEFAULT_DEV_DEBUG_FLAGS: DevDebugFlags = {
 };
 
 const MAX_LOG_ENTRIES = 100;
-const MAX_LOG_STORAGE_CHARS = 1_000_000;
+const MAX_LOG_CHARS = 1_000_000;
+/** 寫進 localStorage 的那份再小一點：一個字算 2 位元組，100 萬字就佔掉 iPhone 那 5 MB 的四成 */
+const MAX_LOG_STORAGE_CHARS = 200_000;
 // 只折 messages 這一個 key——別的字段（url、error.reason、response 任意鍵值等）一律原樣保留，
 // 免得 reason / outcome / status 這種關鍵短字符串也被截掉。
 // messages 數組本身整個換成 ["…共 N 項（已摺疊）"]，一條都不留——首條 system prompt 體積通常很大，
@@ -396,11 +398,24 @@ function emitLogChange(entries: DevDebugLogEntry[]): void {
     window.dispatchEvent(new CustomEvent<DevDebugLogEntry[]>(DEV_DEBUG_LOG_EVENT, { detail: entries }));
 }
 
+/** 從最新的往回放，放得下的才存；單獨一條就太大的跳過（這次開著在記憶體裡都還看得到） */
+function pickStoredEntries(entries: DevDebugLogEntry[]): DevDebugLogEntry[] {
+    const picked: DevDebugLogEntry[] = [];
+    let used = 2;
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const size = JSON.stringify(entries[i]).length + 1;
+        if (used + size > MAX_LOG_STORAGE_CHARS) continue;
+        used += size;
+        picked.unshift(entries[i]);
+    }
+    return picked;
+}
+
 function persistLog(entries: DevDebugLogEntry[]): void {
     memoryLog = entries;
     if (canUseDevDebugStorage()) {
         try {
-            window.localStorage.setItem(getScopedStorageKey(DEV_DEBUG_LOG_STORAGE_KEY), JSON.stringify(entries));
+            window.localStorage.setItem(getScopedStorageKey(DEV_DEBUG_LOG_STORAGE_KEY), JSON.stringify(pickStoredEntries(entries)));
         } catch {
             // Keep the in-memory log even when localStorage is full or blocked.
         }
@@ -455,7 +470,7 @@ export function appendDevDebugLog(category: DevDebugCaptureCategory, input: { la
         };
 
         const next = [...readPersistedLog(), entry].slice(-MAX_LOG_ENTRIES);
-        while (next.length > 1 && JSON.stringify(next).length > MAX_LOG_STORAGE_CHARS) {
+        while (next.length > 1 && JSON.stringify(next).length > MAX_LOG_CHARS) {
             next.shift();
         }
         persistLog(next);
