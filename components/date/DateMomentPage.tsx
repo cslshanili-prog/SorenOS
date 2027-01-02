@@ -135,7 +135,7 @@ const DateMomentPage: React.FC<Props> = ({ char, userName, msg, imageConfig, can
                 </div>
             </header>
             <main className="relative flex-1 min-h-0 flex items-center justify-center px-3">
-                <TokenImg value={msg.content} alt="拍下這一刻" className={`max-w-full max-h-full object-contain rounded-lg ${busy === 'paint' ? 'opacity-40' : ''}`} />
+                <TokenImg original value={msg.content} alt="拍下這一刻" className={`max-w-full max-h-full object-contain rounded-lg ${busy === 'paint' ? 'opacity-40' : ''}`} />
                 {busy === 'paint' && <div className="absolute inset-0 grid place-items-center"><span className="inline-flex items-center gap-2 rounded-full bg-black/60 px-4 py-2 text-[12px]"><SpinnerGap size={15} className="animate-spin" />洗照片中…</span></div>}
             </main>
             {scene && (

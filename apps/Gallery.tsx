@@ -603,7 +603,7 @@ CRITICAL: Stay in character. If there's conversation context, your comment shoul
                             </button>
                         </div>
                     ) : (
-                        <TokenImg value={selectedImage.url} className="max-h-full max-w-full object-contain" alt={selectedImage.description || '照片'} />
+                        <TokenImg original value={selectedImage.url} className="max-h-full max-w-full object-contain" alt={selectedImage.description || '照片'} />
                     )}
                 </div>
 

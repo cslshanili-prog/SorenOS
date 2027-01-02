@@ -445,7 +445,7 @@ const TrajectoryMomentsTab: React.FC<Props> = ({ char, cover, onCommitCover, api
                         )}
                         {detailPost.images.length > 0 ? (
                             <div className="bg-white/5">
-                                <TokenImg value={detailPost.images[0]} alt="" className="block w-full h-auto" />
+                                <TokenImg original value={detailPost.images[0]} alt="" className="block w-full h-auto" />
                             </div>
                         ) : <div className="h-12" />}
                         {detailPost.images.length > 1 && (

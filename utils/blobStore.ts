@@ -10,10 +10,26 @@
 
 import { createBlobStore } from '@rei-standard/blob-store';
 import { DB } from './db';
+import { loadOriginalBlob } from './imageCloud/original';
 
 export const blobStore = createBlobStore({
     adapter: {
         get: (id) => DB.getBlobAsset(id),
+        put: (id, blob) => DB.putBlobAsset(id, blob),
+        delete: (id) => DB.deleteBlobAsset(id),
+        keys: () => DB.listBlobAssetIds(),
+    },
+});
+
+/**
+ * 要原圖的時候用這個：點開大圖、存圖、給模型看圖、單檔導出。
+ * 用戶接了自己的雲端、又開了「釋放本機空間」時，照片在本機只剩縮圖，這裡會去雲端抓原圖，
+ * 抓不到就給縮圖（utils/imageCloud/original.ts）。沒接雲端時跟 blobStore 讀到的一樣。
+ * 只用來讀；寫入、刪除、孤兒清理、去重、備份一律走上面的 blobStore（只看本機）。
+ */
+export const originalStore = createBlobStore({
+    adapter: {
+        get: (id) => loadOriginalBlob(id),
         put: (id, blob) => DB.putBlobAsset(id, blob),
         delete: (id) => DB.deleteBlobAsset(id),
         keys: () => DB.listBlobAssetIds(),
