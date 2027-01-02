@@ -123,6 +123,7 @@ import { charMayHaveCloudState, purgeCharAllLinesCloudState, purgeCloudCharById 
 import { allCloudIdsOf, cloudLine, cloudLineViewsOf, findCloudChar, setCloudLineRegistry } from '../utils/amsgCloudLine';
 import { parseCharCredId } from '../utils/amsgLlmCredentials';
 import { setGlobalWorldbooks } from '../utils/globalWorldbooks';
+import { sortWorldbooks, type WorldbookArrangement } from '../utils/worldbookOrder';
 import { resolveChatPresetId } from '../utils/presetBinding';
 import { MEETING_PRESET_UPDATED_EVENT } from '../utils/meetingPreset/store';
 import { markAmsgStateDirty, markAmsgStateDirtyForAll, resumePendingAmsgStateSync, syncAmsgToolConfigAndPrompts, wipeAmsgCloudDataForReset } from '../utils/amsgStateSync';
@@ -549,6 +550,8 @@ interface OSContextType {
   deleteWorldbook: (id: string) => Promise<void>;
   updateWorldbooks: (ids: string[], updates: Partial<Worldbook>) => Promise<void>;
   deleteWorldbooks: (ids: string[]) => Promise<void>;
+  /** 搬動、複製條目：plan 由 utils/worldbookOrder.ts 算 */
+  arrangeWorldbooks: (plan: WorldbookArrangement) => Promise<void>;
 
   // Novels (NEW)
   novels: NovelBook[];
@@ -5684,10 +5687,17 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
   // Worldbook Methods
   const addWorldbook = async (wb: Worldbook) => {
-      setWorldbooks(prev => [...prev, wb]);
+      setWorldbooks(prev => sortWorldbooks([...prev, wb]));
       await DB.saveWorldbook(wb);
       // 加進全局組：每個角色的雲端提示詞都要重組
       if (wb.global) markAmsgStateDirtyForAll({ characters, userProfileBase, groups, realtimeConfig });
+  };
+
+  const syncMountedWorldbooks = (changed: CharacterProfile[]) => {
+      const mounted = new Map(changed.map(char => [char.id, char.mountedWorldbooks]));
+      if (mounted.size) setCharacters(prev => prev.map(char => mounted.has(char.id)
+          ? { ...char, mountedWorldbooks: mounted.get(char.id) }
+          : char));
   };
 
   const mutateWorldbooks = async (ids: string[], updates: Partial<Worldbook> | null) => {
@@ -5696,13 +5706,24 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
       const replacements = new Map(result.books.map(book => [book.id, book]));
       setWorldbooks(prev => updates === null
           ? prev.filter(book => !removed.has(book.id))
-          : prev.map(book => replacements.get(book.id) || book));
-      const mounted = new Map(result.characters.map(char => [char.id, char.mountedWorldbooks]));
-      setCharacters(prev => prev.map(char => mounted.has(char.id)
-          ? { ...char, mountedWorldbooks: mounted.get(char.id) }
-          : char));
+          : sortWorldbooks(prev.map(book => replacements.get(book.id) || book)));
+      syncMountedWorldbooks(result.characters);
       // 碰到全局的條目（改前或改後是全局）：每個角色都讀得到，全部重組；不然只重組掛了它的角色
       const touchesGlobal = result.books.some(book => book.global) || ids.some(id => worldbooks.find(book => book.id === id)?.global);
+      if (touchesGlobal) markAmsgStateDirtyForAll({ characters, userProfileBase, groups, realtimeConfig });
+      else result.characters.forEach(char => markAmsgStateDirty({ char, userProfile, groups, realtimeConfig }));
+  };
+
+  const arrangeWorldbooks = async (plan: WorldbookArrangement) => {
+      const result = await DB.arrangeWorldbooks(plan);
+      const replacements = new Map(result.books.map(book => [book.id, book]));
+      const added = new Set(plan.add.map(book => book.id));
+      setWorldbooks(prev => sortWorldbooks([...prev.map(book => replacements.get(book.id) || book), ...result.books.filter(book => added.has(book.id))]));
+      syncMountedWorldbooks(result.characters);
+      // 其他組只是號碼跟著往後挪，不算；只看這次真的換了先後或組別的、和新加的
+      const moved = new Set(plan.reordered);
+      const touchesGlobal = plan.add.some(book => book.global)
+          || [...worldbooks, ...result.books].some(book => moved.has(book.id) && book.global);
       if (touchesGlobal) markAmsgStateDirtyForAll({ characters, userProfileBase, groups, realtimeConfig });
       else result.characters.forEach(char => markAmsgStateDirty({ char, userProfile, groups, realtimeConfig }));
   };
@@ -7974,6 +7995,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
     deleteWorldbook,
     updateWorldbooks,
     deleteWorldbooks,
+    arrangeWorldbooks,
     novels,
     addNovel,
     updateNovel,

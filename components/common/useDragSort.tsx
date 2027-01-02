@@ -6,17 +6,23 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
  * - 只有把手接手勢（touch-action: none），清單其他地方照常捲動
  * - 拖的時候有一張跟著手指走的小卡；靠近捲動區上下緣會自動捲
  * - 放在哪裡由呼叫的人算（resolve：手指的 y → 目標），放開時交給 onDrop；算不出目標就沿用上一個，避免閃
+ * - 把手一直都在（2027-01-02 Liora：不要先點「排序」），所以只點一下、沒拖動也會走一次 resolve → onDrop：
+ *   算「放在哪一條前面」一律用 rowBelow（不含正在拖的那條），點一下算出來就是原位、不會動
  */
 export interface DragSortItem { kind: string; id: string; label: string }
 
 export interface DragSortState<T> { item: DragSortItem; x: number; y: number; target: T | null }
+
+/** 手指的 y 底下第一條（中線在 y 以下）；rows 照畫面先後、先拿掉正在拖的那條。沒有＝放在最後 */
+export const rowBelow = (rows: HTMLElement[], y: number): HTMLElement | undefined =>
+    rows.find(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 > y; });
 
 const EDGE = 64;
 const MAX_SPEED = 14;
 
 export function useDragSort<T>(opts: {
     scrollRef: React.RefObject<HTMLElement | null>;
-    resolve: (item: DragSortItem, clientY: number) => T | null;
+    resolve: (item: DragSortItem, clientY: number, clientX: number) => T | null;
     onDrop: (item: DragSortItem, target: T) => void;
 }) {
     const [drag, setDrag] = useState<DragSortState<T> | null>(null);
@@ -31,7 +37,7 @@ export function useDragSort<T>(opts: {
     const retarget = (x: number, y: number) => {
         const current = dragRef.current;
         if (!current) return;
-        const target = latest.current.resolve(current.item, y);
+        const target = latest.current.resolve(current.item, y, x);
         update({ ...current, x, y, target: target ?? current.target });
     };
 
@@ -67,7 +73,7 @@ export function useDragSort<T>(opts: {
         event.preventDefault();
         event.stopPropagation();
         const { clientX: x, clientY: y } = event;
-        update({ item, x, y, target: latest.current.resolve(item, y) });
+        update({ item, x, y, target: latest.current.resolve(item, y, x) });
         try { (navigator as Navigator & { vibrate?: (ms: number) => boolean }).vibrate?.(8); } catch { /* 不支援就算了 */ }
         const prevSelect = document.body.style.userSelect;
         document.body.style.userSelect = 'none';
@@ -102,7 +108,7 @@ export function useDragSort<T>(opts: {
     return { drag, start, ghost };
 }
 
-/** 六點把手：按住拖 */
+/** 六點把手：按住拖（放在每列最前面） */
 export const DragHandle: React.FC<{ label: string; onStart: (event: React.PointerEvent) => void; className?: string }> = ({ label, onStart, className }) => (
     <button type="button" aria-label={`按住拖動 ${label}`} onPointerDown={onStart} onContextMenu={e => e.preventDefault()}
         className={`w-9 h-9 shrink-0 flex items-center justify-center rounded-lg text-slate-400 active:bg-slate-100 cursor-grab active:cursor-grabbing ${className || ''}`}
