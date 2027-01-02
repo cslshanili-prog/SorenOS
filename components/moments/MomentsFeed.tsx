@@ -28,7 +28,7 @@ import {
  * 單一貼文池的用戶視角時間線（路線圖第 6 項）：Chat 主頁「動態」分頁和 Dock 上的「朋友圈」App 共用。
  * - 頁頂：封面（點一下換）、頭像、名字、選填格言；右上 ↻ 讓隨機幾位角色各發一篇、＋ 發文。
  *   返回、↻、＋ 那排釘在最上面跟著走（FeedTopBar），滑過封面後變白底，點中間的「朋友圈」回到頂端。
- * - 每篇貼文 … 選單可以編輯、刪除，每則留言右邊可以改、可以刪（刪之前都問一次）：你是上帝視角，
+ * - 每篇貼文 … 選單可以編輯、刪除，每則留言可以改、可以刪（刪之前都問一次）：你是上帝視角，
  *   角色的貼文和留言不滿意也能直接處理（Liora 2027-01-02：找不到刪除編輯的地方）。
  * - 有身份卡時：發文可以選身份；在角色貼文底下留言、按讚預設用它認識的身份（主身份），留言可以改成它在群裡見過的身份。
  *   同一世界裡不同身份卡是不同的人，見 plans/multi-persona-isolation-design.md。
@@ -300,23 +300,23 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
                                                                 </div>
                                                             </div>
                                                         ) : confirmCommentId === c.id ? (
-                                                            <div className="mt-1 flex items-center gap-2 text-xs">
+                                                            // 「取消」放最右邊：它蓋在垃圾桶原本的位置上，連點兩下垃圾桶碰到的是取消、不會直接刪掉
+                                                            <div className="mt-1 flex items-center gap-4 text-xs">
                                                                 <span className="flex-1 text-slate-500">刪除這則留言？</span>
-                                                                <button onClick={() => setConfirmCommentId(null)} className="px-4 py-2 rounded-full bg-slate-100 text-slate-500 font-bold">取消</button>
                                                                 <button onClick={() => void doDeleteComment(post, c.id)} className="px-4 py-2 rounded-full bg-rose-500 text-white font-bold">刪除</button>
+                                                                <button onClick={() => setConfirmCommentId(null)} className="px-4 py-2 rounded-full bg-slate-100 text-slate-500 font-bold">取消</button>
                                                             </div>
                                                         ) : (
-                                                            <div className="mt-0.5 flex items-center gap-3 text-[11px] text-slate-400">
-                                                                <span>{formatChatListTimestamp(c.at)}</span>
+                                                            // 常用的回覆、編輯在左邊，垃圾桶自己在最右邊，不擠在一起
+                                                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-400">
+                                                                <span className="mr-1">{formatChatListTimestamp(c.at)}</span>
                                                                 {!mine && (
-                                                                    <button onClick={() => openComment(post, c)}>回覆</button>
+                                                                    <button onClick={() => openComment(post, c)} className="px-2 py-2 -my-1">回覆</button>
                                                                 )}
+                                                                <button onClick={() => { setConfirmCommentId(null); setEditingComment({ id: c.id, text: c.content }); }} aria-label="編輯留言" className="px-2 py-2 -my-1">編輯</button>
                                                                 <span className="flex-1" />
-                                                                <button onClick={() => { setConfirmCommentId(null); setEditingComment({ id: c.id, text: c.content }); }} aria-label="編輯留言" className="p-1.5 -my-1.5 text-slate-300 hover:text-slate-500">
-                                                                    <PencilSimple size={15} />
-                                                                </button>
-                                                                <button onClick={() => { setEditingComment(null); setConfirmCommentId(c.id); }} aria-label="刪除留言" className="p-1.5 -my-1.5 text-slate-300 hover:text-rose-400">
-                                                                    <Trash size={15} />
+                                                                <button onClick={() => { setEditingComment(null); setConfirmCommentId(c.id); }} aria-label="刪除留言" className="p-2.5 -my-1.5 -mr-2.5 text-slate-400 hover:text-rose-400">
+                                                                    <Trash size={16} />
                                                                 </button>
                                                             </div>
                                                         )}
