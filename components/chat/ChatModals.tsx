@@ -1015,7 +1015,7 @@ const ChatModals: React.FC<ChatModalsProps> = ({
                             </button>
                         )}
                     </div>
-                    <TokenImg value={selectedMessage.content} alt="" className="max-w-full max-h-full object-contain" onClick={(event) => event.stopPropagation()} />
+                    <TokenImg original value={selectedMessage.content} alt="" className="max-w-full max-h-full object-contain" onClick={(event) => event.stopPropagation()} />
                     {!editingImagePrompt && selectedMessage.role === 'assistant' && describeImageGenRecord(selectedMessage.metadata?.imageGen) && (
                         <div className="absolute inset-x-4 z-10 text-center" style={{ bottom: 'max(20px, env(safe-area-inset-bottom))' }}>
                             <span className="inline-block max-w-full rounded-2xl bg-black/60 px-3 py-1.5 text-[11px] leading-relaxed text-white/85" onClick={(event) => event.stopPropagation()}>

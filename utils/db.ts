@@ -64,7 +64,7 @@ const STORE_EMOJIS = 'emojis';
 const STORE_EMOJI_CATEGORIES = 'emoji_categories'; 
 const STORE_THEMES = 'themes';
 const STORE_ASSETS = 'assets';
-const STORE_BLOB_ASSETS = 'blob_assets'; // 圖片二進制 Blob 存儲（key=生成 id，value={id, blob}）；壁紙/小屋等圖片改存 Blob 而非 base64，省 ~33% 空間且不佔 JS 堆。見 utils/blobRef.ts
+const STORE_BLOB_ASSETS = 'blob_assets'; // 圖片二進制 Blob 存儲（key=生成 id，value={id, blob, thumbOf?}，有 thumbOf＝本機只剩縮圖、原圖在用戶的雲端）；壁紙/小屋等圖片改存 Blob 而非 base64，省 ~33% 空間且不佔 JS 堆。見 utils/blobRef.ts
 const STORE_SCHEDULED = 'scheduled_messages'; 
 const STORE_GALLERY = 'gallery';
 const STORE_USER = 'user_profile'; 
@@ -686,6 +686,30 @@ const lineIndexRange = (store: IDBObjectStore, line: ChatLine): { index: IDBInde
         return { index: store.index('charId_persona'), range: IDBKeyRange.only([line.charId, line.personaKey]) };
     }
     return { index: store.index('charId'), range: IDBKeyRange.only(line.charId) };
+};
+
+/** 本機只留縮圖的圖：原圖在雲端哪裡、多大、什麼類型（utils/imageCloud/）。dest 認是哪個儲存桶。 */
+export interface BlobThumbOf { dest: string; path: string; size: number; type: string }
+export interface BlobAssetRow { id: string; blob: Blob; thumbOf?: BlobThumbOf }
+
+/** 在同一個事務裡讀一行圖片、決定要寫什麼（回 null＝不動）。回傳有沒有寫。 */
+const updateBlobAssetRow = async (id: string, decide: (row: BlobAssetRow | undefined) => BlobAssetRow | null): Promise<boolean> => {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction(STORE_BLOB_ASSETS, 'readwrite');
+        const store = transaction.objectStore(STORE_BLOB_ASSETS);
+        let written = false;
+        const existing = store.get(id);
+        existing.onsuccess = () => {
+            const next = decide(existing.result as BlobAssetRow | undefined);
+            if (!next) return;
+            store.put(next);
+            written = true;
+        };
+        transaction.oncomplete = () => resolve(written);
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error || new Error('blob_assets update aborted'));
+    });
 };
 
 export const DB = {
@@ -1888,21 +1912,48 @@ export const DB = {
 
   // 把一張已經存著的圖換成另一份內容（壓縮舊圖片用，id 不變所以引用都不用改）。
   // 「還在不在」跟寫入放在同一個事務裡：中途被刪掉的圖不能又被寫回來。回傳有沒有換成。
-  replaceBlobAsset: async (id: string, blob: Blob): Promise<boolean> => {
+  // 本機只剩縮圖的那幾張不換：換掉會連「原圖在雲端哪裡」一起弄丟。
+  replaceBlobAsset: async (id: string, blob: Blob): Promise<boolean> =>
+      updateBlobAssetRow(id, row => row && !row.thumbOf ? { id, blob } : null),
+
+  // 圖＋「這張是不是縮圖」。thumbOf 有值＝本機只留縮圖、原圖在用戶自己的雲端（utils/imageCloud/）。
+  getBlobAssetRow: async (id: string): Promise<BlobAssetRow | null> => {
       const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_BLOB_ASSETS)) return null;
       return new Promise((resolve, reject) => {
-          const transaction = db.transaction(STORE_BLOB_ASSETS, 'readwrite');
-          const store = transaction.objectStore(STORE_BLOB_ASSETS);
-          let replaced = false;
-          const existing = store.getKey(id);
-          existing.onsuccess = () => {
-              if (existing.result === undefined) return;
-              store.put({ id, blob });
-              replaced = true;
+          const request = db.transaction(STORE_BLOB_ASSETS, 'readonly').objectStore(STORE_BLOB_ASSETS).get(id);
+          request.onsuccess = () => resolve(request.result?.blob ? request.result as BlobAssetRow : null);
+          request.onerror = () => reject(request.error);
+      });
+  },
+
+  // 本機換成縮圖。換的那一刻大小要跟核對過的原圖一樣，中途被壓縮、被換掉就不動。
+  swapBlobAssetForThumb: async (id: string, originalSize: number, thumb: Blob, thumbOf: BlobThumbOf): Promise<boolean> =>
+      updateBlobAssetRow(id, row => row && !row.thumbOf && row.blob.size === originalSize ? { id, blob: thumb, thumbOf } : null),
+
+  // 原圖搬回來。本機已經是原圖就不動；圖不見了（row 是空的）要 allowMissing 才寫。
+  putBackBlobAssetOriginal: async (id: string, blob: Blob, opts: { allowMissing?: boolean } = {}): Promise<boolean> =>
+      updateBlobAssetRow(id, row => (row ? !!row.thumbOf : !!opts.allowMissing) ? { id, blob } : null),
+
+  // 還原備份用：備份檔裡的這張是縮圖。本機已經有原圖就留原圖。
+  restoreBlobAssetThumb: async (id: string, thumb: Blob, thumbOf: BlobThumbOf): Promise<boolean> =>
+      updateBlobAssetRow(id, row => row && !row.thumbOf ? null : { id, blob: thumb, thumbOf }),
+
+  // 哪些圖在本機只剩縮圖。逐行走游標：一次只拿一行，不把所有圖片抓進記憶體。
+  listThumbBlobAssets: async (): Promise<Array<{ id: string; thumbSize: number; thumbOf: BlobThumbOf }>> => {
+      const db = await openDB();
+      if (!db.objectStoreNames.contains(STORE_BLOB_ASSETS)) return [];
+      return new Promise((resolve, reject) => {
+          const found: Array<{ id: string; thumbSize: number; thumbOf: BlobThumbOf }> = [];
+          const request = db.transaction(STORE_BLOB_ASSETS, 'readonly').objectStore(STORE_BLOB_ASSETS).openCursor();
+          request.onsuccess = () => {
+              const cursor = request.result;
+              if (!cursor) { resolve(found); return; }
+              const row = cursor.value as BlobAssetRow;
+              if (row?.thumbOf) found.push({ id: row.id, thumbSize: row.blob?.size ?? 0, thumbOf: row.thumbOf });
+              cursor.continue();
           };
-          transaction.oncomplete = () => resolve(replaced);
-          transaction.onerror = () => reject(transaction.error);
-          transaction.onabort = () => reject(transaction.error || new Error('replaceBlobAsset aborted'));
+          request.onerror = () => reject(request.error);
       });
   },
 

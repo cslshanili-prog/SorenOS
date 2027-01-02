@@ -17,6 +17,13 @@
 // 再寫一條日誌，一條網絡錯誤滾成一屏。
 
 /** 連接失敗的粗分類。用於選那句初判，也用於決定要不要做 no-cors 複檢。 */
+/**
+ * 呼叫端自己會跟用戶講「連不上」的請求（例如圖片雲端備份），在 init 上帶這個：
+ * 錯誤記錄照記，只是不再跳頂端那顆紅色提示，同一件事不講兩次。
+ */
+export const QUIET_FAILURE_FLAG = '__sorenQuietFailure';
+export const isQuietFailure = (init: unknown): boolean => !!(init && typeof init === 'object' && (init as Record<string, unknown>)[QUIET_FAILURE_FLAG]);
+
 export type FetchFailureKind =
     | 'aborted'        // 調用方主動取消（頁面/組件卸載、用戶點停）
     | 'timeout'        // AbortSignal.timeout() 到點掐的：連接掛住不返回，跟「被拒」是兩回事

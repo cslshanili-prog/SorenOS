@@ -6194,6 +6194,8 @@ export interface FullBackupData {
     memoryPalaceHighWaterMarks?: Record<string, number>; // charId → lastProcessedMsgId
     memoryPalaceFlags?: Record<string, string>; // mp_personality_tried_* / mp_first_archive_notice_* 等 UI 標記
     cloudBackupConfig?: CloudBackupConfig;
+    /** 圖片雲端備份的連線設定（utils/imageCloud/config.ts） */
+    imageCloudConfig?: import('./utils/imageCloud/config').ImageCloudConfig;
     remoteVectorConfig?: { enabled: boolean; supabaseUrl: string; supabaseAnonKey: string; initialized: boolean };
 
     // Character daily schedule (角色日程表 — daily_schedule store)

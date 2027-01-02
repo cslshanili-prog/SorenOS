@@ -68,13 +68,14 @@ export async function resolveBlobRefsInRequestBody<T extends BodyInit | null | u
     const resolved = new Map<string, string>();
     if (wholeValueTokens.size > 0) {
         const { resolveRefToDataUrl } = await import('./blobRef');
-        for (const token of wholeValueTokens) {
+        // 一起讀：原圖可能在用戶的雲端（utils/imageCloud/），一張一張等會把這輪拖很久
+        await Promise.all([...wholeValueTokens].map(async token => {
             try {
                 resolved.set(token, await resolveRefToDataUrl(token));
             } catch {
                 resolved.set(token, ''); // 讀不出來就當圖丟了，別把令牌發出去
             }
-        }
+        }));
     }
 
     return body.replace(TOKEN_PATTERN, m =>

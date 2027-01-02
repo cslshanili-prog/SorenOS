@@ -12,6 +12,7 @@ import { DB } from './db';
 import { compressOpaquePng } from './imageCompress';
 import { tryAcquireMaintenanceLock, releaseMaintenanceLock, currentMaintenanceHolder } from './maintenanceLock';
 import { isBackupRunning, isRestoreRunning } from './backupRunState';
+import { markCloudCopyStale, saveCloudIndex } from './imageCloud/cloudIndex';
 
 /** 小於這個大小的不看：圖示、小貼圖省不了多少，壓了還容易看出邊緣髒。 */
 export const RECOMPRESS_MIN_BYTES = 200 * 1024;
@@ -103,6 +104,7 @@ export async function runRecompress(compress: (blob: Blob) => Promise<Blob | nul
                 if (small) {
                     try {
                         if (await DB.replaceBlobAsset(id, small)) {
+                            await markCloudCopyStale(id);
                             setState({ compressed: state.compressed + 1, savedBytes: state.savedBytes + blob.size - small.size });
                         }
                     } catch (e) {
@@ -119,6 +121,7 @@ export async function runRecompress(compress: (blob: Blob) => Promise<Blob | nul
     } catch (e) {
         setState({ running: false, outcome: 'error', finishedAt: Date.now(), error: e instanceof Error ? e.message : String(e) });
     } finally {
+        await saveCloudIndex().catch(() => {});
         releaseMaintenanceLock();
     }
     return state;

@@ -328,7 +328,7 @@ const LibraryGenerateView: React.FC<{ onSaved: (image: GalleryImage) => void; on
                 <div ref={topRef} className="px-4 pt-3">
                     <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-[#2a2733] to-[#231a33]">
                         {selected ? (
-                            <TokenImg value={selected.ref} alt="生成的照片" className={`h-full w-full object-contain transition-opacity ${busy ? 'opacity-40' : ''}`} />
+                            <TokenImg original value={selected.ref} alt="生成的照片" className={`h-full w-full object-contain transition-opacity ${busy ? 'opacity-40' : ''}`} />
                         ) : !busy && (
                             <div className="flex flex-col items-center gap-3 text-white/40">
                                 <Sparkle size={34} weight="light" />
