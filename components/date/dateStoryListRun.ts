@@ -26,10 +26,10 @@ const notifyStories = () => {
 
 /**
  * 收舊見面用的空白故事：只帶 id、角色、哪條線。
- * buildNewDateStory 會帶上角色「下一場」的大綱和時間，那是還沒開始的那場的，不能掛到舊的見面上。
+ * buildNewDateStory 會帶上角色「下一場」的標題、大綱和時間，那是還沒開始的那場的，不能掛到舊的見面上。
  */
 const blankStory = (char: CharacterProfile): DateStory => {
-    const { scenario: _scenario, time: _time, ...rest } = buildNewDateStory(char);
+    const { title: _title, scenario: _scenario, time: _time, ...rest } = buildNewDateStory(char);
     return rest;
 };
 
@@ -42,15 +42,19 @@ const retagMessages = async (item: DateStoryListItem | DateStoryListItem[], stor
     await DB.patchMessages(patches);
 };
 
+/** 改一場故事的名字（留空就用開始日期）；多人見面在其他人線上的副本記的名字跟著改 */
+export async function retitleStory(storyId: string, title: string): Promise<void> {
+    const next = await patchDateStory(storyId, { title: title.trim() || undefined });
+    if (next) await retitleMeetingMirrors(next).catch(e => console.warn('[見面記錄] 副本的名字沒跟著改', e));
+}
+
 /**
  * 改名。故事改 title（留空就用開始日期）；舊見面第一次改名時變成一場已完結的故事（記成整理過，不會再進一次宮殿）。
  * 回傳改完那項的新 key（舊見面會從 legacy: 變成 story:）。
  */
 export async function renameListItem(char: CharacterProfile, item: DateStoryListItem, title: string): Promise<string> {
     if (item.story) {
-        const next = await patchDateStory(item.story.id, { title: title.trim() || undefined });
-        // 多人見面：副本記的名字跟著改
-        if (next) await retitleMeetingMirrors(next).catch(e => console.warn('[見面記錄] 副本的名字沒跟著改', e));
+        await retitleStory(item.story.id, title);
         return item.key;
     }
     const story = storyFromLegacy(item, blankStory(char), title);

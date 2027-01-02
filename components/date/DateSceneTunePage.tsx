@@ -5,16 +5,16 @@ import { DATE_STORY_UPDATED_EVENT, loadActiveDateStory } from '../../utils/dateS
 import { resolveDatePresetId } from '../../utils/presetBinding';
 import type { DateEntryChoice } from '../../utils/dateEntry';
 import DateStoryTimeSettings from './DateStoryTimeSettings';
-import { DateGreetingsField, DateScenarioField } from './DateStoryExtras';
+import { DateGreetingsField, DateScenarioField, DateTitleField } from './DateStoryExtras';
 import DatePresetChoices, { builtinStyleSummary, useMeetingPresets } from './DatePresetChoices';
 import MeetingPresetManager from './MeetingPresetManager';
 import DateApiPicker from './DateApiPicker';
 
 /**
  * 見面入口底下的「場景與微調」（照上游 SullyOS 入口底下那顆，Soren 做成全螢幕頁、不用彈窗）。
- * 一頁看完這次見面會帶什麼：故事時間、劇情大綱、開場白、用哪份預設、用哪組模型（只管這一場），當場就能改。
- * 欄位本身跟見面設定共用（DateStoryTimeSettings、DateStoryExtras 的大綱／開場白、DatePresetChoices），
- * 存的位置也一樣：沒有進行中的故事就是下一場的（角色卡上的 dateNextStoryTime／dateScenario），開故事時帶進去。
+ * 一頁看完這次見面會帶什麼：標題、故事時間、劇情大綱、開場白、用哪份預設、用哪組模型（只管這一場），當場就能改。
+ * 欄位本身跟見面設定共用（DateStoryTimeSettings、DateStoryExtras 的標題／大綱／開場白、DatePresetChoices），
+ * 存的位置也一樣：沒有進行中的故事就是下一場的（角色卡上的 dateNextTitle／dateNextStoryTime／dateScenario），開故事時帶進去。
  */
 
 const Card: React.FC<{ title: string; defaultOpen?: boolean; children: React.ReactNode; testId?: string }> = ({ title, children, testId }) => (
@@ -89,6 +89,10 @@ const DateSceneTunePage: React.FC<Props> = ({ char, choice, onBack, onOpenSettin
                         ? '有一場故事還在進行，這裡改的是那一場。'
                         : '這裡改的是下一場故事，按「確認進入」開始時帶進去；開始之後在見面右上的選單「見面設定」也能改。'}
                 </p>
+
+                <Card title={story ? '這場的標題' : '這次見面的標題'} testId="date-scene-tune-title">
+                    <DateTitleField char={char} story={story} updateCharacter={updateCharacter} addToast={addToast} />
+                </Card>
 
                 <DateStoryTimeSettings char={char} story={story} updateCharacter={updateCharacter} addToast={addToast}
                     Section={TimeCard} />

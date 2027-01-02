@@ -32,6 +32,15 @@ describe('線下故事', () => {
         expect(storyTag(null)).toEqual({});
     });
 
+    it('新故事帶走入口先取好的標題；沒填或只有空白就沒有標題、照開始日期（2027-01-02）', () => {
+        const s = buildNewDateStory({ id: 'c1', name: '凱恩', dateNextTitle: ' 雨夜書店 ' } as CharacterProfile, 5);
+        expect(s.title).toBe('雨夜書店');
+        expect(dateStoryLabel(s)).toBe('雨夜書店');
+        expect('title' in buildNewDateStory({ id: 'c1', name: '凱恩', dateNextTitle: '  ' } as CharacterProfile, 5)).toBe(false);
+        // 匯入的舊故事明講不帶，就不會拿走下一場的標題
+        expect(buildNewDateStory({ id: 'c1', name: '凱恩', dateNextTitle: '雨夜書店' } as CharacterProfile, 5, { title: undefined }).title).toBeUndefined();
+    });
+
     it('舊存檔從最後一次開場起算，情人節活動那種不算', () => {
         expect(legacyStoryStart([msg(1, { source: 'date', isOpening: true }), msg(2), msg(5, { source: 'date', isOpening: true }), msg(6)])).toBe(5);
         expect(legacyStoryStart([msg(1, { source: 'date', isOpening: true }), msg(4, { source: 'date', isOpening: true, valentineEvent: true })])).toBe(1);

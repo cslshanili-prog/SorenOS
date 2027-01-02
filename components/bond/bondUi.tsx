@@ -3,7 +3,7 @@
  * 灰粉／低彩度酒紅點綴；淺色、深色兩套變數，深色掛在外層的 data-bond-theme="dark"。只套在 .bond-root 底下。
  */
 import React from 'react';
-import { BookmarkSimple, CaretLeft, ClockCounterClockwise, Gift, Layout, LinkSimple, NotePencil, Sparkle, type Icon } from '@phosphor-icons/react';
+import { BookmarkSimple, CaretLeft, ClockCounterClockwise, Gift, Layout, LinkSimple, NotePencil, Sparkle, X, type Icon } from '@phosphor-icons/react';
 import TokenImg from '../os/TokenImg';
 import { GIFTBOX_CSS } from './treasure/GiftBox';
 import { ENVELOPE_CSS } from './treasure/Envelope';
@@ -168,11 +168,12 @@ export const BondHeader: React.FC<{ title: string; onBack: () => void; right?: R
     if (root) {
         return (
             <div className="shrink-0 px-5 pb-3" style={{ paddingTop: 'calc(var(--safe-top, 0px) + 6px)' }}>
-                <div className="flex items-center gap-1">
-                    <button type="button" onClick={onBack} aria-label="關閉" className="-ml-2 h-8 w-8 grid place-items-center rounded-full text-[var(--bond-ink-2)] active:bg-[var(--bond-paper-2)]">
-                        <CaretLeft size={16} />
-                    </button>
+                {/* 根頁的關閉是右上角的 X：左上放箭頭會被當成「回上一頁」，一按整個 App 就退出去了（Liora 2027-01-02） */}
+                <div className="flex items-center justify-between">
                     <span className="bond-eyebrow">SOREN · 羈絆</span>
+                    <button type="button" onClick={onBack} aria-label="關閉羈絆" className="-mr-2 h-9 w-9 grid place-items-center rounded-full text-[var(--bond-ink-2)] active:bg-[var(--bond-paper-2)]">
+                        <X size={18} />
+                    </button>
                 </div>
                 <div className="mt-0.5 flex items-center gap-2">
                     <h1 className="bond-serif flex-1 min-w-0 truncate text-[26px] leading-tight font-semibold tracking-wide">{root.title}</h1>
