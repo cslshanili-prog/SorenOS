@@ -2731,7 +2731,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         try {
             const rvConfig = JSON.parse(localStorage.getItem('os_remote_vector_config') || '{}');
             if (rvConfig.enabled && rvConfig.initialized && rvConfig.supabaseUrl) {
-                const { getVectorCount } = await import('../utils/memoryPalace/supabaseVector');
+                const { getVectorCount, remoteVectorNotice } = await import('../utils/memoryPalace/supabaseVector');
                 const remoteCount = await getVectorCount(rvConfig);
                 // 本地向量數量
                 const localDb = await import('../utils/db').then(m => m.openDB());
@@ -2741,8 +2741,15 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                     req.onsuccess = () => res(req.result);
                     req.onerror = () => res(0);
                 });
-                if (localCount > 0 && remoteCount < localCount * 0.5) {
-                    setTimeout(() => addToast(`本地有 ${localCount} 條向量，遠程僅 ${remoteCount} 條。建議去設置頁同步到遠程。`, 'info'), 3000);
+                const notice = remoteVectorNotice({
+                    url: rvConfig.supabaseUrl, key: rvConfig.supabaseAnonKey || '', localCount, remoteCount,
+                    remindedAt: Number(localStorage.getItem('os_remote_vector_key_reminded')) || 0,
+                });
+                if (notice) {
+                    setTimeout(() => {
+                        addToast(notice.text, 'info');
+                        if (notice.aboutKey) localStorage.setItem('os_remote_vector_key_reminded', String(Date.now()));
+                    }, 3000);
                 }
             }
         } catch { /* 靜默 */ }

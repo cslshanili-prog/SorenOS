@@ -75,6 +75,7 @@ import {
 } from '../utils/memoryPalace/waterline';
 
 import { withApiCallMeta } from '../utils/apiCallLog';
+import { isRetiringSupabaseKey } from '../utils/supabaseKey';
 /** 手動總結面板：每頁渲染多少條聊天記錄（翻頁，避免一次性塞幾百條 DOM 卡頓） */
 const RANGE_PAGE_SIZE = 50;
 
@@ -470,6 +471,9 @@ const ROOM_COLORS: Record<MemoryRoom, string> = {
 };
 
 // ─── 通用樣式 ─────────────────────────────────────────
+
+/** 後台的 key 頁；`_` 會讓 Supabase 先問是哪個專案 */
+const SUPABASE_KEYS_URL = 'https://supabase.com/dashboard/project/_/settings/api-keys';
 
 const inputClass = "w-full bg-white/50 border border-slate-200/60 rounded-xl px-4 py-2.5 text-sm font-mono focus:bg-white focus:outline-none focus:ring-1 focus:ring-violet-300 transition-all";
 const labelClass = "text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 block pl-1";
@@ -1031,6 +1035,7 @@ export default function MemoryPalaceApp() {
     const [rvTesting, setRvTesting] = useState(false);
     const [rvSyncing, setRvSyncing] = useState(false);
     const [showInitSQL, setShowInitSQL] = useState(false);
+    const rvKeyOutdated = remoteVectorConfig.enabled && isRetiringSupabaseKey(remoteVectorConfig.supabaseUrl, remoteVectorConfig.supabaseAnonKey);
 
     // 全局配置變更時同步到本地狀態
     useEffect(() => {
@@ -1967,24 +1972,28 @@ export default function MemoryPalaceApp() {
     };
 
     // 遠程向量：測試連接
-    const handleTestRemoteVector = async () => {
+    const handleTestRemoteVector = async (): Promise<string> => {
         setRvTesting(true);
         setRvTestResult('');
+        let outcome: string;
         try {
             const { testConnection } = await import('../utils/memoryPalace/supabaseVector');
             const result = await testConnection({ enabled: true, supabaseUrl: rvUrl, supabaseAnonKey: rvKey, initialized: false });
-            if (result.ok && result.tableExists) setRvTestResult('[ok]' + result.message);
-            else if (result.ok) setRvTestResult('[warn]' + result.message);
-            else setRvTestResult('[err]' + result.message);
-        } catch (e: any) { setRvTestResult('[err]' + e.message); }
+            outcome = (result.ok && result.tableExists ? '[ok]' : result.ok ? '[warn]' : '[err]') + result.message;
+        } catch (e: any) { outcome = '[err]' + e.message; }
+        setRvTestResult(outcome);
         setRvTesting(false);
+        return outcome;
     };
 
     // 遠程向量：保存配置
-    const handleSaveRemoteVector = () => {
-        const initialized = rvTestResult.startsWith('[ok]');
-        updateRemoteVectorConfig({ enabled: true, supabaseUrl: rvUrl, supabaseAnonKey: rvKey, initialized });
-        addToast('遠程向量存儲配置已保存', 'success');
+    // 沒測過就先測一次：換了 key 直接按保存的話，不測會被當成「待初始化」，同步就悄悄停了
+    const handleSaveRemoteVector = async () => {
+        const outcome = rvTestResult || await handleTestRemoteVector();
+        const initialized = outcome.startsWith('[ok]');
+        updateRemoteVectorConfig({ enabled: true, supabaseUrl: rvUrl.trim(), supabaseAnonKey: rvKey.trim(), initialized });
+        if (initialized) addToast('遠程向量存儲配置已保存', 'success');
+        else addToast('已保存，但還沒連上，雲端同步先不會跑', 'info');
     };
 
     // 遠程向量：關閉
@@ -4009,7 +4018,27 @@ export default function MemoryPalaceApp() {
                                 {remoteVectorConfig.initialized ? '已連接' : '待初始化'}
                             </span>
                         )}
+                        {rvKeyOutdated && (
+                            <span style={{ fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 4, color: '#92400e', background: '#fef3c7' }}>
+                                key 該換了
+                            </span>
+                        )}
                     </summary>
+
+                    {/* 還在用舊式 key：教怎麼換 */}
+                    {rvKeyOutdated && (
+                        <div style={{
+                            marginTop: 12, padding: 12, borderRadius: 12,
+                            background: '#fffbeb', border: '1px solid #fde68a',
+                            fontSize: 11, color: '#78350f', lineHeight: 1.7,
+                        }}>
+                            <div style={{ fontWeight: 700, marginBottom: 4 }}>你填的是舊式 key，請換一把</div>
+                            Supabase 從 2027 年初開始淘汰舊式的 anon key（eyJ 開頭）。等它真的停用，雲端同步會停，手機裡的記憶不受影響。<br/>
+                            1. 到 <a href={SUPABASE_KEYS_URL} target="_blank" rel="noopener noreferrer" style={{ color: '#7c3aed', fontWeight: 700 }}>Supabase 的 Settings → API Keys</a>，複製 <b>Publishable key</b>。沒看到的話先按 Create new API keys<br/>
+                            2. 貼到下面的 key 那格，按「測試連接」，再按「保存配置」<br/>
+                            同一個專案只換 key 就好，雲端的記憶不用重搬。
+                        </div>
+                    )}
 
                     {/* 什麼時候考慮用 */}
                     <div style={{
@@ -4050,7 +4079,7 @@ export default function MemoryPalaceApp() {
                         <b>3 步搞定：</b><br/>
                         1. 註冊 Supabase（GitHub 一鍵登錄，見上方教程）<br/>
                         2. 在 Supabase SQL Editor 裡運行下方初始化 SQL<br/>
-                        3. 填入 Project URL 和 anon key，點測試連接
+                        3. 填入 Project URL 和 Publishable key，點測試連接
                         <a href="https://supabase.com/dashboard" target="_blank" rel="noopener noreferrer"
                             style={{
                                 marginTop: 8, display: 'inline-block', padding: '6px 12px', borderRadius: 8,
@@ -4101,19 +4130,19 @@ create table if not exists memory_vectors (
                     {/* Project URL & anon key */}
                     <div style={{ marginTop: 12 }}>
                         <label className={labelClass}>PROJECT URL</label>
-                        <input type="url" value={rvUrl} onChange={e => setRvUrl(e.target.value)}
+                        <input type="url" value={rvUrl} onChange={e => { setRvUrl(e.target.value); setRvTestResult(''); }}
                             placeholder="https://xxxxx.supabase.co" className={inputClass} />
-                        <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2, paddingLeft: 4 }}>Settings → API → Project URL</div>
+                        <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2, paddingLeft: 4 }}>在專案上方按 Connect 就看得到</div>
                     </div>
                     <div style={{ marginTop: 10 }}>
-                        <label className={labelClass}>ANON / PUBLIC KEY</label>
-                        <input type="password" value={rvKey} onChange={e => setRvKey(e.target.value)}
-                            placeholder="eyJhbGciOiJIUzI1NiIs..." className={inputClass} />
-                        <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2, paddingLeft: 4 }}>Settings → API → anon public key</div>
+                        <label className={labelClass}>PUBLISHABLE KEY</label>
+                        <input type="password" value={rvKey} onChange={e => { setRvKey(e.target.value); setRvTestResult(''); }}
+                            placeholder="sb_publishable_..." className={inputClass} />
+                        <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 2, paddingLeft: 4 }}>Settings → API Keys → Publishable key（不要用 secret key）</div>
                     </div>
 
                     {/* 測試 + 保存 */}
-                    <button onClick={handleTestRemoteVector} disabled={rvTesting || !rvUrl || !rvKey}
+                    <button onClick={() => { void handleTestRemoteVector(); }} disabled={rvTesting || !rvUrl || !rvKey}
                         style={{
                             width: '100%', marginTop: 12, padding: '10px 0', borderRadius: 12,
                             border: '1px solid #e5e7eb', fontWeight: 600, fontSize: 12,
@@ -4137,7 +4166,7 @@ create table if not exists memory_vectors (
                             <StatusMessage msg={rvTestResult} />
                         </div>
                     )}
-                    <button onClick={handleSaveRemoteVector} disabled={!rvUrl || !rvKey}
+                    <button onClick={() => { void handleSaveRemoteVector(); }} disabled={rvTesting || !rvUrl || !rvKey}
                         style={{
                             width: '100%', marginTop: 8, padding: '10px 0', borderRadius: 12,
                             border: 'none', fontWeight: 700, fontSize: 13, color: 'white',
