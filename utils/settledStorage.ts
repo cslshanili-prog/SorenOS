@@ -24,7 +24,9 @@ export const SCHEDULE_BACKUP_ASSETS = {
     vr: 'vr_schedule_backup_v1',
     world: 'world_tick_backup_v1',
 } as const;
-const BACKUP_IDS = new Set<string>([...Object.values(SCHEDULE_BACKUP_ASSETS), DONE_MARKS_ASSET]);
+/** 最近一次發現存不住（noteStorageTrouble）。放資料庫：錯誤記錄自己也在小設定區，存不住時重開 App 就不見 */
+export const STORAGE_TROUBLE_ASSET = 'storage_trouble_v1';
+const BACKUP_IDS = new Set<string>([...Object.values(SCHEDULE_BACKUP_ASSETS), DONE_MARKS_ASSET, STORAGE_TROUBLE_ASSET]);
 export const isScheduleBackupAssetId = (id: string): boolean => BACKUP_IDS.has(id);
 
 /** 寫完過這麼久還在，就當存住了；之後內容變了是別的分頁改的 */
@@ -72,7 +74,36 @@ export function noteStorageTrouble(source: string, how: string, kept: string): v
         detail,
         quiet: true,
     }), 0);
+    const at = Date.now();
+    void probeLocalStorage()
+        .then(test => DB.saveAssetRaw(STORAGE_TROUBLE_ASSET, { at, source, detail, test } satisfies StorageTrouble))
+        .catch(e => console.warn('[小設定區] 測試結果沒存進資料庫', e));
 }
+
+export interface StorageTrouble {
+    at: number;
+    source: string;
+    detail: string;
+    /** 當場測試的結果 */
+    test: string;
+}
+
+const PROBE_KEY = 'soren_storage_probe';
+/** 當場試一次：寫一格、過幾秒讀回來，再刪掉、過幾秒看它有沒有回來。直接看得到是滿了還是被退回 */
+export async function probeLocalStorage(waitMs = SETTLE_MS): Promise<string> {
+    const wait = () => new Promise(r => setTimeout(r, waitMs));
+    const value = String(Date.now());
+    try { localStorage.setItem(PROBE_KEY, value); } catch { return '一寫就報錯（滿了）'; }
+    await wait();
+    if (localStorage.getItem(PROBE_KEY) !== value) return '寫進去，過幾秒又變回去';
+    localStorage.removeItem(PROBE_KEY);
+    await wait();
+    return localStorage.getItem(PROBE_KEY) === null ? '這次寫和刪都正常' : '刪掉，過幾秒又回來';
+}
+
+/** 最近一次存不住（沒有過＝null），設置的「小設定區」顯示 */
+export const readStorageTrouble = async (): Promise<StorageTrouble | null> =>
+    await DB.getAssetRaw(STORAGE_TROUBLE_ASSET).catch(() => null) as StorageTrouble | null;
 
 const parseMap = <T,>(raw: unknown): Record<string, T> => {
     try {
