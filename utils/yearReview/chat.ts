@@ -244,7 +244,7 @@ export function buildYearReviewChat(src: { year: number; now: number; name: stri
 
 /**
  * 讀這個角色（連同 TA 的小號）所有線上的私聊再算。ids 第一個是本人。
- * 一位一位讀、讀完立刻只留用得到的那幾個欄位，圖片和卡片的內容不留在記憶體裡。
+ * 一批一批讀、讀完立刻只留用得到的那幾個欄位，圖片和卡片的內容不留在記憶體裡。
  */
 export async function readYearReviewChat(
     char: { ids: string[]; name: string }, year: number, userName: string, now = Date.now(), signal?: AbortSignal,
@@ -255,11 +255,12 @@ export async function readYearReviewChat(
     const lines: ChatLine[] = [];
     for (const id of char.ids) {
         signal?.throwIfAborted();
-        for (const message of await DB.getPrivateMessagesAllLines(id)) {
+        await DB.eachPrivateMessageAllLines(id, message => {
+            signal?.throwIfAborted();
             visit?.(message);
             const line = toChatLine(message, emojis);
             if (line) lines.push(line);
-        }
+        });
     }
     return buildYearReviewChat({ year, now, name: char.name, userName, lines });
 }

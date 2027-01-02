@@ -32,6 +32,7 @@ import { exportDesktopSkinLocal, importDesktopSkinLocal } from './desktopSkinBac
 import { editLibrary, VR_LIBRARY_RECORD, type LibraryEdit } from './vrWorld/library';
 import { isLazyShardArray, type LazyShardArray } from './backupFormat';
 import { mergeApiCallLogEntry } from './apiCallLogMerge';
+import { noteDbOpenError } from './dbLost';
 
 const DB_NAME = 'AetherOS_Data';
 // v67：兩條並行線各自用掉了 v65/v66（A線: blob_assets + 生活記錄；B線: room_plates 門牌 + digest_reports 消化日誌），
@@ -235,6 +236,7 @@ export const openDB = (): Promise<IDBDatabase> => {
         }
         console.error("DB Open Error:", err);
         if (dbPromise === promise) dbPromise = null; // 打開失敗別把 rejected promise 緩存住
+        noteDbOpenError(err);
         settled = true;
         reject(err);
     };
@@ -264,7 +266,11 @@ export const openDB = (): Promise<IDBDatabase> => {
         // 的競態會讓 push 靜默丟失 → 主線程超時, 所以那邊 (worker/sw-keep-alive.ts 的
         // withInboxTx) 單獨補了「InvalidStateError 清緩存重開一次」的事務級兜底。
         db.onclose = () => {
-            if (dbPromise === promise) dbPromise = null;
+            if (dbPromise !== promise) return;
+            dbPromise = null;
+            // iPhone 關掉存資料的程序也會走到這裡，而且同一頁再也開不起來。馬上試開一次，
+            // 開不起來就由 noteDbOpenError 提醒重新載入，不等用戶下一次存東西才發現。
+            setTimeout(() => { openDB().catch(() => {}); }, 500);
         };
         resolve(db);
     };
@@ -973,6 +979,30 @@ export const DB = {
       request.onsuccess = () => resolve(((request.result || []) as Message[]).filter(m => !m.groupId).sort((a, b) => a.id - b.id));
       request.onerror = () => reject(request.error);
     });
+  },
+
+  /**
+   * 跟 getPrivateMessagesAllLines 讀一樣的東西、一樣的順序，但一批一批讀，看完就放掉。
+   * 幾萬則一次讀出來，手機上存資料的那個程序會用掉太多記憶體。只需要掃一遍、不用留著整串的用這個。
+   */
+  eachPrivateMessageAllLines: async (charId: string, visit: (message: Message) => void, batchSize = 300): Promise<void> => {
+    const db = await openDB();
+    const ids = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const request = db.transaction(STORE_MESSAGES, 'readonly').objectStore(STORE_MESSAGES).index('charId').getAllKeys(IDBKeyRange.only(charId));
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+    for (let from = 0; from < ids.length; from += batchSize) {
+      const batch = await new Promise<Message[]>((resolve, reject) => {
+        const transaction = db.transaction(STORE_MESSAGES, 'readonly');
+        const store = transaction.objectStore(STORE_MESSAGES);
+        const requests = ids.slice(from, from + batchSize).map(id => store.get(id));
+        transaction.oncomplete = () => resolve(requests.map(r => r.result as Message | undefined).filter((m): m is Message => !!m && !m.groupId));
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error || new Error('eachPrivateMessageAllLines aborted'));
+      });
+      batch.forEach(visit);
+    }
   },
 
   /**
