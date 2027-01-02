@@ -3,6 +3,7 @@
 // 不裝整包 SDK，只用得到這四個端點。
 
 import { QUIET_FAILURE_FLAG } from '../networkFailureDiagnosis';
+import { supabaseAuthHeaders } from '../supabaseKey';
 import type { ImageCloudConfig } from './config';
 
 export type CloudErrorKind =
@@ -67,14 +68,9 @@ const LIST_PAGE = 1000;
 /** 圖片都放在這個資料夾下，用戶自己在桶裡放別的東西也不會混到 */
 export const CLOUD_FOLDER = 'images';
 
-/** 新式的 key（sb_publishable_…）不是 JWT，只能放 apikey；舊式的兩個都要帶。 */
-export function authHeaders(key: string): Record<string, string> {
-    return key.startsWith('sb_') ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
-}
-
 export function createSupabaseStorage(config: Pick<ImageCloudConfig, 'url' | 'key' | 'bucket'>, opts: { timeoutMs?: number } = {}) {
     const base = `${config.url}/storage/v1/object`;
-    const headers = authHeaders(config.key);
+    const headers = supabaseAuthHeaders(config.key);
 
     const send = async (url: string, init: RequestInit): Promise<Blob> => {
         const abort = new AbortController();

@@ -8,6 +8,7 @@
  */
 
 import type { RemoteVectorConfig, MemoryNode } from './types';
+import { isRetiringSupabaseKey, supabaseAuthHeaders, supabaseKeyKind } from '../supabaseKey';
 
 // ─── 初始化 SQL（用戶需在 Supabase SQL Editor 運行一次） ──
 
@@ -123,7 +124,11 @@ as $$
   limit match_count;
 $$;
 
--- 5. 行級安全（允許 anon key 完全訪問 — 這是用戶自己的數據庫）
+-- 5. 把表開放給 API（2026-10-30 起 Supabase 不再自動開放新建的表，少了這段會連不上）
+grant select, insert, update, delete on table memory_vectors to anon, authenticated, service_role;
+grant execute on function match_vectors(vector, text, float, int) to anon, authenticated, service_role;
+
+-- 6. 行級安全（允許 publishable / anon key 完全訪問 — 這是用戶自己的數據庫）
 alter table memory_vectors enable row level security;
 drop policy if exists "Allow all access" on memory_vectors;
 create policy "Allow all access" on memory_vectors
@@ -134,8 +139,7 @@ create policy "Allow all access" on memory_vectors
 
 function headers(config: RemoteVectorConfig): Record<string, string> {
     return {
-        'apikey': config.supabaseAnonKey,
-        'Authorization': `Bearer ${config.supabaseAnonKey}`,
+        ...supabaseAuthHeaders(config.supabaseAnonKey),
         'Content-Type': 'application/json',
         'Prefer': 'return=minimal',
     };
@@ -159,6 +163,11 @@ export async function testConnection(config: RemoteVectorConfig): Promise<{
     tableExists: boolean;
     message: string;
 }> {
+    const kind = supabaseKeyKind(config.supabaseAnonKey);
+    if (kind === 'secret') {
+        // 管理員用的 key，Supabase 本來就會擋掉從瀏覽器來的請求
+        return { ok: false, tableExists: false, message: '這把是 secret key，不能放在 App 裡。請換成 publishable key' };
+    }
     try {
         const res = await fetch(restUrl(config, '/memory_vectors?select=memory_id&limit=1'), {
             headers: headers(config),
@@ -171,10 +180,20 @@ export async function testConnection(config: RemoteVectorConfig): Promise<{
             // Table doesn't exist — PostgREST returns 404 or specific error
             return { ok: true, tableExists: false, message: '連接成功，但表尚未創建（請運行初始化 SQL）' };
         }
-        if (res.status === 401) {
-            return { ok: false, tableExists: false, message: '認證失敗：請檢查 anon key' };
-        }
         const body = await res.text().catch(() => '');
+        // key 是對的，只是表沒開放給它：PostgREST 對 anon 也回 401，要先分出來，不然會被當成 key 錯
+        if (/"code"\s*:\s*"42501"/.test(body)) {
+            return { ok: true, tableExists: false, message: 'key 沒問題，但表還沒開放給它（請重新複製初始化 SQL 再運行一次）' };
+        }
+        if (res.status === 401) {
+            return {
+                ok: false,
+                tableExists: false,
+                message: isRetiringSupabaseKey(config.supabaseUrl, config.supabaseAnonKey)
+                    ? '認證失敗：這把是舊式 key，Supabase 已在淘汰，請換成 publishable key'
+                    : '認證失敗：請檢查 publishable key',
+            };
+        }
         // Check for "relation does not exist" error
         if (body.includes('does not exist') || body.includes('relation')) {
             return { ok: true, tableExists: false, message: '連接成功，但表尚未創建（請運行初始化 SQL）' };
@@ -561,4 +580,35 @@ export async function syncLocalToRemote(
     }
 
     return { synced, failed };
+}
+
+const KEY_REMINDER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 開 App 時要不要提醒雲端記憶的事；不用提醒回 null。
+ * 舊式 key 停用後每個請求都失敗、數量讀到 0，這時叫人「去同步」沒有用，要先換 key。
+ */
+export function remoteVectorNotice(input: {
+    url: string;
+    key: string;
+    localCount: number;
+    remoteCount: number;
+    /** 上次提醒換 key 的時刻（ms，沒提醒過是 0） */
+    remindedAt: number;
+    now?: number;
+}): { text: string; aboutKey: boolean } | null {
+    const { url, key, localCount, remoteCount, remindedAt, now = Date.now() } = input;
+    if (isRetiringSupabaseKey(url, key)) {
+        if (localCount > 0 && remoteCount === 0) {
+            return { text: '雲端記憶讀不到，可能是舊式 key 停用了。請到記憶宮殿的全局配置換成 publishable key。', aboutKey: true };
+        }
+        // 還能用的時候一週說一次：提示只停幾秒，可能被鎖定畫面或公告蓋掉
+        if (now - remindedAt >= KEY_REMINDER_MS) {
+            return { text: 'Supabase 正在淘汰舊式 key，請到記憶宮殿的全局配置換成 publishable key。', aboutKey: true };
+        }
+    }
+    if (localCount > 0 && remoteCount < localCount * 0.5) {
+        return { text: `本地有 ${localCount} 條向量，遠程僅 ${remoteCount} 條。建議去設置頁同步到遠程。`, aboutKey: false };
+    }
+    return null;
 }
