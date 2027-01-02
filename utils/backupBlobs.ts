@@ -15,6 +15,7 @@
 
 import { extractRefs, DEFAULT_PREFIX } from '@rei-standard/blob-store';
 import type { ZipFileWriter, ZipFileReader } from './backupFormat';
+import type { BlobThumbOf } from './db';
 
 /** blob 旁路索引在 zip 裡的固定文件名。v2 老包沒有這個文件（讀端以此區分，無需看版本號）。 */
 export const BLOBS_INDEX_FILE = 'blobs/index.json';
@@ -31,7 +32,15 @@ export interface BackupBlobIndexEntry {
     type: string;
     /** 字節數。導入端校驗 zip 條目實際字節數與它一致，抓截斷的包。 */
     size: number;
+    /** 這份是縮圖，原圖在用戶自己的雲端（utils/imageCloud/）。舊版 App 不認得這格，會把縮圖當一般圖片還原。 */
+    thumbOf?: BlobThumbOf;
 }
+
+const isThumbOf = (v: unknown): v is BlobThumbOf => {
+    const t = v as Partial<BlobThumbOf> | null;
+    return !!t && typeof t === 'object' && typeof t.dest === 'string' && typeof t.path === 'string'
+        && typeof t.type === 'string' && Number.isSafeInteger(t.size);
+};
 
 /** 從一段已序列化的 JSON 文本里提取全部 blobref 令牌，去重收進 into。 */
 export function collectBlobRefs(serialized: string, into: Set<string>): void {
@@ -56,6 +65,8 @@ export async function writeBlobsToZip(
     opts: {
         onYield?: () => Promise<void>;
         onProgress?: (done: number, total: number) => void;
+        /** 這張在本機是不是縮圖；是的話原圖在哪裡一起寫進索引 */
+        getThumbOf?: (token: string) => BlobThumbOf | undefined;
     } = {},
 ): Promise<{ written: number; missing: string[] }> {
     // 排序讓產物字節穩定（同一份數據兩次導出 diff 得出來），也方便測試斷言。
@@ -78,7 +89,8 @@ export async function writeBlobsToZip(
         }
         const bytes = new Uint8Array(await blob.arrayBuffer());
         zip.file(blobEntryPath(id), bytes, { compression: 'STORE' });
-        entries.push({ id, type: blob.type || '', size: bytes.byteLength });
+        const thumbOf = opts.getThumbOf?.(token);
+        entries.push({ id, type: blob.type || '', size: bytes.byteLength, ...(thumbOf ? { thumbOf } : {}) });
         opts.onProgress?.(done, list.length);
         if (opts.onYield) await opts.onYield();
     }
@@ -111,7 +123,8 @@ export async function readBlobsIndex(zip: ZipFileReader): Promise<BackupBlobInde
     for (const e of parsed as BackupBlobIndexEntry[]) {
         if (!e || typeof e.id !== 'string' || !ID_CHARSET.test(e.id)
             || typeof e.type !== 'string'
-            || !Number.isSafeInteger(e.size) || e.size < 0) {
+            || !Number.isSafeInteger(e.size) || e.size < 0
+            || (e.thumbOf !== undefined && !isThumbOf(e.thumbOf))) {
             throw new Error('損壞的備份包：blobs/index.json 含非法條目，已中止導入（數據未改動）。');
         }
         if (!zip.file(blobEntryPath(e.id))) {
@@ -130,7 +143,7 @@ export async function readBlobsIndex(zip: ZipFileReader): Promise<BackupBlobInde
 export async function restoreBlobsFromZip(
     zip: ZipFileReader,
     entries: BackupBlobIndexEntry[],
-    restore: (token: string, blob: Blob) => Promise<void>,
+    restore: (token: string, blob: Blob, thumbOf?: BlobThumbOf) => Promise<void>,
     opts: {
         onYield?: () => Promise<void>;
         onProgress?: (done: number, total: number, id: string) => void;
@@ -154,7 +167,7 @@ export async function restoreBlobsFromZip(
         // slice() 拷出等長獨立 ArrayBuffer 再喂 Blob，與 avatarModelBackup 同款處理。
         const buf = bytes.slice().buffer;
         const blob = entry.type ? new Blob([buf], { type: entry.type }) : new Blob([buf]);
-        await restore(DEFAULT_PREFIX + entry.id, blob);
+        await restore(DEFAULT_PREFIX + entry.id, blob, entry.thumbOf);
         done++;
         opts.onProgress?.(done, entries.length, entry.id);
         if (opts.onYield) await opts.onYield();

@@ -18,6 +18,7 @@ import { isBackupCancelled } from '../utils/backupProgress';
 import { bucketRetryCount, isAnalyticsConfigured, isAnalyticsEnabled, setAnalyticsEnabled, trackEvent } from '../utils/analytics';
 import Modal from '../components/os/Modal';
 import SettingsTabs from '../components/settings/SettingsTabs';
+import ImageCloudEntry from '../components/settings/ImageCloudEntry';
 import TranslationApiSettings from '../components/settings/TranslationApiSettings';
 import ImageGenSettingsPanel from '../components/settings/ImageGenSettingsPanel';
 import ApiCenterPanel from '../components/settings/ApiCenterPanel';
@@ -58,6 +59,7 @@ import UsageLoading from '../components/settings/UsageLoading';
 import type { UsageTab } from '../components/settings/UsageStatsPage';
 // 使用情況頁要掃訊息表、畫一堆卡，打開才載入（照上游）
 const UsageStatsPage = React.lazy(() => import('../components/settings/UsageStatsPage'));
+const ImageCloudPage = React.lazy(() => import('../components/settings/ImageCloudPage'));
 import McpConnectionConsole from '../components/settings/McpConnectionConsole';
 import { DB } from '../utils/db';
 import { testChatModel } from '../utils/apiConnectionTest';
@@ -513,7 +515,7 @@ const Settings: React.FC = () => {
       realtimeConfig, updateRealtimeConfig, // 實時感知配置
       // 改工具憑據時要連雲端提示詞一起刷（見 syncAmsgToolConfigAndPrompts）
       characters, groups, userProfile, userProfileBase,
-      cloudBackupConfig, updateCloudBackupConfig,
+      cloudBackupConfig, updateCloudBackupConfig, registerBackHandler,
       cloudBackupToWebDAV, cloudRestoreFromWebDAV, listCloudBackups,
       systemLogs,
   } = useOS();
@@ -777,6 +779,9 @@ const Settings: React.FC = () => {
   const [showAmsgPendingTasks, setShowAmsgPendingTasks] = useState(false);
   // 使用情況全螢幕頁：先看統計；存儲用量在備份與恢復裡照舊也有一份
   const [usagePage, setUsagePage] = useState<UsageTab | null>(null);
+  // 圖片雲端備份的全螢幕頁（plans/image-cloud-storage.md 第 2 步）
+  const [showImageCloud, setShowImageCloud] = useState(false);
+  useEffect(() => showImageCloud ? registerBackHandler(() => { setShowImageCloud(false); return true; }) : undefined, [showImageCloud, registerBackHandler]);
   const openUsage = () => {
       trackEvent('打开使用情况', { 入口: '设置' });
       setUsagePage('stats');
@@ -2452,6 +2457,7 @@ const Settings: React.FC = () => {
                 備份始終存放在你自己的 WebDAV 或 GitHub 帳號中，項目不建立用戶備份數據庫。
                 網頁 WebDAV 因跨域限制需要中轉；GitHub 默認直連，網絡受限時可自行開啟中轉。
             </p>
+            <ImageCloudEntry onOpen={() => setShowImageCloud(true)} />
             </>}
             </SettingsTabs>
         </SettingsSection>
@@ -4824,6 +4830,11 @@ const Settings: React.FC = () => {
       {usagePage && (
         <React.Suspense fallback={<div className="fixed inset-0 z-[70] flex flex-col justify-center bg-slate-50"><UsageLoading text="正在打開" /></div>}>
           <UsageStatsPage initialTab={usagePage} onClose={() => setUsagePage(null)} />
+        </React.Suspense>
+      )}
+      {showImageCloud && (
+        <React.Suspense fallback={<div className="fixed inset-0 z-[70] flex flex-col justify-center bg-slate-50"><UsageLoading text="正在打開" /></div>}>
+          <ImageCloudPage onClose={() => setShowImageCloud(false)} />
         </React.Suspense>
       )}
       {showAmsgPendingTasks && (

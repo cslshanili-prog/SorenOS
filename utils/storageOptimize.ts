@@ -92,7 +92,7 @@
 
 import { DB } from './db';
 import {
-    isBlobRef, dataUrlToBlob, putImageBlob, putImageBlobDeduped, getBlobForRef, migrateAppearancePresetBlobRefs,
+    isBlobRef, dataUrlToBlob, putImageBlob, putImageBlobDeduped, getLocalBlobForRef, migrateAppearancePresetBlobRefs,
     primeContentMemo, CHAT_THEME_IMAGE_KEYS,
 } from './blobRef';
 import { blobStore } from './blobStore';
@@ -269,7 +269,7 @@ export async function optimizeResourceStorage(
                 countedTokens.add(after);
                 rowTally.newTokens.push(after);
                 result.uniqueBlobs++;
-                const blob = await getBlobForRef(after);
+                const blob = await getLocalBlobForRef(after);
                 if (blob) result.bytesAfter += blob.size;
             }
         };
