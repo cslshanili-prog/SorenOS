@@ -1615,6 +1615,8 @@ export interface Worldbook extends WorldbookEntryConfig {
      * 讀取一律過 utils/globalWorldbooks.ts 的 withGlobalWorldbooks。
      */
     global?: boolean;
+    /** 清單的先後（欄位名照 ST），整個庫的流水號；沒有＝排在後面。只走 utils/worldbookOrder.ts 讀寫 */
+    displayIndex?: number;
 }
 
 // --- NOVEL / CO-WRITING TYPES ---

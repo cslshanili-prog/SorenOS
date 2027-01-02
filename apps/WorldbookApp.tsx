@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import ExpandableTextarea from '../components/common/ExpandableTextarea';
 import { useOS } from '../context/OSContext';
 import { Worldbook, WorldbookDepthRole, WorldbookPosition, WorldbookSelectiveLogic } from '../types';
@@ -18,9 +18,12 @@ import { readShareFile } from '../utils/pngShare';
 import { trackEvent } from '../utils/analytics';
 import { globalCategories } from '../utils/globalWorldbooks';
 import AskSoreButton from '../components/assistant/AskSoreButton';
+import { DragHandle, DropLine, rowBelow, useDragSort, type DragSortItem } from '../components/common/useDragSort';
+import RowCopyButton from '../components/common/RowCopyButton';
+import { planWorldbookCopy, planWorldbookMove, worldbookGroupOf } from '../utils/worldbookOrder';
 
 const WorldbookApp: React.FC = () => {
-    const { closeApp, worldbooks, addWorldbook, updateWorldbook, updateWorldbooks, deleteWorldbook, deleteWorldbooks, addToast } = useOS();
+    const { closeApp, worldbooks, addWorldbook, updateWorldbook, updateWorldbooks, deleteWorldbook, deleteWorldbooks, arrangeWorldbooks, addToast } = useOS();
     
     // View State
     const [isEditing, setIsEditing] = useState(false);
@@ -63,10 +66,8 @@ const WorldbookApp: React.FC = () => {
     // Grouping Logic
     const groupedBooks = useMemo(() => {
         const groups: Record<string, Worldbook[]> = {};
-        const defaultCat = '未分類設定 (General)';
-
         worldbooks.forEach(wb => {
-            const cat = wb.category || defaultCat;
+            const cat = worldbookGroupOf(wb);
             if (!groups[cat]) groups[cat] = [];
             groups[cat].push(wb);
         });
@@ -87,6 +88,80 @@ const WorldbookApp: React.FC = () => {
         await updateWorldbooks(books.map(book => book.id), { global: on || undefined });
         trackEvent('世界书整组全局启用', { 状态: on ? '开' : '关' });
         addToast(on ? `「${category}」全局啟用：所有角色、所有聊天都讀得到` : `「${category}」取消全局，只有掛了的角色讀得到`, 'success');
+    };
+
+    // --- 拖拉換順序、搬到別組（2027-01-02 Liora：世界書條目也要能移動、複製）---
+    // 一組一次只列一頁：拖到頁尾的「上一頁／下一頁」、或自己那組的組名（＝上一頁）上停一下就翻頁，直接放在上面就是那一頁的尾或頭
+    // （page：往哪翻、從第幾頁開始停的；翻了幾頁後手指沒再動就放開，照放開時看到的那頁算）
+    type DropTarget = { category: string; beforeId: string | null; page?: { step: -1 | 1; from: number } };
+    const listRef = useRef<HTMLDivElement | null>(null);
+    const pageOf = (category: string) => Math.min(categoryPages[category] || 1, Math.max(1, Math.ceil((groupedBooks[category]?.length || 0) / PAGE_SIZE)));
+    const resolveDrop = (item: DragSortItem, y: number, x: number): DropTarget | null => {
+        const inside = (el: Element | null | undefined) => { const r = el?.getBoundingClientRect(); return !!r && r.height > 0 && y >= r.top && y <= r.bottom; };
+        const group = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-drag-group]') || [])].find(inside);
+        if (!group) return null;
+        const category = group.dataset.dragGroup!;
+        if (category !== expandedCategory) return { category, beforeId: null };
+        // 翻頁後正在拖的那條可能不在這一頁，位置一律照「拿掉它之後」的清單算
+        const rest = (groupedBooks[category] || []).filter(book => book.id !== item.id);
+        const at = (index: number) => rest[index]?.id ?? null;
+        const page = pageOf(category);
+        const pageStart = (page - 1) * PAGE_SIZE;
+        const part = (name: string) => group.querySelector(`[data-drag-part="${name}"]`);
+        const prev: DropTarget = page > 1 ? { category, beforeId: null, page: { step: -1, from: page } } : { category, beforeId: at(0) };
+        if (inside(part('header'))) return prev;
+        const pager = part('pager');
+        if (inside(pager)) {
+            const box = pager!.getBoundingClientRect();
+            if (page > 1 && x < box.left + box.width / 2) return prev;
+            return page < Math.ceil((groupedBooks[category] || []).length / PAGE_SIZE)
+                ? { category, beforeId: null, page: { step: 1, from: page } }
+                : { category, beforeId: null };
+        }
+        const rows = [...group.querySelectorAll<HTMLElement>('[data-drag-book]')].filter(el => el.dataset.dragBook !== item.id);
+        const below = rowBelow(rows, y);
+        if (below) return { category, beforeId: below.dataset.dragBook! };
+        const lastRow = rows[rows.length - 1];
+        return { category, beforeId: lastRow ? at(rest.findIndex(book => book.id === lastRow.dataset.dragBook) + 1) : at(pageStart) };
+    };
+    const arrange = async (plan: NonNullable<ReturnType<typeof planWorldbookMove>>) => {
+        try { await arrangeWorldbooks(plan); return true; }
+        catch (error: any) { addToast(error?.message || '沒存成功，再試一次', 'error'); return false; }
+    };
+    const { drag, start: startDrag, ghost } = useDragSort<DropTarget>({
+        scrollRef: listRef,
+        resolve: resolveDrop,
+        onDrop: async (item, target) => {
+            const moving = worldbooks.find(book => book.id === item.id);
+            if (!moving) return;
+            const from = worldbookGroupOf(moving);
+            const rest = (groupedBooks[target.category] || []).filter(book => book.id !== item.id);
+            const now = pageOf(target.category);
+            const index = target.page?.step === 1 ? (Math.max(target.page.from + 1, now) - 1) * PAGE_SIZE
+                : target.page ? Math.min(target.page.from - 1, now) * PAGE_SIZE - 1
+                : target.beforeId ? rest.findIndex(book => book.id === target.beforeId) : rest.length;
+            const plan = planWorldbookMove(worldbooks, item.id, target.category, rest[index]?.id ?? null);
+            // 放下後停在它落腳的那一頁
+            if (target.category === expandedCategory) setCategoryPage(target.category, Math.floor(index / PAGE_SIZE) + 1);
+            if (!plan || !(await arrange(plan)) || from === target.category) return;
+            const wasGlobal = globalCats.has(from), isGlobal = globalCats.has(target.category);
+            addToast(`「${moving.title}」搬到「${target.category}」${isGlobal && !wasGlobal ? '，跟著這組全局啟用' : wasGlobal && !isGlobal ? '，這組不是全局，只有掛了的角色讀得到' : ''}`, 'success');
+        },
+    });
+    const hoverPage = drag?.target?.page?.step ?? 0;
+    const hoverCategory = hoverPage ? drag!.target!.category : '';
+    const hoverFrom = hoverCategory ? pageOf(hoverCategory) : 0;
+    useEffect(() => {
+        if (!hoverPage) return;
+        const timer = setTimeout(() => setCategoryPage(hoverCategory, hoverFrom + hoverPage), 600);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hoverPage, hoverCategory, hoverFrom]);
+
+    const handleCopy = async (book: Worldbook) => {
+        const made = planWorldbookCopy(worldbooks, book.id);
+        if (!made || !(await arrange(made.plan))) return;
+        addToast(`已複製成「${made.copy.title}」，排在下面${made.copy.global ? '' : '；要給角色讀，記得去掛載'}`, 'success');
     };
 
     // 編輯頁「已有分組」建議列表：隨輸入實時過濾。
@@ -185,7 +260,7 @@ const WorldbookApp: React.FC = () => {
                 content: tempContent,
                 category: category,
                 ...entryConfig,
-                ...(movedGroup ? { global: targetGlobal || undefined } : {}),
+                ...(movedGroup ? { global: targetGlobal || undefined, displayIndex: undefined } : {}),
             });
             addToast('已保存 (同步至相關角色)', 'success');
         } else {
@@ -624,6 +699,7 @@ const WorldbookApp: React.FC = () => {
     // LIST VIEW
     return (
         <div className="h-full w-full relative overflow-hidden font-sans bg-slate-100 flex flex-col">
+            {ghost}
             {/* Background Atmosphere */}
             <div className="absolute inset-0 bg-gradient-to-br from-indigo-50 via-slate-100 to-violet-50 pointer-events-none"></div>
             <div className="absolute -top-20 -right-20 w-64 h-64 bg-indigo-200/20 rounded-full blur-3xl pointer-events-none"></div>
@@ -695,7 +771,7 @@ const WorldbookApp: React.FC = () => {
             )}
 
             {/* Content List */}
-            <div className="flex-1 overflow-y-auto p-5 pb-24 space-y-4 no-scrollbar relative z-0">
+            <div ref={listRef} className="flex-1 overflow-y-auto p-5 pb-24 space-y-4 no-scrollbar relative z-0">
                 <div className="rounded-2xl border border-indigo-100/80 bg-white/75 backdrop-blur-md p-4 shadow-sm text-slate-600">
                     <div className="flex items-center gap-2 text-xs font-bold text-indigo-600">
                         <BookOpen size={16} weight="bold" /> 世界書是做什麼的？
@@ -705,6 +781,9 @@ const WorldbookApp: React.FC = () => {
                     </p>
                     <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
                         創建或導入後，在角色編輯頁的“擴展設定”中掛載給某些角色，或打開那一組的“全局啟用”讓所有角色都讀得到；聊天生成回覆時，已啟用並滿足常駐或關鍵詞條件（以及可選的概率判定）的條目才會注入提示詞。
+                    </p>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                        按住條目最前面的六個點就能拖：上下換順序，拖到別組的組名上就搬過去。“插入順序”一樣的條目，照這裡由上到下送給 AI；數字不同的，小的先送。
                     </p>
                     <p className="mt-2 rounded-xl bg-indigo-50 px-3 py-2 text-[10px] leading-relaxed text-indigo-700">
                         注意：“啟用隨機概率”未點亮 = 不使用隨機抽取，條件滿足時按 100% 通過；並不是“未激活”。
@@ -722,12 +801,19 @@ const WorldbookApp: React.FC = () => {
                     const totalPages = Math.max(1, Math.ceil(books.length / PAGE_SIZE));
                     const currentPage = Math.min(categoryPages[category] || 1, totalPages);
                     const pagedBooks = books.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+                    // 拖到一半翻頁：正在拖的那條留在畫面外，手勢才不會斷
+                    const dragged = drag && expandedCategory === category && !pagedBooks.some(book => book.id === drag.item.id) ? books.find(book => book.id === drag.item.id) : undefined;
+                    const dropHere = drag?.target?.category === category ? drag.target : null;
+                    const lineBefore = (id: string) => dropHere && !dropHere.page && expandedCategory === category && dropHere.beforeId === id;
+                    const shownRows = pagedBooks.filter(book => book.id !== drag?.item.id);
+                    const lineAtEnd = dropHere && !dropHere.page && expandedCategory === category && !shownRows.some(book => book.id === dropHere.beforeId);
                     return (
-                    <div key={category} className="animate-slide-up">
+                    <div key={category} className="animate-slide-up" data-drag-group={category}>
                         {/* Category Header */}
                         <div
                             onClick={() => toggleCategory(category)}
-                            className="flex items-center gap-2 py-2 px-1 cursor-pointer select-none group"
+                            data-drag-part="header"
+                            className={`flex items-center gap-2 py-2 px-1 cursor-pointer select-none group rounded-xl ${dropHere && (dropHere.page?.step === -1 || expandedCategory !== category) ? 'bg-primary/15' : ''}`}
                         >
                             <div className={`transition-transform duration-300 ${expandedCategory === category ? 'rotate-90' : ''}`}>
                                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-slate-400 group-hover:text-indigo-500"><path fillRule="evenodd" d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z" clipRule="evenodd" /></svg>
@@ -761,47 +847,52 @@ const WorldbookApp: React.FC = () => {
 
                         {/* Group Items */}
                         <div className={`space-y-3 pl-2 transition-all duration-300 ${expandedCategory === category ? 'opacity-100 mt-2' : 'max-h-0 opacity-0 overflow-hidden'}`}>
-                            {pagedBooks.map(book => (
-                                <div key={book.id} className="bg-white/60 backdrop-blur-md rounded-2xl border border-white/60 shadow-sm hover:shadow-md transition-all group relative overflow-hidden">
+                            {(dragged ? [...pagedBooks, dragged] : pagedBooks).map(book => (
+                                <React.Fragment key={book.id}>
+                                {lineBefore(book.id) && <DropLine />}
+                                <div data-drag-book={book.id} className={`bg-white/60 backdrop-blur-md rounded-2xl border border-white/60 shadow-sm hover:shadow-md transition-all group relative overflow-hidden ${drag?.item.id !== book.id ? '' : dragged ? 'h-0 opacity-0 border-0' : 'opacity-40'}`}>
                                     {/* Item Header */}
-                                    <div 
-                                        onClick={() => isSelecting ? toggleBookSelection(book.id) : togglePreview(book.id)}
-                                        className="p-4 cursor-pointer flex justify-between items-start"
-                                    >
-                                        {isSelecting && (
-                                            <span className={`w-5 h-5 mt-0.5 mr-3 shrink-0 rounded-md border flex items-center justify-center transition-colors ${selectedBookIds.has(book.id) ? 'bg-indigo-500 border-indigo-500 text-white' : 'bg-white border-slate-300 text-transparent'}`}>
-                                                <Check size={13} weight="bold" />
-                                            </span>
-                                        )}
-                                        <div className="flex-1 min-w-0">
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <div className={`w-1.5 h-1.5 rounded-full ${previewBookId === book.id ? 'bg-indigo-400' : 'bg-slate-300'}`}></div>
-                                                <h4 className={`text-sm font-bold truncate transition-colors ${previewBookId === book.id ? 'text-indigo-700' : 'text-slate-700'}`}>{book.title}</h4>
-                                            </div>
-                                            <div className="text-[10px] text-slate-400 font-mono pl-3.5">
-                                                Updated: {new Date(book.updatedAt).toLocaleDateString()}
-                                            </div>
-                                            <div className="flex flex-wrap gap-1.5 mt-2 pl-3.5">
-                                                <span className={`text-[9px] px-2 py-0.5 rounded-full font-bold ${book.disable ? 'bg-slate-200 text-slate-500' : 'bg-indigo-50 text-indigo-500'}`}>
-                                                    {book.disable ? '已停用' : (book.constant ?? !(book.key && book.key.length > 0)) ? '常駐' : '關鍵詞'}
+                                    <div className="flex items-start">
+                                        {!isSelecting && <DragHandle className="mt-3 ml-1.5" label={book.title} onStart={e => startDrag({ kind: 'book', id: book.id, label: book.title }, e)} />}
+                                        <div 
+                                            onClick={() => isSelecting ? toggleBookSelection(book.id) : togglePreview(book.id)}
+                                            className={`flex-1 min-w-0 py-4 cursor-pointer flex justify-between items-start ${isSelecting ? 'pl-4 pr-4' : 'pl-1'}`}
+                                        >
+                                            {isSelecting && (
+                                                <span className={`w-5 h-5 mt-0.5 mr-3 shrink-0 rounded-md border flex items-center justify-center transition-colors ${selectedBookIds.has(book.id) ? 'bg-indigo-500 border-indigo-500 text-white' : 'bg-white border-slate-300 text-transparent'}`}>
+                                                    <Check size={13} weight="bold" />
                                                 </span>
-                                                <span className="text-[9px] px-2 py-0.5 rounded-full bg-white/70 text-slate-400">
-                                                    {WORLDBOOK_POSITION_LABELS[book.position ?? 1]}
-                                                </span>
+                                            )}
+                                            <div className="flex-1 min-w-0">
+                                                <div className="flex items-center gap-2 mb-1">
+                                                    <div className={`w-1.5 h-1.5 rounded-full ${previewBookId === book.id ? 'bg-indigo-400' : 'bg-slate-300'}`}></div>
+                                                    <h4 className={`text-sm font-bold truncate transition-colors ${previewBookId === book.id ? 'text-indigo-700' : 'text-slate-700'}`}>{book.title}</h4>
+                                                </div>
+                                                <div className="text-[10px] text-slate-400 font-mono pl-3.5">
+                                                    Updated: {new Date(book.updatedAt).toLocaleDateString()}
+                                                </div>
+                                                <div className="flex flex-wrap gap-1.5 mt-2 pl-3.5">
+                                                    <span className={`text-[9px] px-2 py-0.5 rounded-full font-bold ${book.disable ? 'bg-slate-200 text-slate-500' : 'bg-indigo-50 text-indigo-500'}`}>
+                                                        {book.disable ? '已停用' : (book.constant ?? !(book.key && book.key.length > 0)) ? '常駐' : '關鍵詞'}
+                                                    </span>
+                                                    <span className="text-[9px] px-2 py-0.5 rounded-full bg-white/70 text-slate-400">
+                                                        {WORLDBOOK_POSITION_LABELS[book.position ?? 1]}
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
-                                        
-                                        {!isSelecting && <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                        {!isSelecting && <div className="flex items-center shrink-0 pt-3 pr-2">
+                                            <RowCopyButton label={book.title} onCopy={() => void handleCopy(book)} />
                                             <button 
                                                 onClick={(e) => { e.stopPropagation(); handleEdit(book); }} 
-                                                className="p-2 rounded-full hover:bg-white text-slate-400 hover:text-indigo-600 transition-colors"
+                                                className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white text-slate-400 hover:text-indigo-600 transition-colors"
                                                 title="編輯"
                                             >
                                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10" /></svg>
                                             </button>
                                             <button 
                                                 onClick={(e) => requestDelete(e, book)} 
-                                                className="p-2 rounded-full hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"
+                                                className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"
                                                 title="刪除"
                                             >
                                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4"><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
@@ -819,15 +910,17 @@ const WorldbookApp: React.FC = () => {
                                         </div>
                                     )}
                                 </div>
+                                </React.Fragment>
                             ))}
+                            {lineAtEnd && <DropLine />}
 
                             {/* Pagination */}
                             {totalPages > 1 && (
-                                <div className="flex items-center justify-center gap-2 pt-1 pb-2 select-none">
+                                <div data-drag-part="pager" className="flex items-center justify-center gap-2 pt-1 pb-2 select-none">
                                     <button
                                         onClick={() => setCategoryPage(category, currentPage - 1)}
                                         disabled={currentPage <= 1}
-                                        className="px-3 py-1.5 rounded-full text-xs font-bold bg-white/70 border border-white/60 text-slate-500 shadow-sm active:scale-95 transition-transform disabled:opacity-40 disabled:active:scale-100"
+                                        className={`px-3 py-1.5 rounded-full text-xs font-bold border text-slate-500 shadow-sm active:scale-95 transition-transform disabled:opacity-40 disabled:active:scale-100 ${dropHere?.page?.step === -1 ? 'bg-primary/25 border-primary/40' : 'bg-white/70 border-white/60'}`}
                                     >
                                         上一頁
                                     </button>
@@ -835,7 +928,7 @@ const WorldbookApp: React.FC = () => {
                                     <button
                                         onClick={() => setCategoryPage(category, currentPage + 1)}
                                         disabled={currentPage >= totalPages}
-                                        className="px-3 py-1.5 rounded-full text-xs font-bold bg-white/70 border border-white/60 text-slate-500 shadow-sm active:scale-95 transition-transform disabled:opacity-40 disabled:active:scale-100"
+                                        className={`px-3 py-1.5 rounded-full text-xs font-bold border text-slate-500 shadow-sm active:scale-95 transition-transform disabled:opacity-40 disabled:active:scale-100 ${dropHere?.page?.step === 1 ? 'bg-primary/25 border-primary/40' : 'bg-white/70 border-white/60'}`}
                                     >
                                         下一頁
                                     </button>
