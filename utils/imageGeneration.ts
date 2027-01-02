@@ -6,7 +6,8 @@ import { CharacterProfile, ImageApiPreset, ImageFeature, ImageGenApiConfig, Imag
 import { apiForStyle, applyStyleToPrompt, pickStyle, resolveImageStyle } from './imageStyle';
 import { getRegisteredCharacter, getWorldStyleId } from './charNameRegistry';
 import { safeResponseJson } from './safeApi';
-import { getBlobForRef } from './blobRef';
+import { dataUrlToBlob, getBlobForRef } from './blobRef';
+import { generatedImageToDataUrl } from './imageCompress';
 import { faceLockOf, faceLockReferencePrompt, inputFidelityFor, markInputFidelityUnsupported, type FaceLockLevel } from './faceLock';
 
 export interface GeneratedImage {
@@ -273,14 +274,20 @@ async function parseImageResponse(response: Response): Promise<GeneratedImage> {
   const item = data?.data?.[0];
   if (!item) throw new Error('響應裡沒有圖片數據');
 
+  // 生成的圖拿到就壓成高畫質 JPEG（有透明的不動），存進去的就是小的那份；壓不了照舊用原圖
   if (item.b64_json) {
-    return { dataUrl: `data:image/png;base64,${item.b64_json}` };
+    const raw = `data:image/png;base64,${item.b64_json}`;
+    try {
+      return { dataUrl: await generatedImageToDataUrl(dataUrlToBlob(raw)) };
+    } catch (e) {
+      console.warn('[ImageGeneration] 壓縮生成的圖失敗，照舊用原圖:', e);
+      return { dataUrl: raw };
+    }
   }
   if (item.url) {
     const imgResponse = await fetch(item.url);
     if (!imgResponse.ok) throw new Error(`圖片地址請求失敗：HTTP ${imgResponse.status}`);
-    const blob = await imgResponse.blob();
-    return { dataUrl: await blobToDataUrl(blob) };
+    return { dataUrl: await generatedImageToDataUrl(await imgResponse.blob()) };
   }
   throw new Error('響應格式不支持（既沒有 b64_json 也沒有 url）');
 }
