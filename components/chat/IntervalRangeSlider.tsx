@@ -15,7 +15,7 @@ const THUMB = 26;
 const TRACK_H = 36;
 const LAST = PROACTIVE_INTERVAL_STOPS.length - 1;
 const TICKS: Array<{ minutes: number; label: string }> = [
-    { minutes: 15, label: '15分' },
+    { minutes: 5, label: '5分' },
     { minutes: 60, label: '1時' },
     { minutes: 180, label: '3時' },
     { minutes: 480, label: '8時' },

@@ -197,6 +197,13 @@ const ProactiveSettingsModal: React.FC<ProactiveSettingsModalProps> = ({
                     </div>
                 )}
 
+                {/* 只撥了開關還沒按「啟動」：以前沒說，看起來像已經開了 */}
+                {enabled && !isProactiveActive && (
+                    <p className="px-3 py-2 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-500 font-medium">
+                        還沒開始，按下面的「啟動」才會排下一次的時間。
+                    </p>
+                )}
+
                 {/* Interval Selection */}
                 {enabled && (
                     <>

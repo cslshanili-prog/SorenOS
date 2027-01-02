@@ -45,7 +45,7 @@ import { externalizeVoiceMessageBlobs, restoreVoiceMessageBlobs, shouldIncludeVo
 import { ensureCompanionVoiceAssetsForBackup, isCompanionVoiceAssetId } from '../utils/companionVoiceAssets';
 import { collectCharacterCompanionVoiceAssetIds } from '../utils/companionPresets';
 import { encodeVectorsForBackupChunked } from '../utils/memoryPalace/db';
-import { ProactiveChat } from '../utils/proactiveChat';
+import { enabledProactiveLines, PROACTIVE_OVERFLOW_ASSET_ID, ProactiveChat } from '../utils/proactiveChat';
 import { resolveCharacterAmsgApi, resolveCharacterChatApi, resolveCharacterMeterApi } from '../utils/characterApi';
 import { tickCustomMeterTurnsForChar } from '../utils/customMeterGenerator';
 import { makeTransferLedgerCallbacks, registerRealBalanceWriters } from '../utils/realBalanceLedger';
@@ -4229,8 +4229,14 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
           }
       };
 
-      ProactiveChat.onTrigger((charId: string) => {
-          void runProactive(charId);
+      // 先讀回上次存不進 localStorage 的排程、補上角色卡開著卻沒排到的，再開始看有沒有到點
+      let proactiveDisposed = false;
+      void ProactiveChat.restore().then(() => {
+          if (proactiveDisposed) return;
+          ProactiveChat.reconcile(enabledProactiveLines(charactersRef.current));
+          ProactiveChat.onTrigger((charId: string) => {
+              void runProactive(charId);
+          });
       });
 
       // ── 延遲自動回覆（聊天設定 · Scenario）──
@@ -4523,6 +4529,7 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
 
       return () => {
           // Cleanup: detach proactive listeners when OSContext unmounts (unlikely but safe)
+          proactiveDisposed = true;
           ProactiveChat.onTrigger(() => {});
           window.clearInterval(delayedReplyTimer);
           window.clearInterval(pendingPhotoTimer);
@@ -6883,6 +6890,8 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                           rows = rows.filter((asset: { id?: string; data?: { favorite?: boolean } } | null | undefined) => {
                               if (!asset || typeof asset.id !== 'string') return true;
                               if (isRedundantManagedAssetId(asset.id)) return false;
+                              // 主動消息存不進 localStorage 時的那份：只管這台設備的時刻，不隨備份搬（還原後由角色卡補排）
+                              if (asset.id === PROACTIVE_OVERFLOW_ASSET_ID) return false;
                               if (isCompanionVoiceAssetId(asset.id) && !companionVoiceAssetIdsForBackup.has(asset.id)) return false;
                               // Shared TTS rows and un-favorited message voice are implementation
                               // cache. Only explicit favorites and saved Live2D-preset dependencies

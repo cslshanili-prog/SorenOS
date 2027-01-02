@@ -5329,7 +5329,7 @@ const Chat: React.FC = () => {
                         }
                         if (config.enabled) {
                             startProactiveChat(config.intervalMinutes, config.maxIntervalMinutes);
-                            // 界面是拉桿（44 個刻度），統計只分舊的 7 個檔位，其餘歸 custom；導入的備份、
+                            // 界面是拉桿（46 個刻度），統計只分舊的 7 個檔位，其餘歸 custom；導入的備份、
                             // 老版本寫進去的任意整數也一樣歸 custom（屬性只能是固定枚舉）。
                             trackEvent('启动主动消息', {
                                 intervalMinutes: presetOrCustom(
@@ -5341,6 +5341,9 @@ const Chat: React.FC = () => {
                             addToast(config.maxIntervalMinutes && config.maxIntervalMinutes > config.intervalMinutes
                                 ? `已啟動主動消息，每 ${formatProactiveRange(config.intervalMinutes, config.maxIntervalMinutes)}之間隨機發一次`
                                 : `已啟動主動消息，每 ${formatProactiveRange(config.intervalMinutes)}發送一次`, 'success');
+                            if (ProactiveChat.isStorageFull()) {
+                                addToast('這台設備的瀏覽器存放區滿了，主動消息改存在資料庫，照常會發；其他小設定可能存不住', 'info');
+                            }
                         } else {
                             stopProactiveChat();
                             addToast('已關閉主動消息', 'info');

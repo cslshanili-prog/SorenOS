@@ -9,19 +9,20 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 
 describe('normalizeProactiveRange', () => {
-    it('最短收斂到 30 分鐘倍數，最長不小於最短', () => {
-        expect(normalizeProactiveRange(10)).toEqual({ minMinutes: 15, maxMinutes: 15 });
+    it('收斂到刻度上、最短 5 分鐘，最長不小於最短', () => {
+        expect(normalizeProactiveRange(1)).toEqual({ minMinutes: 5, maxMinutes: 5 });
+        expect(normalizeProactiveRange(5, 10)).toEqual({ minMinutes: 5, maxMinutes: 10 });
         expect(normalizeProactiveRange(47, 30)).toEqual({ minMinutes: 45, maxMinutes: 45 });
         expect(normalizeProactiveRange(60, 180)).toEqual({ minMinutes: 60, maxMinutes: 180 });
         expect(normalizeProactiveRange(100, 5000)).toEqual({ minMinutes: 105, maxMinutes: 1440 });
     });
     it('刻度前密後疏，舊的固定檔位都在刻度上', () => {
-        expect(PROACTIVE_INTERVAL_STOPS.slice(0, 3)).toEqual([15, 20, 25]);
+        expect(PROACTIVE_INTERVAL_STOPS.slice(0, 3)).toEqual([5, 10, 15]);
         expect(PROACTIVE_INTERVAL_STOPS).toContain(75);
         expect(PROACTIVE_INTERVAL_STOPS).toContain(210);
         expect(PROACTIVE_INTERVAL_STOPS).not.toContain(225);
         for (const m of [30, 60, 120, 240, 480, 720, 1440]) expect(PROACTIVE_INTERVAL_STOPS[proactiveStopIndex(m)]).toBe(m);
-        expect(PROACTIVE_INTERVAL_STOPS.length).toBe(44);
+        expect(PROACTIVE_INTERVAL_STOPS.length).toBe(46);
     });
 });
 

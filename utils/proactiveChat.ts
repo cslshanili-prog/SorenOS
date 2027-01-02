@@ -24,10 +24,13 @@ import {
   stopHeartbeat,
 } from './proactivePushConfig';
 import { normalizeProactiveRange, rollProactiveDelayMs } from './proactiveTiming';
+import { DB } from './db';
+import { knowsPersona, lineScheduleId } from './chatLine';
+import type { CharacterProfile } from '../types';
 
 export interface ProactiveSchedule {
   charId: string;
-  intervalMs: number; // 落在設置頁拉桿的刻度上（PROACTIVE_INTERVAL_STOPS，15 分鐘起）— 範圍模式下是最短間隔
+  intervalMs: number; // 落在設置頁拉桿的刻度上（PROACTIVE_INTERVAL_STOPS，5 分鐘起）— 範圍模式下是最短間隔
   /** 範圍模式的最長間隔（2026-10-08）；沒有就是固定間隔。每次觸發後在 [intervalMs, maxIntervalMs] 裡抽下一次。 */
   maxIntervalMs?: number;
 }
@@ -45,9 +48,60 @@ const NEXT_DUE_KEY = 'proactive_next_due_map';
 const LEGACY_STORAGE_KEY = 'proactive_schedule';
 const LEGACY_LAST_FIRE_KEY = 'proactive_last_fire';
 
+/**
+ * 手機的 localStorage 只有幾 MB，滿了 setItem 會直接拋錯。以前沒接住（2027-01-02，網友回報新角色
+ * 啟動不了）：角色卡上已經記了「開著」，排程卻沒存到，按「啟動」沒有任何反應、icon 不亮；先前就排著的
+ * 角色改的是同樣長度的內容，照樣存得進去，所以看起來只有新角色壞掉。
+ * 現在存不進去的那幾份先留在記憶體（讀的時候優先），同時在資料庫留一份，重開 App 由 restore() 讀回來；
+ * 之後存得進 localStorage 了，兩邊的備份就清掉。
+ */
+const overflow = new Map<string, string>();
+const OVERFLOW_KEYS = [STORAGE_KEY, LAST_FIRE_KEY, NEXT_DUE_KEY];
+export const PROACTIVE_OVERFLOW_ASSET_ID = 'proactive_overflow_v1';
+
+let overflowInDb = false;
+let overflowSaveQueued = false;
+let overflowChain: Promise<void> = Promise.resolve();
+
+/** 同一輪裡改好幾份只寫一次資料庫；排成一列，先寫的不會蓋掉後寫的。 */
+function queueOverflowSave() {
+  if (overflowSaveQueued || (overflow.size === 0 && !overflowInDb)) return;
+  overflowSaveQueued = true;
+  overflowChain = overflowChain.then(async () => {
+    overflowSaveQueued = false;
+    if (overflow.size > 0) {
+      overflowInDb = true;
+      await DB.saveAssetRaw(PROACTIVE_OVERFLOW_ASSET_ID, Object.fromEntries(overflow));
+    } else if (overflowInDb) {
+      await DB.deleteAsset(PROACTIVE_OVERFLOW_ASSET_ID);
+      overflowInDb = false;
+    }
+  }).catch((e) => console.warn('[ProactiveChat] 排程備份到資料庫失敗', e));
+}
+
+function readStored(key: string): string | null {
+  return overflow.get(key) ?? localStorage.getItem(key);
+}
+
+/** value 給 null 是刪掉這一份。 */
+function writeStored(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    overflow.delete(key);
+  } catch (e) {
+    if (value === null) overflow.delete(key);
+    else overflow.set(key, value);
+    console.warn(`[ProactiveChat] localStorage 寫不進去，${key} 改存資料庫`, e);
+  }
+  queueOverflowSave();
+}
+
+let restorePromise: Promise<void> | null = null;
+
 function loadSchedules(): ProactiveScheduleMap {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = readStored(STORAGE_KEY);
     if (!raw) {
       const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!legacyRaw) return {};
@@ -69,16 +123,12 @@ function loadSchedules(): ProactiveScheduleMap {
 
 function saveSchedules(schedules: ProactiveScheduleMap) {
   const entries = Object.entries(schedules);
-  if (entries.length === 0) {
-    localStorage.removeItem(STORAGE_KEY);
-    return;
-  }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(schedules));
+  writeStored(STORAGE_KEY, entries.length === 0 ? null : JSON.stringify(schedules));
 }
 
 function loadLastFireTimes(): LastFireMap {
   try {
-    const raw = localStorage.getItem(LAST_FIRE_KEY);
+    const raw = readStored(LAST_FIRE_KEY);
     if (!raw) {
       const legacyRaw = localStorage.getItem(LEGACY_LAST_FIRE_KEY);
       const schedules = loadSchedules();
@@ -100,11 +150,7 @@ function loadLastFireTimes(): LastFireMap {
 
 function saveLastFireTimes(lastFireMap: LastFireMap) {
   const entries = Object.entries(lastFireMap);
-  if (entries.length === 0) {
-    localStorage.removeItem(LAST_FIRE_KEY);
-    return;
-  }
-  localStorage.setItem(LAST_FIRE_KEY, JSON.stringify(lastFireMap));
+  writeStored(LAST_FIRE_KEY, entries.length === 0 ? null : JSON.stringify(lastFireMap));
 }
 
 function getLastFireTime(charId: string): number {
@@ -125,7 +171,7 @@ function removeLastFireTime(charId: string) {
 
 function loadNextDueMap(): LastFireMap {
   try {
-    const parsed = JSON.parse(localStorage.getItem(NEXT_DUE_KEY) || '{}') as LastFireMap;
+    const parsed = JSON.parse(readStored(NEXT_DUE_KEY) || '{}') as LastFireMap;
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
@@ -136,8 +182,7 @@ function setNextDue(charId: string, ts: number | null) {
   const map = loadNextDueMap();
   if (ts === null) delete map[charId];
   else map[charId] = ts;
-  if (Object.keys(map).length === 0) localStorage.removeItem(NEXT_DUE_KEY);
-  else localStorage.setItem(NEXT_DUE_KEY, JSON.stringify(map));
+  writeStored(NEXT_DUE_KEY, Object.keys(map).length === 0 ? null : JSON.stringify(map));
 }
 
 /** 這個角色下一次該觸發的時刻；還沒起算（lastFire 為 0 且沒有 nextDue）是 0。 */
@@ -345,7 +390,61 @@ function detachListeners() {
   }
 }
 
+/** 一條「角色卡上寫著開」的主動消息線：id 是 lineScheduleId（主線就是 charId）。 */
+export interface EnabledProactiveLine {
+  id: string;
+  intervalMinutes: number;
+  maxIntervalMinutes?: number;
+}
+
+/** 角色卡上開著主動消息的線：主線看 proactiveConfig.enabled，其他線看自己的 proactiveLineEnabled，間隔都照主線那份。 */
+export function enabledProactiveLines(chars: CharacterProfile[]): EnabledProactiveLine[] {
+  const out: EnabledProactiveLine[] = [];
+  for (const char of chars) {
+    const config = char.proactiveConfig;
+    if (!config) continue;
+    const range = { intervalMinutes: config.intervalMinutes, maxIntervalMinutes: config.maxIntervalMinutes };
+    if (config.enabled) out.push({ id: char.id, ...range });
+    for (const [personaKey, own] of Object.entries(char.lines || {})) {
+      if (!own?.proactiveLineEnabled || personaKey === char.primaryPersonaKey || !knowsPersona(char, personaKey)) continue;
+      out.push({ id: lineScheduleId({ charId: char.id, personaKey }), ...range });
+    }
+  }
+  return out;
+}
+
 export const ProactiveChat = {
+  /**
+   * 開 App 時讀回上次存不進 localStorage 的排程（見 overflow）。一次開著只讀一次；
+   * 要在 onTrigger 之前等它做完，不然會拿 localStorage 裡過時的時刻判斷到點。
+   */
+  restore(): Promise<void> {
+    restorePromise ??= (async () => {
+      const saved = await DB.getAssetRaw(PROACTIVE_OVERFLOW_ASSET_ID).catch(() => null);
+      if (!saved || typeof saved !== 'object') return;
+      overflowInDb = true;
+      for (const key of OVERFLOW_KEYS) {
+        if (typeof saved[key] === 'string') writeStored(key, saved[key]);
+      }
+    })();
+    return restorePromise;
+  },
+
+  /**
+   * 角色卡上開著、卻沒有排程的補排一個（從現在起抽下一次）：排程不隨備份搬家，以前存不進去的也在這裡補回。
+   * 彼方、家園的調度表也是開 App 時這樣對一次。只補不刪：關掉的角色到點時 OSContext 自己會跳過。
+   */
+  reconcile(active: EnabledProactiveLine[]) {
+    const schedules = loadSchedules();
+    const missing = active.filter(a => !schedules[a.id] || !getDueAt(schedules[a.id]));
+    for (const a of missing) ProactiveChat.start(a.id, a.intervalMinutes, a.maxIntervalMinutes);
+  },
+
+  /** 這台設備的 localStorage 現在存不下排程，靠資料庫那份撐著。 */
+  isStorageFull(): boolean {
+    return overflow.size > 0;
+  },
+
   /**
    * Register the callback that fires when it's time for a proactive message.
    * Call this once from app code. The callback should inject a system hint
