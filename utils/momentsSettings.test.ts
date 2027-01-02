@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canAutoPost, DEFAULT_MOMENTS_SETTINGS, normalizeMomentsSettings, postIntervalFor, setMomentsNumber } from './momentsSettings';
+import { canAutoPost, isPosterOn, isReactorOn, DEFAULT_MOMENTS_SETTINGS, normalizeMomentsSettings, postIntervalFor, setMomentsNumber } from './momentsSettings';
 
 describe('momentsSettings', () => {
     it('沒存過就是預設值，自動發帖預設關', () => {
@@ -51,9 +51,18 @@ describe('momentsSettings', () => {
 
     it('canAutoPost：總開關關著誰都不發；開著時被關掉的不發', () => {
         const off = normalizeMomentsSettings({ disabledPosterIds: ['b'] });
-        expect(canAutoPost(off, 'a')).toBe(false);
+        expect(canAutoPost(off, { id: 'a' })).toBe(false);
         const on = { ...off, autoPostEnabled: true };
-        expect(canAutoPost(on, 'a')).toBe(true);
-        expect(canAutoPost(on, 'b')).toBe(false);
+        expect(canAutoPost(on, { id: 'a' })).toBe(true);
+        expect(canAutoPost(on, { id: 'b' })).toBe(false);
+    });
+
+    it('發帖和按讚留言是兩格；舊存檔沒有按讚留言那格＝都開著；小號照本人的', () => {
+        const old = normalizeMomentsSettings({ autoPostEnabled: true, disabledPosterIds: ['a'] });
+        expect(old.disabledReactorIds).toEqual([]);
+        expect([isPosterOn(old, { id: 'a' }), isReactorOn(old, { id: 'a' })]).toEqual([false, true]);
+        const alt = { id: 'x', altOf: 'a' };
+        expect([canAutoPost(old, alt), isReactorOn(old, alt)]).toEqual([false, true]);
+        expect(isReactorOn(normalizeMomentsSettings({ disabledReactorIds: ['a', 'a'] }), alt)).toBe(false);
     });
 });

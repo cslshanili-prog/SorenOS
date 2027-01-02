@@ -14,7 +14,7 @@ import {
 } from '../../utils/momentsStore';
 import { replyAsAuthor, shouldAuthorReply } from '../../utils/momentsReply';
 import { generateCharacterMoment, pickRefreshPosters } from '../../utils/momentsGenerate';
-import { normalizeMomentsSettings } from '../../utils/momentsSettings';
+import { isPosterOn, normalizeMomentsSettings } from '../../utils/momentsSettings';
 import { formatChatListTimestamp } from '../../utils/chatListTime';
 import { processImage } from '../../utils/file';
 import { deleteBlobRefIfUnreferenced, migrateDataUrlToRef } from '../../utils/blobRef';
@@ -134,8 +134,8 @@ const MomentsFeed: React.FC<Props> = ({ onBack, emptyHint }) => {
     // ↻：隨機挑 1～3 位角色各發一篇（朋友圈互動設定裡被單獨關掉的角色不挑）
     const handleRefresh = async () => {
         if (refreshing) return;
-        const disabled = new Set(normalizeMomentsSettings(userProfile.momentsSettings).disabledPosterIds);
-        const posters = pickRefreshPosters(characters.filter(c => !disabled.has(c.id) && !c.chatBlock));
+        const settings = normalizeMomentsSettings(userProfile.momentsSettings);
+        const posters = pickRefreshPosters(characters.filter(c => isPosterOn(settings, c) && !c.chatBlock));
         if (posters.length === 0) { addToast('還沒有可以發文的角色', 'info'); return; }
         setRefreshing(true);
         trackEvent('朋友圈重整让角色发文');

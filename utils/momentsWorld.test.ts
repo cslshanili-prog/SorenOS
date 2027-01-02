@@ -48,11 +48,12 @@ describe('小號公開發文：誰會來', () => {
     });
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-    const runAll = async () => {
-        scheduleReactionsForPost(altPost(), ctx());
+    /** later：排好待辦之後才改的設定 */
+    const runAll = async (settings: Partial<MomentsInteractionSettings> = {}, later = settings) => {
+        scheduleReactionsForPost(altPost(), ctx(settings));
         expect(readJobs().length).toBeGreaterThan(0);
         now += JOB_STALE_MS / 2;
-        await runMomentsAutomation(ctx());
+        await runMomentsAutomation(ctx(later));
         return (await DB.getMomentPost('p-alt'))!;
     };
 
@@ -62,6 +63,16 @@ describe('小號公開發文：誰會來', () => {
         expect(prompts).toHaveLength(1);
         for (const id of ['同世界', '同世界沒開發文', '別世界的朋友']) expect(prompts[0]).toContain(`（id: ${id}）`);
         for (const id of ['別世界', '別世界沒開發文', '沒分世界']) expect(prompts[0]).not.toContain(`（id: ${id}）`);
+    });
+
+    it('關掉「按讚留言」的不來；排好之後才關的也不來', async () => {
+        for (const first of [{ disabledReactorIds: ['同世界'] }, {}]) {
+            await DB.saveMomentPosts([altPost()]);
+            prompts.length = 0;
+            const post = await runAll(first, { disabledReactorIds: ['同世界'] });
+            expect(post.likes.map(l => l.actor.id)).toEqual(['同世界沒開發文', '別世界的朋友']);
+            expect(prompts[0]).not.toContain('（id: 同世界）');
+        }
     });
 
     it('留言的人跟小號沒交情：提示詞寫明不認識；有關係的照關係寫', async () => {

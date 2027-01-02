@@ -1,7 +1,7 @@
 import type { APIConfig, CharacterProfile, GroupProfile, MomentPost, UserProfile } from '../types';
 import { DB } from './db';
 import { safeResponseJson, extractContent, extractJson } from './safeApi';
-import { normalizeMomentsSettings, canAutoPost, postIntervalFor } from './momentsSettings';
+import { normalizeMomentsSettings, canAutoPost, isReactorOn, postIntervalFor } from './momentsSettings';
 import { isOnStage, isSupporting } from './castRole';
 import { ALT_RECOGNITION_RULE } from './charAlt';
 import { resolveMomentsApi } from './apiCenter';
@@ -62,7 +62,7 @@ export function scheduleReactionsForPost(post: MomentPost, ctx: MomentsRuntimeCo
         candidates: [
             // 下戲的配角不自己按讚留言（utils/castRole.ts）
             // 本人不去自己小號的貼文底下互動，小號也不去本人的（除非你冒充；關係線第 7 批）
-            ...ctx.characters.filter(c => isOnStage(c) && !sameOwner(c, post.author.id, ctx.characters))
+            ...ctx.characters.filter(c => isOnStage(c) && isReactorOn(settings, c) && !sameOwner(c, post.author.id, ctx.characters))
                 .map(c => ({ id: c.id, kind: isSupporting(c) ? 'supporting' as const : 'character' as const })),
         ],
     });
@@ -94,7 +94,7 @@ async function maybeAutoPost(ctx: MomentsRuntimeContext): Promise<void> {
     const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
     if (!settings.autoPostEnabled) return;
     // 私聊拉黑中的角色不自動發：用戶看不到，白花 API
-    const posterIds = ctx.characters.filter(c => !c.chatBlock && isOnStage(c)).map(c => c.id).filter(id => canAutoPost(settings, id));
+    const posterIds = ctx.characters.filter(c => !c.chatBlock && isOnStage(c) && canAutoPost(settings, c)).map(c => c.id);
     const now = Date.now();
     // 配角用配角那組間隔（長一點，Liora 2026-11-26）
     const intervalOf = (id: string) => postIntervalFor(settings, isSupporting(ctx.characters.find(c => c.id === id) || {}));
@@ -128,10 +128,11 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
     if (!post) return;
     const graph = graphFor(ctx);
     const userName = ctx.userProfile.name || '用戶';
-    // 排進待辦之後才下戲的也不做了
+    const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
+    // 排進待辦之後才下戲、才關掉「按讚留言」的也不做了
     const canAct = (id: string) => {
         const char = ctx.characters.find(c => c.id === id);
-        return !!char && canViewMoment(id, post, graph) && isOnStage(char);
+        return !!char && canViewMoment(id, post, graph) && isOnStage(char) && isReactorOn(settings, char);
     };
 
     if (job.type === 'like') {
@@ -184,7 +185,6 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
         }, { appName: '朋友圈', charId: commenters.length === 1 ? commenters[0].id : undefined, charName: commenters.map(c => c.name).filter(Boolean).join('、') || undefined, purpose: '朋友圈批量留言' }));
         if (!response.ok) throw new Error(`API 返回 ${response.status}`);
         const comments = parseBatchComments(extractJson(extractContent(await safeResponseJson(response))), actorIds);
-        const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
         const spread = spreadBatchComments(post.id, comments, Date.now(), settings.commentIntervalSec);
         // 第一則馬上貼，其餘排進待辦
         const [first, ...rest] = spread;
@@ -201,7 +201,6 @@ async function executeJob(job: MomentJob, ctx: MomentsRuntimeContext): Promise<v
         const commenter = ctx.characters.find(c => c.id === job.actorId);
         const author = ctx.characters.find(c => c.id === post.author.id);
         if (comment && commenter && isSupporting(commenter) && author && !isSupporting(author) && post.author.kind === 'character') {
-            const settings = normalizeMomentsSettings(ctx.userProfile.momentsSettings);
             enqueueJobs([planAuthorReply(post.id, author.id, comment.id, Date.now(), settings.replyToSupportingDelaySec)]);
         }
         return;

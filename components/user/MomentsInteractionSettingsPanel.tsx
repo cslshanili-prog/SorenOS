@@ -67,9 +67,15 @@ const Switch: React.FC<{ on: boolean; onToggle: () => void; label: string }> = (
     </button>
 );
 
+type SwitchKey = 'disabledPosterIds' | 'disabledReactorIds';
+const SWITCHES: Array<{ key: SwitchKey; label: string }> = [
+    { key: 'disabledPosterIds', label: '發帖' },
+    { key: 'disabledReactorIds', label: '按讚留言' },
+];
+
 /**
  * 個人檔案 →「朋友圈互動」：用戶自己的朋友圈裡，誰會自動發帖、多久發一次、留言／按讚多頻繁。
- * 主角和配角在同一份清單。設定存在 userProfile.momentsSettings（見 utils/momentsSettings.ts），
+ * 主角和配角在同一份清單，每人兩格：發帖、按讚留言（2027-01-02 起分開，以前只有發帖那格）。設定存在 userProfile.momentsSettings（見 utils/momentsSettings.ts），
  * 由單一貼文池（路線圖第 6 項）的背景發文／互動讀取。
  *
  * 滑桿拖動只改本地草稿，離開頁面時才寫回——每次寫 userProfile 都會把所有開了主動消息 2.0 的角色打髒，
@@ -108,17 +114,19 @@ const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onB
         ...characters.filter(c => !c.altOf && c.castRole !== 'supporting').map(c => ({ id: c.id, name: c.name, avatar: c.avatar, supporting: false })),
         ...characters.filter(c => !c.altOf && c.castRole === 'supporting').map(c => ({ id: c.id, name: c.name, avatar: c.avatar, supporting: true })),
     ], [characters]);
-    const disabledCount = posters.filter(p => draft.disabledPosterIds.includes(p.id)).length;
+    const hasAlts = characters.some(c => c.altOf);
+    const offCount = (key: SwitchKey) => posters.filter(p => draft[key].includes(p.id)).length;
+    const offSummary = SWITCHES.filter(s => offCount(s.key) > 0).map(s => `${s.label}關了 ${offCount(s.key)} 位`).join('、');
 
-    const togglePoster = (id: string) => setDraft(d => ({
+    const toggle = (key: SwitchKey, id: string) => setDraft(d => ({
         ...d,
-        disabledPosterIds: d.disabledPosterIds.includes(id) ? d.disabledPosterIds.filter(x => x !== id) : [...d.disabledPosterIds, id],
+        [key]: d[key].includes(id) ? d[key].filter(x => x !== id) : [...d[key], id],
     }));
-    const setAllPosters = (enabled: boolean) => setDraft(d => ({ ...d, disabledPosterIds: enabled ? [] : posters.map(p => p.id) }));
+    const setAll = (key: SwitchKey, enabled: boolean) => setDraft(d => ({ ...d, [key]: enabled ? [] : posters.map(p => p.id) }));
 
     const restoreDefaults = () => {
-        setDraft(d => ({ ...DEFAULT_MOMENTS_SETTINGS, autoPostEnabled: d.autoPostEnabled, disabledPosterIds: d.disabledPosterIds }));
-        addToast('頻率已恢復預設（發帖角色清單不動）', 'success');
+        setDraft(d => ({ ...DEFAULT_MOMENTS_SETTINGS, autoPostEnabled: d.autoPostEnabled, disabledPosterIds: d.disabledPosterIds, disabledReactorIds: d.disabledReactorIds }));
+        addToast('頻率已恢復預設（每個角色的開關不動）', 'success');
     };
 
     return (
@@ -127,14 +135,14 @@ const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onB
                 <button onClick={handleBack} className="p-1.5 -ml-1.5 rounded-full hover:bg-black/5 active:scale-90 transition-transform" aria-label="返回">
                     <CaretLeft size={20} className="text-slate-600" />
                 </button>
-                <h1 className="text-lg font-bold text-slate-800">{view === 'posters' ? '自動發帖角色' : '朋友圈互動'}</h1>
+                <h1 className="text-lg font-bold text-slate-800">{view === 'posters' ? '誰可以發帖、按讚留言' : '朋友圈互動'}</h1>
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-8 space-y-4">
                 {view === 'main' && <>
                     <div className="flex gap-2 rounded-2xl bg-sky-50 border border-sky-100 px-3.5 py-3 text-[11px] leading-relaxed text-sky-700">
                         <Info size={16} className="shrink-0 mt-px" />
-                        <span>這是朋友圈（Dock 的朋友圈、Chat「動態」）的規則，App 開著的時候才會跑。「自動發帖」總開關只管角色會不會自己發文，預設是關的；有人發了新動態，看得到的角色會照下面的機率按讚、留言。主角、配角各一組，配角預設發得少、互動也少一點。按讚不花 API，留言會花（同一篇的一批留言只打一次），不想花就把主角和配角的留言機率都調成 0%。</span>
+                        <span>這是朋友圈（Dock 的朋友圈、Chat「動態」）的規則，App 開著的時候才會跑。「自動發帖」總開關只管角色會不會自己發文，預設是關的；有人發了新動態，看得到的角色會照下面的機率按讚、留言，跟發不發文無關；想讓誰安靜，到「誰可以發帖、按讚留言」單獨關。主角、配角各一組，配角預設發得少、互動也少一點。按讚不花 API，留言會花（同一篇的一批留言只打一次），不想花就把主角和配角的留言機率都調成 0%。</span>
                     </div>
                     <div className="rounded-2xl bg-white border border-slate-100 px-3.5 py-3 text-[11px] leading-relaxed text-slate-500" data-moments-api>
                         {momentsApi
@@ -154,9 +162,9 @@ const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onB
                         <button onClick={() => setView('posters')} className="w-full flex items-center gap-3 px-4 py-3.5 text-left active:bg-slate-50">
                             <span className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-500 flex items-center justify-center shrink-0"><UsersThree size={18} /></span>
                             <div className="min-w-0 flex-1">
-                                <div className="text-sm font-bold text-slate-700">誰可以發帖</div>
+                                <div className="text-sm font-bold text-slate-700">誰可以發帖、按讚留言</div>
                                 <div className="text-[11px] text-slate-400">
-                                    {posters.length === 0 ? '還沒有角色' : disabledCount === 0 ? `全部 ${posters.length} 位都可以發` : `已關閉 ${disabledCount} 位的自動發帖`}
+                                    {posters.length === 0 ? '還沒有角色' : offSummary || `全部 ${posters.length} 位都開著`}
                                 </div>
                             </div>
                             <CaretRight size={16} className="text-slate-300 shrink-0" />
@@ -206,30 +214,38 @@ const MomentsInteractionSettingsPanel: React.FC<{ onBack: () => void }> = ({ onB
 
                 {view === 'posters' && <>
                     <p className="text-[11px] leading-relaxed text-slate-400 px-1">
-                        主角和配角在同一份清單。關掉的不會自動發帖，但還是會看到、回應別人的動態。
-                        {!draft.autoPostEnabled && '目前「自動發帖」總開關是關的，這份清單要打開總開關才生效。'}
+                        「發帖」關掉就不會自己發動態。「按讚留言」關掉就不會去別人的動態底下按讚、留言；有人在 TA 自己的動態底下留言，TA 還是會回。
+                        {hasAlts && '小號照本人的開關。'}
+                        {!draft.autoPostEnabled && '目前「自動發帖」總開關是關的，「發帖」那格要打開總開關才生效。'}
                     </p>
                     {posters.length > 0 && (
-                        <div className="flex gap-2">
-                            <button onClick={() => setAllPosters(true)} className="px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500 active:scale-95">全部開啟</button>
-                            <button onClick={() => setAllPosters(false)} className="px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500 active:scale-95">全部關閉</button>
+                        <div className="space-y-2">
+                            {SWITCHES.map(s => (
+                                <div key={s.key} className="flex items-center gap-2">
+                                    <span className="w-14 px-1 text-[11px] font-bold text-slate-500">{s.label}</span>
+                                    <button onClick={() => setAll(s.key, true)} className="px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500 active:scale-95">全部開啟</button>
+                                    <button onClick={() => setAll(s.key, false)} className="px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500 active:scale-95">全部關閉</button>
+                                </div>
+                            ))}
                         </div>
                     )}
                     <Card>
                         {posters.length === 0 && <div className="px-4 py-8 text-center text-xs text-slate-300">還沒有角色</div>}
-                        {posters.map(p => {
-                            const on = !draft.disabledPosterIds.includes(p.id);
-                            return (
+                        {posters.map(p => (
                                 <div key={p.id} className="flex items-center gap-3 px-4 py-3">
                                     <TokenImg value={p.avatar} className="w-10 h-10 rounded-full object-cover bg-slate-100 shrink-0" alt="" />
                                     <div className="min-w-0 flex-1 flex items-center gap-1.5">
                                         <span className="text-sm font-bold text-slate-700 truncate">{p.name}</span>
                                         {p.supporting && <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-500 text-[9px] font-bold">配角</span>}
                                     </div>
-                                    <Switch on={on} onToggle={() => togglePoster(p.id)} label={`${p.name} 自動發帖`} />
+                                    {SWITCHES.map(s => (
+                                        <div key={s.key} className="shrink-0 w-12 flex flex-col items-center gap-1">
+                                            <span className="text-[10px] text-slate-400 whitespace-nowrap">{s.label}</span>
+                                            <Switch on={!draft[s.key].includes(p.id)} onToggle={() => toggle(s.key, p.id)} label={`${p.name} ${s.label}`} />
+                                        </div>
+                                    ))}
                                 </div>
-                            );
-                        })}
+                        ))}
                     </Card>
                 </>}
             </div>

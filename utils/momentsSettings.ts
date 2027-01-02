@@ -1,4 +1,4 @@
-import type { MomentsInteractionSettings } from '../types';
+import type { CharacterProfile, MomentsInteractionSettings } from '../types';
 
 /** 各數值欄位的範圍與步進，設定頁的滑桿和 normalize 共用這一份。 */
 export const MOMENTS_SETTING_RANGES = {
@@ -21,6 +21,7 @@ export type MomentsNumericKey = keyof typeof MOMENTS_SETTING_RANGES;
 export const DEFAULT_MOMENTS_SETTINGS: MomentsInteractionSettings = {
     autoPostEnabled: false,
     disabledPosterIds: [],
+    disabledReactorIds: [],
     minPostIntervalHours: 48,
     maxPostIntervalHours: 72,
     commentProbability: 40,
@@ -41,6 +42,9 @@ const clampTo = (key: MomentsNumericKey, value: unknown): number => {
     const n = typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_MOMENTS_SETTINGS[key];
     return Math.min(max, Math.max(min, Math.round(n)));
 };
+
+const cleanIds = (ids: unknown): string[] =>
+    Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))] : [];
 
 /** 讀存檔：缺的補預設、超出範圍的夾回來、最長間隔不小於最短間隔、poster 清單去重。 */
 /** 舊存檔的 NPC 那組 → 配角那組（NPC 搬成配角後，同一組人照舊用同一組值；新的那格有值就聽新的） */
@@ -66,20 +70,29 @@ export function normalizeMomentsSettings(raw: Partial<MomentsInteractionSettings
     if (numeric.supportingMaxPostIntervalHours < numeric.supportingMinPostIntervalHours) {
         numeric.supportingMaxPostIntervalHours = numeric.supportingMinPostIntervalHours;
     }
-    const disabled = Array.isArray(src.disabledPosterIds)
-        ? [...new Set(src.disabledPosterIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
-        : [];
     return {
         autoPostEnabled: src.autoPostEnabled === true,
-        disabledPosterIds: disabled,
+        disabledPosterIds: cleanIds(src.disabledPosterIds),
+        disabledReactorIds: cleanIds(src.disabledReactorIds),
         ...numeric,
     };
 }
 
+type SwitchChar = Pick<CharacterProfile, 'id' | 'altOf'>;
+/** 名單上沒有小號那一列：小號照本人的開關 */
+const switchIdOf = (char: SwitchChar): string => char.altOf || char.id;
+
+/** 名單上「發帖」那格開著 */
+export const isPosterOn = (settings: Pick<MomentsInteractionSettings, 'disabledPosterIds'>, char: SwitchChar): boolean =>
+    !settings.disabledPosterIds.includes(switchIdOf(char));
+
+/** 名單上「按讚留言」那格開著：會自己去別人的動態底下按讚、留言 */
+export const isReactorOn = (settings: Pick<MomentsInteractionSettings, 'disabledReactorIds'>, char: SwitchChar): boolean =>
+    !settings.disabledReactorIds.includes(switchIdOf(char));
+
 /** 這個角色會不會自動發帖：總開關開著、而且沒被單獨關掉。 */
-export function canAutoPost(settings: MomentsInteractionSettings, posterId: string): boolean {
-    return settings.autoPostEnabled && !settings.disabledPosterIds.includes(posterId);
-}
+export const canAutoPost = (settings: MomentsInteractionSettings, char: SwitchChar): boolean =>
+    settings.autoPostEnabled && isPosterOn(settings, char);
 
 /** 改一個數值欄位，順帶維持「最短 ≤ 最長」：拉最短超過最長時把最長推上去，反之亦然。 */
 export function setMomentsNumber(
